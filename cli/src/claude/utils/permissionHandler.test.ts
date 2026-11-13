@@ -4,6 +4,7 @@ import { hasAssistantGrant } from './assistantTools';
 import { PermissionHandler } from './permissionHandler';
 import { PLAN_FAKE_REJECT, PLAN_FAKE_RESTART } from '../sdk/prompts';
 import type { Session } from '../session';
+import type { AgentState } from '@/api/types';
 
 vi.mock('./assistantTools', () => ({
     // Every tool reads as granted, as if old grant rows were still around.
@@ -13,13 +14,19 @@ vi.mock('./assistantTools', () => ({
 function createFakeSession() {
     const queueItems: { message: string; mode: unknown }[] = [];
     let permissionMode: string | undefined;
+    let agentState: AgentState = { requests: {}, completedRequests: {} } as AgentState;
+    let rpcHandler: ((response: { id: string }) => Promise<void>) | undefined;
 
     const session = {
         client: {
             rpcHandlerManager: {
-                registerHandler: vi.fn(),
+                registerHandler: vi.fn((_method: string, handler: any) => {
+                    rpcHandler = handler;
+                }),
             },
-            updateAgentState: vi.fn(),
+            updateAgentState: vi.fn((fn: (s: AgentState) => AgentState) => {
+                agentState = fn(agentState);
+            }),
         },
         queue: {
             unshift: vi.fn((message: string, mode: unknown) => {
@@ -32,7 +39,12 @@ function createFakeSession() {
         getPermissionMode: vi.fn(() => permissionMode),
     } as unknown as Session;
 
-    return { session, queueItems };
+    return {
+        session,
+        queueItems,
+        getAgentState: () => agentState,
+        deliverRpcResponse: (r: { id: string }) => rpcHandler!(r),
+    };
 }
 
 describe('PermissionHandler — YOLO plan mode', () => {
@@ -201,4 +213,35 @@ describe('PermissionHandler — task assistant', () => {
         controller.abort();
         await expect(result).rejects.toThrow('aborted');
     });
+
+    // tiann/hapi#2414: CLI pending map can lose a request without finalize
+    // (process death mid-wait, dropped update-state while closing). A late
+    // answer must still clear agentState.requests so StatusBar drops
+    // "permission required" instead of sticking after the 409.
+    it('clears a hub-orphaned request from agentState when a late answer arrives', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        new PermissionHandler(session);
+
+        session.client.updateAgentState((state) => ({
+            ...state,
+            requests: {
+                ...state.requests,
+                'tc-orphan': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] },
+                    createdAt: 1
+                }
+            }
+        }));
+        expect(getAgentState().requests?.['tc-orphan']).toBeDefined();
+
+        // dugong's handler logs a missing response instead of throwing.
+        await deliverRpcResponse({ id: 'tc-orphan' } as any);
+        expect(getAgentState().requests?.['tc-orphan']).toBeUndefined();
+        expect(getAgentState().completedRequests?.['tc-orphan']).toMatchObject({
+            status: 'canceled',
+            decision: 'abort'
+        });
+    });
+
 });
