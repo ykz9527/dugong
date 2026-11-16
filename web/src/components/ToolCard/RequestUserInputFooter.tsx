@@ -306,13 +306,10 @@ export function RequestUserInputFooter(props: {
                             className="gap-2"
                         >
                             {loading ? (
-                                <>
-                                    <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
-                                    {t('tool.submitting')}
-                                </>
-                            ) : (
-                                t('tool.submit')
-                            )}
+                                <Spinner size="sm" label={null} className="text-[var(--app-button-text)]" />
+                            ) : null}
+                            {/* Keep the label element stable if browser translation replaces its text node. */}
+                            <span>{loading ? t('tool.submitting') : t('tool.submit')}</span>
                         </Button>
                     )}
                 </div>
