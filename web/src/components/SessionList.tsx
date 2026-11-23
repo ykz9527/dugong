@@ -10,6 +10,7 @@ import { SessionExportDialog } from '@/components/SessionExportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { CopyIcon, CheckIcon } from '@/components/icons'
+import { safeCopyToClipboard } from '@/lib/clipboard'
 
 function PinnedSectionIcon(props: { className?: string }) {
     return (
@@ -402,10 +403,16 @@ function CopyPathButton({ path, className }: { path: string; className?: string 
 
     const handleClick = (e: React.MouseEvent) => {
         e.stopPropagation()
-        navigator.clipboard.writeText(path)
-        setCopied(true)
-        clearTimeout(timerRef.current)
-        timerRef.current = setTimeout(() => setCopied(false), 1500)
+        void safeCopyToClipboard(path).then(
+            () => {
+                setCopied(true)
+                clearTimeout(timerRef.current)
+                timerRef.current = setTimeout(() => setCopied(false), 1500)
+            },
+            () => {
+                // Copy is a convenience action; stay quiet when the browser blocks it.
+            }
+        )
     }
 
     useEffect(() => () => clearTimeout(timerRef.current), [])
