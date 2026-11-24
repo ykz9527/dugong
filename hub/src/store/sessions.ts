@@ -62,7 +62,8 @@ const SIMPLE_RESUME_TOKENS = [
     'cursorSessionId',
     'kimiSessionId',
     'copilotSessionId',
-    'piSessionId'
+    'piSessionId',
+    'agySessionId'
 ] as const
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
