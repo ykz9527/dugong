@@ -5,11 +5,14 @@ Everything dugong adds on top of [upstream HAPI](https://github.com/tiann/hapi),
 Regenerate the numbers with:
 
 ```bash
-git fetch upstream
-git diff --shortstat $(git merge-base upstream/main main) main
+git fetch https://github.com/tiann/hapi.git main:refs/remotes/hapi-upstream/main
+git rev-list --count f5a86a8d..hapi-upstream/main
+git diff --shortstat f5a86a8d HEAD -- . ':!ios' ':!android'
 ```
 
-Fork point: upstream `f5a86a8d` (2026-08-23). Upstream has moved 147 commits past it since; nothing has been merged back yet.
+Fork point: upstream `f5a86a8d` (2026-08-23). On 2026-12-01 upstream was 656 commits past it (releases v0.29.1 to v0.36.7, then 41 more); nothing has been merged back. dugong's public history was squashed in 2026-11, so `git merge-base` finds nothing: compare against the fork-point commit, as above. What upstream did since, and what to take, is in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
+
+Against the fork point, dugong changes 980 files outside `ios/` and `android/` (+60 638 / -16 283: 365 added, 554 edited, 58 deleted). A trial three-way merge with `f5a86a8d` as the base conflicts in 316 of them.
 
 The divergence comes in two layers, and they behave very differently on a sync:
 
@@ -18,9 +21,9 @@ The divergence comes in two layers, and they behave very differently on a sync:
 | **Features** (tasks, task assistant, schedules, workspace users, composer permission mode, `/btw`) | 231 files, +23 876 / -486 — 97 new files, 134 upstream files edited | Concentrated in the files listed below |
 | **Rebrand** (`dugong` bin and npm package, `DUGONG_*` env vars, `~/.dugong`, web restyle, iOS/Android removed) | Touches ~300 upstream files, mostly one-word renames; deletes `ios/`, `android/` | Wide but mechanical: every upstream hunk that mentions `HAPI_*` will conflict, and resolving it is a rename |
 
-The cheapest way through a sync is usually: merge, accept upstream for the conflicting hunks, then re-run the rename (`HAPI_` → `DUGONG_`, `hapi` → `dugong` in CLI help) over the result.
+With 316 conflicting files a whole merge is not worth it. Take upstream changes one commit at a time with `git cherry-pick`, which uses the picked commit's parent as the base and so needs no common history, then rename what the commit brings in (`HAPI_` → `DUGONG_`, `hapi` → `dugong` in CLI help).
 
-The size row above was measured before the task assistant and schedules landed; regenerate it with the command at the top.
+The two rows above were measured in 2026-08, before the task assistant and schedules landed; the totals above them are current.
 
 ## The features
 
@@ -40,7 +43,7 @@ Runs agents as tasks that move themselves. A task is a prompt, a working directo
 | HTTP | `hub/src/web/routes/tasks.ts`, `hub/src/web/routes/gitHost.ts` |
 | UI | `web/src/components/Tasks/`, `web/src/routes/settings/git-host.tsx` |
 
-**Schema:** nine migrations past the fork point, now at v34:
+**Schema:** ten migrations past the fork point, now at v35:
 
 | Step | Adds |
 |---|---|
@@ -50,11 +53,12 @@ Runs agents as tasks that move themselves. A task is a prompt, a working directo
 | v28→v29 | `workspace_user_id` on push targets, so notifications reach only the owner's devices |
 | v29→v30 | the task assistant: `workspace_users.assistant_session_id`, memory and grant tables |
 | v30→v31 | `assistant_questions` — the assistant's "to answer" list |
-| v31→v32 | `workspace_users.assistant_agent` — Claude or Codex behind the assistant |
+| v31→v32 | `workspace_users.assistant_agent` — which agent runs the assistant: Claude, Codex or agy |
 | v32→v33 | `task_schedules` and their fire slots |
 | v33→v34 | `task_schedules.session_mode` — each run fresh, or continuing the last conversation |
+| v34→v35 | the machine a workspace user's assistant is pinned to |
 
-Upstream has since shipped a v26 of its own (an index for the immediate-queue heartbeat). The numbers now mean different things on the two sides, which is why dugong defaults to its own `~/.dugong` and does not import an upstream `~/.hapi`. The next upstream merge has to renumber one ladder — see "Likely to conflict" below.
+Upstream has since shipped its own v26 to v37 (queue indexes, `session_turns`, read state, message search, session jobs, session redirects, passkeys). The numbers mean different things on the two sides, which is why dugong defaults to its own `~/.dugong` and does not import an upstream `~/.hapi`. Upstream steps that dugong takes get appended after v35; see [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
 
 **API:** new routes under `/api/tasks`, `/api/git-host`, `/api/assistant`, the task schedules, and `POST /api/sessions/:id/btw`. Git host tokens live in `settings.gitHostTokens`, not in the database.
 
@@ -71,7 +75,7 @@ A task can carry a cron schedule in its own time zone. Each fire starts a run, f
 
 ### 3. The task assistant
 
-One permanent assistant session per workspace user, beside the task they have open. It keeps memory the person can read and edit (scoped to the user, a repo or a task), can drive other task sessions through MCP tools behind per-tool standing grants, curates its memory before the hub compacts its context, and files uncertain decisions as questions instead of stopping on them. Claude or Codex can sit behind it.
+One permanent assistant session per workspace user, beside the task they have open. It keeps memory the person can read and edit (scoped to the user, a repo or a task), can drive other task sessions through MCP tools behind per-tool standing grants, curates its memory before the hub compacts its context, and files uncertain decisions as questions instead of stopping on them. Claude, Codex or agy can sit behind it.
 
 | Area | Files |
 |---|---|
@@ -122,7 +126,7 @@ This is the list that matters when you rebase. Everything else is a new file and
 |---|---|---|
 | `cli/src/claude/utils/OutgoingMessageQueue.ts` | Forward `background_tasks_changed` past the visibility filter | **Already conflicted once.** Upstream actively maintains this gate — it changed from `type !== 'system'` to `isClaudeChatVisibleMessage(...)` in #1655. Our snapshot is deliberately *invisible*, so any upstream rewrite of this condition will drop it and silently break the background-task hold |
 | `README.md` | Rewritten | Conflicts on any upstream edit. Always keep ours |
-| `hub/src/store/index.ts` | Migration ladder + schema | **Already collided**: upstream's v26 is a different migration from ours. Merging needs a renumbered ladder plus a repair step for databases already at v29 |
+| `hub/src/store/index.ts` | Migration ladder + schema | **Already collided**: upstream's v26 to v37 are different migrations from ours. Upstream steps go after v35, renamed, one per feature taken |
 | `web/src/lib/locales/{en,zh-CN}.ts` | +116 lines each | Append-only on both sides; conflicts are mechanical |
 
 ### Small, additive edits
@@ -203,11 +207,12 @@ Found by running the thing, worth knowing because they were real bugs:
 ## Syncing
 
 ```bash
-git fetch upstream
-git rebase upstream/main
-bun install && bun run typecheck
-cd hub && bun test && cd ../web && bun run test
-git push --force-with-lease origin main
+git fetch https://github.com/tiann/hapi.git main:refs/remotes/hapi-upstream/main
+git switch -c sync/<topic> dugong-public/main
+git cherry-pick -x <upstream-sha>...
+bun typecheck && bun run test
 ```
 
-`cli`'s `src/claude` suite has ~10 failures on upstream `main` itself — check against `upstream/main` before blaming a merge.
+Rename what each pick brings in, regenerate `shared/fixtures` when a pick touches the chat pipeline, and open one PR per batch. Never rebase or force-push `main`. The batches and their order are in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
+
+`cli`'s `src/claude` suite has ~10 failures on upstream `main` itself — check against `hapi-upstream/main` before blaming a pick.
