@@ -176,6 +176,10 @@ dugong 在 11 月重做了前端（侧栏任务列表、一个设置面板、底
 | 会话 job 和长任务进度条 | `ee73f3a8` #1424 等 | 和看板的运行状态有重叠 | B，约 2 天，依赖 `session_turns` 和 3 张表的改动 |
 | 消息全文搜索 | `82c5c00a` #1598 | 搜历史对话 | B，约 2 天，需要 FTS 表 |
 | 输入翻译成英文 | `e065a7f8` 等 4 个 | 视用户需要 | B，约 1 天 |
+| 会话状态按"有没有在干活"判断 | `a9e4d445` #2470 | 长自主轮次里有工具在跑时不再显示成等待；和看板的后台任务保持（`hub/src/sync/backgroundTasks.ts`）要先对照 | B，约 1 天，10 个文件，试摘冲突 |
+| 无标题会话用首条输入命名 | `9c6639c3` #2252 | worktree 和临时会话不再是一排无名项；纯 hub 逻辑，不调模型 | B，约半天，试摘冲突在 `sessions.ts`、`syncEngine.ts` 等 |
+| 机器健康显示磁盘占用 | `5732105a` #2606 | 37.1 的 `/home` 只剩约 11 GB，worktree 会越堆越多 | B，约半天，6 个文件 |
+| 文件预览换行开关 | `66ea3596` #1754 | 手机看长行文件 | A，1 个文件，手补 |
 | GitHub PR 感知 | `e55d29c0` #1163 | dugong 已经按任务管 PR（`taskReview.ts`、`gitHost/`） | C |
 | 原生 App、推送中继、APNs、FCM、官网、文档、CI、发版 | 约 150 个 | dugong 已删除或有自己的流程 | C |
 
@@ -208,25 +212,54 @@ git cherry-pick -x <upstream-sha>     # 合并基是被摘提交的父提交，�
 - 改了 `web/src/chat/**`、`web/src/lib/message-window-store.ts`、`web/src/lib/sessionPatch.ts` 的批次，要跑 `bun run gen:fixtures` 并提交结果。
 - 每批跑 `bun typecheck && bun run test`；`cli` 的 `src/claude` 测试在上游自己的 `main` 上也有失败，先对照再判断。
 
+### 试摘结果（2026-12-01）
+
+在 `/tmp` 的临时工作树里，从 dugong `main`（521feae1）出发，按时间顺序摘了第 2 批的 39 个提交：
+
+- 26 个直接干净地应用。
+- 7 个只在测试、文档、CI 或 e2e 截图上冲突，源码干净：`097a6933`、`7b5beee6`、`9a963028`、`cca38a4a`、`4627a70a`、`63361bab`、`9d953815`。
+- 6 个源码冲突，要手补：
+  - `3873e584`：`hub/src/sync/titleSuggestion.ts`
+  - `d667c00a`：中文粗体，`markdown-text.tsx` 和新依赖
+  - `a9024c0e`：依赖升级，重新生成 lock
+  - `21e3dae8`：`RequestUserInputFooter.tsx`
+  - `92dd99f8`：复制按钮，`SessionList.tsx` 等 3 个文件
+  - `54f71b12`：`hub/src/store/sessions.ts` 里加一行 `agySessionId`
+
+33 个提交摘进去以后（共 92 个文件，+3527/−283），还要三处适配才能通过类型检查和测试：
+
+1. `63361bab` 删掉了 `Navigate` 的导入，dugong 的 `/sessions/new` 还在用，要留下。
+2. `6bad0761` 用了上游语句缓存的 `prepareCached`，第 7 批之前改回 `db.prepare`。
+3. `cca38a4a` 的测试假定权限处理器对找不到的请求抛错，dugong 只记日志，测试按 dugong 的行为改。
+
+适配之后：
+- `bun typecheck` 通过。
+- 测试：cli 2616 个通过、1 个失败；hub 1702、web 3063、shared 352、relay 80 个全部通过。
+- cli 那个失败是 `cli/src/modules/common/agySessions.test.ts` 的排序用例。它在干净的 dugong `main` 上也失败，和这批提交无关，要单独修。
+- `bun run gen:fixtures` 跑完没有差异。
+
+需要的几个小功能（`66ea3596`、`5732105a`、`9c6639c3`、`a9e4d445`）试摘全部冲突，都是因为上游在这些文件上已有更新的改动。它们按功能手工移植，不直接摘。
+
 ## 建议顺序和工作量
 
 | 批次 | 内容 | 工作量 |
 |---|---|---|
 | 1 | 安全：空 Bash 前缀、`ws` 和 `katex` 升级 | 半天，含重新生成 lock 和构建 |
-| 2 | 能直接摘的小修复：hub 的 A 档（SSE 崩溃、存活判断等 7 个）、Claude 和 runner 的 A 档（8 个）、agy 和 ACP 的 A 档（4 个）、Codex 的 A 档（4 个）、网页的 A 档（约 12 个） | 1 到 1.5 天，网页那部分要重新生成 fixtures |
-| 3 | hub 稳定性：SSE 写入上限、子进程退出就标为不活跃、会话结束清理、内存泄漏 #2545 | 1.5 天 |
+| 2 | 能直接摘的小修复：hub 的 A 档（SSE 崩溃、存活判断等 7 个）、Claude 和 runner 的 A 档（8 个）、agy 和 ACP 的 A 档（4 个）、Codex 的 A 档（4 个）、网页的 A 档（约 12 个） | 1 到 1.5 天；试摘 33 个能直接进，6 个手补 |
+| 3 | hub 稳定性：SSE 写入上限、子进程退出就标为不活跃、会话结束清理、内存泄漏 #2545、会话状态按是否在干活判断（`a9e4d445`） | 2 天 |
 | 4 | agy 换用上游的 ACP 实现，连同 ACP 工具调用 id、runner 关闭时断开 agent | 3 到 5 天 |
 | 5 | Claude 的 Steer、effort、权限模式切换和压缩，之后是 peer 投递 | 2 到 3 天 |
 | 6 | runner：孤儿进程回收、重启后恢复会话、空闲降频 | 1.5 到 2 天 |
 | 7 | hub 性能：SSE 广播和压缩、语句缓存、settings 缓存、RPC 合并、两个索引（第一个新迁移步骤） | 1.5 到 2 天 |
-| 8 | 按需要选：passkey、已读同步、分块上传、额度、中文粗体、网络恢复 | 每项约 1 天 |
+| 8 | 小功能：磁盘占用、文件预览换行、首条输入当标题 | 共约 1 天 |
+| 9 | 按需要选：passkey、已读同步、分块上传、额度、中文粗体、网络恢复 | 每项约 1 天 |
 | 以后 | 会话 job、消息搜索、翻译、每轮费用 | 每项 1 到 2 天 |
 
-1 到 3 批一周左右，1 到 7 批 3 到 4 周。每批一个分支、一个 PR，合完在一台主机上部署观察，再上另一台。
+1 到 3 批一周左右，1 到 8 批 3 到 4 周。每批一个分支、一个 PR，合完在一台主机上部署观察，再上另一台。
 
 ## 要负责人决定的
 
 1. 批次 1 和 2 是否照单全收。
 2. agy 是换用上游的实现，还是只摘 A 档的几个小修复、保留 dugong 自己的启动器。
-3. 第 8 批里要哪些：passkey、已读同步、分块上传、额度显示。
+3. 第 9 批里要哪些：passkey、已读同步、分块上传、额度显示。
 4. 两台 hub 是否走 Cloudflare Tunnel；走的话 #2423 提前到第 2 批。
