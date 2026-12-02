@@ -257,9 +257,26 @@ git cherry-pick -x <upstream-sha>     # 合并基是被摘提交的父提交，�
 
 1 到 3 批一周左右，1 到 8 批 3 到 4 周。每批一个分支、一个 PR，合完在一台主机上部署观察，再上另一台。
 
-## 要负责人决定的
+## 负责人的决定（2026-12-01）
 
-1. 批次 1 和 2 是否照单全收。
-2. agy 是换用上游的实现，还是只摘 A 档的几个小修复、保留 dugong 自己的启动器。
-3. 第 9 批里要哪些：passkey、已读同步、分块上传、额度显示。
-4. 两台 hub 是否走 Cloudflare Tunnel；走的话 #2423 提前到第 2 批。
+1. 第 1、2 批合入，只收不影响现有功能的。
+2. agy 换用上游的实现。
+3. 第 9 批不要 passkey；已读同步、分块上传、额度显示要。
+4. 两台 hub 是否走 Cloudflare Tunnel 还没定，#2423 先不动。
+
+## 第 1、2 批合入记录
+
+39 个提交合入 38 个，按上游时间顺序摘，每个提交保留上游作者，说明末尾注明上游提交号。
+
+没合的：`9d953815`（粗体和标题改成 700、标题放大）。`web/DESIGN.md` 只用 400、500、600 三档字重，这个改动会改变现有排版。
+
+和试摘一样，冲突按下面的办法处理：
+
+- 只拿 dugong 有对应代码的部分。`3873e584` 里夹带的标题生成改动、原生 App 文件，`92dd99f8` 里的分支对话框和配对页，`a9024c0e` 里的官网依赖、CLI 直接依赖 `ws` 和 vitest 升级，都没拿。
+- `a9024c0e` 只加根 `overrides`（`ws` 8.21.0、`katex` 0.18.2）和 `web` 的 `katex`，lock 重新生成；`d667c00a` 加 `remark-cjk-friendly`，只放进 dugong 现有的插件数组。
+- 上游测试依赖 dugong 没有的功能时只留和本提交有关的用例：`9a963028`、`4627a70a`、`cca38a4a`。`63361bab` 的路由测试、`92dd99f8` 的会话列表复制测试、`097a6933` 的 e2e 用例和 CI 改动没拿；`92dd99f8` 的 `bannedApis.test.ts` 留下，它在 dugong 代码里没查出问题。
+- 适配：`63361bab` 保留 `Navigate` 导入；`57d09c97` 的 `prepareCached` 改回 `db.prepare`；`cca38a4a` 的测试按 dugong 记日志、不抛错的行为写；`21e3dae8` 的测试按 dugong 用按钮显示选项的写法改。
+
+另外修了 dugong 自己的一个测试：`agySessions.test.ts` 的排序用例依赖当天日期，2026-11-27 之后每次都失败。
+
+验证：`bun typecheck` 通过；cli、hub、web、shared、relay 测试全部通过；`gen:fixtures` 无差异；`build:exe` 编出的二进制（新加 `--splitting --minify --bytecode`）能启动 hub。
