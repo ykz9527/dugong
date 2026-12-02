@@ -238,3 +238,79 @@ describe('AcpPermissionHandler questions for the user', () => {
         await expect(open).resolves.toEqual({ decision: 'abort' })
     })
 })
+
+describe('AcpPermissionHandler dugong session grants and the task assistant', () => {
+    // agy titles requests with free text, so the launcher turns the name hints off.
+    const AGY_RULES = { autoApprovalRules: { alwaysToolNameHints: [], alwaysToolIdHints: [] } }
+
+    function respond(client: ReturnType<typeof setupWithHandler>['client'], response: Record<string, unknown>) {
+        const register = client.rpcHandlerManager.registerHandler.mock.calls[0]!
+        return (register[1] as (payload: unknown) => Promise<void>)(response)
+    }
+
+    function requests(client: ReturnType<typeof setupWithHandler>['client']): Record<string, { tool: string }> {
+        const state = client.updateAgentState.mock.calls
+            .reduce((current, [update]) => (update as (s: object) => object)(current), {} as object) as { requests?: Record<string, { tool: string }> }
+        return state.requests ?? {}
+    }
+
+    const command = (id: string, line: string): PermissionRequest => ({
+        ...commandRequest,
+        id,
+        toolCallId: `call_${id}`,
+        title: line,
+        rawInput: { CommandLine: line }
+    })
+
+    it('remembers "allow for session" itself when the agent offers no allow_always', async () => {
+        const { backend, client, request } = setupWithHandler('request-review', AGY_RULES)
+
+        request(command('t1', 'uname -a'))
+        expect(backend.respondToPermission).not.toHaveBeenCalled()
+        await respond(client, { id: 't1', approved: true, decision: 'approved_for_session' })
+
+        request(command('t2', 'uname -a'))
+        request(command('t3', 'rm -rf build'))
+        await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledTimes(2))
+        expect((backend.respondToPermission.mock.calls as unknown as Array<[string, PermissionRequest, unknown]>).map((call) => [call[1].id, call[2]])).toEqual([
+            ['t1', { outcome: 'selected', optionId: 'allow' }],
+            ['t2', { outcome: 'selected', optionId: 'allow' }]
+        ])
+        expect(Object.keys(requests(client))).toEqual(['t3'])
+    })
+
+    it('lets an assistant\'s agy asks for hub tools through, except the ones that show a file', async () => {
+        const { backend, client, request } = setupWithHandler('request-review', { ...AGY_RULES, assistant: true })
+        const hubTool = (id: string, tool: string): PermissionRequest => ({
+            ...commandRequest,
+            id,
+            toolCallId: `call_${id}`,
+            title: `Run mcp_hapi_${tool}`,
+            kind: 'other',
+            rawInput: { taskId: 't-1' }
+        })
+
+        request(hubTool('h1', 'memory_read'))
+        request(hubTool('h2', 'display_media'))
+
+        await vi.waitFor(() => expect(backend.respondToPermission).toHaveBeenCalledWith(
+            'acp-1', expect.objectContaining({ id: 'h1' }), { outcome: 'selected', optionId: 'allow' }
+        ))
+        expect(Object.keys(requests(client))).toEqual(['h2'])
+    })
+
+    it('keeps a hub tool ask open at the end of a turn and cancels it on abort', async () => {
+        const { client, handler } = setupWithHandler('request-review', { ...AGY_RULES, assistant: true })
+
+        const kept = handler.askHapiTool('mcp__hapi__task_move', { taskId: 't-1' })
+        await handler.cancelAll('Prompt finished', { keepHapiAsks: true })
+        const [keptId] = Object.keys(requests(client))
+        expect(requests(client)[keptId!]).toMatchObject({ tool: 'mcp__hapi__task_move' })
+        await respond(client, { id: keptId, approved: true, decision: 'approved' })
+        await expect(kept).resolves.toMatchObject({ status: 'approved', decision: 'approved' })
+
+        const aborted = handler.askHapiTool('mcp__hapi__task_cancel', { taskId: 't-2' })
+        await handler.cancelAll('User aborted')
+        await expect(aborted).rejects.toThrow('User aborted')
+    })
+})

@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { hashObject } from '@/utils/deterministicJson';
 import type { ApiSessionClient } from '@/api/apiSession';
@@ -28,6 +27,9 @@ import {
 } from './agyAcpRemoteLauncher';
 import { generationTimeMs } from '@/agent/generationClock';
 import { cleanupUploadDir, registerUploadHandlers } from '@/modules/common/handlers/uploads';
+import { setAssistantRole } from '@/claude/assistantRole';
+import type { ConfirmToolGate } from '@/claude/utils/startHappyServer';
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 
 const mcpBridgeHarness = vi.hoisted(() => ({
     calls: [] as Array<{ client: unknown; options: unknown }>,
@@ -333,11 +335,12 @@ function makeSession(sessionId: string | null = null) {
 function launch(
     session: AgySession,
     backends: FakeAgyBackend[],
-    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string } = {}
+    opts: { cancelHardStopMs?: number; killSettleMs?: number; brainDir?: string; hasGrant?: (sessionId: string, toolId: string) => Promise<boolean> } = {}
 ) {
     const created: FakeAgyBackend[] = [];
     const launcher = new AgyAcpRemoteLauncher(session, {
         steerCancelGraceMs: 50,
+        hasGrant: opts.hasGrant ?? (async () => false),
         cancelHardStopMs: opts.cancelHardStopMs ?? 2_000,
         killSettleMs: opts.killSettleMs,
         brainDir: opts.brainDir,
@@ -3568,6 +3571,55 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             expect(client.emitSteerIndeterminate).not.toHaveBeenCalledWith(['steer-img']);
         } finally {
             await cleanupUploadDir(client.sessionId);
+        }
+    });
+});
+
+describe('AgyAcpRemoteLauncher as a task assistant', () => {
+    it('gives agy the assistant tools and prompt, and keeps a confirm-first ask open across the end of a turn', async () => {
+        setAssistantRole({ workspaceUserId: 'wu-1', addDirs: [] });
+        try {
+            const { session, queue, client } = makeSession();
+            const backend = new FakeAgyBackend();
+            backend.supportsSystemPromptAppend = true;
+            const { run } = launch(session, [backend]);
+            await vi.waitFor(() => expect(client.emitSessionReady).toHaveBeenCalledOnce());
+
+            const options = mcpBridgeHarness.calls.at(-1)?.options as { assistant?: boolean; confirmTool?: ConfirmToolGate };
+            expect(options).toMatchObject({ assistant: true, enableChangeTitle: false });
+            const meta = backend.newSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
+            const append = meta?.antigravity?.systemPrompt?.append ?? '';
+            expect(append).toContain('mcp_hapi_<name>');
+            expect(append).toContain('# Running on agy');
+
+            let endTurn!: () => void;
+            const turnHeld = new Promise<void>((resolve) => { endTurn = resolve; });
+            backend.promptScripts.push(async (onUpdate) => {
+                await turnHeld;
+                onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+            });
+            queue.push('first', REVIEW, 'a');
+            await vi.waitFor(() => expect(backend.prompts).toHaveLength(1));
+            const action = vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'moved' }], isError: false }));
+            const result = options.confirmTool!('task_move', { taskId: 't-1' }, action);
+            await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {})).toHaveLength(1));
+            const [id, request] = Object.entries(agentState(client).requests ?? {})[0]!;
+            expect(request).toMatchObject({ tool: 'mcp__hapi__task_move', arguments: { taskId: 't-1' } });
+
+            // The turn ends while the person has not answered yet.
+            endTurn();
+            await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+            expect(agentState(client).requests?.[id]).toBeDefined();
+            expect(action).not.toHaveBeenCalled();
+
+            await client.rpcHandlerManager.handlers.get(RPC_METHODS.Permission)!({ id, approved: true, decision: 'approved' });
+            expect(await result).toEqual({ content: [{ type: 'text', text: 'moved' }], isError: false });
+            expect(action).toHaveBeenCalledTimes(1);
+
+            queue.close();
+            await run;
+        } finally {
+            setAssistantRole(null);
         }
     });
 });
