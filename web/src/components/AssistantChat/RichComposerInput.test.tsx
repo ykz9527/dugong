@@ -72,6 +72,25 @@ function ProgrammaticEditHarness() {
     )
 }
 
+function MentionHarness() {
+    const [value, setValue] = useState('')
+    const ref = useRef<RichComposerInputHandle>(null)
+
+    return (
+        <>
+            <button
+                type="button"
+                onClick={() =>
+                    ref.current?.insertSessionMention({ id: 'sid-1', title: '아주 긴 데모 세션 이름 예시 말줄임표 필요' })
+                }
+            >
+                Insert mention
+            </button>
+            <RichComposerInput ref={ref} value={value} onValueChange={setValue} onMirrorChange={() => {}} />
+        </>
+    )
+}
+
 function LineBreakDeletionHarness() {
     const [value, setValue] = useState('hello')
 
@@ -88,6 +107,22 @@ function LineBreakDeletionHarness() {
         </>
     )
 }
+
+describe('RichComposerInput session mention pill', () => {
+    it('renders the mention pill with working text ellipsis clipping', () => {
+        render(<MentionHarness />)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Insert mention' }))
+
+        const pill = screen.getByText('@아주 긴 데모 세션 이름 예시 말줄임표 필요')
+        // Ellipsis lives on the inner label; the pill itself centers it vertically.
+        expect(pill.className).toContain('truncate')
+        expect(pill.parentElement?.dataset.composerMention).toBe('session')
+        expect(pill.parentElement?.className).toContain('inline-flex')
+        expect(pill.parentElement?.className).toContain('align-baseline')
+        expect(pill.parentElement?.className).not.toContain('overflow-hidden')
+    })
+})
 
 describe('RichComposerInput responsive placeholder', () => {
     it('calculates a smaller font that fits overflowing text', () => {
@@ -307,5 +342,46 @@ describe('RichComposerInput controlled synchronization', () => {
 
         expect(onKeyDown).not.toHaveBeenCalled()
         expect(serializeComposerSegments(segmentsFromEditor(editor))).toBe('hello')
+    })
+})
+
+describe('RichComposerInput paste', () => {
+    it('forwards pasted non-image files to onPaste', () => {
+        const onPaste = vi.fn()
+        render(
+            <RichComposerInput
+                value=""
+                onValueChange={() => {}}
+                onMirrorChange={() => {}}
+                onPaste={onPaste}
+            />
+        )
+
+        const file = new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })
+        fireEvent.paste(screen.getByTestId('rich-composer-input'), {
+            clipboardData: { files: [file], getData: () => '' },
+        })
+
+        expect(onPaste).toHaveBeenCalledTimes(1)
+    })
+
+    it('inserts plain text without calling onPaste when no files are pasted', () => {
+        const onPaste = vi.fn()
+        const onValueChange = vi.fn()
+        render(
+            <RichComposerInput
+                value=""
+                onValueChange={onValueChange}
+                onMirrorChange={() => {}}
+                onPaste={onPaste}
+            />
+        )
+
+        fireEvent.paste(screen.getByTestId('rich-composer-input'), {
+            clipboardData: { files: [], getData: () => 'pasted text' },
+        })
+
+        expect(onPaste).not.toHaveBeenCalled()
+        expect(onValueChange).toHaveBeenLastCalledWith('pasted text')
     })
 })
