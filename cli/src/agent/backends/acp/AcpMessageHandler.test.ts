@@ -25,6 +25,54 @@ describe('AcpMessageHandler', () => {
         vi.restoreAllMocks();
     });
 
+    it('carries the agent\'s own tool name and args on tool calls and their updates', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        const args = { CommandLine: 'ls -la', toolSummary: 'List files' };
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'tool-n',
+            name: 'run_command',
+            args,
+            title: 'ls -la',
+            kind: 'execute',
+            rawInput: args,
+            status: 'in_progress'
+        });
+        // A later update that omits the name keeps the stored one.
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+            toolCallId: 'tool-n',
+            title: 'ls -la',
+            kind: 'execute',
+            rawInput: args,
+            status: 'in_progress'
+        });
+
+        const calls = messages.filter((m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call');
+        expect(calls).toHaveLength(2);
+        for (const call of calls) {
+            expect(call).toMatchObject({ nativeName: 'run_command', nativeArgs: args });
+        }
+    });
+
+    it('leaves nativeName off tool calls from agents that do not send a name', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+            toolCallId: 'tool-o',
+            title: 'Read',
+            rawInput: { path: 'README.md' },
+            status: 'in_progress'
+        });
+
+        expect(messages[0]).not.toHaveProperty('nativeName');
+        expect(messages[0]).not.toHaveProperty('nativeArgs');
+    });
+
     it('does not synthesize {status} output when tool completes without payload', () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message));
@@ -395,6 +443,43 @@ describe('AcpMessageHandler', () => {
         handler.flushText();
 
         expect(messages).toEqual([{ type: 'text', text: '|-----|-----|-----|\n' }]);
+    });
+
+    it('drops extra zeros after 300 under default dedupe', () => {
+        // Grok streams "3000" as "300" then "0". Default overlap-dedupe sees
+        // bufferedText.endsWith("0") after "300" and skips the extra zero.
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+
+        for (const text of ['3  \n', '30  \n', '300', '0  \n', '300', '00']) {
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                content: { type: 'text', text }
+            });
+        }
+
+        handler.flushText();
+
+        expect(messages).toEqual([{ type: 'text', text: '3  \n30  \n300  \n300' }]);
+    });
+
+    it('preserves extra zeros after 300 in delta mode', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler(
+            (message) => messages.push(message),
+            { textChunkMode: 'delta' }
+        );
+
+        for (const text of ['3  \n', '30  \n', '300', '0  \n', '300', '00']) {
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+                content: { type: 'text', text }
+            });
+        }
+
+        handler.flushText();
+
+        expect(messages).toEqual([{ type: 'text', text: '3  \n30  \n3000  \n30000' }]);
     });
 
     it('keeps existing tool name when update only has kind fallback', () => {
@@ -769,7 +854,7 @@ describe('AcpMessageHandler', () => {
             }
         });
 
-        it('keeps full edit rawInput (filePath/oldString/newString) over locations-only fallback', () => {
+        it('keeps full edit rawInput over locations-only fallback (canonicalized to the Edit view shape)', () => {
             const messages: AgentMessage[] = [];
             const handler = new AcpMessageHandler((message) => messages.push(message));
 
@@ -783,11 +868,6 @@ describe('AcpMessageHandler', () => {
                 rawInput: {}
             });
 
-            const fullInput = {
-                filePath: '/tmp/a.ts',
-                oldString: 'foo',
-                newString: 'bar'
-            };
             handler.handleUpdate({
                 sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
                 toolCallId: 'oc-edit-1',
@@ -795,13 +875,178 @@ describe('AcpMessageHandler', () => {
                 kind: 'edit',
                 status: 'in_progress',
                 locations: [{ path: '/tmp/a.ts' }],
-                rawInput: fullInput
+                rawInput: {
+                    filePath: '/tmp/a.ts',
+                    oldString: 'foo',
+                    newString: 'bar'
+                }
             });
 
             const calls = messages.filter(
                 (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
             );
-            expect(calls[calls.length - 1].input).toEqual(fullInput);
+            // The full args must survive instead of the locations-only
+            // fallback — now in the canonical shape the web Edit view renders.
+            expect(calls[calls.length - 1].name).toBe('Edit');
+            expect(calls[calls.length - 1].input).toEqual({
+                file_path: '/tmp/a.ts',
+                old_string: 'foo',
+                new_string: 'bar'
+            });
+        });
+
+        it('canonicalizes the OpenCode edit lifecycle to the Edit view shape', () => {
+            // Recorded wire shape (opencode v1.18.x acp/tool.ts): pending with
+            // rawInput {}, running with native camelCase args, completed with a
+            // text block FIRST and a diff block WITHOUT _meta.kind second.
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'oc-edit-canonical-1',
+                title: 'edit',
+                kind: 'edit',
+                status: 'pending',
+                locations: [{ path: '/tmp/a.ts' }],
+                rawInput: {}
+            });
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'oc-edit-canonical-1',
+                title: 'a.ts',
+                kind: 'edit',
+                status: 'in_progress',
+                locations: [{ path: '/tmp/a.ts' }],
+                rawInput: {
+                    filePath: '/tmp/a.ts',
+                    oldString: 'const x = 1\n',
+                    newString: 'const x = 2\n'
+                }
+            });
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'oc-edit-canonical-1',
+                status: 'completed',
+                content: [
+                    { type: 'content', content: { type: 'text', text: 'Edit applied successfully.' } },
+                    { type: 'diff', path: '/tmp/a.ts', oldText: 'const x = 1\n', newText: 'const x = 2\n' }
+                ],
+                rawOutput: { output: 'Edit applied successfully.' }
+            });
+
+            const calls = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(calls[calls.length - 1].name).toBe('Edit');
+            expect(calls[calls.length - 1].input).toEqual({
+                file_path: '/tmp/a.ts',
+                old_string: 'const x = 1\n',
+                new_string: 'const x = 2\n'
+            });
+
+            const results = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_result' }> => m.type === 'tool_result'
+            );
+            expect(results).toHaveLength(1);
+            expect(results[0].status).toBe('completed');
+        });
+
+        it('canonicalizes an OpenCode edit as soon as rawInput arrives on the initial tool_call', () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'oc-edit-canonical-2',
+                title: 'edit',
+                kind: 'edit',
+                status: 'pending',
+                locations: [{ path: '/tmp/a.ts' }],
+                rawInput: { filePath: '/tmp/a.ts', oldString: 'foo', newString: 'bar' }
+            });
+
+            const calls = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(calls).toHaveLength(1);
+            expect(calls[0].name).toBe('Edit');
+            expect(calls[0].input).toEqual({ file_path: '/tmp/a.ts', old_string: 'foo', new_string: 'bar' });
+        });
+
+        it('canonicalizes the OpenCode write lifecycle to the Write view shape', () => {
+            // OpenCode maps write to kind=edit and its completed content carries
+            // no diff block at all (diffContent requires oldString), so only
+            // rawInput-based canonicalization can produce the Write view shape.
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'oc-write-canonical-1',
+                title: 'write',
+                kind: 'edit',
+                status: 'pending',
+                locations: [{ path: '/tmp/b.txt' }],
+                rawInput: {}
+            });
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'oc-write-canonical-1',
+                title: 'b.txt',
+                kind: 'edit',
+                status: 'in_progress',
+                locations: [{ path: '/tmp/b.txt' }],
+                rawInput: { filePath: '/tmp/b.txt', content: 'hello\n' }
+            });
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'oc-write-canonical-1',
+                status: 'completed',
+                content: [
+                    { type: 'content', content: { type: 'text', text: 'Wrote 6 bytes to /tmp/b.txt' } }
+                ],
+                rawOutput: { output: 'Wrote 6 bytes to /tmp/b.txt' }
+            });
+
+            const calls = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(calls[calls.length - 1].name).toBe('Write');
+            expect(calls[calls.length - 1].input).toEqual({ file_path: '/tmp/b.txt', content: 'hello\n' });
+        });
+
+        it('leaves non-diff OpenCode rawInput untouched (bash command args)', () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message));
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'oc-bash-canonical-1',
+                title: 'bash',
+                kind: 'execute',
+                status: 'pending',
+                rawInput: {}
+            });
+
+            handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                toolCallId: 'oc-bash-canonical-1',
+                title: 'bash',
+                kind: 'execute',
+                status: 'in_progress',
+                rawInput: { command: 'ls -la /tmp' }
+            });
+
+            const calls = messages.filter(
+                (m): m is Extract<AgentMessage, { type: 'tool_call' }> => m.type === 'tool_call'
+            );
+            expect(calls[calls.length - 1].name).toBe('bash');
+            expect(calls[calls.length - 1].input).toEqual({ command: 'ls -la /tmp' });
         });
     });
 
@@ -1456,6 +1701,92 @@ describe('AcpMessageHandler', () => {
         ]);
     });
 
+    it('discardBuffers drops pending speech without emitting (#2267)', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+            content: { type: 'text', text: 'harness briefly-inform prose' }
+        });
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentThoughtChunk,
+            content: { type: 'text', text: 'thought' }
+        });
+
+        handler.discardBuffers();
+        handler.drainBuffers();
+
+        expect(messages).toEqual([]);
+    });
+
+    it('sealDoneNotifySummaryIfPresent flushes a done footer before quiet-drain coalescing (#2268)', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        const doneFooter =
+            'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"hapi","status":"done","summary":"Topic closed"}';
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+            content: { type: 'text', text: `Finished.\n\n${doneFooter}` }
+        });
+
+        expect(handler.sealDoneNotifySummaryIfPresent()).toBe(true);
+        expect(messages).toEqual([
+            { type: 'text', text: `Finished.\n\n${doneFooter}` }
+        ]);
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+            content: { type: 'text', text: 'Shell finished; here is a redundant summary.' }
+        });
+        handler.drainBuffers();
+
+        expect(messages).toEqual([
+            { type: 'text', text: `Finished.\n\n${doneFooter}` },
+            { type: 'text', text: 'Shell finished; here is a redundant summary.' }
+        ]);
+    });
+
+    it('sealDoneNotifySummaryIfPresent does not truncate coalesced steer/harness text (launcher owns that)', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+        const doneFooter =
+            'AGENT_NOTIFY_SUMMARY {"version":1,"agent":"a","project":"hapi","status":"done","summary":"Topic closed"}';
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+            content: {
+                type: 'text',
+                text: `Finished.\n\n${doneFooter}\nSteered follow-up the user asked for.`
+            }
+        });
+
+        expect(handler.sealDoneNotifySummaryIfPresent()).toBe(false);
+        handler.drainBuffers();
+        expect(messages).toEqual([
+            {
+                type: 'text',
+                text: `Finished.\n\n${doneFooter}\nSteered follow-up the user asked for.`
+            }
+        ]);
+    });
+
+    it('sealDoneNotifySummaryIfPresent is a no-op without an end-anchored done footer', () => {
+        const messages: AgentMessage[] = [];
+        const handler = new AcpMessageHandler((message) => messages.push(message));
+
+        handler.handleUpdate({
+            sessionUpdate: ACP_SESSION_UPDATE_TYPES.agentMessageChunk,
+            content: { type: 'text', text: 'still working' }
+        });
+
+        expect(handler.sealDoneNotifySummaryIfPresent()).toBe(false);
+        expect(messages).toEqual([]);
+        handler.drainBuffers();
+        expect(messages).toEqual([{ type: 'text', text: 'still working' }]);
+    });
+
     it('silently drops agent_thought_chunk with empty text', () => {
         const messages: AgentMessage[] = [];
         const handler = new AcpMessageHandler((message) => messages.push(message));
@@ -1603,6 +1934,122 @@ describe('AcpMessageHandler', () => {
             expect(result.output).toEqual({ stdout: 'file.txt\n' });
         });
 
+        describe('rawOutput carrying only metadata', () => {
+            function runUpdate(toolCallId: string, update: Record<string, unknown>): AgentMessage[] {
+                const messages: AgentMessage[] = [];
+                const handler = new AcpMessageHandler((message) => messages.push(message));
+                handler.handleUpdate({
+                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                    toolCallId,
+                    title: 'bash',
+                    rawInput: { command: 'echo ok' },
+                    status: 'in_progress'
+                });
+                handler.handleUpdate({
+                    sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate,
+                    toolCallId,
+                    ...update
+                });
+                return messages;
+            }
+
+            it('uses normalized content text as output and keeps metadata', () => {
+                const metadata = { status: 'completed', truncated: false, exit: 0 };
+                const messages = runUpdate('meta-1', {
+                    status: 'completed',
+                    content: [{ type: 'content', content: { type: 'text', text: 'ok' } }],
+                    rawOutput: { metadata }
+                });
+
+                const result = getToolResult(messages, 'meta-1');
+                expect(result.status).toBe('completed');
+                expect(result.output).toEqual({ output: 'ok', metadata });
+            });
+
+            it('keeps metadata and an empty output when content is an empty array', () => {
+                const metadata = { truncated: false };
+                const messages = runUpdate('meta-2', {
+                    status: 'completed',
+                    content: [],
+                    rawOutput: { metadata }
+                });
+
+                expect(getToolResult(messages, 'meta-2').output).toEqual({ output: '', metadata });
+            });
+
+            it('merges a single diff block with metadata', () => {
+                const metadata = { truncated: false };
+                const messages = runUpdate('meta-3', {
+                    status: 'completed',
+                    content: [{ type: 'diff', path: 'a.ts', oldText: 'a', newText: 'b', _meta: { kind: 'modify' } }],
+                    rawOutput: { metadata }
+                });
+
+                expect(getToolResult(messages, 'meta-3').output).toEqual({
+                    path: 'a.ts',
+                    oldText: 'a',
+                    newText: 'b',
+                    kind: 'modify',
+                    metadata
+                });
+            });
+
+            it('keeps rawOutput unchanged when content cannot be normalized', () => {
+                const rawOutput = { metadata: { truncated: false } };
+                const messages = runUpdate('meta-4', {
+                    status: 'completed',
+                    content: [{ type: 'image', url: 'https://example.com/a.png' }],
+                    rawOutput
+                });
+
+                expect(getToolResult(messages, 'meta-4').output).toEqual(rawOutput);
+            });
+
+            it('keeps rawOutput unchanged when it carries output next to metadata', () => {
+                const rawOutput = { stdout: 'file.txt\n', metadata: { exit: 0 } };
+                const messages = runUpdate('meta-5', {
+                    status: 'completed',
+                    content: [{ type: 'content', content: { type: 'text', text: 'should be ignored' } }],
+                    rawOutput
+                });
+
+                expect(getToolResult(messages, 'meta-5').output).toEqual(rawOutput);
+            });
+
+            it('keeps rawOutput unchanged when content is absent', () => {
+                const rawOutput = { metadata: { truncated: false } };
+                const messages = runUpdate('meta-6', { status: 'completed', rawOutput });
+
+                expect(getToolResult(messages, 'meta-6').output).toEqual(rawOutput);
+            });
+
+            it('reports failed status with the content text and metadata', () => {
+                const metadata = { status: 'error', exit: 1 };
+                const messages = runUpdate('meta-7', {
+                    status: 'failed',
+                    content: [{ type: 'content', content: { type: 'text', text: 'command not found' } }],
+                    rawOutput: { metadata }
+                });
+
+                const result = getToolResult(messages, 'meta-7');
+                expect(result.status).toBe('failed');
+                expect(result.output).toEqual({ output: 'command not found', metadata });
+            });
+
+            it('keeps an error rawOutput unchanged on failure', () => {
+                const rawOutput = { error: 'boom' };
+                const messages = runUpdate('meta-8', {
+                    status: 'failed',
+                    content: [{ type: 'content', content: { type: 'text', text: 'ignored' } }],
+                    rawOutput
+                });
+
+                const result = getToolResult(messages, 'meta-8');
+                expect(result.status).toBe('failed');
+                expect(result.output).toEqual(rawOutput);
+            });
+        });
+
         it('passes through non-array content value unchanged when rawOutput is absent', () => {
             // If an ACP agent sends content as a non-array value (e.g. a plain string or
             // object), normalizeAcpToolContent returns null and we fall back to the
@@ -1726,6 +2173,76 @@ describe('AcpMessageHandler', () => {
             expect(result.status).toBe('completed');
             // Must fall back to original content array — no information loss
             expect(result.output).toEqual(unknownContent);
+        });
+    });
+
+    describe('Cursor ACP file tools', () => {
+        it.each([
+            [undefined, { file_path: '/workspace/palette.txt' }],
+            [{ path: '/workspace/palette.txt', startLine: 1 }, { path: '/workspace/palette.txt', startLine: 1 }]
+        ])('prefers structured read paths over the prose title with rawInput %j', async (rawInput, expected) => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'cursor' });
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall,
+                toolCallId: 'read',
+                title: 'Read palette.txt',
+                kind: 'read',
+                rawInput,
+                locations: [{ path: '/workspace/palette.txt' }],
+                status: 'pending'
+            });
+
+            expect(messages).toEqual([expect.objectContaining({
+                type: 'tool_call', id: 'read', title: 'Read palette.txt', input: expected
+            })]);
+        });
+
+        it.each([false, true])('hoists a standard completed diff after a path-only update (final rawInput: %s)', async (withRawInput) => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'cursor' });
+            const path = '/workspace/palette.txt';
+            const rawInput = { path };
+            const update = { sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate, toolCallId: 'edit' };
+            const diff = { type: 'diff', path, oldText: 'blue', newText: 'green' };
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall, toolCallId: 'edit',
+                title: 'Edit File', kind: 'edit', rawInput: {}, status: 'pending'
+            });
+            await handler.handleUpdate({ ...update, title: 'Edit `palette.txt`', rawInput, locations: [{ path }] });
+            await handler.handleUpdate({ ...update, status: 'in_progress' });
+            await handler.handleUpdate({
+                ...update, status: 'completed', content: [diff],
+                ...(withRawInput ? { rawInput } : {})
+            });
+
+            expect(messages.slice(-2)).toEqual([
+                expect.objectContaining({
+                    type: 'tool_call', id: 'edit', name: 'Edit', status: 'completed',
+                    input: { file_path: path, old_string: 'blue', new_string: 'green' }
+                }),
+                expect.objectContaining({ type: 'tool_result', id: 'edit', status: 'completed' })
+            ]);
+        });
+
+        it('retains an explicit edit with replace_all when the completed update has only a path and diff', async () => {
+            const messages: AgentMessage[] = [];
+            const handler = new AcpMessageHandler((message) => messages.push(message), { flavor: 'cursor' });
+            const path = '/workspace/palette.txt';
+            const explicit = { file_path: path, old_string: 'blue', new_string: 'green', replace_all: true };
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCall, toolCallId: 'edit',
+                title: 'Edit File', kind: 'edit', rawInput: explicit, status: 'pending'
+            });
+            await handler.handleUpdate({
+                sessionUpdate: ACP_SESSION_UPDATE_TYPES.toolCallUpdate, toolCallId: 'edit',
+                status: 'completed', rawInput: { path },
+                content: [{ type: 'diff', path, oldText: 'blue\nblue', newText: 'green\ngreen' }]
+            });
+
+            expect(messages.slice(-2, -1)).toEqual([expect.objectContaining({
+                type: 'tool_call', id: 'edit', name: 'Edit', status: 'completed', input: explicit
+            })]);
         });
     });
 

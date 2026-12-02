@@ -3,6 +3,7 @@ import type { AgentBackend, PermissionRequest, PermissionResponse } from '@/agen
 import type { OpencodePermissionMode } from '@hapi/protocol/types';
 import { deriveToolInput, deriveToolName } from '@/agent/utils';
 import { logger } from '@/ui/logger';
+import { settleRequestsOfPreviousAgentProcess } from '@/modules/common/permission/settleStaleRequests';
 import {
     BasePermissionHandler,
     type AutoApprovalDecision,
@@ -67,6 +68,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
         private readonly getPermissionMode: () => OpencodePermissionMode | undefined
     ) {
         super(session);
+        settleRequestsOfPreviousAgentProcess(this.backend, session);
         this.backend.onPermissionRequest((request) => this.handlePermissionRequest(request));
     }
 
@@ -114,6 +116,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: toolInput,
                     createdAt: Date.now(),
                     completedAt: Date.now(),
@@ -142,6 +145,7 @@ export class OpencodePermissionHandler extends BasePermissionHandler<PermissionR
                 ...currentState.completedRequests,
                 [request.id]: {
                     tool: toolName,
+                    toolCallId: request.toolCallId,
                     arguments: toolInput,
                     createdAt: timestamp,
                     completedAt: timestamp,

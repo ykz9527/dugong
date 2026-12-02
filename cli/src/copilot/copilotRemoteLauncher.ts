@@ -261,6 +261,7 @@ export class CopilotRemoteLauncher extends RemoteLauncherBase {
             case 'tool_result':
                 this.messageBuffer.addMessage('Tool result received', 'result');
                 break;
+            case 'round_summary':
             case 'usage':
                 break;
             case 'plan':
