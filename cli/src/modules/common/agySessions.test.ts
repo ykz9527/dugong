@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import {
@@ -158,7 +158,12 @@ describe('listing and reading conversations', () => {
         const agyHome = mkdtempSync(join(tmpdir(), 'agy-home-'))
         roots.push(agyHome)
         mkdirSync(join(agyHome, 'conversations'))
-        for (const id of [CONVERSATION, OTHER, EMPTY]) writeFileSync(join(agyHome, 'conversations', `${id}.db`), '')
+        for (const id of [CONVERSATION, OTHER, EMPTY]) {
+            const file = join(agyHome, 'conversations', `${id}.db`)
+            writeFileSync(file, '')
+            // Old file times, so the summaries' last_modified_time decides the order.
+            utimesSync(file, 0, 0)
+        }
         const reads: Array<[number, number]> = []
         const store: AgyStore = {
             summaries: async () => [
