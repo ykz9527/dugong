@@ -8,6 +8,7 @@ export const queryKeys = {
     hubSettings: ['hub-settings'] as const,
     githubStars: ['github-stars'] as const,
     usageSummary: (range: string, timeZone: string) => ['usage-summary', range, timeZone] as const,
+    usageQuotas: ['usage-quotas'] as const,
     machineClaudeModels: (machineId: string) => ['machine-claude-models', machineId] as const,
     machineCodexModels: (machineId: string) => ['machine-codex-models', machineId] as const,
     sessionCodexModels: (sessionId: string) => ['session-codex-models', sessionId] as const,

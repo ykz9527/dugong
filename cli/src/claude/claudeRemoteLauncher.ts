@@ -515,6 +515,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         claudeArgs: session.claudeArgs,
                         onMessage,
                         onProgressMessage: (message) => streamProgress.apply(message),
+                        onAccountIdentity: (identity) => sdkToLogConverter.updateAccountIdentity(identity),
                         onFirstResult: (initialMessage) => {
                             applySessionTitleFallback(session.client, initialMessage);
                         },

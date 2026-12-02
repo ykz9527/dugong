@@ -93,6 +93,10 @@ See `src/web/routes/` for all endpoints.
 - `POST /api/sessions/:id/switch` - Switch session to remote mode.
 - `POST /api/sessions/:id/resume` - Resume inactive session.
 - `POST /api/sessions/:id/upload` - Upload file (base64, max 50MB).
+- `POST /api/sessions/:id/uploads` - Initialize chunked streaming upload (configurable max via `DUGONG_MAX_UPLOAD_BYTES`, default 512 MiB, clamped to 10 GiB).
+- `POST /api/sessions/:id/uploads/:uploadId/chunk?index=<n>` - Stream binary chunk (`application/octet-stream`, 1 B – 8 MB).
+- `POST /api/sessions/:id/uploads/:uploadId/finalize` - Finalize chunked upload and authorize file identity.
+- `POST /api/sessions/:id/uploads/:uploadId/abort` - Abort chunked upload and delete partial file.
 - `POST /api/sessions/:id/upload/delete` - Delete uploaded file.
 - `POST /api/sessions/:id/archive` - Archive active session.
 - `PATCH /api/sessions/:id` - Rename session.
