@@ -209,6 +209,8 @@ export class SessionCache {
             backgroundTaskCount: existing?.backgroundTaskCount ?? 0,
             backgroundAgentCount: existing?.backgroundAgentCount,
             backgroundAwaitedCount: existing?.backgroundAwaitedCount,
+            // Transient derived flag: survive a cache refresh, never persist.
+            derivedToolWork: existing?.derivedToolWork ?? false,
             todos,
             teamState,
             todosUpdatedAt: stored.todosUpdatedAt ?? 0,
@@ -341,6 +343,7 @@ export class SessionCache {
         if (patch.backgroundTaskCount !== undefined) session.backgroundTaskCount = patch.backgroundTaskCount
         if (patch.backgroundAgentCount !== undefined) session.backgroundAgentCount = patch.backgroundAgentCount
         if (patch.backgroundAwaitedCount !== undefined) session.backgroundAwaitedCount = patch.backgroundAwaitedCount
+        if (patch.derivedToolWork !== undefined) session.derivedToolWork = patch.derivedToolWork
         if (patch.todos !== undefined) {
             session.todos = patch.todos.value
             session.todosUpdatedAt = patch.todos.version
@@ -639,6 +642,28 @@ export class SessionCache {
         })
     }
 
+    /**
+     * Record the transcript-derived "open tool work" flag. A transient
+     * in-memory flag plus a session-updated broadcast, and a no-op when
+     * nothing changed so the sweep's every-tick calls stay quiet.
+     *
+     * Set by the SyncEngine's sweep for connected sessions whose `thinking`
+     * is false and that hold no background task, yet whose tail holds a tool
+     * call that never settled (an autonomous round). Cleared on session end
+     * and expiry with the other transient work state.
+     */
+    noteDerivedWork(sessionId: string, open: boolean): void {
+        const session = this.sessions.get(sessionId)
+        if (!session) return
+        if ((session.derivedToolWork ?? false) === open) return
+        session.derivedToolWork = open
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            data: { derivedToolWork: open } satisfies SessionPatch
+        })
+    }
+
     recordSessionActivity(sessionId: string, updatedAt: number): void {
         if (!Number.isFinite(updatedAt)) {
             return
@@ -721,6 +746,7 @@ export class SessionCache {
         session.backgroundTaskCount = 0
         session.backgroundAgentCount = 0
         session.backgroundAwaitedCount = 0
+        session.derivedToolWork = false
         // No process, no mode in force. Left set, it would outlive the session
         // and make the next viewer think a switch is still queued behind a turn.
         session.activePermissionMode = undefined
@@ -736,6 +762,7 @@ export class SessionCache {
                 backgroundTaskCount: 0,
                 backgroundAgentCount: 0,
                 backgroundAwaitedCount: 0,
+                derivedToolWork: false,
                 activePermissionMode: null
             } satisfies SessionPatch
         })
@@ -801,12 +828,13 @@ export class SessionCache {
             session.activePermissionMode = undefined
             // A CLI that went silent can no longer release what it declared.
             session.backgroundAwaitedCount = 0
+            session.derivedToolWork = false
             this.pendingThinkingUntilBySessionId.delete(session.id)
             expired.push(session.id)
             this.publisher.emit({
                 type: 'session-updated',
                 sessionId: session.id,
-                data: { active: false, activePermissionMode: null, backgroundAwaitedCount: 0 } satisfies SessionPatch
+                data: { active: false, activePermissionMode: null, backgroundAwaitedCount: 0, derivedToolWork: false } satisfies SessionPatch
             })
         }
 

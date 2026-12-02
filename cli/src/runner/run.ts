@@ -16,6 +16,7 @@ import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
 import { getProcessStartMarker, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
+import { buildChildExitNotices, type ChildExitNotice } from './childExitNotice';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
 import { RUNNER_CAPABILITIES } from '@hapi/protocol';
 import { withRetry } from '@/utils/time';
@@ -310,6 +311,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // tracking, so confirmed exit can be attributed to the requested HAPI row.
     const pidToRequestedSessionId = new Map<number, string>();
     const pidToConfirmedSessionId = new Map<number, string>();
+    // PIDs the runner is deliberately killing (archive/stop/switch), consumed
+    // once when the exit is observed. Their exit must not be reported to the
+    // hub as an unexpected child death: those flows already end the session
+    // through the normal session-end / archive path.
+    const intentionallyStoppedPids = new Set<number>();
+    // Wired once the machine socket exists (see apiMachine.connect below).
+    // Before that an unexpected child exit is not reported; the child's own
+    // socket plus keep-alive expiry remain the hub-side backstop.
+    let reportChildExitToHub: ((notice: ChildExitNotice) => void) | null = null;
     // Only actual observed child exits may create a stop-session tombstone.
     // Tracking loss (notably webhook timeout) is deliberately not evidence.
     const exitTombstoneFile = `${configuration.runnerStateFile}.verified-exits.json`;
@@ -971,8 +981,45 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       );
     }
 
-    // Stop a session by sessionId or PID fallback
-    const stopSession = async (sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> => {
+    // A stop (archive/switch/user stop) kills this session's child. Record the
+    // owning PIDs before any kill so onChildExited treats their exit as
+    // deliberate and does not report it as an unexpected child death.
+    // Returns the marked PIDs plus the subset the runner spawned itself: only
+    // those have an 'exit' listener that consumes their entry in onChildExited.
+    const markIntentionalStop = (sessionId: string) => {
+      const marked = new Set<number>();
+      const withExitListener = new Set<number>();
+      const mark = (pid: number) => {
+        marked.add(pid);
+        intentionallyStoppedPids.add(pid);
+        if (pidToTrackedSession.get(pid)?.childProcess) withExitListener.add(pid);
+      };
+      for (const [pid, session] of pidToTrackedSession) {
+        if (session.requestedHappySessionId === sessionId || session.happySessionId === sessionId) {
+          mark(pid);
+        }
+      }
+      for (const pid of new Set([...pidToRequestedSessionId.keys(), ...pidToConfirmedSessionId.keys(), ...persistedResumeProcesses.keys()])) {
+        const record = persistedResumeProcesses.get(pid);
+        if ((pidToRequestedSessionId.get(pid) ?? record?.requestedSessionId) === sessionId
+          || (pidToConfirmedSessionId.get(pid) ?? record?.confirmedSessionId) === sessionId) {
+          mark(pid);
+        }
+      }
+      if (sessionId.startsWith('PID-')) {
+        const pid = Number(sessionId.slice('PID-'.length));
+        if (Number.isInteger(pid) && pid > 0) mark(pid);
+      }
+      return { marked, withExitListener };
+    };
+
+    // Stop a session by sessionId or PID fallback. `terminated` collects the
+    // marked PIDs this attempt actually killed, so the caller can keep their
+    // suppression only while their own exit event is still pending.
+    const attemptStopSession = async (
+      sessionId: string,
+      terminated: Set<number>
+    ): Promise<'stopped' | 'already_gone' | 'still_alive'> => {
       logger.debug(`[RUNNER RUN] Attempting to stop session ${sessionId}`);
 
       // Try to find by sessionId first
@@ -988,6 +1035,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
               }
+              terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for runner-spawned session ${sessionId}`);
             } catch (error) {
               logger.debug(`[RUNNER RUN] Failed to kill session ${sessionId}:`, error);
@@ -997,6 +1045,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             // For externally started sessions, try to kill by PID
             try {
               if (!(await killProcess(pid))) return 'still_alive';
+              terminated.add(pid);
               logger.debug(`[RUNNER RUN] Requested termination for external session PID ${pid}`);
             } catch (error) {
               logger.debug(`[RUNNER RUN] Failed to kill external session PID ${pid}:`, error);
@@ -1058,6 +1107,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             return 'already_gone';
           }
           if (!(await killProcessTreeByPid(pid))) return 'still_alive';
+          terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
           rememberVerifiedExit(`PID-${pid}`);
@@ -1085,6 +1135,21 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       return 'still_alive';
     };
 
+    // Every attempt records its own intentional PIDs and releases the ones it
+    // did not terminate: a child the stop left alive must not suppress its
+    // later real unexpected exit.
+    const stopSession = async (sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> => {
+      const intentional = markIntentionalStop(sessionId);
+      const terminated = new Set<number>();
+      try {
+        return await attemptStopSession(sessionId, terminated);
+      } finally {
+        for (const pid of intentional.marked) {
+          if (!(intentional.withExitListener.has(pid) && terminated.has(pid))) intentionallyStoppedPids.delete(pid);
+        }
+      }
+    };
+
     // Handle child process exit
     const onChildExited = (pid: number) => {
       const session = pidToTrackedSession.get(pid);
@@ -1095,6 +1160,20 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       rememberVerifiedExit(`PID-${pid}`);
       logger.debug(`[RUNNER RUN] Removing exited process PID ${pid} from tracking`);
       const existingSessionId = existingSessionIdByChildPid.get(pid);
+      // Tell the hub this generation died, unless we killed it on purpose.
+      // The marker from the durable resume record outlives a dropped
+      // TrackedSession (webhook timeout), so a late exit still carries the
+      // generation the hub compares against.
+      const intentional = intentionallyStoppedPids.delete(pid);
+      const notices = buildChildExitNotices({
+        pid,
+        processStartMarker: persistedResumeProcesses.get(pid)?.processStartMarker,
+        tracked: session,
+        requestedSessionId,
+        confirmedSessionId,
+        existingSessionId
+      }, { time: Date.now(), intentional });
+      for (const notice of notices) reportChildExitToHub?.(notice);
       if (existingSessionId) {
         spawnSession.onChildExited(existingSessionId);
         existingSessionIdByChildPid.delete(pid);
@@ -1223,6 +1302,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
     // Connect to server
     apiMachine.connect();
+    // Route unexpected child exits to the hub on the same machine socket.
+    reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
     scheduleCursorModelsPrewarm();
 
     // Visible startup banner. Use console.log so it always appears on stdout,

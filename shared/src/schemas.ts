@@ -111,6 +111,9 @@ export const MetadataSchema = z.object({
     happyToolsDir: z.string().optional(),
     startedFromRunner: z.boolean().optional(),
     hostPid: z.number().optional(),
+    // OS start time of hostPid's process: tells the hub which process
+    // generation a runner's child-exit notice is about.
+    hostStartMarker: z.string().optional(),
     hapiMcpUrl: z.string().url().optional(),
     startedBy: z.enum(['runner', 'terminal']).optional(),
     lifecycleState: z.string().optional(),
@@ -350,6 +353,10 @@ export const SessionSchema = z.object({
     /** Background tasks the agent declared it is waiting on (the hapi
      *  `await_background_task` tool). They hold like background agents. */
     backgroundAwaitedCount: z.number().optional(),
+    /** Hub-derived: the transcript tail holds a tool call that never settled.
+     *  Transient, never persisted; covers autonomous rounds the CLI's
+     *  turn-scoped `thinking` flag misses. */
+    derivedToolWork: z.boolean().optional(),
     todos: TodosSchema.optional(),
     teamState: TeamStateSchema.optional(),
     // Watermarks for structured SSE patches (PR #897). Dual EventSource
@@ -442,6 +449,8 @@ export const SessionPatchSchema = z.object({
     backgroundTaskCount: z.number().optional(),
     backgroundAgentCount: z.number().optional(),
     backgroundAwaitedCount: z.number().optional(),
+    /** See `SessionSchema.derivedToolWork`. */
+    derivedToolWork: z.boolean().optional(),
     // tiann/hapi#893 (scratchlist v2). Bumped whenever any entry on the
     // session_scratchlist table mutates. Web client uses the change as a
     // trigger to refetch the entries query - the timestamp itself is the

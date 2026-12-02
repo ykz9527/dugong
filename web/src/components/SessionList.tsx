@@ -1399,7 +1399,7 @@ export function SessionList(props: {
             // nothing moves until they do something.
             if ((session.pendingRequestsCount ?? 0) > 0) {
                 buckets.pending.push(session)
-            } else if (session.thinking || backgroundAgentCountOf(session) > 0) {
+            } else if (session.thinking || session.derivedToolWork === true || backgroundAgentCountOf(session) > 0) {
                 buckets.working.push(session)
             } else {
                 // Quiet but connected: finished executing, operator will continue.
