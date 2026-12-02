@@ -208,6 +208,7 @@ git cherry-pick -x <upstream-sha>     # 合并基是被摘提交的父提交，�
 ```
 
 - 只摘源码、测试冲突时手补：上游的测试经常依赖更早的测试改动。
+- 每批摘完压成一个同步提交（`sync: upstream HAPI ...`），作者和提交者都是 Kai Yu，正文逐条列上游提交号、标题和原作者名。不保留上游作者、不写 Co-authored-by、不 @ 人，免得上游作者进仓库的贡献者名单；原作者的署名靠正文和 `NOTICE`。
 - 每个提交摘完都把上游代码里新出现的 `HAPI_*` 环境变量、`~/.hapi`、`hapi` 命令名改成 dugong 的名字。分叉后上游新增的代码里出现了 159 个不同的 `HAPI_*` 变量名，大部分在测试里。
 - 改了 `web/src/chat/**`、`web/src/lib/message-window-store.ts`、`web/src/lib/sessionPatch.ts` 的批次，要跑 `bun run gen:fixtures` 并提交结果。
 - 每批跑 `bun typecheck && bun run test`；`cli` 的 `src/claude` 测试在上游自己的 `main` 上也有失败，先对照再判断。
@@ -266,7 +267,7 @@ git cherry-pick -x <upstream-sha>     # 合并基是被摘提交的父提交，�
 
 ## 第 1、2 批合入记录
 
-39 个提交合入 38 个，按上游时间顺序摘，每个提交保留上游作者，说明末尾注明上游提交号。
+39 个提交合入 38 个，按上游时间顺序摘，压成一个同步提交 `sync: upstream HAPI fixes, batches 1 and 2`，正文列出每个上游提交和原作者。
 
 没合的：`9d953815`（粗体和标题改成 700、标题放大）。`web/DESIGN.md` 只用 400、500、600 三档字重，这个改动会改变现有排版。
 

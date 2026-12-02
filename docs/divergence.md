@@ -213,6 +213,6 @@ git cherry-pick -x <upstream-sha>...
 bun typecheck && bun run test
 ```
 
-Rename what each pick brings in, regenerate `shared/fixtures` when a pick touches the chat pipeline, and open one PR per batch. Never rebase or force-push `main`. The batches and their order are in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
+Rename what each pick brings in, regenerate `shared/fixtures` when a pick touches the chat pipeline, then squash the batch into one `sync: upstream HAPI ...` commit authored by the maintainer whose body lists every upstream sha, subject and author name (no upstream authorship, no Co-authored-by, so the contributor list stays dugong's own). Open one PR per batch. Never rebase or force-push `main`. The batches and their order are in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
 
 `cli`'s `src/claude` suite has ~10 failures on upstream `main` itself — check against `hapi-upstream/main` before blaming a pick.
