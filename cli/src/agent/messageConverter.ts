@@ -132,6 +132,9 @@ export function convertAgentMessage(message: AgentMessage, model?: string | null
         case 'error':
             return { type: 'error', message: message.message };
         case 'turn_complete':
+        // No ACP launcher in dugong emits round summaries as agent messages;
+        // agy sends its own footer record.
+        case 'round_summary':
             return null;
         default: {
             // Unreachable while every AgentMessage variant is handled above —

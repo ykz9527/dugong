@@ -55,6 +55,8 @@ function getAgentConfigDir(flavor?: string): string {
             return process.env.CODEX_HOME || join(getHomeDirectory(), '.codex');
         case 'grok':
             return process.env.GROK_HOME || join(getHomeDirectory(), '.grok');
+        case 'agy':
+            return join(getHomeDirectory(), '.gemini', 'config');
         default:
             return join(getHomeDirectory(), `.${normalizedFlavor}`);
     }
@@ -75,6 +77,10 @@ function getUserSkillsRoots(flavor?: string): string[] {
             break;
         case 'copilot':
             roots.push(join(getAgentConfigDir(flavor), 'skills'));
+            break;
+        case 'agy':
+            roots.push(join(getAgentConfigDir(flavor), 'skills'));
+            roots.push(join(home, '.gemini', 'antigravity-cli', 'skills'));
             break;
     }
     return roots;
@@ -99,6 +105,11 @@ function getProjectSkillsRoots(directory: string, flavor?: string): string[] {
         case 'copilot':
             roots.push(join(directory, '.copilot', 'skills'));
             roots.push(join(directory, '.github', 'skills'));
+            break;
+        case 'agy':
+            roots.push(join(directory, '.agent', 'skills'));
+            roots.push(join(directory, '_agents', 'skills'));
+            roots.push(join(directory, '_agent', 'skills'));
             break;
     }
     return roots;

@@ -15,6 +15,7 @@ export type AutoApprovalRuleSet = {
     alwaysToolNameHints?: string[];
     alwaysToolIdHints?: string[];
     writeToolNameHints?: string[];
+    exactToolNames?: readonly string[];
 };
 
 const AUTO_APPROVE_TOOL_NAME_HINTS = [
@@ -72,13 +73,16 @@ export function resolveToolAutoApprovalDecision(
         alwaysToolIdHints: ruleOverrides?.alwaysToolIdHints ?? AUTO_APPROVE_TOOL_ID_HINTS,
         writeToolNameHints: ruleOverrides?.writeToolNameHints ?? AUTO_APPROVE_WRITE_TOOL_HINTS
     };
+    const exactToolNames = ruleOverrides?.exactToolNames
+        ? new Set(ruleOverrides.exactToolNames.map((name) => name.toLowerCase()))
+        : AUTO_APPROVE_EXACT_TOOL_NAMES;
 
     const lowerTool = toolName.toLowerCase();
     const lowerId = toolCallId.toLowerCase();
     const decisionForMode: AutoApprovalDecision = (mode === 'yolo' || mode === 'always-proceed') ? 'approved_for_session' : 'approved';
 
     if (
-        AUTO_APPROVE_EXACT_TOOL_NAMES.has(lowerTool)
+        exactToolNames.has(lowerTool)
         || rules.alwaysToolNameHints.some((name) => lowerTool.includes(name))
     ) {
         return decisionForMode;
@@ -181,7 +185,8 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
         id: string,
         toolName: string,
         input: unknown,
-        handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void }
+        handlers: { resolve: (value: TResult) => void; reject: (error: Error) => void },
+        toolCallId?: string
     ): void {
         this.pendingRequests.set(id, { ...handlers, toolName, input });
         this.onRequestRegistered(id, toolName, input);
@@ -191,6 +196,7 @@ export abstract class BasePermissionHandler<TResponse extends { id: string }, TR
                 ...currentState.requests,
                 [id]: {
                     tool: toolName,
+                    ...(toolCallId ? { toolCallId } : {}),
                     arguments: input,
                     createdAt: Date.now()
                 }

@@ -95,6 +95,32 @@ function normalizeRoundSummary(value: unknown): RoundSummary | undefined {
     }
 }
 
+function normalizeAgyRoundSummary(value: Record<string, unknown>): RoundSummary | undefined {
+    const raw = value.agy_usage
+    const agyUsage: NonNullable<RoundSummary['agyUsage']> = {}
+    if (isObject(raw) && !Array.isArray(raw)) {
+        for (const key of ['input_tokens', 'output_tokens', 'thinking_tokens', 'cache_read_tokens', 'total_tokens'] as const) {
+            const token = nonNegativeSafeInteger(raw[key])
+            if (token !== undefined) agyUsage[key] = token
+        }
+    }
+    const durationMs = nonNegativeNumber(value.duration_ms)
+    const model = asString(value.model)
+    const numTurns = nonNegativeSafeInteger(value.num_turns)
+    const hasUsage = Object.keys(agyUsage).length > 0
+    if (!hasUsage && durationMs === undefined) return undefined
+    const generationMs = nonNegativeSafeInteger(value.generation_ms)
+    const generationOutputTokens = nonNegativeSafeInteger(value.generation_output_tokens)
+    return {
+        provider: 'agy',
+        modelUsage: model ? { [model]: {} } : {},
+        ...(hasUsage ? { agyUsage } : {}),
+        ...(numTurns !== undefined && numTurns > 0 ? { numTurns } : {}),
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(generationMs && generationOutputTokens ? { generationMs, generationOutputTokens } : {})
+    }
+}
+
 function normalizeThreadGoal(value: unknown) {
     if (!isObject(value)) return null
     const threadId = asString(value.threadId ?? value.thread_id)
@@ -1039,6 +1065,23 @@ export function normalizeAgentRecord(
                 createdAt,
                 role: 'event',
                 content: data as AgentEvent,
+                isSidechain: false,
+                meta
+            }
+        }
+
+        // agy's response footer: tokens, duration, model turns and tok/s.
+        if (data.type === 'round-summary') {
+            const summary = isObject(data.summary) && data.summary.provider === 'agy'
+                ? normalizeAgyRoundSummary(data.summary)
+                : undefined
+            if (!summary) return null
+            return {
+                id: messageId,
+                localId,
+                createdAt,
+                role: 'event',
+                content: { type: 'turn-summary', summary },
                 isSidechain: false,
                 meta
             }

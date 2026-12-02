@@ -561,6 +561,7 @@ export default {
   'tool.customAnswer': 'Custom answer',
   'tool.submit': 'Submit',
   'tool.submitting': 'Submitting…',
+  'tool.skip': 'Skip',
   'tool.prev': '← Prev',
   'tool.next': 'Next →',
   'tool.yes': 'Yes',

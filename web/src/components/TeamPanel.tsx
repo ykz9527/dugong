@@ -50,7 +50,7 @@ export function TeamPanel(props: { teamState: TeamState }) {
                 <span className="text-xs text-[var(--app-hint)]">
                     {members.length} member{members.length !== 1 ? 's' : ''}
                     {activeMembers > 0 ? ` (${activeMembers} active)` : ''}
-                    {tasks.length > 0 ? ` \u00b7 ${completedTasks}/{tasks.length} tasks` : ''}
+                    {tasks.length > 0 ? ` \u00b7 ${completedTasks}/${tasks.length} tasks` : ''}
                 </span>
                 <svg
                     className={`ml-auto h-3 w-3 shrink-0 text-[var(--app-hint)] transition-transform ${expanded ? 'rotate-180' : ''}`}

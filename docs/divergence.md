@@ -10,7 +10,7 @@ git rev-list --count f5a86a8d..hapi-upstream/main
 git diff --shortstat f5a86a8d HEAD -- . ':!ios' ':!android'
 ```
 
-Fork point: upstream `f5a86a8d` (2026-08-23). On 2026-12-01 upstream was 656 commits past it (releases v0.29.1 to v0.36.7, then 41 more); nothing has been merged back. dugong's public history was squashed in 2026-11, so `git merge-base` finds nothing: compare against the fork-point commit, as above. What upstream did since, and what to take, is in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
+Fork point: upstream `f5a86a8d` (2026-08-23). On 2026-12-01 upstream was 656 commits past it (releases v0.29.1 to v0.36.7, then 41 more). Taken back so far: batches 1 and 2 (fixes) and batch 4 (agy runs on upstream's ACP launcher). dugong's public history was squashed in 2026-11, so `git merge-base` finds nothing: compare against the fork-point commit, as above. What upstream did since, and what to take, is in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
 
 Against the fork point, dugong changes 980 files outside `ios/` and `android/` (+60 638 / -16 283: 365 added, 554 edited, 58 deleted). A trial three-way merge with `f5a86a8d` as the base conflicts in 316 of them.
 
@@ -83,6 +83,7 @@ One permanent assistant session per workspace user, beside the task they have op
 | Storage | `hub/src/store/assistant.ts`, `hub/src/store/assistantStore.ts` |
 | HTTP | `hub/src/web/routes/assistant.ts` (web), `hub/src/web/routes/cliAssistant.ts` (the agent's tools) |
 | Tools | `cli/src/claude/utils/assistantTools.ts` |
+| agy | `cli/src/agy/assistantToolGate.ts`, `cli/src/agy/assistantPrompt.ts`; on upstream's `cli/src/agy/agyAcpRemoteLauncher.ts` dugong adds the tool gate (`createToolGate`), `--add-dir`, the prompt in `utils/systemPrompt.ts`, and a context-only `token_count` per turn that `assistantCompaction.ts` reads |
 | UI | `web/src/components/Assistant/`, `web/src/components/ToolCard/assistantTools.tsx` |
 
 ### 4. Permission mode in the composer

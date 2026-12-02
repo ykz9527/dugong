@@ -1,0 +1,22 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { setAssistantRole } from '@/claude/assistantRole';
+import { getAgySystemPromptAppend } from './systemPrompt';
+
+describe('getAgySystemPromptAppend', () => {
+    afterEach(() => setAssistantRole(null));
+
+    it('names the hub tools agy has and keeps /sessions/<id> off the filesystem', () => {
+        const prompt = getAgySystemPromptAppend({});
+        expect(prompt).toContain('"display_image"');
+        expect(prompt).toContain('inspect_peer');
+        expect(prompt).toContain('skill_lookup');
+        expect(prompt).toContain('/sessions/<id> is a HAPI hub path');
+        expect(prompt).not.toContain('change_title');
+    });
+
+    it('adds the task assistant prompt for the assistant', () => {
+        expect(getAgySystemPromptAppend({})).not.toContain('# Running on agy');
+        setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
+        expect(getAgySystemPromptAppend({})).toContain('# Running on agy');
+    });
+});

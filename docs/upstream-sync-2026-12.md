@@ -281,3 +281,49 @@ git cherry-pick -x <upstream-sha>     # 合并基是被摘提交的父提交，�
 另外修了 dugong 自己的一个测试：`agySessions.test.ts` 的排序用例依赖当天日期，2026-11-27 之后每次都失败。
 
 验证：`bun typecheck` 通过；cli、hub、web、shared、relay 测试全部通过；`gen:fixtures` 无差异；`build:exe` 编出的二进制（新加 `--splitting --minify --bytecode`）能启动 hub。
+
+## 第 4 批合入记录：agy 换用上游实现
+
+dugong 自己的 `agyRemoteLauncher` 删掉，agy 改走上游的 `agyAcpRemoteLauncher`，连同它依赖的 ACP 基础设施（工具调用各用独立 id、`generationClock`、`settleStaleRequests`、`agentLaunchCommand`）。压成一个同步提交 `sync: upstream HAPI agy on the ACP launcher, batch 4`，正文列出用到的上游提交和原作者。
+
+agy 会话现在有的：
+
+- 工具调用显示成标准工具卡片；提问走 ACP 表单，网页显示提问卡片（可跳过、可自由填写）。
+- 运行中 Steer（`agyProtocol: 'acp'`）；四种权限模式（`request-review`、`acceptEdits`、`plan`、`always-proceed`）。
+- 后台命令结束后自动唤醒，`/swarm` 和 agy 自带的斜杠命令，agy 原生标题，首条输入当临时标题。
+- 每轮的回复页脚：token、缓存、耗时、轮数、tok/s。
+
+搬到上游启动器上的 dugong 功能：
+
+- 个人助手：工具闸门（`createAssistantToolGate`，`ping_peer` 等确认后才执行）、助手提示词经 ACP `_meta` 追加、`--add-dir`、本轮结束后保留待确认的 hub 工具请求、"本会话允许"的记忆、任务上下文前缀。
+- 助手提示词里"没有 AskUserQuestion 工具"那句改成用 `ask_question` 工具提问。
+- 上游只在页脚显示 agy 的用量，不发上下文大小。dugong 的助手压缩要读它，所以每轮结束、`ready` 之前另发一条只带 `contextTokens` 的 `token_count`。
+- `/swarm` 的团队条：上游把 swarm 标题映射成 `TeamCreate`，但 worker 不带 `team_name`，团队条一直是 "0 members"。现在启动器记住本会话的 swarm 标题，`add` 和 `kill` 带上它；hub 的团队面板把带 `team_name` 的 `close_agent` 当作成员关闭、任务完成（codex 的 `close_agent` 不带 `team_name`，不受影响）。团队条的任务数原来显示成 `2/{tasks.length}`，模板串少了 `$`，上游也一样，一并改了。
+
+没拿的：
+
+- `change_title` 和手动标题标记（`acpManualTitle`）：dugong 用 agy 原生标题。
+- 依赖 dugong 没有的功能的部分：会话 job、`spawn_peer`、`link_pr`、OpenCode 提问和重构、新建会话的原生权限下拉、网页的模型和 effort 拆分。
+- `legacyStreamJson/` 回退，以及 headless 时代的 `83088aae`、`f8e55fb9`。
+- `f18c90fb` 里的技能发现重写；只加了 agy 的技能目录。
+- `86c88df9` 的 `runAgy` 孤儿回收放到第 6 批。`07e933ae` 只管 copilot、cursor、grok、kimi；agy 的新启动器在 kill 时自己断开 ACP。
+
+验证：
+
+- `bun typecheck` 通过；hub、shared、web 测试全过，`gen:fixtures` 已提交。
+- cli 只有 scanner 的 7 个失败，在 dugong `main`（`602a0744`）上同样失败。difftastic 和 ripgrep 在 `/tmp` 检出里缺 `cli/tools/unpacked` 时也会失败，与本批无关。
+- 真机：用 agy 1.5.16 起一个隔离的 hub（独立 `DUGONG_HOME` 和端口）。依次跑了：
+  - 对话；MCP 工具 `list_peers` 自动放行。
+  - 系统提示词追加生效。
+  - 页脚、原生标题、Steer、提问卡片、停止。
+  - 助手会话的 `ping_peer` 确认卡片，批准后送达。
+  - 上下文大小上报（agy 报 1M 窗口，hub 按 512k 算）。
+  - 经隔离 runner 起会话：杀掉 CLI 后从 hub 恢复，agy 记得之前的对话，消息不重放，模型保持；切换模型；图片附件；`/swarm`。
+  - 浏览器里看了网页：提问卡片、页脚弹窗、上下文条、swarm 工具卡片，桌面和手机宽度都正常。
+  - `/swarm` 两个 worker：团队条从 0 到 2 个成员 active，关掉后变成 shutdown，任务 2/2 完成。
+- 旧启动器测试里 dugong 自己的用例搬到了新代码上："本会话允许"的记忆、助手会话放行 hub 工具、确认类工具的请求在本轮结束后保留。
+
+注意：
+
+- 37.1 上 agy 的共享设置是 `toolPermission: always-proceed`，所以 `request-review` 下 agy 不会来要批准。这和换实现无关。
+- 后台命令结束后的唤醒轮会多一个页脚，耗时 0 秒。这是上游的行为。

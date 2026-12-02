@@ -10,7 +10,11 @@ type LocalLaunchFailure = {
     exitReason: LocalLaunchExitReason;
 };
 
-/** Remote-only agy session, driven over ACP by AgyRemoteLauncher. */
+/**
+ * The remote launchers acknowledge a queued message once delivery is confirmed
+ * (or once `session/prompt` is dispatched over ACP), so the queue does not
+ * acknowledge on dequeue.
+ */
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
     localLaunchFailure: LocalLaunchFailure | null = null;
@@ -47,7 +51,9 @@ export class AgySession extends AgentSessionBase<AgyMode> {
             }),
             permissionMode: opts.permissionMode,
             model: opts.model,
-            effort: opts.effort
+            effort: opts.effort,
+            // The launcher confirms delivery once agy takes the prompt.
+            acknowledgeMessagesOnDequeue: false
         });
 
         this.startedBy = opts.startedBy;

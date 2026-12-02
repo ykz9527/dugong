@@ -1,0 +1,42 @@
+import { buildSessionCitationSteerInstruction } from '@hapi/protocol/sessionCitation';
+import { getAssistantRole } from '@/claude/assistantRole';
+import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
+import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
+import { trimIdent } from '@/utils/trimIdent';
+import { AGY_ASSISTANT_SYSTEM_PROMPT } from '../assistantPrompt';
+
+/**
+ * Hub tools agy may call without asking, in any permission mode: they only
+ * look things up or show the person an image. The peer tools that act on
+ * other sessions and the other display tools still ask.
+ */
+export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
+    'skill_lookup',
+    'list_peers',
+    'display_image'
+];
+
+const AGY_HAPI_TOOLS_INSTRUCTION = trimIdent(`
+    ## HAPI Session Tools
+    The "hapi" MCP server gives you HAPI session tools; agy shows them as mcp_hapi_<name>.
+    When you create or find a local image file that the human user should see, call "display_image" with the absolute filesystem path so HAPI can show it inline. It does not give you the image to read. Use "display_video" for mp4 or webm files and "display_media" for other files the user should receive.
+    ${buildSessionCitationSteerInstruction({
+        inspectTool: 'inspect_peer',
+        pingTool: 'ping_peer',
+        listPeersTool: 'list_peers',
+    })}
+    ${SKILL_LOOKUP_INSTRUCTION}
+`);
+
+/**
+ * HAPI guidance appended to agy's own system prompt through ACP
+ * `_meta.antigravity.systemPrompt.append`, on new and loaded sessions alike,
+ * so it is not repeated in user messages. The task assistant gets its prompt
+ * here too.
+ */
+export function getAgySystemPromptAppend(env: NodeJS.ProcessEnv = process.env): string {
+    const base = getAssistantRole()
+        ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
+        : AGY_HAPI_TOOLS_INSTRUCTION;
+    return withSessionSummaryInstruction(base, env);
+}

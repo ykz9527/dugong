@@ -14,6 +14,11 @@ import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import type { SessionEffort, SessionModel } from '@/api/types';
 import { prependTaskContext, setAssistantRole, type AssistantRole } from '@/claude/assistantRole';
+import { splitAgyModelSelection } from '@hapi/protocol';
+import { listAgyModels } from '@/modules/common/agyModels';
+import { parseAgySwarmBoardCommand } from './agySwarmBoard';
+import { normalizeAgyModelSelection } from './utils/agyModelSelection';
+import { agyImageAttachmentsFor } from './utils/agyPromptContent';
 
 export async function runAgy(opts: {
     startedBy?: 'runner' | 'terminal';
@@ -23,6 +28,8 @@ export async function runAgy(opts: {
     effort?: string;
     resumeSessionId?: string;
     existingSessionId?: string;
+    /** Fresh machine-spawn stub (`--hapi-session-id`); adopt via bootstrapSession. */
+    reservedSessionId?: string;
     workingDirectory?: string;
     /** Run as a workspace user's task assistant. */
     assistant?: AssistantRole;
@@ -72,11 +79,12 @@ export async function runAgy(opts: {
         permissionMode: mode.permissionMode,
         model: mode.model,
         effort: mode.effort,
+        ...(mode.imageAttachments?.length ? { imageAttachments: mode.imageAttachments } : {})
     }));
 
     let currentPermissionMode: PermissionMode = opts.permissionMode ?? 'request-review';
     let sessionModel: SessionModel = initialModel;
-    let sessionEffort: SessionEffort | undefined = opts.effort ?? undefined;
+    let sessionEffort: SessionEffort = opts.effort ?? null;
 
     const sessionWrapperRef: { current: any | null } = { current: null };
 
@@ -95,6 +103,18 @@ export async function runAgy(opts: {
     let crashed = false;
 
     try {
+        // Bootstrap must report to the runner before a potentially slow catalog
+        // probe. ApiSessionClient buffers early messages until onUserMessage is
+        // registered below, after the launch selection has been normalized.
+        const initialized = (async () => {
+            const catalog = splitAgyModelSelection(initialModel).model
+                ? await listAgyModels()
+                : undefined;
+            const selection = normalizeAgyModelSelection(initialModel, opts.effort, catalog?.availableModels ?? []);
+            sessionModel = selection.model;
+            sessionEffort = selection.effort;
+        })();
+
         const syncSessionMode = () => {
             const sessionInstance = sessionWrapperRef.current;
             if (!sessionInstance) return;
@@ -105,37 +125,65 @@ export async function runAgy(opts: {
             logger.debug(`[agy] Synced session config: permissionMode=${currentPermissionMode}, model=${sessionModel ?? '(default)'}`);
         };
 
-        session.onUserMessage((message, localId) => {
-            const formattedText = withTaskContext(
-                formatMessageWithAttachments(message.content.text, message.content.attachments),
-                message.meta?.taskContext
-            );
-            // Snapshot the spawn config at ENQUEUE time: a prompt queued while the
-            // session runs on model A must not run on B if the user switches the
-            // live session model before dequeue.
-            const mode: AgyMode = {
-                permissionMode: currentPermissionMode,
-                model: sessionModel,
-                effort: sessionEffort,
-            };
-            messageQueue.push(formattedText, mode, localId);
+        session.onCancelQueuedMessage((localId) => {
+            const removed = messageQueue.cancelByLocalId(localId);
+            logger.debug(`[agy] cancelByLocalId(${localId}): ${removed ? 'removed' : 'not found'}`);
+            return removed;
         });
-
-        session.onCancelQueuedMessage((localId) => messageQueue.cancelByLocalId(localId));
+        session.onRetryQueuedMessage((localId) => messageQueue.releaseIndeterminateReservation(localId));
 
         registerSessionConfigRpc<PermissionMode>({
             rpcHandlerManager: session.rpcHandlerManager,
             flavor: 'agy',
             modelMode: 'nullable',
+            effortMode: 'nullable',
             onApply: async (config) => {
+                // A config request received during startup must apply after the
+                // initial selection, rather than be overwritten when probing ends.
+                await initialized;
+                let selection;
+                if (config.model !== undefined || config.effort !== undefined) {
+                    const models = await listAgyModels();
+                    const model = config.model === undefined ? sessionModel : config.model;
+                    const effort = config.effort !== undefined
+                        ? config.effort
+                        : config.model !== undefined && splitAgyModelSelection(model).effort
+                            ? undefined
+                            : sessionEffort;
+                    selection = normalizeAgyModelSelection(model, effort, models.availableModels ?? []);
+                }
                 if (config.permissionMode !== undefined) {
                     currentPermissionMode = config.permissionMode;
                 }
-                if (config.model !== undefined) {
-                    sessionModel = config.model;
+                if (selection) {
+                    sessionModel = selection.model;
+                    sessionEffort = selection.effort;
                 }
+                return selection;
             },
             onAfterApply: syncSessionMode
+        });
+
+        await initialized;
+
+        session.onUserMessage((message, localId) => {
+            const formattedText = withTaskContext(
+                formatMessageWithAttachments(message.content.text, message.content.attachments),
+                message.meta?.taskContext
+            );
+            // Snapshot config when buffered/new messages enter the queue, so a
+            // later model or effort switch cannot change an already queued turn.
+            const mode: AgyMode = {
+                permissionMode: currentPermissionMode,
+                model: sessionModel,
+                effort: sessionEffort,
+                ...agyImageAttachmentsFor(message.content.attachments)
+            };
+            if (parseAgySwarmBoardCommand(formattedText)) {
+                messageQueue.pushIsolated(formattedText, mode, localId);
+                return;
+            }
+            messageQueue.push(formattedText, mode, localId);
         });
 
         await agyLoop({

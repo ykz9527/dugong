@@ -120,6 +120,7 @@ export class DshRemoteLauncher extends RemoteLauncherBase {
             case 'turn_complete':
                 this.messageBuffer.addMessage('Turn complete', 'status')
                 break
+            case 'round_summary':
             case 'usage':
             case 'reasoning':
             case 'tool_call':
