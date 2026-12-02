@@ -194,6 +194,25 @@ export class Query implements AsyncIterableIterator<SDKMessage> {
     }
 
     /**
+     * The signed-in account, from the same `initialize` reply, so plan-quota
+     * readings stay attributed to the account that produced them.
+     */
+    async getAccountIdentity(): Promise<string | null> {
+        if (!this.childStdin) {
+            throw new Error('getAccountIdentity requires --input-format stream-json')
+        }
+        const response = await this.request({ subtype: 'initialize' }, this.childStdin)
+        const account = response.response?.account as { email?: unknown; accountUuid?: unknown } | undefined
+        if (typeof account?.email === 'string' && account.email.trim()) {
+            return `acct:${account.email.trim().toLowerCase()}`
+        }
+        if (typeof account?.accountUuid === 'string' && account.accountUuid.trim()) {
+            return `acct:${account.accountUuid.trim().toLowerCase()}`
+        }
+        return null
+    }
+
+    /**
      * Send control request to Claude process
      */
     private request(request: ControlRequest, childStdin: Writable): Promise<SDKControlResponse['response']> {

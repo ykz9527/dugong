@@ -28,6 +28,7 @@ export type RunnerCapabilities = typeof RUNNER_CAPABILITIES
  * instead of a silent fail-closed product bug.
  */
 export const MACHINE_CAPABILITIES = {
+    AgentQuotas: RPC_METHODS.AgentQuotas,
     CursorChatStoreStatus: RPC_METHODS.CursorChatStoreStatus,
     StopRunner: RPC_METHODS.StopRunner,
     RemoveWorktree: RPC_METHODS.RemoveWorktree,
@@ -38,6 +39,7 @@ export type MachineCapability =
 
 /** Capabilities this CLI generation registers on the machine socket. */
 export const CURRENT_MACHINE_CAPABILITIES: readonly MachineCapability[] = [
+    MACHINE_CAPABILITIES.AgentQuotas,
     MACHINE_CAPABILITIES.CursorChatStoreStatus,
     MACHINE_CAPABILITIES.StopRunner,
     MACHINE_CAPABILITIES.RemoveWorktree,

@@ -10,7 +10,7 @@ git rev-list --count f5a86a8d..hapi-upstream/main
 git diff --shortstat f5a86a8d HEAD -- . ':!ios' ':!android'
 ```
 
-Fork point: upstream `f5a86a8d` (2026-08-23). On 2026-12-01 upstream was 656 commits past it (releases v0.29.1 to v0.36.7, then 41 more). Taken back so far: batches 1 and 2 (fixes) and batch 4 (agy runs on upstream's ACP launcher). dugong's public history was squashed in 2026-11, so `git merge-base` finds nothing: compare against the fork-point commit, as above. What upstream did since, and what to take, is in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
+Fork point: upstream `f5a86a8d` (2026-08-23). On 2026-12-01 upstream was 656 commits past it (releases v0.29.1 to v0.36.7, then 41 more). Taken back so far: batches 1 and 2 (fixes), batch 3 (hub stability), batch 4 (agy runs on upstream's ACP launcher) and batch 9 (account quotas, chunked uploads). dugong's public history was squashed in 2026-11, so `git merge-base` finds nothing: compare against the fork-point commit, as above. What upstream did since, and what to take, is in [upstream-sync-2026-12.md](./upstream-sync-2026-12.md).
 
 Against the fork point, dugong changes 980 files outside `ios/` and `android/` (+60 638 / -16 283: 365 added, 554 edited, 58 deleted). A trial three-way merge with `f5a86a8d` as the base conflicts in 316 of them.
 

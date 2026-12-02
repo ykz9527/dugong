@@ -16,6 +16,8 @@ import {
     ListCodexSessionsRpcRequestSchema,
     ListPiSessionsRpcRequestSchema,
     RemoveWorktreeRequestSchema,
+    type AgentQuotasRequest,
+    type AgentQuotasResponse,
     type ArchiveCodexSessionRpcResponse,
     type ListAgySessionsRpcResponse,
     type ListClaudeSessionsRpcResponse,
@@ -65,6 +67,7 @@ import { inspectCursorChatStore } from '@/cursor/cursorChatStoreStatus'
 import { homedir } from 'node:os'
 import { SideQuestionMachineRequestSchema, type CursorChatStoreStatus, type SideQuestionRpcResult } from '@hapi/protocol/apiTypes'
 import { answerSideQuestionRpc } from '@/claude/sideQuestion'
+import { getAgentQuotasResponse } from '@/agent/agentQuotas'
 
 type MachineRpcHandlers = {
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
@@ -154,6 +157,11 @@ export class ApiMachineClient {
         })
 
         registerCommonHandlers(this.rpcHandlerManager, getInvokedCwd())
+
+        this.rpcHandlerManager.registerHandler<AgentQuotasRequest, AgentQuotasResponse>(
+            RPC_METHODS.AgentQuotas,
+            async (params) => await getAgentQuotasResponse({ refresh: params?.refresh === true })
+        )
 
         this.rpcHandlerManager.registerHandler<PathExistsRequest, PathExistsResponse>(RPC_METHODS.PathExists, async (params) => {
             const rawPaths = Array.isArray(params?.paths) ? params.paths : []
@@ -763,6 +771,27 @@ export class ApiMachineClient {
                 errorMessage: 'Machine state update failed',
                 versionMismatchMessage: 'Runner state version mismatch'
             })
+        })
+    }
+
+    /**
+     * Tell the hub a runner-owned child died without the CLI's normal
+     * session-end handshake. Best effort: the hub also has the child socket
+     * and its keep-alive expiry as a backstop if this frame is lost.
+     */
+    reportSessionChildExited(payload: {
+        sid: string
+        pid: number
+        processStartMarker?: string
+        time?: number
+    }): void {
+        if (!this.socket) return
+        this.socket.emit('session-child-exited', {
+            machineId: this.machine.id,
+            sid: payload.sid,
+            pid: payload.pid,
+            ...(payload.processStartMarker ? { processStartMarker: payload.processStartMarker } : {}),
+            time: payload.time ?? Date.now()
         })
     }
 

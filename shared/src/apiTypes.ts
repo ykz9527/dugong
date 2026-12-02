@@ -713,6 +713,36 @@ export type CursorMigrateRefusalReason =
     | 'size_mismatch'
     | 'internal_error'
 
+export const LEGACY_SINGLE_UPLOAD_MAX_BYTES = 50 * 1024 * 1024
+export const DEFAULT_MAX_UPLOAD_BYTES = 512 * 1024 * 1024
+export const MAX_CONFIGURABLE_UPLOAD_BYTES = 10 * 1024 * 1024 * 1024
+export const UPLOAD_CHUNK_MAX_BYTES = 8 * 1024 * 1024
+export const DEFAULT_UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024
+
+export function resolveMaxUploadBytes(raw?: string | undefined): number {
+    const trimmed = raw?.trim()
+    if (!trimmed || !/^\d+$/.test(trimmed)) {
+        return DEFAULT_MAX_UPLOAD_BYTES
+    }
+    const parsed = Number(trimmed)
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+        return DEFAULT_MAX_UPLOAD_BYTES
+    }
+    return Math.min(parsed, MAX_CONFIGURABLE_UPLOAD_BYTES)
+}
+
+export const UploadErrorCodeSchema = z.enum([
+    'upload_too_large',
+    'upload_chunk_too_large',
+    'upload_not_found',
+    'upload_conflict',
+    'upload_invalid_chunk',
+    'upload_size_mismatch',
+    'upload_incomplete'
+])
+
+export type UploadErrorCode = z.infer<typeof UploadErrorCodeSchema>
+
 export const UploadFileRequestSchema = z.object({
     filename: z.string().min(1).max(255),
     content: z.string().min(1),
@@ -720,6 +750,14 @@ export const UploadFileRequestSchema = z.object({
 })
 
 export type UploadFileRequest = z.infer<typeof UploadFileRequestSchema>
+
+export const InitChunkedUploadRequestSchema = z.object({
+    filename: z.string().min(1).max(255),
+    size: z.number().int().min(0),
+    mimeType: z.string().min(1).max(255)
+})
+
+export type InitChunkedUploadRequest = z.infer<typeof InitChunkedUploadRequestSchema>
 
 export const DeleteUploadRequestSchema = z.object({
     path: z.string().min(1)
@@ -920,6 +958,66 @@ export const MachinePathsExistsRequestSchema = z.object({
 
 export type MachinePathsExistsRequest = z.infer<typeof MachinePathsExistsRequestSchema>
 
+export const AgentQuotaStatusSchema = z.enum([
+    'ok',
+    'custom_provider',
+    'unauthenticated',
+    'unavailable',
+    'error'
+])
+export type AgentQuotaStatus = z.infer<typeof AgentQuotaStatusSchema>
+
+export const AgentQuotaBucketSchema = z.object({
+    id: z.string(),
+    label: z.string(),
+    group: z.string().nullable().optional(),
+    window: z.string().nullable().optional(),
+    usedPercent: z.number().min(0).max(100),
+    remainingPercent: z.number().min(0).max(100),
+    resetsAt: z.number().nullable().optional()
+})
+export type AgentQuotaBucket = z.infer<typeof AgentQuotaBucketSchema>
+
+export const AgentQuotaAccountSchema = z.object({
+    agent: AgentFlavorSchema,
+    available: z.boolean(),
+    status: AgentQuotaStatusSchema,
+    accountLabel: z.string().nullable().optional(),
+    planLabel: z.string().nullable().optional(),
+    creditsLabel: z.string().nullable().optional(),
+    buckets: z.array(AgentQuotaBucketSchema),
+    note: z.string().nullable().optional(),
+    updatedAt: z.number()
+})
+export type AgentQuotaAccount = z.infer<typeof AgentQuotaAccountSchema>
+
+export const AgentQuotasRequestSchema = z.object({
+    refresh: z.boolean().optional()
+})
+export type AgentQuotasRequest = z.infer<typeof AgentQuotasRequestSchema>
+
+export const AgentQuotasResponseSchema = z.object({
+    accounts: z.array(AgentQuotaAccountSchema),
+    fetchedAt: z.number()
+})
+export type AgentQuotasResponse = z.infer<typeof AgentQuotasResponseSchema>
+
+export const UsageMachineQuotasEntrySchema = z.object({
+    machineId: z.string(),
+    machineName: z.string(),
+    supported: z.boolean(),
+    accounts: z.array(AgentQuotaAccountSchema),
+    fetchedAt: z.number().nullable(),
+    error: z.string().optional()
+})
+export type UsageMachineQuotasEntry = z.infer<typeof UsageMachineQuotasEntrySchema>
+
+export const UsageQuotasResponseSchema = z.object({
+    machines: z.array(UsageMachineQuotasEntrySchema),
+    updatedAt: z.number()
+})
+export type UsageQuotasResponse = z.infer<typeof UsageQuotasResponseSchema>
+
 export const AuthRequestSchema = z.union([
     z.object({ initData: z.string() }),
     z.object({ accessToken: z.string() })
@@ -957,6 +1055,29 @@ export type UploadFileResponse = {
     success: boolean
     path?: string
     error?: string
+    code?: string
+}
+
+export type InitChunkedUploadResponse = {
+    success: boolean
+    uploadId?: string
+    chunkSize?: number
+    maxUploadBytes?: number
+    error?: string
+    code?: string
+}
+
+export type UploadChunkResponse = {
+    success: boolean
+    receivedBytes?: number
+    error?: string
+    code?: string
+}
+
+export type AbortChunkedUploadResponse = {
+    success: boolean
+    error?: string
+    code?: string
 }
 
 export type DeleteUploadResponse = {

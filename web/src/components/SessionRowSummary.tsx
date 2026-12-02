@@ -188,7 +188,9 @@ export function SessionRowSummary(props: {
                             title={attentionLabel ?? undefined}
                             aria-label={attentionLabel ?? undefined}
                         />
-                    ) : s.active && s.thinking ? (
+                    ) : s.active && (s.thinking || s.derivedToolWork === true) ? (
+                        // The hub's transcript sweep (derivedToolWork) proves the
+                        // agent is mid-call even when its turn flag is off.
                         <LoaderIcon className="h-3.5 w-3.5 shrink-0 animate-spin-slow text-[var(--app-badge-success-text)]" />
                     ) : urgentAttention && nestedTooltips && attentionId ? (
                         <SessionAttentionIndicator

@@ -2,7 +2,8 @@ import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
-import { getLiveReasoningStreamId } from '@hapi/protocol/messages'
+import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { getLiveReasoningStreamId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 
 import type { StoredMessage } from './types'
 import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
@@ -591,6 +592,22 @@ export function getMatureScheduledMessages(
  *  CLI session that ended before the runner consumed them, so they cannot ever
  *  be delivered and must be force-invoked to clear the floating bar.
  *
+ *  Scoped to role='user' on purpose. Some agent session events (the opencode
+ *  compaction ":started" status) also carry a durable localId but have no ack
+ *  path — nothing ever flips their invoked_at — so without this scope they
+ *  matched "queued prompt" selections forever: the session-end sweep would
+ *  force-invoke them at reopen time, restamping their display position
+ *  (COALESCE(invoked_at, created_at)) to "now" and resurfacing days-old events
+ *  at the bottom of the thread as if they had just arrived. Session events are
+ *  already stored and rendered; they are never deliverable prompts and must
+ *  keep their original position. The check unwraps role-wrapped envelopes via
+ *  unwrapRoleWrappedRecordEnvelope, the same helper the delivery/export paths
+ *  use (isQueuedUserMessage), so both sides agree on what a queued user prompt
+ *  is even if a row stores the role inside an envelope. It runs on the decoded
+ *  content rather than json_extract in SQL because compressed rows store
+ *  content as a zstd BLOB, which SQLite's JSON functions reject ("malformed
+ *  JSON").
+ *
  *  Scheduled rows (scheduled_at IS NOT NULL) are *deliberately excluded*, mature
  *  or not.  The mature-scan path (releaseMatureScheduledMessages) is the sole
  *  emit channel for scheduled rows and it does not write invoked_at — the CLI
@@ -612,6 +629,7 @@ export function getImmediateQueuedLocalMessages(
         ORDER BY seq ASC
     `).all(sessionId) as DbMessageRow[]
     return rows.map(toStoredMessage)
+        .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
 }
 
 /**
@@ -706,6 +724,143 @@ export function minFutureScheduledAtBySessionIds(
         nextAt.set(row.session_id, row.next_at)
     }
     return nextAt
+}
+
+/** How many of a session's newest rows the open-tool-work check reads. */
+const LIVE_TOOL_WORK_LOOKBACK = 200
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The `data` record of a Claude-SDK passthrough row
+ *  (`{ role: 'agent', content: { type: 'output', data } }`), or null. */
+function claudeOutputData(value: unknown): Record<string, unknown> | null {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return null
+    if (record.content.type !== 'output') return null
+    return isRecord(record.content.data) ? record.content.data : null
+}
+
+/** Claude passthrough rows the chat never renders (meta / compact summaries /
+ *  subagent sidechains). Their tool traffic has no settlement contract in the
+ *  main thread, so the check ignores them on both sides. */
+function isHiddenClaudeOutput(data: Record<string, unknown>): boolean {
+    return data.isMeta === true || data.isCompactSummary === true || data.isSidechain === true
+}
+
+function claudeMessageBlocks(data: Record<string, unknown>): unknown[] | null {
+    const message = isRecord(data.message) ? data.message : null
+    return Array.isArray(message?.content) ? message.content : null
+}
+
+/** Collect `tool_result` tool_use_ids from a Claude user passthrough row.
+ *  Returns whether the row carried any tool_result at all: a user row
+ *  without one is a human prompt, which starts a new turn. */
+function collectClaudeToolResultIds(data: Record<string, unknown>, into: Set<string>): boolean {
+    const blocks = claudeMessageBlocks(data)
+    if (!blocks) return false
+    let found = false
+    for (const block of blocks) {
+        if (!isRecord(block) || block.type !== 'tool_result') continue
+        if (typeof block.tool_use_id === 'string' && block.tool_use_id.length > 0) {
+            into.add(block.tool_use_id)
+            found = true
+        }
+    }
+    return found
+}
+
+/** Whether a Claude assistant passthrough row holds a `tool_use` block whose
+ *  result has not arrived yet. */
+function claudeAssistantHasOpenToolUse(data: Record<string, unknown>, settledToolUseIds: Set<string>): boolean {
+    const blocks = claudeMessageBlocks(data)
+    if (!blocks) return false
+    for (const block of blocks) {
+        if (!isRecord(block) || block.type !== 'tool_use') continue
+        if (typeof block.id === 'string' && block.id.length > 0 && !settledToolUseIds.has(block.id)) {
+            return true
+        }
+    }
+    return false
+}
+
+/** The agent-payload `data` record of a row (ACP flavors, codex), or null. */
+function agentPayloadData(value: unknown): Record<string, unknown> | null {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return null
+    if (record.content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return null
+    return isRecord(record.content.data) ? record.content.data : null
+}
+
+/** A session `ready` event: the agent finished its turn. */
+function isReadyEventRow(value: unknown): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(value)
+    if (record?.role !== 'agent' || !isRecord(record.content)) return false
+    if (record.content.type !== 'event' || !isRecord(record.content.data)) return false
+    return record.content.data.type === 'ready'
+}
+
+/**
+ * Whether the session tail still holds tool work that started but never
+ * settled: the transcript's own "the agent is working" signal, for rounds
+ * the CLI's turn-scoped `thinking` flag misses. Walks the newest rows first:
+ *
+ *  - A human turn closes everything older. So does a `ready` event (the
+ *    agent ended its turn) and a Claude `result` row.
+ *  - Claude passthrough: an assistant `tool_use` with no later `tool_result`
+ *    is open work.
+ *  - ACP flavors and codex store each update of a call as its own row: a
+ *    later `tool-call-result` or a completed/failed update settles the call;
+ *    an unsettled `tool-call` row is open work.
+ *
+ * Anything older than the window reads as no work.
+ */
+export function getLiveToolWork(db: Database, sessionId: string): boolean {
+    const rows = db.prepare(`
+        SELECT content FROM messages
+        WHERE session_id = ?
+        ORDER BY seq DESC
+        LIMIT ?
+    `).all(sessionId, LIVE_TOOL_WORK_LOOKBACK) as Array<Pick<DbMessageRow, 'content'>>
+
+    const settledCallIds = new Set<string>()
+    const settledClaudeToolUseIds = new Set<string>()
+    for (const row of rows) {
+        const decoded = decodeMessageContent(row.content)
+        if (unwrapRoleWrappedRecordEnvelope(decoded)?.role === 'user') return false
+        if (isReadyEventRow(decoded)) return false
+
+        const claudeData = claudeOutputData(decoded)
+        if (claudeData !== null) {
+            if (isHiddenClaudeOutput(claudeData)) continue
+            if (claudeData.type === 'user') {
+                if (!collectClaudeToolResultIds(claudeData, settledClaudeToolUseIds)) return false
+                continue
+            }
+            if (claudeData.type === 'result') return false
+            if (claudeData.type === 'assistant'
+                && claudeAssistantHasOpenToolUse(claudeData, settledClaudeToolUseIds)) {
+                return true
+            }
+            continue
+        }
+
+        const data = agentPayloadData(decoded)
+        const callId = typeof data?.callId === 'string' && data.callId.length > 0 ? data.callId : null
+        if (!data || !callId) continue
+        if (data.type === 'tool-call-result') {
+            settledCallIds.add(callId)
+            continue
+        }
+        if (data.type !== 'tool-call' || settledCallIds.has(callId)) continue
+        if (data.status === 'completed' || data.status === 'failed') {
+            settledCallIds.add(callId)
+            continue
+        }
+        return true
+    }
+    return false
 }
 
 export function getMaxSeq(db: Database, sessionId: string): number {
