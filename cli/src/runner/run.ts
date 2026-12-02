@@ -799,7 +799,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           }
 
           if (reason === 'timeout') {
-            message += '. Adjust HAPI_RUNNER_WEBHOOK_TIMEOUT_MS on the runner host and restart the runner to change this wait';
+            message += '. Adjust DUGONG_RUNNER_WEBHOOK_TIMEOUT_MS on the runner host and restart the runner to change this wait';
           }
 
           const trimmedTail = stderrTail.trim();

@@ -182,20 +182,20 @@ describe('buildMessageMetadataLabels', () => {
 })
 
 describe('agy round metadata', () => {
-    it('renders the agy usage breakdown, cache share and round time', () => {
+    it('renders agy usage with cache reads counted as input, like the other agents', () => {
         const parts = buildMessageMetadataLabels({
             roundSummary: {
                 provider: 'agy',
                 modelUsage: { 'gemini-3-flash-low': {} },
-                agyUsage: { input_tokens: 30_458, output_tokens: 58, thinking_tokens: 120, cache_read_tokens: 10_000, total_tokens: 30_636 },
+                agyUsage: { input_tokens: 30_458, output_tokens: 58, thinking_tokens: 120, cache_read_tokens: 10_000, total_tokens: 40_636 },
                 durationMs: 9_500
             }
         })
 
         expect(parts).toEqual([
             'Model: gemini-3-flash-low',
-            'Tokens: 30.6k (30.5k in · 58 out · 120 thinking)',
-            'Cached input: 24.7%',
+            'Tokens: 40.6k (40.5k in · 58 out · 120 thinking)',
+            'Cache read: 24.7% of input',
             'Round: 9.5s'
         ])
     })
