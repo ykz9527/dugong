@@ -45,6 +45,7 @@ export async function claudeRemote(opts: {
     onSessionFound: (id: string, extras?: { forkedFrom?: string }) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
+    onAccountIdentity?: (accountIdentity: string | null) => void,
     onFirstResult?: (initialMessage: string) => void,
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void
@@ -238,6 +239,7 @@ export async function claudeRemote(opts: {
     sdkOptions.pathToClaudeCodeExecutable = getDefaultClaudeCodePath();
 
     // Start the loop
+    let accountIdentityRequested = false;
     const response = query({
         prompt: messages,
         options: sdkOptions,
@@ -343,6 +345,13 @@ export async function claudeRemote(opts: {
                 updateThinking(true);
 
                 const systemInit = message as SDKSystemMessage;
+
+                if (opts.onAccountIdentity && !accountIdentityRequested) {
+                    accountIdentityRequested = true;
+                    response.getAccountIdentity().then(opts.onAccountIdentity, (e) => {
+                        logger.debug('[claudeRemote] getAccountIdentity failed', e);
+                    });
+                }
 
                 // Session id is still in memory, wait until session file is written to disk
                 // Start a watcher for to detect the session id

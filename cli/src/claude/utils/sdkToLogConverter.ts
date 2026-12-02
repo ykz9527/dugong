@@ -5,6 +5,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { execSync } from 'node:child_process'
+import { recordClaudeRateLimitEvent, resolveClaudeSessionAccountKey } from '@/agent/agentQuotas'
 import type {
     SDKMessage,
     SDKUserMessage,
@@ -55,6 +56,7 @@ export interface ConversionContext {
     // the only turn-1 signal that such a session is 1M. Used only to seed the very first
     // contextWindow estimate before result.modelUsage confirms the real value.
     selectedModel?: string | null
+    accountIdentity?: string | null
 }
 
 type PermissionResponse = {
@@ -104,6 +106,7 @@ export class SDKToLogConverter {
     // — rather than a single sticky number — means a mid-session model switch picks up the
     // new model's own window immediately instead of inheriting the previous model's.
     private modelContextWindows = new Map<string, number>()
+    private accountIdentity: string | null
 
     constructor(
         context: Omit<ConversionContext, 'parentUuid'>,
@@ -116,6 +119,7 @@ export class SDKToLogConverter {
             parentUuid: null
         }
         this.responses = responses
+        this.accountIdentity = resolveClaudeSessionAccountKey(process.env, context.accountIdentity)
     }
 
     /**
@@ -164,6 +168,18 @@ export class SDKToLogConverter {
     }
 
     /**
+     * Bind the session's verified account so later rate_limit_event readings
+     * stay attributed to it. Keeps the startup binding when none is reported.
+     */
+    updateAccountIdentity(accountIdentity: string | null | undefined): void {
+        if (!accountIdentity) return
+        const verified = resolveClaudeSessionAccountKey({}, accountIdentity)
+        if (verified) {
+            this.accountIdentity = verified
+        }
+    }
+
+    /**
      * Reset parent chain (useful when starting new conversation)
      */
     resetParentChain(): void {
@@ -179,6 +195,8 @@ export class SDKToLogConverter {
     private convertRateLimitEvent(sdkMessage: SDKMessage): RawJSONLines | null {
         const info = (sdkMessage as any).rate_limit_info
         if (typeof info !== 'object' || info === null) return null
+
+        recordClaudeRateLimitEvent(info, process.env, this.accountIdentity)
 
         const { status, resetsAt, utilization, rateLimitType } = info
 
@@ -353,6 +371,16 @@ export class SDKToLogConverter {
                 // System messages with subtype 'init' might update session ID
                 if (systemMsg.subtype === 'init' && systemMsg.session_id) {
                     this.updateSessionId(systemMsg.session_id)
+                }
+
+                if (systemMsg.subtype === 'init') {
+                    const init = systemMsg as unknown as { account?: { email?: unknown }; email?: unknown }
+                    const initEmail = typeof init.account?.email === 'string'
+                        ? init.account.email
+                        : typeof init.email === 'string' ? init.email : null
+                    if (initEmail) {
+                        this.updateAccountIdentity(initEmail)
+                    }
                 }
 
                 // Capture the resolved model name on init. The remote launcher re-emits

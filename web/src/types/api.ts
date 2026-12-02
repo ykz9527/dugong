@@ -13,7 +13,12 @@ import type {
 
 export type {
     AgyModelsResponse,
+    AbortChunkedUploadResponse,
     AgyModelSummary,
+    InitChunkedUploadRequest,
+    InitChunkedUploadResponse,
+    UploadChunkResponse,
+    UploadErrorCode,
     CodexModelsResponse,
     CodexModelSummary,
     CommandResponse,

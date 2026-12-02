@@ -358,3 +358,45 @@ agy 会话现在有的：
 - `bun typecheck` 通过；hub、web、shared 测试全过，`gen:fixtures` 无差异。cli 只有 scanner 的 7 个失败，`main` 上同样失败。全量跑时 hub 的 `migration-v9` 和 cli 的一个启动失败恢复测试各超时过一次，单独重跑通过。
 - 移植的测试：上游的 `getLiveToolWork`、`sessionCache.derivedWork`、`syncEngine.derivedWork`、`sessionChildExited`、`childExitNotice` 测试，按 dugong 的存储方式改写；另加了"多行更新"和"`ready` 结束调用"两个用例。`run.intentionalStop.test.ts` 留了两个用例（pid 被复用后的意外退出要上报；主动停止的不上报），共享 Codex wrapper 那个用例依赖 dugong 没有的代码，没搬。去掉主动停止的判断或去掉释放逻辑，各有一个用例失败。
 - 真机：隔离的 hub 和 runner，起一个 agy 会话后 `kill -9` 它的 CLI 进程，hub 0.45 秒后把会话标为不活跃（原来要 30 秒）。之后从 hub 恢复正常；归档走正常的停止流程，没有被当成意外退出。
+
+## 第 9 批合入记录：额度显示和分块上传
+
+3 个上游提交，压成一个同步提交。没有改数据库结构版本；passkey 按决定不拿；已读同步暂缓，见下。
+
+| 上游提交 | 内容 | 怎么合的 |
+|---|---|---|
+| `31cb262e` #2389 | 设置 → 用量页显示各 CLI 账号的额度和限速窗口；hub 新增 `GET /api/usage/quotas`，经机器 RPC 向 runner 取；CLI 从 Codex、agy 和主 agent 读额度 | 摘，冲突手工解。网页部分按 `web/DESIGN.md` 重写，见下。按机器查额度的路由网页不用，没拿。上游的 `agentAvailability` dugong 没有，只补了"命令在不在 PATH 上"这一个函数。`HAPI_HOME` 改成 `DUGONG_HOME` |
+| `d01acf99` #2451 | 主 agent 的套餐额度按需读取（`get_usage`），并从会话的 `initialize` 应答里记下账号 | 摘，跟着 `31cb262e` 一起合 |
+| `30835911` #2429 | 大附件分块上传：网页按 4 MiB 一块发，hub 转给 CLI 写盘；上限从 50 MB 提到 512 MiB（`DUGONG_MAX_UPLOAD_BYTES` 可调，最高 10 GiB） | 摘。CLI 端去掉上游的 `retainedUploadDirs`，会话清理上传目录时一并关掉未完成的分块上传。老 CLI 没有新 RPC 时 hub 回 503 `rpc_target_missing`，网页对 50 MB 以内的文件退回单次上传 |
+
+额度页的适配：
+
+- 用设置页现有的部件：分组标题、账号台账行、右对齐的胶囊"刷新"按钮。只用黑、白、灰，不加新颜色。
+- 每个窗口一行：左边"名称 · 重置时间"，右边"剩余 N%"，下面 4px 的进度条。剩余 ≤ 20% 文字用警告色；剩余 ≤ 5% 文字和进度条用红色。
+- 手机宽度下账号邮箱单独一行，不挤掉套餐名。
+- 刷新失败时保留上次的数据，只加一行红色提示。
+- 文案按 DESIGN.md §8：短词，中文不用"您"和感叹号。
+- agy 的 `agy -p /usage` 在 37.1 上要 7 秒左右，上游 5 秒超时会报错。改成 15 秒，仍在 hub 20 秒的 RPC 期限内。
+
+用量统计的修正（随 `31cb262e`）：
+
+- hub 解析 agy 每轮汇总里的 token 数。原来 agy 的用量不计入。
+- `usage_scan_state` 加 `parser_version` 列。hub 第一次启动时发现版本变了，清空扫描进度，重扫一遍会话文件。数据库结构版本不变（仍是 35）。
+
+已读同步（`5ef4304a`、`6ed83eda`、`3aac283b`）暂缓，等负责人再定：
+
+- 上游用它在多个客户端之间同步会话列表的未读标记。dugong 的主界面是任务列表，会话列表组件没有挂出来，未读只出现在 @ 会话的提示里，看得见的收益很小。
+- 代价大：数据库迁移（`sessions` 加 4 列、`messages` 加 `content_revision`）、新接口 `PUT /api/sessions/:id/read-state`、网页的发送队列，消息分页也要改，聊天管线快照要重新生成。
+
+验证：
+
+- `bun typecheck` 通过；hub、web、shared 测试全过。cli 全量 3172 个，只有 `sessionScanner` 1 个失败（`main` 上同样失败）；另有 3 个启动类测试在全量跑时超时，单独重跑通过。
+- 新测试：额度页两个用例（红色和警告阈值、老 runner 提示、刷新失败保留数据），上游的 `agentQuotas`、分块上传的 CLI、hub、shared 测试。
+- 真机，隔离的 hub 和 runner：
+  - 额度：Codex、agy（4 个窗口）、主 agent 三个账号都读到，约 9 秒。浏览器里看了桌面、手机，浅色、深色。
+  - 分块上传：API 传 20 MB、网页附件传 60 MB，落盘大小和 sha256 都一致；跳块回 400，中止后再提交回 404 且临时文件删掉，超过 512 MiB 回 413。
+
+部署前注意：
+
+- 额度和分块上传都要新的 CLI。runner 和会话没重启前，额度页显示"runner 版本过旧"，大于 50 MB 的附件仍会被拒。
+- hub 第一次启动会重扫一遍用量，会话文件多时要一会儿，扫完之前用量页的数字不全。
