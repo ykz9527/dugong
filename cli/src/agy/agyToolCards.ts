@@ -59,7 +59,12 @@ function artifactPlan(args: Record<string, unknown>): string | null {
     return `# ${summary}\n\n${content}`;
 }
 
-export function mapAgyToolCall(message: ToolCall): ToolCall {
+/**
+ * `swarmTeam`: the title of the swarm this session runs, once agy has set
+ * one. Workers then carry it, so the hub's team panel counts them as members
+ * and marks them shut down when they are closed.
+ */
+export function mapAgyToolCall(message: ToolCall, context: { swarmTeam?: string | null } = {}): ToolCall {
     const args = asRecord(message.nativeArgs);
     if (!message.nativeName || !args) return message;
 
@@ -112,7 +117,8 @@ export function mapAgyToolCall(message: ToolCall): ToolCall {
                 input = compact({
                     description: workerName ? `Swarm worker: @${workerName}` : 'Swarm worker',
                     prompt: args.brief,
-                    subagent_type: args.model
+                    subagent_type: args.model,
+                    ...(context.swarmTeam && workerName ? { team_name: context.swarmTeam, name: workerName } : {})
                 });
                 break;
             }
@@ -123,7 +129,7 @@ export function mapAgyToolCall(message: ToolCall): ToolCall {
             }
             if (action === 'kill') {
                 name = 'close_agent';
-                input = compact({ target: args.name });
+                input = compact({ target: args.name, team_name: context.swarmTeam ?? undefined });
                 break;
             }
             if (action === 'status' || action === 'models') {

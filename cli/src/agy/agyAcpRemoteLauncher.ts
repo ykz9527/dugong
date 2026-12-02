@@ -345,6 +345,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly hasGrant: (sessionId: string, toolId: string) => Promise<boolean>;
     private readonly steerCancelGraceMs: number;
+    // The swarm's title once agy set it (it titles a swarm before adding workers).
+    private swarmTeam: string | null = null;
     private readonly cancelHardStopMs: number;
     private readonly killSettleMs: number;
     private readonly brainDir: string;
@@ -2397,7 +2399,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private toCanonicalToolMessage(message: AgentMessage): AgentMessage {
         if (message.type === 'tool_call') {
             if (message.nativeName) this.nativeToolNames.set(message.id, message.nativeName);
-            return mapAgyToolCall(message);
+            const mapped = mapAgyToolCall(message, { swarmTeam: this.swarmTeam });
+            if (message.nativeName === 'swarm' && mapped.type === 'tool_call' && mapped.name === 'TeamCreate') {
+                const team = (mapped.input as { team_name?: unknown } | null)?.team_name;
+                if (typeof team === 'string' && team) this.swarmTeam = team;
+            }
+            return mapped;
         }
         if (message.type === 'tool_result') {
             const nativeName = this.nativeToolNames.get(message.id);

@@ -2325,6 +2325,31 @@ describe('AgyAcpRemoteLauncher tool cards', () => {
         ]);
     });
 
+    it('puts swarm workers in the swarm\'s team once agy has titled it', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(async (onUpdate) => {
+            const swarm = (id: string, args: Record<string, unknown>) => onUpdate({
+                type: 'tool_call', id, name: 'swarm', input: args, status: 'in_progress',
+                title: 'swarm', kind: 'other', nativeName: 'swarm', nativeArgs: args
+            });
+            swarm('s1', { action: 'title', title: 'Write files' });
+            swarm('s2', { action: 'add', name: 'alpha', brief: 'write a.txt' });
+            swarm('s3', { action: 'kill', name: 'alpha' });
+            onUpdate({ type: 'turn_complete', stopReason: 'end_turn' });
+        });
+        queue.push('go', REVIEW, 'a');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(toolMessages(client)).toMatchObject([
+            { callId: 's1', name: 'TeamCreate', input: { team_name: 'Write files' } },
+            { callId: 's2', name: 'Task', input: { team_name: 'Write files', name: 'alpha', description: 'Swarm worker: @alpha' } },
+            { callId: 's3', name: 'close_agent', input: { target: 'alpha', team_name: 'Write files' } }
+        ]);
+    });
+
     it('closes a command agy moved to the background at the end of the turn, and the real result replaces it', async () => {
         const { session, queue, client } = makeSession();
         const backend = new FakeAgyBackend();

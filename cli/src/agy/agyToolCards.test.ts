@@ -128,6 +128,17 @@ describe('mapAgyToolCall', () => {
             input: { target: 'parser' }
         });
 
+        // No team_name before agy titles the swarm: the hub has no team for it yet.
+        expect(mapAgyToolCall(call('swarm', { action: 'add', name: 'parser' })).input).not.toHaveProperty('team_name');
+        expect(mapAgyToolCall(call('swarm', { action: 'add', name: 'parser' }), { swarmTeam: 'rewrite' })).toMatchObject({
+            name: 'Task',
+            input: { team_name: 'rewrite', name: 'parser' }
+        });
+        expect(mapAgyToolCall(call('swarm', { action: 'kill', name: 'parser' }), { swarmTeam: 'rewrite' })).toMatchObject({
+            name: 'close_agent',
+            input: { target: 'parser', team_name: 'rewrite' }
+        });
+
         expect(mapAgyToolCall(call('swarm', {
             action: 'status'
         }))).toMatchObject({

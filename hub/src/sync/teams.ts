@@ -1,7 +1,7 @@
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import { isObject } from '@hapi/protocol'
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
-import type { TeamState } from '@hapi/protocol/types'
+import type { TeamState, TeamTask } from '@hapi/protocol/types'
 
 type TeamStateDelta = Partial<TeamState> & { _action?: 'create' | 'delete' | 'update' }
 
@@ -163,6 +163,23 @@ function processSendMessage(input: Record<string, unknown>): TeamStateDelta | nu
     return delta
 }
 
+/**
+ * A closed team worker (agy's swarm `kill`). Only calls naming their team
+ * count: codex's own close_agent has none and leaves team state alone.
+ */
+function processCloseAgent(input: Record<string, unknown>): TeamStateDelta | null {
+    const teamName = typeof input.team_name === 'string' ? input.team_name : null
+    const name = typeof input.target === 'string' ? input.target : null
+    if (!teamName || !name) return null
+
+    return {
+        _action: 'update',
+        members: [{ name, status: 'shutdown' }],
+        tasks: [{ id: `agent:${name}`, status: 'completed' } as TeamTask],
+        updatedAt: Date.now()
+    }
+}
+
 export function extractTeamStateFromMessageContent(messageContent: unknown): TeamStateDelta | null {
     const record = unwrapRoleWrappedRecordEnvelope(messageContent)
     if (!record) return null
@@ -196,6 +213,9 @@ export function extractTeamStateFromMessageContent(messageContent: unknown): Tea
                 break
             case 'SendMessage':
                 delta = processSendMessage(block.input)
+                break
+            case 'close_agent':
+                delta = processCloseAgent(block.input)
                 break
         }
 

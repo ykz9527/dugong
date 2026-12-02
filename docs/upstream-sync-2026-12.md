@@ -298,6 +298,7 @@ agy 会话现在有的：
 - 个人助手：工具闸门（`createAssistantToolGate`，`ping_peer` 等确认后才执行）、助手提示词经 ACP `_meta` 追加、`--add-dir`、本轮结束后保留待确认的 hub 工具请求、"本会话允许"的记忆、任务上下文前缀。
 - 助手提示词里"没有 AskUserQuestion 工具"那句改成用 `ask_question` 工具提问。
 - 上游只在页脚显示 agy 的用量，不发上下文大小。dugong 的助手压缩要读它，所以每轮结束、`ready` 之前另发一条只带 `contextTokens` 的 `token_count`。
+- `/swarm` 的团队条：上游把 swarm 标题映射成 `TeamCreate`，但 worker 不带 `team_name`，团队条一直是 "0 members"。现在启动器记住本会话的 swarm 标题，`add` 和 `kill` 带上它；hub 的团队面板把带 `team_name` 的 `close_agent` 当作成员关闭、任务完成（codex 的 `close_agent` 不带 `team_name`，不受影响）。团队条的任务数原来显示成 `2/{tasks.length}`，模板串少了 `$`，上游也一样，一并改了。
 
 没拿的：
 
@@ -310,7 +311,7 @@ agy 会话现在有的：
 验证：
 
 - `bun typecheck` 通过；hub、shared、web 测试全过，`gen:fixtures` 已提交。
-- cli 3111 个通过、18 个失败：scanner 的 7 个在 dugong `main` 上也失败；difftastic 和 ripgrep 的 11 个是 `/tmp` 检出里缺 `cli/tools/unpacked`。
+- cli 只有 scanner 的 7 个失败，在 dugong `main`（`602a0744`）上同样失败。difftastic 和 ripgrep 在 `/tmp` 检出里缺 `cli/tools/unpacked` 时也会失败，与本批无关。
 - 真机：用 agy 1.5.16 起一个隔离的 hub（独立 `DUGONG_HOME` 和端口）。依次跑了：
   - 对话；MCP 工具 `list_peers` 自动放行。
   - 系统提示词追加生效。
@@ -319,10 +320,10 @@ agy 会话现在有的：
   - 上下文大小上报（agy 报 1M 窗口，hub 按 512k 算）。
   - 经隔离 runner 起会话：杀掉 CLI 后从 hub 恢复，agy 记得之前的对话，消息不重放，模型保持；切换模型；图片附件；`/swarm`。
   - 浏览器里看了网页：提问卡片、页脚弹窗、上下文条、swarm 工具卡片，桌面和手机宽度都正常。
+  - `/swarm` 两个 worker：团队条从 0 到 2 个成员 active，关掉后变成 shutdown，任务 2/2 完成。
 - 旧启动器测试里 dugong 自己的用例搬到了新代码上："本会话允许"的记忆、助手会话放行 hub 工具、确认类工具的请求在本轮结束后保留。
 
 注意：
 
 - 37.1 上 agy 的共享设置是 `toolPermission: always-proceed`，所以 `request-review` 下 agy 不会来要批准。这和换实现无关。
 - 后台命令结束后的唤醒轮会多一个页脚，耗时 0 秒。这是上游的行为。
-- `/swarm` 之后会话顶部会一直显示 "Team: … 0 members"。上游把 swarm 标题映射成 `TeamCreate`，但 worker 不带 `team_name`，hub 的团队面板数不到成员。上游也是这样，没修。
