@@ -72,6 +72,8 @@ export type SessionSummary = {
     backgroundAgentCount?: number
     /** See `SessionSchema.backgroundAwaitedCount`. */
     backgroundAwaitedCount?: number
+    /** See `SessionSchema.derivedToolWork`. */
+    derivedToolWork?: boolean
     futureScheduledMessageCount: number
     /** Epoch ms of the soonest uninvoked future scheduled message, or null. */
     nextScheduledAt: number | null
@@ -226,6 +228,7 @@ export function toSessionSummary(session: Session): SessionSummary {
         backgroundTaskCount: session.backgroundTaskCount ?? 0,
         backgroundAgentCount: session.backgroundAgentCount,
         backgroundAwaitedCount: session.backgroundAwaitedCount,
+        derivedToolWork: session.derivedToolWork === true,
         futureScheduledMessageCount: 0,
         nextScheduledAt: null,
         model: session.model,

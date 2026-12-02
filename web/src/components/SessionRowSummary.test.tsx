@@ -154,4 +154,17 @@ describe('SessionRowSummary background status', () => {
 
         expect(screen.getByRole('tooltip', { hidden: true })).toHaveTextContent('New activity')
     })
+
+    it('spins for open tool work the hub derived while the turn flag is off', () => {
+        const { container } = render(
+            <I18nProvider>
+                <SessionRowSummary
+                    session={makeSummary({ backgroundTaskCount: 0, derivedToolWork: true })}
+                    showDetailedStatus={true}
+                />
+            </I18nProvider>
+        )
+
+        expect(container.querySelector('.animate-spin-slow')).not.toBeNull()
+    })
 })

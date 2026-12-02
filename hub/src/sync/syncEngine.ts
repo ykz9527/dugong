@@ -610,6 +610,47 @@ export class SyncEngine {
         clearAgentTerminalBuffer(payload.sid)
     }
 
+    /**
+     * A runner reported that one of its child processes exited without the
+     * CLI's normal session-end handshake (crash, SIGKILL, OOM). Accept the
+     * notice only while the reported OS generation still owns the session, so
+     * a late notice about a replaced process cannot flip a session that was
+     * already resumed elsewhere. Accepted notices reuse the existing crash
+     * path: active/thinking clear immediately, the row stays unarchived and
+     * resumable, and no second lifecycle event fires for an already-ended row.
+     */
+    handleSessionChildExited(payload: {
+        machineId: string
+        namespace: string
+        sid: string
+        pid: number
+        processStartMarker?: string
+        time: number
+    }): boolean {
+        const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
+        if (!session) return false
+        if (session.metadata?.machineId !== payload.machineId) return false
+        if (session.metadata?.hostPid !== payload.pid) return false
+        // A marker on either side binds the notice to one process generation:
+        // only an exact match proves the dying process is the registered owner.
+        // When BOTH sides lack a marker (the CLI's start-marker probe can fail),
+        // a pid-only match must still reject a notice older than the current
+        // owner's registration — a reused pid's late notice would otherwise
+        // deactivate the new owner. lifecycleStateSince is written by the CLI
+        // together with hostPid on every (re)spawn of the row.
+        const ownerStartMarker = session.metadata?.hostStartMarker
+        if (ownerStartMarker !== undefined || payload.processStartMarker !== undefined) {
+            if (ownerStartMarker !== payload.processStartMarker) return false
+        } else {
+            const ownerRegisteredAt = session.metadata?.lifecycleStateSince
+            if (ownerRegisteredAt === undefined || payload.time < ownerRegisteredAt) return false
+        }
+        if (!session.active && !session.thinking) return false
+
+        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
+        return true
+    }
+
     handleBackgroundTaskDelta(sessionId: string, delta: { started: number; completed: number }): void {
         this.sessionCache.applyBackgroundTaskDelta(sessionId, delta)
     }
@@ -954,6 +995,27 @@ export class SyncEngine {
         // but shares its 5s cadence (avoids a second timer).
         this.messageService.releaseMatureScheduledMessages(Date.now(), this.historyActionsInFlight)
         void this.reconcileOpenCodeClears()
+        this.reconcileDerivedToolWork()
+    }
+
+    /**
+     * Work-scoped liveness, on the same 5s tick. `thinking` is turn-scoped:
+     * the CLI flips it false at the turn's end even when an autonomous round
+     * keeps a tool call open. For connected sessions with neither `thinking`
+     * nor background tasks, read "open tool work" from the transcript tail
+     * and broadcast it as `derivedToolWork`, so the session row shows work
+     * instead of waiting. Display only: the task board keeps its own rules.
+     * A session that stops being eligible has the flag cleared.
+     */
+    private reconcileDerivedToolWork(): void {
+        for (const session of this.sessionCache.getSessions()) {
+            const eligible = session.active && !session.thinking && (session.backgroundTaskCount ?? 0) === 0
+            if (eligible) {
+                this.sessionCache.noteDerivedWork(session.id, this.store.messages.getLiveToolWork(session.id))
+            } else if (session.derivedToolWork === true) {
+                this.sessionCache.noteDerivedWork(session.id, false)
+            }
+        }
     }
 
     private async reconcileOpenCodeClears(): Promise<void> {

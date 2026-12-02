@@ -224,6 +224,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onSessionReady: (payload) => syncEngine?.handleSessionReady(payload),
         onSessionEnd: (payload) => syncEngine?.handleSessionEnd(payload),
         onMachineAlive: (payload) => syncEngine?.handleMachineAlive(payload),
+        onSessionChildExited: (payload) => syncEngine?.handleSessionChildExited(payload),
         onBackgroundTaskDelta: (sessionId, delta) => syncEngine?.handleBackgroundTaskDelta(sessionId, delta),
         onBackgroundTaskCount: (sessionId, counts) => syncEngine?.handleBackgroundTaskCount(sessionId, counts),
         onSessionActivity: (sessionId, updatedAt) => syncEngine?.recordSessionActivity(sessionId, updatedAt),
