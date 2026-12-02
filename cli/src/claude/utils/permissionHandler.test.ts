@@ -4,6 +4,7 @@ import { hasAssistantGrant } from './assistantTools';
 import { PermissionHandler } from './permissionHandler';
 import { PLAN_FAKE_REJECT, PLAN_FAKE_RESTART } from '../sdk/prompts';
 import type { Session } from '../session';
+import type { AgentState } from '@/api/types';
 
 vi.mock('./assistantTools', () => ({
     // Every tool reads as granted, as if old grant rows were still around.
@@ -13,13 +14,19 @@ vi.mock('./assistantTools', () => ({
 function createFakeSession() {
     const queueItems: { message: string; mode: unknown }[] = [];
     let permissionMode: string | undefined;
+    let agentState: AgentState = { requests: {}, completedRequests: {} } as AgentState;
+    let rpcHandler: ((response: { id: string }) => Promise<void>) | undefined;
 
     const session = {
         client: {
             rpcHandlerManager: {
-                registerHandler: vi.fn(),
+                registerHandler: vi.fn((_method: string, handler: any) => {
+                    rpcHandler = handler;
+                }),
             },
-            updateAgentState: vi.fn(),
+            updateAgentState: vi.fn((fn: (s: AgentState) => AgentState) => {
+                agentState = fn(agentState);
+            }),
         },
         queue: {
             unshift: vi.fn((message: string, mode: unknown) => {
@@ -32,7 +39,12 @@ function createFakeSession() {
         getPermissionMode: vi.fn(() => permissionMode),
     } as unknown as Session;
 
-    return { session, queueItems };
+    return {
+        session,
+        queueItems,
+        getAgentState: () => agentState,
+        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[] }) => rpcHandler!(r),
+    };
 }
 
 describe('PermissionHandler — YOLO plan mode', () => {
@@ -200,5 +212,95 @@ describe('PermissionHandler — task assistant', () => {
 
         controller.abort();
         await expect(result).rejects.toThrow('aborted');
+    });
+
+    // tiann/hapi#2414: CLI pending map can lose a request without finalize
+    // (process death mid-wait, dropped update-state while closing). A late
+    // answer must still clear agentState.requests so StatusBar drops
+    // "permission required" instead of sticking after the 409.
+    it('clears a hub-orphaned request from agentState when a late answer arrives', async () => {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        new PermissionHandler(session);
+
+        session.client.updateAgentState((state) => ({
+            ...state,
+            requests: {
+                ...state.requests,
+                'tc-orphan': {
+                    tool: 'AskUserQuestion',
+                    arguments: { questions: [] },
+                    createdAt: 1
+                }
+            }
+        }));
+        expect(getAgentState().requests?.['tc-orphan']).toBeDefined();
+
+        // dugong's handler logs a missing response instead of throwing.
+        await deliverRpcResponse({ id: 'tc-orphan' } as any);
+        expect(getAgentState().requests?.['tc-orphan']).toBeUndefined();
+        expect(getAgentState().completedRequests?.['tc-orphan']).toMatchObject({
+            status: 'canceled',
+            decision: 'abort'
+        });
+    });
+
+});
+
+describe('PermissionHandler — Bash session grants', () => {
+    async function decision(allowTools: string[], command: string) {
+        const { session, getAgentState, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+
+        function call(id: string, command: string) {
+            const input = { command };
+            handler.onMessage({
+                type: 'assistant',
+                message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input }] },
+            });
+            return handler.handleToolCall('Bash', input, { permissionMode: 'default' }, {
+                signal: new AbortController().signal,
+            });
+        }
+
+        const initial = call('grant', 'pwd');
+        await deliverRpcResponse({ id: 'grant', approved: true, allowTools });
+        await initial;
+
+        const result = call('check', command);
+        const request = getAgentState().requests?.check;
+        if (request) {
+            expect(request).toMatchObject({ tool: 'Bash', arguments: { command } });
+            await deliverRpcResponse({ id: 'check', approved: false });
+            await expect(result).resolves.toMatchObject({ behavior: 'deny' });
+            return 'prompt';
+        }
+        await expect(result).resolves.toMatchObject({ behavior: 'allow' });
+        return 'allow';
+    }
+
+    it.each([
+        { rules: ['Bash(:*)'], command: 'rm -rf /tmp/x', expected: 'prompt' },
+        { rules: ['Bash(:*)', 'Bash(git :*)'], command: 'git status', expected: 'allow' },
+        { rules: ['Bash(:*)', 'Bash(git :*)'], command: 'ls', expected: 'prompt' },
+        { rules: ['Bash(pwd)'], command: 'pwd', expected: 'allow' },
+        { rules: ['Bash(pwd)'], command: 'pwdx', expected: 'prompt' },
+        { rules: ['Bash'], command: 'pwd', expected: 'prompt' },
+        { rules: ['Bash( :*)'], command: ' pwd', expected: 'allow' },
+        { rules: ['Bash( :*)'], command: 'pwd', expected: 'prompt' },
+    ])('$rules with "$command" gives $expected', async ({ rules, command, expected }) => {
+        expect(await decision(rules, command)).toBe(expected);
+    });
+
+    it('preserves the decision when an empty prefix is added to a rule set', async () => {
+        const parts = ['a', ' ', ':*', ')', '猫', '\n'];
+        for (const first of parts) {
+            for (const rest of ['', ...parts]) {
+                const command = first + rest;
+                for (const rules of [[], ['Bash'], [`Bash(${command})`], [`Bash(${first}:*)`, 'Bash(pwd)']]) {
+                    expect(await decision([...rules, 'Bash(:*)'], command))
+                        .toBe(await decision(rules, command));
+                }
+            }
+        }
     });
 });

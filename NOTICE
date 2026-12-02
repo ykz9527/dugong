@@ -16,3 +16,7 @@ packages. dugong ships the web app (a PWA) only; HAPI's native iOS and
 Android apps are removed. docs/divergence.md summarizes these changes. Independent dugong contribution
 history begins with the 0.30.0 release snapshot; earlier upstream and
 development history is not included in this repository's active history.
+
+Fixes taken from HAPI after the fork are squashed into "sync: upstream
+HAPI ..." commits; each one lists the upstream commits it contains and
+their authors, who keep the copyright in that code.
