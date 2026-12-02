@@ -55,24 +55,25 @@ function buildAgyRoundLabels(summary: RoundSummary): string[] {
     const parts: string[] = []
     const usage = summary.agyUsage
     if (usage) {
+        // agy's input excludes cache reads; count them in, as the other agents'
+        // footers and Settings → Token usage do.
+        const cached = usage.cache_read_tokens ?? 0
+        const input = usage.input_tokens !== undefined ? usage.input_tokens + cached : undefined
         const breakdown = [
-            usage.input_tokens !== undefined ? `${formatCompactTokenCount(usage.input_tokens)} in` : undefined,
+            input !== undefined ? `${formatCompactTokenCount(input)} in` : undefined,
             usage.output_tokens !== undefined ? `${formatCompactTokenCount(usage.output_tokens)} out` : undefined,
             usage.thinking_tokens !== undefined ? `${formatCompactTokenCount(usage.thinking_tokens)} thinking` : undefined
         ].filter(Boolean).join(' · ')
         const total = usage.total_tokens !== undefined ? formatCompactTokenCount(usage.total_tokens) : undefined
         if (total || breakdown) parts.push(`Tokens: ${total ? total + (breakdown ? ` (${breakdown})` : '') : breakdown}`)
-        // agy's input excludes cache reads.
-        const input = usage.input_tokens
-        const cached = usage.cache_read_tokens
-        if (input !== undefined && cached !== undefined && cached > 0 && Number.isSafeInteger(input + cached)) {
-            parts.push(`Cached input: ${formatPercentage(cached / (input + cached) * 100)}%`)
+        if (input !== undefined && input > 0 && cached > 0 && Number.isSafeInteger(input)) {
+            parts.push(`Cache read: ${formatPercentage(cached / input * 100)}% of input`)
         }
     }
     const round: string[] = []
     if (summary.durationMs !== undefined) round.push(`${(summary.durationMs / 1000).toFixed(1)}s`)
     if (summary.numTurns !== undefined && summary.numTurns > 0) {
-        round.push(`${summary.numTurns} turn${summary.numTurns === 1 ? '' : 's'}`)
+        round.push(`${summary.numTurns} internal turn${summary.numTurns === 1 ? '' : 's'}`)
     }
     const tokensPerSecond = formatTokensPerSecond(summary)
     if (tokensPerSecond) round.push(tokensPerSecond)
