@@ -21,11 +21,38 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/u
 import { getInputStringAny } from '@/lib/toolInputUtils'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
+import { useSecondTick } from '@/hooks/useSecondTick'
+import { hubNow } from '@/lib/hubClock'
 
-const TIMING_INTERVAL_MS = 1000
 const INITIAL_VISIBLE_ITEMS = 15
 const SHOW_BOTTOM_COLLAPSE_THRESHOLD = 8
 
+/** Total length covered by `intervals`; overlaps (parallel tools) count once. */
+function unionLength(intervals: Array<[number, number]>): number {
+    const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
+    let total = 0
+    let currentStart = Number.NaN
+    let currentEnd = Number.NaN
+    for (const [start, end] of sorted) {
+        if (Number.isNaN(currentStart) || start > currentEnd) {
+            if (!Number.isNaN(currentStart)) total += currentEnd - currentStart
+            currentStart = start
+            currentEnd = end
+        } else if (end > currentEnd) {
+            currentEnd = end
+        }
+    }
+    if (!Number.isNaN(currentStart)) total += currentEnd - currentStart
+    return total
+}
+
+/**
+ * Group timing. `durationMs` is the time the group's tools were running —
+ * the union of their intervals — not the wall-clock span from the first
+ * start to the last end. The gaps in between are the model writing its next
+ * call; counting them made a live group freeze at the last tool's end and
+ * then jump by the whole gap when the next tool arrived.
+ */
 export function getToolGroupTiming(tools: ToolCallBlock[], now: number): {
     startedAt: number | null
     completedAt: number | null
@@ -45,30 +72,25 @@ export function getToolGroupTiming(tools: ToolCallBlock[], now: number): {
         && Number.isFinite(tool.tool.execCompletedAt)
     ))
 
-    if (allHaveExecPair) {
-        const startedAt = Math.min(...tools.map((tool) => tool.tool.execStartedAt as number))
-        const completedAt = Math.max(...tools.map((tool) => tool.tool.execCompletedAt as number))
-        const durationMs = completedAt >= startedAt ? completedAt - startedAt : null
-        return { startedAt, completedAt, durationMs, running: false }
+    const starts: number[] = []
+    const ends: number[] = []
+    const intervals: Array<[number, number]> = []
+    for (const { tool } of tools) {
+        if (tool.state === 'pending') continue
+        const start = allHaveExecPair ? tool.execStartedAt : (tool.startedAt ?? tool.createdAt)
+        const end = allHaveExecPair
+            ? tool.execCompletedAt
+            : tool.state === 'running' ? now : tool.completedAt
+        if (start != null && Number.isFinite(start)) starts.push(start)
+        if (tool.state !== 'running' && end != null && Number.isFinite(end)) ends.push(end)
+        if (start != null && end != null && Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+            intervals.push([start, end])
+        }
     }
 
-    const startedValues = tools
-        .filter((tool) => tool.tool.state !== 'pending')
-        .map((tool) => tool.tool.startedAt ?? tool.tool.createdAt)
-        .filter((value): value is number => Number.isFinite(value))
-    const startedAt = startedValues.length > 0 ? Math.min(...startedValues) : null
-
-    const completedValues = allFinished
-        ? tools
-            .map((tool) => tool.tool.completedAt)
-            .filter((value): value is number => value != null && Number.isFinite(value))
-        : []
-    const completedAt = allFinished && completedValues.length > 0 ? Math.max(...completedValues) : null
-
-    const durationEnd = running ? now : completedAt
-    let durationMs = startedAt != null && durationEnd != null && durationEnd >= startedAt
-        ? durationEnd - startedAt
-        : null
+    const startedAt = starts.length > 0 ? Math.min(...starts) : null
+    const completedAt = allFinished && ends.length > 0 ? Math.max(...ends) : null
+    let durationMs = intervals.length > 0 ? unionLength(intervals) : null
 
     if (durationMs === null && allFinished) {
         const knownDurations = tools
@@ -381,17 +403,10 @@ export function ToolGroupCard(props: {
     const [selectedToolId, setSelectedToolId] = useState<string | null>(null)
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
-    const [now, setNow] = useState(() => Date.now())
     const hydrationRunRef = useRef(0)
-    const groupTiming = getToolGroupTiming(props.block.tools, now)
+    const now = useSecondTick(props.block.tools.some((tool) => tool.tool.state === 'running'))
+    const groupTiming = getToolGroupTiming(props.block.tools, hubNow(now))
     const allItems = useMemo(() => getToolGroupItems(props.block), [props.block])
-
-    useEffect(() => {
-        if (!groupTiming.running) return
-        setNow(Date.now())
-        const id = setInterval(() => setNow(Date.now()), TIMING_INTERVAL_MS)
-        return () => clearInterval(id)
-    }, [groupTiming.running, groupTiming.startedAt])
 
     useEffect(() => {
         hydrationRunRef.current += 1

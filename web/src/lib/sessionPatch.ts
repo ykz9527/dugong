@@ -64,6 +64,10 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     }
     if (patch.active !== undefined) assign('active', patch.active)
     if (patch.thinking !== undefined) assign('thinking', patch.thinking)
+    // hasOwnProperty: null is the hub saying the turn is over.
+    if (Object.prototype.hasOwnProperty.call(patch, 'activeTurnStartedAt')) {
+        assign('activeTurnStartedAt', patch.activeTurnStartedAt ?? null)
+    }
     if (patch.activeAt !== undefined) assign('activeAt', patch.activeAt)
     // Monotonic with hub applySessionPatch: a rejected stale
     // metadata/agentState replay must not rewind updatedAt.

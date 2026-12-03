@@ -562,6 +562,43 @@ export const MachinePatchSchema = z.object({
 
 export type MachinePatch = z.infer<typeof MachinePatchSchema>
 
+/**
+ * What the agent is producing right now, inside a running turn. The CLI
+ * reports it from the agent's own stream (Claude partial messages, Codex
+ * deltas) at most about once a second; the hub stamps it on its own clock
+ * and forwards it to the session's open stream only. Never stored.
+ *
+ * - `waiting`: nothing streaming yet (the request is in flight)
+ * - `thinking`: the model is reasoning
+ * - `text`: the model is writing its reply
+ * - `tool`: the model is writing the input of `toolName`
+ * - `running`: `toolName` is executing
+ */
+export const SessionProgressPhaseSchema = z.enum(['waiting', 'thinking', 'text', 'tool', 'running'])
+export type SessionProgressPhase = z.infer<typeof SessionProgressPhaseSchema>
+
+/** CLI -> hub. Ages are relative so the CLI clock never matters. */
+export const SessionProgressReportSchema = z.object({
+    phase: SessionProgressPhaseSchema,
+    toolName: z.string().max(200).nullable(),
+    /** Characters the agent has produced this turn, thinking included. */
+    outputChars: z.number().int().nonnegative(),
+    phaseElapsedMs: z.number().nonnegative(),
+    /** Null until the turn's first output. */
+    sinceOutputMs: z.number().nonnegative().nullable()
+})
+export type SessionProgressReport = z.infer<typeof SessionProgressReportSchema>
+
+/** Hub -> web, times on the hub clock. */
+export const SessionProgressSchema = z.object({
+    phase: SessionProgressPhaseSchema,
+    toolName: z.string().nullable(),
+    outputChars: z.number(),
+    phaseStartedAt: z.number(),
+    lastOutputAt: z.number().nullable()
+})
+export type SessionProgress = z.infer<typeof SessionProgressSchema>
+
 export const SessionUpdatedDataSchema = z.union([SessionSchema, SessionPatchSchema])
 export type SessionUpdatedData = z.infer<typeof SessionUpdatedDataSchema>
 
@@ -634,6 +671,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         })
     }),
     SessionChangedSchema.extend({
+        type: z.literal('session-progress'),
+        /** Null when the turn ended or the agent stopped reporting. */
+        progress: SessionProgressSchema.nullable()
+    }),
+    SessionChangedSchema.extend({
         type: z.literal('messages-consumed'),
         localIds: z.array(z.string()),
         invokedAt: z.number(),
@@ -694,7 +736,9 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
              * its full refetch. 'gap' (or absence, on older hubs) means the
              * client must resync from REST.
              */
-            resume: z.enum(['ok', 'gap']).optional()
+            resume: z.enum(['ok', 'gap']).optional(),
+            /** Hub clock (epoch ms) when sent; lets the client time hub stamps. */
+            serverTime: z.number().optional()
         }).optional()
     })
 ])

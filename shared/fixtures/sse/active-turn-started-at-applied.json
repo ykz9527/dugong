@@ -1,7 +1,8 @@
 {
-    "description": "Pins actual web behavior: applySessionDetailPatch has no branch for activeTurnStartedAt, so a patch carrying only it is a no-op, and in a mixed patch the other fields apply while activeTurnStartedAt keeps its cached value. (Clients relying on this field must take it from full-session payloads.)",
+    "description": "activeTurnStartedAt (hub clock) patches the cached session: the live turn timer reads it. A patch carrying only it applies, and null (turn over) clears it.",
     "expectedPatchResults": [
-        "unchanged",
+        "applied",
+        "applied",
         "applied"
     ],
     "expectedSession": {
@@ -26,7 +27,7 @@
         "permissionMode": "default",
         "seq": 12,
         "serviceTier": null,
-        "thinking": true,
+        "thinking": false,
         "thinkingAt": 0,
         "updatedAt": 1755000000000
     },
@@ -57,7 +58,7 @@
         "thinkingAt": 0,
         "updatedAt": 1755000000000
     },
-    "name": "active-turn-started-at-not-applied",
+    "name": "active-turn-started-at-applied",
     "patches": [
         {
             "activeTurnStartedAt": 1755000005000
@@ -65,6 +66,10 @@
         {
             "activeTurnStartedAt": 1755000005000,
             "thinking": true
+        },
+        {
+            "activeTurnStartedAt": null,
+            "thinking": false
         }
     ]
 }

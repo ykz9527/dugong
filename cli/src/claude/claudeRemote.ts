@@ -45,6 +45,11 @@ export async function claudeRemote(opts: {
     onSessionFound: (id: string, extras?: { forkedFrom?: string }) => void,
     onThinkingChange?: (thinking: boolean) => void,
     onMessage: (message: SDKMessage) => void,
+    /**
+     * Every message, for the turn progress signal. Setting it also turns on
+     * partial messages; those deltas go only here, never to `onMessage`.
+     */
+    onProgressMessage?: (message: SDKMessage) => void,
     onFirstResult?: (initialMessage: string) => void,
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void
@@ -196,6 +201,7 @@ export async function claudeRemote(opts: {
         abort: opts.signal,
         settingsPath: opts.hookSettingsPath,
         additionalDirectories: [getHapiBlobsDir(), ...(getAssistantRole()?.addDirs ?? [])],
+        includePartialMessages: Boolean(opts.onProgressMessage),
     }
 
     if (!awaitingForkInit) {
@@ -300,6 +306,12 @@ export async function claudeRemote(opts: {
         logger.debug(`[claudeRemote] Starting to iterate over response`);
 
         for await (const message of response) {
+            // Deltas arrive many times a second and only feed the progress
+            // signal; the finished block still comes as its own message.
+            opts.onProgressMessage?.(message);
+            if (message.type === 'stream_event') {
+                continue;
+            }
             streamMessageSeq += 1;
             logger.debug(
                 `${debugPrefix} stream message #${streamMessageSeq} type=${message.type} ` +

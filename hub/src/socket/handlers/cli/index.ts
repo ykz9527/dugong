@@ -1,5 +1,6 @@
 import type { CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
+import type { SessionProgressReport } from '@hapi/protocol/schemas'
 import type { Store, StoredMachine, StoredSession } from '../../../store'
 import type { RpcRegistry } from '../../rpcRegistry'
 import type { SyncEvent } from '../../../sync/syncEngine'
@@ -55,12 +56,13 @@ export type CliHandlersDeps = {
     onBackgroundTaskDelta?: (sessionId: string, delta: { started: number; completed: number }) => void
     onBackgroundTaskCount?: (sessionId: string, counts: BackgroundTaskCounts) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
+    onSessionProgress?: (sessionId: string, report: SessionProgressReport) => void
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
     onMessagesConsumed?: (sessionId: string) => void
 }
 
 export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlersDeps): void {
-    const { io, store, rpcRegistry, terminalRegistry, onSessionAlive, onSessionReady, onSessionEnd, onMachineAlive, onWebappEvent, onBackgroundTaskDelta, onBackgroundTaskCount, onSessionActivity, onSweepImmediateQueued, onMessagesConsumed } = deps
+    const { io, store, rpcRegistry, terminalRegistry, onSessionAlive, onSessionReady, onSessionEnd, onMachineAlive, onWebappEvent, onBackgroundTaskDelta, onBackgroundTaskCount, onSessionActivity, onSessionProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
     const terminalNamespace = io.of('/terminal')
     const namespace = typeof socket.data.namespace === 'string' ? socket.data.namespace : null
 
@@ -124,6 +126,7 @@ export function registerCliHandlers(socket: CliSocketWithData, deps: CliHandlers
         onBackgroundTaskDelta,
         onBackgroundTaskCount,
         onSessionActivity,
+        onSessionProgress,
         onSweepImmediateQueued,
         onMessagesConsumed
     })

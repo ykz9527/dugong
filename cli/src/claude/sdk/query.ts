@@ -332,6 +332,7 @@ export function query(config: {
             settingsPath,
             strictMcpConfig,
             canCallTool,
+            includePartialMessages,
             promptFailureCleanupTimeoutMs = DEFAULT_PROMPT_FAILURE_CLEANUP_TIMEOUT_MS
         } = {}
     } = config
@@ -343,6 +344,7 @@ export function query(config: {
 
     // Build command arguments
     const args = ['--output-format', 'stream-json', '--verbose']
+    if (includePartialMessages) args.push('--include-partial-messages')
     let cleanupMcpConfig: (() => void) | null = null
 
     if (customSystemPrompt) args.push('--system-prompt', stripNewlinesForWindowsShellArg(customSystemPrompt))

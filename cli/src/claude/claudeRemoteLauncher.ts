@@ -11,6 +11,7 @@ import { SDKToLogConverter } from "./utils/sdkToLogConverter";
 import { reportClaudeResolvedModel } from "./model";
 import { PLAN_FAKE_REJECT } from "./sdk/prompts";
 import { EnhancedMode } from "./loop";
+import { ClaudeStreamProgress } from './utils/streamProgress';
 import { OutgoingMessageQueue } from "./utils/OutgoingMessageQueue";
 import { DEFAULT_CLAUDE_PERMISSION_MODE } from "@hapi/protocol/modes";
 import type { ClaudePermissionMode } from "@hapi/protocol/types";
@@ -139,6 +140,8 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
 
         const permissionHandler = new PermissionHandler(session);
         this.permissionHandler = permissionHandler;
+
+        const streamProgress = new ClaudeStreamProgress(session.progress);
 
         const messageQueue = new OutgoingMessageQueue(
             (logMessage) => session.client.sendClaudeSessionMessage(logMessage)
@@ -511,6 +514,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         claudeEnvVars: session.claudeEnvVars,
                         claudeArgs: session.claudeArgs,
                         onMessage,
+                        onProgressMessage: (message) => streamProgress.apply(message),
                         onFirstResult: (initialMessage) => {
                             applySessionTitleFallback(session.client, initialMessage);
                         },

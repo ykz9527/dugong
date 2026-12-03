@@ -24,12 +24,13 @@ import { usePointerFocusRing } from '@/hooks/usePointerFocusRing'
 import { getInputStringAny, truncate } from '@/lib/toolInputUtils'
 import { cn } from '@/lib/utils'
 import { useTranslation } from '@/lib/use-translation'
+import { useSecondTick } from '@/hooks/useSecondTick'
+import { hubNow } from '@/lib/hubClock'
 import { TraceSection } from '@/components/ToolCard/trace'
 import { isSubagentToolName } from '@/chat/subagentTool'
 import { RunInTerminalButton } from '@/components/ToolCard/RunInTerminalButton'
 import { TERMINAL_RELATED_TOOL_NAMES } from '@/components/ToolCard/shellCommand'
 
-const ELAPSED_INTERVAL_MS = 1000
 
 export function shouldUseCompactTerminalToolCard(toolName: string, terminalToolDisplayMode: TerminalToolDisplayMode): boolean {
     return TERMINAL_RELATED_TOOL_NAMES.has(toolName) && terminalToolDisplayMode === 'compact'
@@ -109,33 +110,15 @@ export function ToolTimingSummary(props: {
 }
 
 function useToolTiming(tool: ChatToolCall) {
-    const active = tool.state === 'running'
-    const [now, setNow] = useState(() => Date.now())
-
-    useEffect(() => {
-        if (!active) return
-        setNow(Date.now())
-        const id = setInterval(() => setNow(Date.now()), ELAPSED_INTERVAL_MS)
-        return () => clearInterval(id)
-    }, [active, tool.startedAt, tool.createdAt])
-
-    return getToolTimingDetails(tool, now)
+    const now = useSecondTick(tool.state === 'running')
+    return getToolTimingDetails(tool, hubNow(now))
 }
 
 function ToolTimingDetails(props: { block: ToolCallBlock }) {
     const { t } = useTranslation()
     const tool = props.block.tool
     const active = tool.state === 'running'
-    const [now, setNow] = useState(() => Date.now())
-
-    useEffect(() => {
-        if (!active) return
-        setNow(Date.now())
-        const id = setInterval(() => setNow(Date.now()), ELAPSED_INTERVAL_MS)
-        return () => clearInterval(id)
-    }, [active, tool.startedAt, tool.createdAt])
-
-    const { startedAt, completedAt, durationMs } = getToolTimingDetails(tool, now)
+    const { startedAt, completedAt, durationMs } = getToolTimingDetails(tool, hubNow(useSecondTick(active)))
     const rows = [
         startedAt != null ? [t('tool.startedAt'), formatMessageTimestampTitle(new Date(startedAt))] : null,
         !active && completedAt != null ? [t('tool.completedAt'), formatMessageTimestampTitle(new Date(completedAt))] : null,

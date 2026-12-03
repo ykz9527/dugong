@@ -209,6 +209,8 @@ export interface QueryOptions {
     strictMcpConfig?: boolean
     canCallTool?: CanCallToolCallback
     promptFailureCleanupTimeoutMs?: number
+    /** `--include-partial-messages`: also yield `stream_event` deltas. */
+    includePartialMessages?: boolean
 }
 
 /**

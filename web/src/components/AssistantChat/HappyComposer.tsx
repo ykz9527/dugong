@@ -341,6 +341,8 @@ export function HappyComposer(props: {
     active?: boolean
     allowSendWhenInactive?: boolean
     thinking?: boolean
+    /** Hub clock start of the running turn; drives the live turn timer. */
+    activeTurnStartedAt?: number | null
     agentState?: AgentState | null
     backgroundTaskCount?: number
     backgroundAgentCount?: number
@@ -458,6 +460,7 @@ export function HappyComposer(props: {
         active = true,
         allowSendWhenInactive = false,
         thinking = false,
+        activeTurnStartedAt = null,
         agentState,
         backgroundTaskCount,
         backgroundAgentCount,
@@ -2000,6 +2003,8 @@ export function HappyComposer(props: {
                     <StatusBar
                         active={active}
                         thinking={thinking}
+                        sessionId={sessionId}
+                        activeTurnStartedAt={activeTurnStartedAt}
                         agentState={agentState}
                         backgroundTaskCount={backgroundTaskCount}
                         backgroundAgentCount={backgroundAgentCount}

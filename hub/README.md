@@ -217,6 +217,7 @@ Namespace: `/cli`
 - `session-alive` - Keep session active.
 - `session-ready` - Cursor ACP `session/load` (or `newSession`) succeeded; hub defers merge/dedup until this arrives on reopen.
 - `session-end` - Mark session ended.
+- `session-progress` - What the agent is producing in the running turn (phase, tool, output size), about once a second. The hub stamps it on its own clock and forwards it as the SSE `session-progress` event to the open session's stream only; never stored or replayed.
 - `machine-alive` - Keep machine online.
 - `rpc-register` - Register RPC handler.
 - `rpc-unregister` - Unregister RPC handler.
