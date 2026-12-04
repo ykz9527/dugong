@@ -199,6 +199,15 @@ describe('GET /api/tasks', () => {
         expect(body.counts).toEqual({ ready: 1, review: 1 })
     })
 
+    it('leaves the prompt to the detail endpoint', async () => {
+        const created = makeTask({ prompt: 'A long card. '.repeat(400) })
+        const list = await (await app.request('/api/tasks')).json() as { tasks: Array<Record<string, unknown>> }
+        expect(list.tasks[0]).not.toHaveProperty('prompt')
+        expect(list.tasks[0]?.title).toBe('Fix the parser')
+        const detail = await (await app.request(`/api/tasks/${created.id}`)).json() as { task: { prompt: string } }
+        expect(detail.task.prompt).toBe('A long card. '.repeat(400))
+    })
+
     it('filters by column and can include archived rows', async () => {
         makeTask({ column: 'ready' })
         const archived = makeTask({ column: 'done' })

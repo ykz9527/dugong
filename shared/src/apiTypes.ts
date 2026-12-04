@@ -11,7 +11,7 @@ import {
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
 import { TaskColumnSchema, TaskIsolationSchema, TaskSpawnConfigSchema } from './task'
-import type { Task, TaskRun } from './task'
+import type { Task, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
 import type { WorkspaceUser } from './workspaceUser'
 import type {
@@ -1459,7 +1459,7 @@ export const ArchiveTaskRequestSchema = z.object({
 export type ArchiveTaskRequest = z.infer<typeof ArchiveTaskRequestSchema>
 
 export type TaskListResponse = {
-    tasks: Task[]
+    tasks: TaskSummary[]
     /** Live (non-archived) task count per state. */
     counts: Record<string, number>
 }

@@ -12,6 +12,7 @@ import {
     isTaskColumn,
     isTaskIsolation,
     isTaskRunStatus,
+    toTaskSummary,
     type Task,
     type TaskDetailResponse,
     type TaskListResponse,
@@ -312,7 +313,7 @@ export function createTasksRoutes(options: {
 
         // Unreadable rows are dropped rather than failing the whole list -
         // one bad task should not blank the view.
-        const tasks = limited.map(toTask).filter((task): task is Task => task !== null)
+        const tasks = limited.map(toTask).filter((task): task is Task => task !== null).map(toTaskSummary)
         const response: TaskListResponse = { tasks, counts: countColumns(store, namespace, scope) }
         return c.json(response)
     })

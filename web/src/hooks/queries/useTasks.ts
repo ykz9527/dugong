@@ -1,8 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import type { Task, TaskColumn } from '@hapi/protocol'
+import type { Task, TaskColumn, TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { readStoredTaskList, writeStoredTaskList } from '@/lib/taskListCache'
 
 export type TaskFilter = {
     column?: TaskColumn
@@ -23,22 +24,31 @@ function filterKey(filter: TaskFilter | undefined, workspaceUserId: string | nul
 }
 
 export function useTasks(api: ApiClient | null, filter?: TaskFilter): {
-    tasks: Task[]
+    tasks: TaskSummary[]
     counts: Record<string, number>
     isLoading: boolean
     error: string | null
     refetch: () => Promise<unknown>
 } {
     const workspaceUserId = useActiveWorkspaceUserId()
+    const key = filterKey(filter, workspaceUserId)
+    // Partial clients (tests, previews) may lack it: then no stored list.
+    const scope = typeof api?.cacheScope === 'function' ? api.cacheScope() : null
     const query = useQuery({
-        queryKey: queryKeys.taskList(filterKey(filter, workspaceUserId)),
+        queryKey: queryKeys.taskList(key),
         queryFn: async () => {
             if (!api) {
                 throw new Error('API unavailable')
             }
-            return await api.getTasks({ ...filter, workspaceUserId })
+            const data = await api.getTasks({ ...filter, workspaceUserId })
+            if (scope) writeStoredTaskList(scope, key, data)
+            return data
         },
         enabled: Boolean(api),
+        // Show the last list at once; it is refetched straight away (updated
+        // at 0 = stale), so it is only on screen for that round trip.
+        initialData: () => (scope ? readStoredTaskList(scope, key) : undefined),
+        initialDataUpdatedAt: 0,
     })
 
     return {
