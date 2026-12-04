@@ -27,33 +27,23 @@ import { hubNow } from '@/lib/hubClock'
 const INITIAL_VISIBLE_ITEMS = 15
 const SHOW_BOTTOM_COLLAPSE_THRESHOLD = 8
 
-/** Total length covered by `intervals`; overlaps (parallel tools) count once. */
-function unionLength(intervals: Array<[number, number]>): number {
-    const sorted = intervals.slice().sort((a, b) => a[0] - b[0])
-    let total = 0
-    let currentStart = Number.NaN
-    let currentEnd = Number.NaN
-    for (const [start, end] of sorted) {
-        if (Number.isNaN(currentStart) || start > currentEnd) {
-            if (!Number.isNaN(currentStart)) total += currentEnd - currentStart
-            currentStart = start
-            currentEnd = end
-        } else if (end > currentEnd) {
-            currentEnd = end
-        }
-    }
-    if (!Number.isNaN(currentStart)) total += currentEnd - currentStart
-    return total
+export type ToolGroupSpan = {
+    /** The group is the tail of a running turn: its time runs on. */
+    live?: boolean
+    /** When the agent's next block appeared: the group's step ended there. */
+    closedAt?: number | null
+    /** Latest item (tool or reasoning) time, for a group nothing followed. */
+    lastItemAt?: number | null
 }
 
 /**
- * Group timing. `durationMs` is the time the group's tools were running —
- * the union of their intervals — not the wall-clock span from the first
- * start to the last end. The gaps in between are the model writing its next
- * call; counting them made a live group freeze at the last tool's end and
- * then jump by the whole gap when the next tool arrived.
+ * Group timing: how long the step took, from its first tool starting to the
+ * agent's next block (or its last item when nothing followed). Reasoning and
+ * the model writing its next call count, since they are the step too. While
+ * the group is the tail of a running turn the time runs on every second, so
+ * it neither stands still between tools nor jumps when the next one arrives.
  */
-export function getToolGroupTiming(tools: ToolCallBlock[], now: number): {
+export function getToolGroupTiming(tools: ToolCallBlock[], now: number, span: ToolGroupSpan = {}): {
     startedAt: number | null
     completedAt: number | null
     durationMs: number | null
@@ -62,10 +52,12 @@ export function getToolGroupTiming(tools: ToolCallBlock[], now: number): {
     const running = tools.some((tool) => tool.tool.state === 'running')
     const finishedTools = tools.filter((tool) => tool.tool.state === 'completed' || tool.tool.state === 'error')
     const allFinished = tools.length > 0 && finishedTools.length === tools.length
+    const live = Boolean(span.live)
+    const closedAt = span.closedAt ?? null
 
-    // Prefer execution-machine timestamps when every tool in a completed group
-    // carries both ends of the pair (matches toolDurationMs clock consistency).
-    const allHaveExecPair = allFinished && tools.every((tool) => (
+    // A finished group nothing followed keeps the execution-machine clock
+    // when every tool has both ends (matches toolDurationMs).
+    const useExecClock = !live && closedAt === null && allFinished && tools.every((tool) => (
         tool.tool.execStartedAt != null
         && Number.isFinite(tool.tool.execStartedAt)
         && tool.tool.execCompletedAt != null
@@ -74,24 +66,31 @@ export function getToolGroupTiming(tools: ToolCallBlock[], now: number): {
 
     const starts: number[] = []
     const ends: number[] = []
-    const intervals: Array<[number, number]> = []
     for (const { tool } of tools) {
         if (tool.state === 'pending') continue
-        const start = allHaveExecPair ? tool.execStartedAt : (tool.startedAt ?? tool.createdAt)
-        const end = allHaveExecPair
-            ? tool.execCompletedAt
-            : tool.state === 'running' ? now : tool.completedAt
+        const start = useExecClock ? tool.execStartedAt : (tool.startedAt ?? tool.createdAt)
+        const end = useExecClock ? tool.execCompletedAt : tool.completedAt
         if (start != null && Number.isFinite(start)) starts.push(start)
         if (tool.state !== 'running' && end != null && Number.isFinite(end)) ends.push(end)
-        if (start != null && end != null && Number.isFinite(start) && Number.isFinite(end) && end >= start) {
-            intervals.push([start, end])
-        }
+    }
+    if (!useExecClock && span.lastItemAt != null && Number.isFinite(span.lastItemAt)) {
+        ends.push(span.lastItemAt)
     }
 
     const startedAt = starts.length > 0 ? Math.min(...starts) : null
-    const completedAt = allFinished && ends.length > 0 ? Math.max(...ends) : null
-    let durationMs = intervals.length > 0 ? unionLength(intervals) : null
+    let completedAt: number | null = null
+    let end: number | null = null
+    if (live || running) {
+        end = now
+    } else if (closedAt !== null) {
+        end = closedAt
+        completedAt = allFinished ? closedAt : null
+    } else if (ends.length > 0) {
+        end = Math.max(...ends)
+        completedAt = allFinished ? end : null
+    }
 
+    let durationMs = startedAt !== null && end !== null ? Math.max(0, end - startedAt) : null
     if (durationMs === null && allFinished) {
         const knownDurations = tools
             .map((tool) => toolDurationMs(tool.tool))
@@ -404,8 +403,13 @@ export function ToolGroupCard(props: {
     const [isHydratingHistory, setIsHydratingHistory] = useState(false)
     const [historyExhausted, setHistoryExhausted] = useState(false)
     const hydrationRunRef = useRef(0)
-    const now = useSecondTick(props.block.tools.some((tool) => tool.tool.state === 'running'))
-    const groupTiming = getToolGroupTiming(props.block.tools, hubNow(now))
+    const timingLive = Boolean(props.block.live) || props.block.tools.some((tool) => tool.tool.state === 'running')
+    const now = useSecondTick(timingLive)
+    const groupTiming = getToolGroupTiming(props.block.tools, hubNow(now), {
+        live: props.block.live,
+        closedAt: props.block.closedAt,
+        lastItemAt: props.block.items?.at(-1)?.createdAt ?? null
+    })
     const allItems = useMemo(() => getToolGroupItems(props.block), [props.block])
 
     useEffect(() => {

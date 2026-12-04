@@ -340,6 +340,27 @@ describe('buildVisibleChatBlocks', () => {
         expect(isToolGroupBlock(nonTail[0]) && nonTail[0].streamingReasoning).toBe(false)
     })
 
+    it('marks the tail group of a running turn live, and closes a group where the agent went on', () => {
+        const blocks: ChatBlock[] = [
+            makeToolBlock('t1', 'Bash', { command: 'ls' }),
+            makeToolBlock('t2', 'Bash', { command: 'pwd' }),
+            makeToolBlock('t3', 'Bash', { command: 'git status' }),
+        ]
+        const live = buildVisibleChatBlocks(blocks, { hasMoreMessages: false, isSessionThinking: true })
+        expect(isToolGroupBlock(live[0]) && live[0].live).toBe(true)
+        expect(isToolGroupBlock(live[0]) && live[0].closedAt).toBeNull()
+
+        const reply = { ...makeTextBlock('final', 'Done'), createdAt: 9_000 }
+        const closed = buildVisibleChatBlocks([...blocks, reply], { hasMoreMessages: false, isSessionThinking: true })
+        expect(isToolGroupBlock(closed[0]) && closed[0].live).toBe(false)
+        expect(isToolGroupBlock(closed[0]) && closed[0].closedAt).toBe(9_000)
+
+        // A user message is the next turn, not the end of this step.
+        const user: ChatBlock = { kind: 'user-text', id: 'u1', localId: null, createdAt: 90_000, text: 'next' }
+        const nextTurn = buildVisibleChatBlocks([...blocks, user], { hasMoreMessages: false, isSessionThinking: false })
+        expect(isToolGroupBlock(nextTurn[0]) && nextTurn[0].closedAt).toBeNull()
+    })
+
     it('keeps failed tools inside the group and counts errors', () => {
         const failed = makeToolBlock('bash-2', 'Bash', { command: 'bun test' })
         failed.tool.state = 'error'
