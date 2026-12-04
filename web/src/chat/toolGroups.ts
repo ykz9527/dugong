@@ -39,6 +39,10 @@ export type ToolGroupBlock = {
     activityTitle?: string | null
     presentationMode?: 'default' | 'codex-exploration'
     streamingReasoning?: boolean
+    /** Last block of a running turn: the group's time is still running. */
+    live?: boolean
+    /** When the agent's next block appeared after the group. */
+    closedAt?: number | null
     roundSummary?: RoundSummary
     summary: ToolGroupSummary
 }
@@ -426,6 +430,10 @@ export function buildVisibleChatBlocks(
             && isReasoningGroupItem(lastItem)
         )
 
+        const live = Boolean(options.isSessionThinking && cursor === blocks.length)
+        const next = cursor < blocks.length ? blocks[cursor] : null
+        const closedAt = next && visibleBlockRole(next) === 'assistant' ? next.createdAt : null
+
         visibleBlocks.push({
             kind: 'tool-group',
             id: createToolGroupId(tools, needsOlderHistory, previousGroups),
@@ -441,6 +449,8 @@ export function buildVisibleChatBlocks(
             activityTitle,
             presentationMode: allCodexExploration ? 'codex-exploration' : 'default',
             streamingReasoning,
+            live,
+            closedAt,
             roundSummary,
             summary: summarizeToolGroup(tools, reasoningCount)
         })

@@ -163,11 +163,10 @@ describe('ToolGroupCard', () => {
         first.tool.execCompletedAt = 10_500
         second.tool.execStartedAt = 10_600
         second.tool.execCompletedAt = 11_800
-        // Duration is the tools' running time: the 100ms gap between them is not counted.
         expect(getToolGroupTiming([first, second], 20_000)).toEqual({
             startedAt: 10_000,
             completedAt: 11_800,
-            durationMs: 1_700,
+            durationMs: 1_800,
             running: false,
         })
 
@@ -178,26 +177,30 @@ describe('ToolGroupCard', () => {
         const withEnd = makeToolBlock('bash-2', 'Bash')
         withEnd.tool.startedAt = 1_200
         withEnd.tool.completedAt = 3_500
-        expect(getToolGroupTiming([missingEnd, withEnd], 10_000).durationMs).toBe(2_300)
+        expect(getToolGroupTiming([missingEnd, withEnd], 10_000).durationMs).toBe(2_500)
     })
 
-    it('keeps a live group duration moving without jumping when the next tool arrives', () => {
-        // Tool one ran 0-30s; the model then spent 10s writing the next call.
+    it('keeps a live group running while the model thinks, with no jump when the next tool or the reply arrives', () => {
+        // Three commands done in 0.7s, then the model thinks inside the group.
         const first = makeToolBlock('bash-1', 'Bash')
         first.tool.startedAt = 0
-        first.tool.completedAt = 30_000
-        expect(getToolGroupTiming([first], 40_000).durationMs).toBe(30_000)
+        first.tool.completedAt = 700
+        expect(getToolGroupTiming([first], 40_000, { live: true }).durationMs).toBe(40_000)
+        expect(getToolGroupTiming([first], 41_000, { live: true }).durationMs).toBe(41_000)
 
-        // The next tool starts at 40s: the duration resumes from 30s, it does not leap to 40s.
+        // The next tool starts at 45s: the time just goes on.
         const second = makeToolBlock('bash-2', 'Bash', {}, 'running')
-        second.tool.startedAt = 40_000
-        expect(getToolGroupTiming([first, second], 40_000).durationMs).toBe(30_000)
-        expect(getToolGroupTiming([first, second], 45_000).durationMs).toBe(35_000)
+        second.tool.startedAt = 45_000
+        expect(getToolGroupTiming([first, second], 46_000, { live: true }).durationMs).toBe(46_000)
 
-        // Parallel tools overlap and count once.
-        const parallel = makeToolBlock('bash-3', 'Bash', {}, 'running')
-        parallel.tool.startedAt = 42_000
-        expect(getToolGroupTiming([first, second, parallel], 45_000).durationMs).toBe(35_000)
+        // The reply appears at 50s: the group stops there and stays there.
+        second.tool.state = 'completed'
+        second.tool.completedAt = 48_000
+        expect(getToolGroupTiming([first, second], 50_000, { closedAt: 50_000 }).durationMs).toBe(50_000)
+        expect(getToolGroupTiming([first, second], 90_000, { closedAt: 50_000 }).durationMs).toBe(50_000)
+
+        // Nothing followed (turn stopped): up to the last item, reasoning included.
+        expect(getToolGroupTiming([first, second], 90_000, { lastItemAt: 49_000 }).durationMs).toBe(49_000)
     })
 
     it('shows live duration, spinner, and running tool preview while running', () => {
