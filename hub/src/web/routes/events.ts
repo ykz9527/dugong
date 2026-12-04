@@ -126,7 +126,8 @@ export function createEventsRoutes(
                         data: {
                             status: 'connected',
                             subscriptionId,
-                            resume
+                            resume,
+                            serverTime: Date.now()
                         }
                     })
                 })
@@ -135,6 +136,20 @@ export function createEventsRoutes(
                     await stream.writeSSE({ data: JSON.stringify(item.event), id: item.eventId })
                 }
                 await manager.drainPending(subscriptionId)
+
+                // Progress is never replayed (it is stale by then): hand a
+                // freshly opened session view the current state instead.
+                const progress = resolvedSessionId ? getSyncEngine()?.getSessionProgress(resolvedSessionId) : null
+                if (progress && resolvedSessionId) {
+                    await stream.writeSSE({
+                        data: JSON.stringify({
+                            type: 'session-progress',
+                            namespace,
+                            sessionId: resolvedSessionId,
+                            progress
+                        })
+                    })
+                }
 
                 await new Promise<void>((resolve) => {
                     const done = () => resolve()

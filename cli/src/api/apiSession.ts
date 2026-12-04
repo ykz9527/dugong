@@ -13,6 +13,7 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from "@hapi/protocol"
 import { backgroundTaskIds, countBackgroundTasks, isBackgroundTaskSnapshotMessage, type BackgroundTaskCounts } from '@hapi/protocol/messages'
 import { AwaitedBackgroundTasks } from './awaitedBackgroundTasks'
 import type { SessionEndReason } from '@hapi/protocol'
+import type { SessionProgressReport } from '@hapi/protocol/schemas'
 import type { ClientToServerEvents, ServerToClientEvents, TerminalOutputPayload, Update } from '@hapi/protocol'
 import {
     AgentTerminalInputPayloadSchema,
@@ -1125,6 +1126,14 @@ export class ApiSessionClient extends EventEmitter {
             ...(runtime ?? {}),
             ...this.backgroundTaskAlivePayload()
         })
+    }
+
+    /** Live turn progress (see `SessionProgressReporter`); dropped while offline. */
+    sendSessionProgress(progress: SessionProgressReport): void {
+        if (this.state !== 'active') {
+            return
+        }
+        this.socket.volatile.emit('session-progress', { sid: this.sessionId, progress })
     }
 
     /**

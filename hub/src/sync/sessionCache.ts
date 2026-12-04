@@ -6,6 +6,7 @@ import { EventPublisher } from './eventPublisher'
 import { extractTodoWriteTodosFromMessageContent, TodosSchema } from './todos'
 import { extractBackgroundTaskDelta } from './backgroundTasks'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
+import type { SessionProgress, SessionProgressReport } from '@hapi/protocol/schemas'
 
 const QUEUED_MESSAGE_THINKING_GRACE_MS = 15_000
 // tiann/hapi#919: metadata writers (renameSession, clearSessionArchiveMetadata,
@@ -25,6 +26,8 @@ export class SessionCache {
     private readonly deduplicateInProgress: Set<string> = new Set()
     private readonly deduplicatePending: Set<string> = new Set()
     private readonly pendingThinkingUntilBySessionId: Map<string, number> = new Map()
+    /** Live turn progress; memory only, cleared whenever a turn ends. */
+    private readonly progressBySessionId: Map<string, SessionProgress> = new Map()
     private readonly runtimeConfigUpdatedAtBySessionId: Map<string, Partial<Record<RuntimeConfigKey, number>>> = new Map()
 
     constructor(
@@ -319,6 +322,7 @@ export class SessionCache {
 
         if (patch.active !== undefined) session.active = patch.active
         if (patch.thinking !== undefined) session.thinking = patch.thinking
+        if (!session.thinking) this.clearProgress(session.id)
         if (patch.activeAt !== undefined) session.activeAt = patch.activeAt
         if (patch.updatedAt !== undefined) session.updatedAt = Math.max(session.updatedAt, patch.updatedAt)
         if (patch.model !== undefined) session.model = patch.model
@@ -410,6 +414,9 @@ export class SessionCache {
             session.activeTurnStartedAt = hubNow
         } else if (wasThinking && !session.thinking) {
             session.activeTurnStartedAt = null
+        }
+        if (!session.thinking) {
+            this.clearProgress(session.id)
         }
         if (requestedThinking || pendingThinkingUntil <= hubNow) {
             this.pendingThinkingUntilBySessionId.delete(session.id)
@@ -710,6 +717,7 @@ export class SessionCache {
         session.thinking = false
         session.thinkingAt = t
         session.activeTurnStartedAt = null
+        this.clearProgress(session.id)
         session.backgroundTaskCount = 0
         session.backgroundAgentCount = 0
         session.backgroundAwaitedCount = 0
@@ -733,6 +741,45 @@ export class SessionCache {
         })
     }
 
+    getProgress(sessionId: string): SessionProgress | null {
+        return this.progressBySessionId.get(sessionId) ?? null
+    }
+
+    /**
+     * Stamp a CLI progress report on the hub clock and pass it to the open
+     * session view. Reports outside a turn are late arrivals and dropped, so
+     * a finished turn cannot show progress again.
+     */
+    handleSessionProgress(sessionId: string, report: SessionProgressReport, now: number = Date.now()): void {
+        const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+        if (!session || !session.active || !session.thinking) {
+            return
+        }
+        const previous = this.progressBySessionId.get(sessionId)
+        const toolName = report.phase === 'tool' || report.phase === 'running' ? report.toolName : null
+        // Same phase as before: keep its start so transport jitter cannot
+        // nudge the displayed seconds back and forth.
+        const phaseStartedAt = previous && previous.phase === report.phase && previous.toolName === toolName
+            ? previous.phaseStartedAt
+            : now - report.phaseElapsedMs
+        const progress: SessionProgress = {
+            phase: report.phase,
+            toolName,
+            outputChars: report.outputChars,
+            phaseStartedAt,
+            lastOutputAt: report.sinceOutputMs === null ? null : now - report.sinceOutputMs
+        }
+        this.progressBySessionId.set(sessionId, progress)
+        this.publisher.emit({ type: 'session-progress', sessionId, progress })
+    }
+
+    private clearProgress(sessionId: string): void {
+        if (!this.progressBySessionId.delete(sessionId)) {
+            return
+        }
+        this.publisher.emit({ type: 'session-progress', sessionId, progress: null })
+    }
+
     expireInactive(now: number = Date.now()): string[] {
         const sessionTimeoutMs = 30_000
         // Thinking sessions get a longer offline grace: turns routinely outlive brief
@@ -750,6 +797,7 @@ export class SessionCache {
             session.active = false
             this.store.sessions.setSessionActive(session.id, false, now, session.namespace)
             session.thinking = false
+            this.clearProgress(session.id)
             session.activePermissionMode = undefined
             // A CLI that went silent can no longer release what it declared.
             session.backgroundAwaitedCount = 0

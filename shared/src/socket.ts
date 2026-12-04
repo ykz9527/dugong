@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
-import type { SessionEndReason } from './schemas'
+import type { SessionEndReason, SessionProgressReport } from './schemas'
 export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
@@ -294,6 +294,8 @@ export interface ClientToServerEvents {
     }) => void
   /** CLI agent finished session/load (or equivalent) and can accept prompts. */
     'session-ready': (data: { sid: string; time: number }) => void
+    /** What the agent is producing in the running turn; see `SessionProgressSchema`. */
+    'session-progress': (data: { sid: string; progress: SessionProgressReport }) => void
     'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     // Media the agent just generated, pushed so the hub keeps a copy that

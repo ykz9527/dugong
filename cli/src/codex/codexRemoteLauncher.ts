@@ -35,6 +35,7 @@ import {
     type RemoteLauncherExitReason
 } from '@/modules/common/remote/RemoteLauncherBase';
 import { CodexConversationHistory } from './conversationHistory';
+import { CodexStreamProgress } from './utils/codexProgress';
 
 
 
@@ -2751,10 +2752,12 @@ class CodexRemoteLauncher extends RemoteLauncherBase {
         };
 
         let codexEventQueue: Promise<void> | null = null;
+        const codexStreamProgress = new CodexStreamProgress(session.progress);
 
         const handleCodexEvent = async (msg: Record<string, unknown>): Promise<void> => {
             const msgType = asString(msg.type);
             if (!msgType) return;
+            codexStreamProgress.apply(msgType, msg);
             const eventTurnId = asString(msg.turn_id ?? msg.turnId);
             const eventThreadId = asString(msg.thread_id ?? msg.threadId);
             const isTerminalEvent = msgType === 'task_complete' || msgType === 'turn_aborted' || msgType === 'task_failed';

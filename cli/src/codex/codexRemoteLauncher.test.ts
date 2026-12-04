@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import type { EnhancedMode } from './loop';
+import { SessionProgressReporter } from '@/agent/sessionProgress';
 
 const harness = vi.hoisted(() => ({
     notifications: [] as Array<{ method: string; params: unknown }>,
@@ -1193,6 +1194,7 @@ function createSessionStub(
         codexCliOverrides: undefined,
         sessionId: null as string | null,
         thinking: false,
+        progress: new SessionProgressReporter(() => {}),
         getPermissionMode() {
             return currentPermissionMode;
         },

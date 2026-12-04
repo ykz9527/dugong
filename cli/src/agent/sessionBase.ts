@@ -9,6 +9,7 @@ import type {
     SessionPermissionMode
 } from '@/api/types';
 import { logger } from '@/ui/logger';
+import { SessionProgressReporter } from './sessionProgress';
 
 export type AgentSessionBaseOptions<Mode> = {
     api: ApiClient;
@@ -42,6 +43,8 @@ export class AgentSessionBase<Mode> {
     sessionId: string | null;
     mode: 'local' | 'remote' = 'local';
     thinking: boolean = false;
+    /** What the agent is producing in the running turn; launchers feed it. */
+    readonly progress: SessionProgressReporter;
 
     private sessionFoundCallbacks: ((sessionId: string) => void)[] = [];
     private readonly applySessionIdToMetadata: (metadata: Metadata, sessionId: string, extras?: Partial<Metadata>) => Metadata;
@@ -81,6 +84,8 @@ export class AgentSessionBase<Mode> {
         this.serviceTier = opts.serviceTier;
         this.collaborationMode = opts.collaborationMode;
 
+        this.progress = new SessionProgressReporter((report) => this.client.sendSessionProgress(report));
+
         this.queue.onBatchConsumed = opts.acknowledgeMessagesOnDequeue === false
             ? null
             : (localIds) => this.client.emitMessagesConsumed(localIds);
@@ -93,8 +98,14 @@ export class AgentSessionBase<Mode> {
     }
 
     onThinkingChange = (thinking: boolean) => {
+        const wasThinking = this.thinking;
         this.thinking = thinking;
         this.client.keepAlive(thinking, this.mode, this.getKeepAliveRuntime());
+        if (thinking && !wasThinking) {
+            this.progress.beginTurn();
+        } else if (!thinking && wasThinking) {
+            this.progress.endTurn();
+        }
     };
 
     pushKeepAlive = () => {
@@ -138,6 +149,7 @@ export class AgentSessionBase<Mode> {
     };
 
     stopKeepAlive = (): void => {
+        this.progress.endTurn();
         if (this.keepAliveInterval) {
             clearInterval(this.keepAliveInterval);
             this.keepAliveInterval = null;

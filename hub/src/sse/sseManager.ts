@@ -282,6 +282,10 @@ export class SSEManager {
     }
 
     broadcast(event: SyncEvent): void {
+        if (event.type === 'session-progress') {
+            this.broadcastEphemeral(event)
+            return
+        }
         const seq = this.recordEvent(event)
         for (const connection of this.connections.values()) {
             if (!this.shouldSend(connection, event)) {
@@ -331,6 +335,26 @@ export class SSEManager {
 
         clearInterval(this.heartbeatTimer)
         this.heartbeatTimer = null
+    }
+
+    /**
+     * Live-only events (turn progress, about once a second per busy
+     * session): no sequence number, no replay buffer, so they can neither
+     * evict real events from the resume window nor be replayed stale. Only
+     * the open session's own stream gets them.
+     */
+    private broadcastEphemeral(event: Extract<SyncEvent, { type: 'session-progress' }>): void {
+        for (const connection of this.connections.values()) {
+            if (connection.pending || connection.sessionId !== event.sessionId) {
+                continue
+            }
+            if (!event.namespace || event.namespace !== connection.namespace) {
+                continue
+            }
+            void Promise.resolve(connection.send(event)).catch(() => {
+                this.unsubscribe(connection.id)
+            })
+        }
     }
 
     private shouldSend(connection: SSEConnection, event: SyncEvent): boolean {

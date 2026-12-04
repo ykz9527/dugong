@@ -2081,6 +2081,7 @@ function SessionChatInner(props: SessionChatProps) {
                         allowSendWhenInactive
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
+                        activeTurnStartedAt={props.session.activeTurnStartedAt ?? null}
                         agentState={props.session.agentState}
                         backgroundTaskCount={props.session.backgroundTaskCount}
                         backgroundAgentCount={props.session.backgroundAgentCount}

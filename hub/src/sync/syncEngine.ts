@@ -13,7 +13,7 @@ import {
     isMachineCapabilitySkewed,
 } from '@hapi/protocol/runnerCapabilities'
 import type { AgyTranscriptCursor, ClaudeModelsResponse, ClaudeTranscriptCursor, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, MachineCreateDirectoryResponse, MessageDeliveryMode, UserTurn, MessagesResponse, QueuedStateResponse, RemoveWorktreeRequest, RemoveWorktreeResponse, SlashCommandsResponse } from '@hapi/protocol/apiTypes'
-import type { SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
+import type { SessionProgress, SessionProgressReport, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { unwrapRoleWrappedRecordEnvelope, type BackgroundTaskCounts } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
@@ -538,6 +538,14 @@ export class SyncEngine {
         this.sessionCache.handleSessionAlive(payload)
         this.messageService.replayImmediateQueuedMessages(payload.sid)
         this.triggerDedupIfNeeded(payload.sid)
+    }
+
+    handleSessionProgress(sessionId: string, report: SessionProgressReport): void {
+        this.sessionCache.handleSessionProgress(sessionId, report)
+    }
+
+    getSessionProgress(sessionId: string): SessionProgress | null {
+        return this.sessionCache.getProgress(sessionId)
     }
 
     handleSessionReady(payload: { sid: string; time: number }): void {

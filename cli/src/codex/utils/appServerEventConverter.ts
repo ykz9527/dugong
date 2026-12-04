@@ -908,7 +908,7 @@ export class AppServerEventConverter {
                 this.lastAgentMessageDeltaByItemId.set(itemId, delta);
                 const prev = this.agentMessageBuffers.get(itemId) ?? '';
                 this.agentMessageBuffers.set(itemId, prev + delta);
-                events.push(scoped({ type: 'agent_message_delta' }));
+                events.push(scoped({ type: 'agent_message_delta', delta }));
             }
             return events;
         }

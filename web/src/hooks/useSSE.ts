@@ -26,6 +26,8 @@ import { applyTaskUpdateToLists } from '@/lib/taskListPatch'
 import { getActiveWorkspaceRoots, useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { clearMessageWindow, getMessageWindowState, ingestIncomingMessages, markMessagesConsumed, markMessagesIndeterminate, markMessagesRequeued, removeOptimisticMessage, updateMessageStatus } from '@/lib/message-window-store'
 import { applySessionDetailPatch } from '@/lib/sessionPatch'
+import { setSessionProgress } from '@/lib/sessionProgressStore'
+import { noteHubTime } from '@/lib/hubClock'
 
 // Pure patch-application rules live in @/lib/sessionPatch (React-free, shared
 // with the fixture generator); re-exported here so hook consumers and existing
@@ -826,11 +828,18 @@ export function useSSE(options: {
             lastActivityAtRef.current = Date.now()
 
             if (event.type === 'heartbeat') {
+                noteHubTime(event.data?.timestamp)
+                return
+            }
+
+            if (event.type === 'session-progress') {
+                setSessionProgress(event.sessionId, event.progress)
                 return
             }
 
             if (event.type === 'connection-changed') {
                 const data = event.data
+                noteHubTime(data?.serverTime)
                 if (data && typeof data === 'object' && 'subscriptionId' in data) {
                     const nextId = (data as { subscriptionId?: unknown }).subscriptionId
                     if (typeof nextId === 'string' && nextId.length > 0) {

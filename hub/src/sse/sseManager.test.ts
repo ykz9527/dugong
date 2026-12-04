@@ -359,4 +359,27 @@ describe('SSEManager reconnect replay', () => {
         expect(fresh.replay).toHaveLength(1)
         expect(fresh.replay[0]?.event).toMatchObject({ sessionId: 'big-3' })
     })
+
+    it('sends turn progress live to the session stream only, outside the replay buffer', () => {
+        const manager = new SSEManager(0, new VisibilityTracker())
+        const global = subscribeCollecting(manager, 'global', { all: true })
+        const session = subscribeCollecting(manager, 'session', { sessionId: 's1' })
+        const other = subscribeCollecting(manager, 'other', { sessionId: 's2' })
+        const progress = { phase: 'text' as const, toolName: null, outputChars: 10, phaseStartedAt: 1, lastOutputAt: 2 }
+
+        manager.broadcast({ type: 'session-updated', sessionId: 's1', namespace: 'alpha' })
+        manager.broadcast({ type: 'session-progress', sessionId: 's1', namespace: 'alpha', progress })
+        manager.broadcast({ type: 'session-progress', sessionId: 's1', namespace: 'beta', progress })
+
+        expect(session.sent.map((item) => item.event.type)).toEqual(['session-updated', 'session-progress'])
+        expect(session.sent[1]?.eventId).toBeUndefined()
+        expect(global.sent.map((item) => item.event.type)).toEqual(['session-updated'])
+        expect(other.sent).toHaveLength(0)
+
+        // Not replayed: a resume from the first event finds nothing missed.
+        manager.unsubscribe('session')
+        const resumed = subscribeCollecting(manager, 'session-2', { sessionId: 's1', resumeFrom: session.sent[0]?.eventId })
+        expect(resumed.resume).toBe('ok')
+        expect(resumed.replay).toHaveLength(0)
+    })
 })

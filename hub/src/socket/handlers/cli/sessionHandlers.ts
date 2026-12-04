@@ -12,6 +12,7 @@ import { extractBackgroundTaskCount, extractBackgroundTaskDelta } from '../../..
 import { shouldRecordSessionActivity } from '../../../sync/sessionActivity'
 import type { CliSocketWithData } from '../../socketTypes'
 import type { SessionEndReason } from '@hapi/protocol'
+import { SessionProgressReportSchema, type SessionProgressReport } from '@hapi/protocol/schemas'
 import type { AccessErrorReason, AccessResult } from './types'
 import { isStorableGeneratedMedia, saveGeneratedMedia } from '../../../generatedMedia/store'
 import { getHapiHomeDir } from '../../../scratchlistAttachments/storage'
@@ -71,6 +72,11 @@ const messageSchema = z.object({
     createdAt: z.number().optional()
 })
 
+const sessionProgressPayloadSchema = z.object({
+    sid: z.string(),
+    progress: SessionProgressReportSchema
+})
+
 const updateMetadataSchema = z.object({
     sid: z.string(),
     expectedVersion: z.number().int(),
@@ -109,6 +115,7 @@ export type SessionHandlersDeps = {
     onBackgroundTaskDelta?: (sessionId: string, delta: { started: number; completed: number }) => void
     onBackgroundTaskCount?: (sessionId: string, counts: BackgroundTaskCounts) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
+    onSessionProgress?: (sessionId: string, report: SessionProgressReport) => void
     /** Delegates session-end immediate-queue sweep to the MessageService layer. */
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
     /** Drops the queued-thinking grace so synchronous CLI handlers (e.g. slash
@@ -117,7 +124,7 @@ export type SessionHandlersDeps = {
 }
 
 export function registerSessionHandlers(socket: CliSocketWithData, deps: SessionHandlersDeps): void {
-    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTaskDelta, onBackgroundTaskCount, onSessionActivity, onSweepImmediateQueued, onMessagesConsumed } = deps
+    const { store, resolveSessionAccess, emitAccessError, onSessionAlive, onSessionReady, onSessionEnd, onWebappEvent, onBackgroundTaskDelta, onBackgroundTaskCount, onSessionActivity, onSessionProgress, onSweepImmediateQueued, onMessagesConsumed } = deps
 
     socket.on('message', (data: unknown) => {
         const parsed = messageSchema.safeParse(data)
@@ -386,6 +393,19 @@ export function registerSessionHandlers(socket: CliSocketWithData, deps: Session
             return
         }
         onSessionAlive?.(data)
+    })
+
+    socket.on('session-progress', (data: unknown) => {
+        const parsed = sessionProgressPayloadSchema.safeParse(data)
+        if (!parsed.success) {
+            return
+        }
+        const sessionAccess = resolveSessionAccess(parsed.data.sid)
+        if (!sessionAccess.ok) {
+            emitAccessError('session', parsed.data.sid, sessionAccess.reason)
+            return
+        }
+        onSessionProgress?.(parsed.data.sid, parsed.data.progress)
     })
 
     socket.on('session-ready', (data: SessionReadyPayload) => {

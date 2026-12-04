@@ -3,6 +3,7 @@ import { Server, type DefaultEventsMap } from 'socket.io'
 import { jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
+import type { SessionProgressReport } from '@hapi/protocol/schemas'
 import type { Store } from '../store'
 import { getConfiguration } from '../configuration'
 import { constantTimeEquals } from '../utils/crypto'
@@ -48,6 +49,7 @@ export type SocketServerDeps = {
     onBackgroundTaskDelta?: (sessionId: string, delta: { started: number; completed: number }) => void
     onBackgroundTaskCount?: (sessionId: string, counts: BackgroundTaskCounts) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void
+    onSessionProgress?: (sessionId: string, report: SessionProgressReport) => void
     onSweepImmediateQueued?: (sessionId: string, now: number) => void
     onMessagesConsumed?: (sessionId: string) => void
 }
@@ -138,6 +140,7 @@ export function createSocketServer(deps: SocketServerDeps): {
             onBackgroundTaskDelta: deps.onBackgroundTaskDelta,
             onBackgroundTaskCount: deps.onBackgroundTaskCount,
             onSessionActivity: deps.onSessionActivity,
+            onSessionProgress: deps.onSessionProgress,
             onSweepImmediateQueued: deps.onSweepImmediateQueued,
             onMessagesConsumed: deps.onMessagesConsumed
         })

@@ -1,3 +1,4 @@
+import { TurnProgress } from '@/components/AssistantChat/TurnProgress'
 import {
     backgroundAgentCountOf,
     getCodexCollaborationModeLabel,
@@ -59,7 +60,7 @@ function getConnectionStatus(
     backgroundTaskCount: number,
     backgroundAgentCount: number,
     t: (key: string) => string
-): { text: string; color: string; dotColor: string; isPulsing: boolean } {
+): { text: string; color: string; dotColor: string; isPulsing: boolean; filler?: boolean } {
     const hasPermissions = agentState?.requests && Object.keys(agentState.requests).length > 0
 
     // Voice connecting takes priority
@@ -96,7 +97,8 @@ function getConnectionStatus(
             text: vibingMessage,
             color: 'text-[var(--app-fg)]',
             dotColor: 'bg-[var(--app-fg)]',
-            isPulsing: true
+            isPulsing: true,
+            filler: true
         }
     }
 
@@ -208,6 +210,10 @@ export function shouldShowCodexFastBadge(
 export function StatusBar(props: {
     active: boolean
     thinking: boolean
+    /** Enables the live turn timer and progress while `thinking`. */
+    sessionId?: string
+    /** Hub clock; null when the hub did not see the turn start. */
+    activeTurnStartedAt?: number | null
     agentState: AgentState | null | undefined
     backgroundTaskCount?: number
     backgroundAgentCount?: number
@@ -313,6 +319,7 @@ export function StatusBar(props: {
         ? formatCompactReasoningLabel(reasoningEffort)
         : null
     const codexFastMode = shouldShowCodexFastBadge(props.agentFlavor, props.serviceTier)
+    const showTurnProgress = props.active && props.thinking && Boolean(props.sessionId)
 
     return (
         <div className="flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
@@ -321,17 +328,21 @@ export function StatusBar(props: {
                     <span
                         className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
                     />
-                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color}`}>
+                    {/* While the turn line shows, phones drop the filler word for it. */}
+                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color} ${showTurnProgress && connectionStatus.filler ? 'hidden sm:inline' : ''}`}>
                         {connectionStatus.text}
                     </span>
                 </div>
+                {showTurnProgress ? (
+                    <TurnProgress sessionId={props.sessionId ?? ''} turnStartedAt={props.activeTurnStartedAt ?? null} />
+                ) : null}
                 {contextUsageLabel ? (
                     <Popover.Root>
                         <Popover.Trigger asChild>
                             <button
                                 type="button"
                                 aria-label={t('misc.contextDetails')}
-                                className={`min-w-0 cursor-pointer whitespace-nowrap rounded-sm bg-transparent p-0 text-[10px] leading-4 outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] ${contextWarning?.color ?? 'text-[var(--app-hint)]'}`}
+                                className={`shrink-0 cursor-pointer whitespace-nowrap rounded-sm bg-transparent p-0 text-[10px] leading-4 outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-link)] ${contextWarning?.color ?? 'text-[var(--app-hint)]'}`}
                             >
                                 <span className="sm:hidden">{compactContextUsageLabel}</span>
                                 <span className="hidden items-center gap-2 sm:inline-flex">
