@@ -210,6 +210,7 @@ export function isRenderIrrelevantPatch(current: SessionSummary, next: SessionSu
         && current.backgroundTaskCount === next.backgroundTaskCount
         && current.backgroundAgentCount === next.backgroundAgentCount
         && current.backgroundAwaitedCount === next.backgroundAwaitedCount
+        && current.derivedToolWork === next.derivedToolWork
         && current.model === next.model
         && current.modelReasoningEffort === next.modelReasoningEffort
         && current.effort === next.effort
@@ -694,6 +695,9 @@ export function useSSE(options: {
                         : current.backgroundTaskCount,
                     backgroundAgentCount: patch.backgroundAgentCount ?? current.backgroundAgentCount,
                     backgroundAwaitedCount: patch.backgroundAwaitedCount ?? current.backgroundAwaitedCount,
+                    derivedToolWork: Object.prototype.hasOwnProperty.call(patch, 'derivedToolWork')
+                        ? patch.derivedToolWork === true
+                        : current.derivedToolWork === true,
                     model: Object.prototype.hasOwnProperty.call(patch, 'model') ? patch.model ?? null : current.model,
                     modelReasoningEffort: Object.prototype.hasOwnProperty.call(patch, 'modelReasoningEffort')
                         ? patch.modelReasoningEffort ?? null

@@ -463,7 +463,7 @@ describe('Codex Desktop import routes', () => {
 
             expect(result.success).toBe(false)
             if (result.success) throw new Error('Expected active-session transcript import to fail')
-            expect(result.error).toContain('matching HAPI session is active')
+            expect(result.error).toContain('matching dugong session is active')
             expect(store.sessions.getSessionsByNamespace('default')).toHaveLength(1)
             expect(store.messages.getAllMessages(liveSession.id)).toHaveLength(1)
         } finally {

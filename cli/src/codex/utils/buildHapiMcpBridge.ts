@@ -78,7 +78,7 @@ export async function buildHapiMcpBridge(
     if (client.isPending()) {
         const materialized = await client.materialize();
         if (!materialized) {
-            throw new Error(`Failed to materialize HAPI session ${client.sessionId} before MCP bridge start`);
+            throw new Error(`Failed to materialize dugong session ${client.sessionId} before MCP bridge start`);
         }
     }
     // Belt-and-suspenders: onMaterialized already exports; keep env set for non-lazy too.

@@ -109,7 +109,7 @@ function updateMetadataWithRetry(
 ): Metadata {
     for (let attempt = 0; attempt < 5; attempt += 1) {
         const current = store.sessions.getSessionByNamespace(sessionId, namespace)
-        if (!current) throw new Error('Imported HAPI session disappeared')
+        if (!current) throw new Error('Imported dugong session disappeared')
         const next = transform(storedMetadata(current))
         const result = store.sessions.updateSessionMetadata(
             sessionId,
@@ -267,7 +267,7 @@ export function importPiSession(options: {
         return { piSessionId: transcript.id, hapiSessionId: stored.id, error: { code: 'transcript_diverged', message: delta.error } }
     }
     if (stored.active && delta.messages.length > 0) {
-        const message = 'The HAPI Pi session is active; stop it before importing native history changes'
+        const message = 'The dugong Pi session is active; stop it before importing native history changes'
         markImportState(store, engine, stored.id, namespace, transcript, machine.id, 'failed', message)
         return { piSessionId: transcript.id, hapiSessionId: stored.id, error: { code: 'session_active', message } }
     }

@@ -198,7 +198,7 @@ export function importAgySession(options: {
         return {
             agySessionId: transcript.id,
             hapiSessionId: stored.id,
-            error: { code: 'session_active', message: 'The HAPI session for this conversation is active; stop it before importing new history' }
+            error: { code: 'session_active', message: 'The dugong session for this conversation is active; stop it before importing new history' }
         }
     }
 

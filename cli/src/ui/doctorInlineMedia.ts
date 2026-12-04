@@ -234,7 +234,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     console.log(chalk.bold('\nAgent inline path'))
     console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge)'))
     if (shellFallbackAvailable) {
-        console.log(chalk.gray('  2. Shell fallback (HAPI session id prefix, not cursorSessionId):'))
+        console.log(chalk.gray('  2. Shell fallback (dugong session id prefix, not cursorSessionId):'))
         if (withBridge.length > 0) {
             console.log(chalk.green(`    ${formatInlineMediaCommand(scriptPath, withBridge[0].prefix)}`))
         } else if (envSessionId) {

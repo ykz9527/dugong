@@ -327,3 +327,76 @@ agy 会话现在有的：
 
 - 37.1 上 agy 的共享设置是 `toolPermission: always-proceed`，所以 `request-review` 下 agy 不会来要批准。这和换实现无关。
 - 后台命令结束后的唤醒轮会多一个页脚，耗时 0 秒。这是上游的行为。
+
+## 第 3 批合入记录：hub 稳定性
+
+5 个上游提交，压成一个同步提交。前 3 个直接摘，只有小冲突；后 2 个按功能手工移植，因为上游在同一批文件上已有 dugong 没有的改动。
+
+| 上游提交 | 内容 | 怎么合的 |
+|---|---|---|
+| `e733dffe` #2223 | SSE 慢客户端的写入上限；CLI 重放已存的消息时不再重复广播 | 摘。`sessionHandlers.ts` 冲突只留去重那两行；测试里去掉 dugong 没有的 `onAgentProgress` |
+| `07de54b6` #2352 | 会话结束时只清理排队中的用户消息，不再把带 localId 的事件行当成消息 | 摘。导入行冲突，dugong 没有 `hasUnreadMessageContent` |
+| `d254ce1e` #2545 | CLI 的权限处理器不再整段会话保留每个工具调用的输入（内存泄漏） | 摘。`reset()` 冲突，去掉 dugong 没有的 `steerDenied` |
+| `ce6d074a` #2351 | runner 的子进程意外退出时立即告诉 hub，会话马上变成不活跃，不用等 30 秒 keep-alive | hub 和 shared 部分照搬；`cli/src/runner/run.ts` 手工移植：主动停止的进程不上报，只保留这次停止真正杀掉的 pid。另外从上游拿了 `hostStartMarker`：CLI 在 runner 起的会话的 metadata 里记下进程启动时间，hub 用它确认上报的是当前这一代进程 |
+| `a9e4d445` #2470 | 按"有没有没结束的工具调用"判断会话在干活，自主运行的轮次不再显示成等待；CLI 在自主轮次开始输出时重新置 `thinking` | 手工移植，见下 |
+
+`a9e4d445` 的适配：
+
+- 上游的判断依赖它的工具调用"同一行原地更新"，dugong 每次更新都是新的一行。所以 dugong 里一个调用的 `completed` 或 `failed` 更新行也算结束，`ready` 事件（agent 报告本轮结束）之前的调用都算结束。这样被停止、没等到结果的调用不会让会话一直转圈。
+- 上游的会话 job dugong 没有，那部分不拿。
+- `derivedToolWork` 只影响显示：会话列表的转圈和"运行中"分组。任务看板的列不看它，仍按 `thinking`、后台 agent 和等待中的后台任务判断。
+- 重新置 `thinking` 会影响看板：后台命令结束后 agent 自己开始的一轮，任务会回到"运行中"，这一轮结束再回到 review。看板的注释本来就是这么假设的。
+- 上游在 keep-alive 超时时还清零后台任务数，没拿：会话只是短暂断线时，重连后 CLI 不一定重发后台任务快照，看板会过早把任务放到 review。
+
+没拿的：
+
+- `88c2c137` #2616（agent 通过 MCP 声明自己在等待）：dugong 已有 `await_background_task`，作用相同。
+- `deaaec18` #2464 不在这一批的范围里。
+
+验证：
+
+- `bun typecheck` 通过；hub、web、shared 测试全过，`gen:fixtures` 无差异。cli 只有 scanner 的 7 个失败，`main` 上同样失败。全量跑时 hub 的 `migration-v9` 和 cli 的一个启动失败恢复测试各超时过一次，单独重跑通过。
+- 移植的测试：上游的 `getLiveToolWork`、`sessionCache.derivedWork`、`syncEngine.derivedWork`、`sessionChildExited`、`childExitNotice` 测试，按 dugong 的存储方式改写；另加了"多行更新"和"`ready` 结束调用"两个用例。`run.intentionalStop.test.ts` 留了两个用例（pid 被复用后的意外退出要上报；主动停止的不上报），共享 Codex wrapper 那个用例依赖 dugong 没有的代码，没搬。去掉主动停止的判断或去掉释放逻辑，各有一个用例失败。
+- 真机：隔离的 hub 和 runner，起一个 agy 会话后 `kill -9` 它的 CLI 进程，hub 0.45 秒后把会话标为不活跃（原来要 30 秒）。之后从 hub 恢复正常；归档走正常的停止流程，没有被当成意外退出。
+
+## 第 9 批合入记录：额度显示和分块上传
+
+3 个上游提交，压成一个同步提交。没有改数据库结构版本；passkey 按决定不拿；已读同步暂缓，见下。
+
+| 上游提交 | 内容 | 怎么合的 |
+|---|---|---|
+| `31cb262e` #2389 | 设置 → 用量页显示各 CLI 账号的额度和限速窗口；hub 新增 `GET /api/usage/quotas`，经机器 RPC 向 runner 取；CLI 从 Codex、agy 和主 agent 读额度 | 摘，冲突手工解。网页部分按 `web/DESIGN.md` 重写，见下。按机器查额度的路由网页不用，没拿。上游的 `agentAvailability` dugong 没有，只补了"命令在不在 PATH 上"这一个函数。`HAPI_HOME` 改成 `DUGONG_HOME` |
+| `d01acf99` #2451 | 主 agent 的套餐额度按需读取（`get_usage`），并从会话的 `initialize` 应答里记下账号 | 摘，跟着 `31cb262e` 一起合 |
+| `30835911` #2429 | 大附件分块上传：网页按 4 MiB 一块发，hub 转给 CLI 写盘；上限从 50 MB 提到 512 MiB（`DUGONG_MAX_UPLOAD_BYTES` 可调，最高 10 GiB） | 摘。CLI 端去掉上游的 `retainedUploadDirs`，会话清理上传目录时一并关掉未完成的分块上传。老 CLI 没有新 RPC 时 hub 回 503 `rpc_target_missing`，网页对 50 MB 以内的文件退回单次上传 |
+
+额度页的适配：
+
+- 用设置页现有的部件：分组标题、账号台账行、右对齐的胶囊"刷新"按钮。只用黑、白、灰，不加新颜色。
+- 每个窗口一行：左边"名称 · 重置时间"，右边"剩余 N%"，下面 4px 的进度条。剩余 ≤ 20% 文字用警告色；剩余 ≤ 5% 文字和进度条用红色。
+- 手机宽度下账号邮箱单独一行，不挤掉套餐名。
+- 刷新失败时保留上次的数据，只加一行红色提示。
+- 文案按 DESIGN.md §8：短词，中文不用"您"和感叹号。
+- agy 的 `agy -p /usage` 在 37.1 上要 7 秒左右，上游 5 秒超时会报错。改成 15 秒，仍在 hub 20 秒的 RPC 期限内。
+
+用量统计的修正（随 `31cb262e`）：
+
+- hub 解析 agy 每轮汇总里的 token 数。原来 agy 的用量不计入。
+- `usage_scan_state` 加 `parser_version` 列。hub 第一次启动时发现版本变了，清空扫描进度，重扫一遍会话文件。数据库结构版本不变（仍是 35）。
+
+已读同步（`5ef4304a`、`6ed83eda`、`3aac283b`）暂缓，等负责人再定：
+
+- 上游用它在多个客户端之间同步会话列表的未读标记。dugong 的主界面是任务列表，会话列表组件没有挂出来，未读只出现在 @ 会话的提示里，看得见的收益很小。
+- 代价大：数据库迁移（`sessions` 加 4 列、`messages` 加 `content_revision`）、新接口 `PUT /api/sessions/:id/read-state`、网页的发送队列，消息分页也要改，聊天管线快照要重新生成。
+
+验证：
+
+- `bun typecheck` 通过；hub、web、shared 测试全过。cli 全量 3172 个，只有 `sessionScanner` 1 个失败（`main` 上同样失败）；另有 3 个启动类测试在全量跑时超时，单独重跑通过。
+- 新测试：额度页两个用例（红色和警告阈值、老 runner 提示、刷新失败保留数据），上游的 `agentQuotas`、分块上传的 CLI、hub、shared 测试。
+- 真机，隔离的 hub 和 runner：
+  - 额度：Codex、agy（4 个窗口）、主 agent 三个账号都读到，约 9 秒。浏览器里看了桌面、手机，浅色、深色。
+  - 分块上传：API 传 20 MB、网页附件传 60 MB，落盘大小和 sha256 都一致；跳块回 400，中止后再提交回 404 且临时文件删掉，超过 512 MiB 回 413。
+
+部署前注意：
+
+- 额度和分块上传都要新的 CLI。runner 和会话没重启前，额度页显示"runner 版本过旧"，大于 50 MB 的附件仍会被拒。
+- hub 第一次启动会重扫一遍用量，会话文件多时要一会儿，扫完之前用量页的数字不全。

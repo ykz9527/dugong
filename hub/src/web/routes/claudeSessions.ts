@@ -326,7 +326,7 @@ export function updateMetadataWithRetry(
 ): Metadata {
     for (let attempt = 0; attempt < 5; attempt += 1) {
         const current = store.sessions.getSessionByNamespace(sessionId, namespace)
-        if (!current) throw new Error('Adopted HAPI session disappeared')
+        if (!current) throw new Error('Adopted dugong session disappeared')
         const next = transform(storedMetadata(current))
         const result = store.sessions.updateSessionMetadata(
             sessionId,
@@ -431,7 +431,7 @@ export function importClaudeSession(options: {
             hapiSessionId: stored.id,
             error: {
                 code: 'session_active',
-                message: 'The HAPI session for this transcript is active; stop it before importing new history'
+                message: 'The dugong session for this transcript is active; stop it before importing new history'
             }
         }
     }

@@ -952,7 +952,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
         expect(out.ok).toBe(false)
         if (out.ok) return
         expect(out.reason).toBe('size_mismatch')
-        expect(out.message).toMatch(/HAPI tracks 6000 message/)
+        expect(out.message).toMatch(/dugong tracks 6000 message/)
         // Source untouched, no ACP placement.
         expect(existsSync(sourceStore)).toBe(true)
         expect(existsSync(join(h.acpSessionsDir, cursorSessionId))).toBe(false)

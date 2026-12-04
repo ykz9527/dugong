@@ -297,6 +297,19 @@ export interface ClientToServerEvents {
     /** What the agent is producing in the running turn; see `SessionProgressSchema`. */
     'session-progress': (data: { sid: string; progress: SessionProgressReport }) => void
     'session-end': (data: { sid: string; time: number; reason?: SessionEndReason }) => void
+    /**
+     * Machine-scoped notice that a runner's child process for a HAPI session
+     * exited without going through the normal session-end handshake (crash,
+     * SIGKILL, OOM, ...). The hub only acts when this pid + process start
+     * marker still identify the session's current owner.
+     */
+    'session-child-exited': (data: {
+        machineId: string
+        sid: string
+        pid: number
+        processStartMarker?: string
+        time: number
+    }) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     // Media the agent just generated, pushed so the hub keeps a copy that
     // outlives the session process (base64 `content`).

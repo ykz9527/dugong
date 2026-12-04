@@ -50,6 +50,7 @@ export async function claudeRemote(opts: {
      * partial messages; those deltas go only here, never to `onMessage`.
      */
     onProgressMessage?: (message: SDKMessage) => void,
+    onAccountIdentity?: (accountIdentity: string | null) => void,
     onFirstResult?: (initialMessage: string) => void,
     onCompletionEvent?: (message: string) => void,
     onSessionReset?: () => void
@@ -244,6 +245,7 @@ export async function claudeRemote(opts: {
     sdkOptions.pathToClaudeCodeExecutable = getDefaultClaudeCodePath();
 
     // Start the loop
+    let accountIdentityRequested = false;
     const response = query({
         prompt: messages,
         options: sdkOptions,
@@ -319,6 +321,14 @@ export async function claudeRemote(opts: {
             );
             logger.debugLargeJson(`[claudeRemote] Message ${message.type}`, message);
 
+            // Autonomous rounds (background tasks, scheduled follow-ups) stream
+            // assistant messages after the previous result flipped thinking off;
+            // the SDK never re-fires its own thinking signal for them. Re-bump
+            // here so the hub shows the round as working, not waiting.
+            if (message.type === 'assistant') {
+                updateThinking(true);
+            }
+
             // Handle messages
             opts.onMessage(message);
 
@@ -347,6 +357,13 @@ export async function claudeRemote(opts: {
                 updateThinking(true);
 
                 const systemInit = message as SDKSystemMessage;
+
+                if (opts.onAccountIdentity && !accountIdentityRequested) {
+                    accountIdentityRequested = true;
+                    response.getAccountIdentity().then(opts.onAccountIdentity, (e) => {
+                        logger.debug('[claudeRemote] getAccountIdentity failed', e);
+                    });
+                }
 
                 // Session id is still in memory, wait until session file is written to disk
                 // Start a watcher for to detect the session id

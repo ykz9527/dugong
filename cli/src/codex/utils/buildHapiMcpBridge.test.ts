@@ -111,7 +111,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         const client = createClient({ pending: true, sessionId: 'lazy-session-fail' })
 
         await expect(buildHapiMcpBridge(client)).rejects.toThrow(
-            'Failed to materialize HAPI session lazy-session-fail before MCP bridge start'
+            'Failed to materialize dugong session lazy-session-fail before MCP bridge start'
         )
         expect(process.env[DUGONG_SESSION_ID_ENV]).toBeUndefined()
     })

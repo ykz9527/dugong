@@ -1068,7 +1068,7 @@ export class CursorLegacyMigrator {
         const minExpectedBlobs = Math.floor(messageCount / 4)
         if (blobCount >= minExpectedBlobs) return null
         return {
-            message: `legacy store size mismatch: HAPI tracks ${messageCount} message(s) for session ${cursorSessionId} but candidate store has only ${blobCount} blob(s) (< messageCount/4 = ${minExpectedBlobs}). Refusing to transplant likely-alien content; resolve manually.`,
+            message: `legacy store size mismatch: dugong tracks ${messageCount} message(s) for session ${cursorSessionId} but candidate store has only ${blobCount} blob(s) (< messageCount/4 = ${minExpectedBlobs}). Refusing to transplant likely-alien content; resolve manually.`,
             context: { messageCount, blobCount, minExpectedBlobs, legacyStoreDbPath }
         }
     }

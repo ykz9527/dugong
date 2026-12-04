@@ -1,4 +1,5 @@
 import { INCLUSIVE_INPUT_TOKEN_USAGE_MARKER } from '@hapi/protocol/usage';
+import { recordCodexRateLimitsUpdate } from '@/agent/agentQuotas';
 import { logger } from '@/ui/logger';
 
 type ConvertedEvent = {
@@ -665,6 +666,7 @@ export class AppServerEventConverter {
         }
 
         if (method === 'account/rateLimits/updated') {
+            recordCodexRateLimitsUpdate(paramsRecord);
             return events;
         }
 

@@ -695,7 +695,7 @@ describe('runOpencode set-session-config handler', () => {
         }
 
         const messages = harness.session.sendAgentMessage.mock.calls.map((call) => (call[0] as { message: string }).message);
-        expect(messages).toEqual(['/compact is not yet supported in HAPI OpenCode sessions.']);
+        expect(messages).toEqual(['/compact is not yet supported in dugong OpenCode sessions.']);
 
         const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
         expect(messageQueue.queue).toEqual([]);
@@ -731,7 +731,7 @@ describe('runOpencode set-session-config handler', () => {
         }
 
         const messages = harness.session.sendAgentMessage.mock.calls.map((call) => (call[0] as { message: string }).message);
-        expect(messages).toEqual(['/compact is not yet supported in HAPI OpenCode sessions.']);
+        expect(messages).toEqual(['/compact is not yet supported in dugong OpenCode sessions.']);
 
         const messageQueue = harness.opencodeLoopArgs[0]?.messageQueue as { queue: unknown[] };
         expect(messageQueue.queue).toEqual([]);
