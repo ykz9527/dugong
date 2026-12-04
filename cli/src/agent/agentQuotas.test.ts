@@ -380,7 +380,7 @@ describe('agentQuotas parsers and probes', () => {
         expect(result.status).toBe('ok')
         expect(result.accountLabel).toBe('user@example.com')
         expect(result.planLabel).toBe('Pro')
-        expect(result.creditsLabel).toBe('1,250.5 credits · 2 free resets')
+        expect(result.credits).toEqual({ balance: 1250.5, freeResets: 2 })
         expect(result.buckets).toHaveLength(1)
         expect(result.buckets[0]?.remainingPercent).toBe(88)
     })

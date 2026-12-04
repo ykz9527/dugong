@@ -35,7 +35,7 @@ const PI_ABORT_OPERATION_TIMEOUT_MS = 25_000;
 const PI_COMPACT_TIMEOUT_MS = 120_000;
 
 const PI_HELP_TEXT = [
-    'Supported HAPI Pi commands:',
+    'Supported Pi commands:',
     '/compact [instructions] — compress conversation history to save context',
     '/session — show session stats (tokens, cost, context usage)',
     '/model [modelId] — show or switch the active model',
@@ -1093,7 +1093,7 @@ export async function runPi(opts: {
                 return;
             }
             case 'unsupported':
-                sendEvent(`⚠️ /${command.name} is a Pi terminal-only command and cannot run from HAPI web. Supported here: /compact, /session, /model, /help.`);
+                sendEvent(`⚠️ /${command.name} is a Pi terminal-only command and cannot run from the dugong web app. Supported here: /compact, /session, /model, /help.`);
                 return;
         }
     };

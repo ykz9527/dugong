@@ -1,11 +1,11 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AgentQuotaAccount, AgentQuotaBucket, UsageQuotasResponse, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
+import type { AgentQuotaAccount, AgentQuotaBucket, AgentQuotaCredits, UsageQuotasResponse, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
 import { Button } from '@/components/ui/button'
 import { SettingsPageContent, SettingsRow, SettingsSection, settingsPillClass, settingsRowClass } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
-import { useTranslation } from '@/lib/use-translation'
+import { useTranslation, type Locale } from '@/lib/use-translation'
 
 type UsageRange = '7d' | '30d' | 'all'
 
@@ -22,12 +22,45 @@ const AGENT_LABELS: Record<string, string> = {
     claude: 'Claude Code',
 }
 
-function formatResetTime(timestampMs: number): string {
+type Translate = (key: string, params?: Record<string, string | number>) => string
+
+function formatResetTime(timestampMs: number, locale: Locale): string {
     try {
-        return new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(timestampMs))
+        return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(timestampMs))
     } catch {
         return new Date(timestampMs).toISOString()
     }
+}
+
+/** "weekly", "5h", "24h", "7d", "90m" from the runner; null for anything else. */
+function windowName(window: string | null | undefined, t: Translate): string | null {
+    if (window === 'weekly') return t('settings.usage.quotas.window.weekly')
+    const match = window ? /^(\d+)([mhd])$/.exec(window) : null
+    return match ? t(`settings.usage.quotas.window.${match[2]}`, { count: match[1] }) : null
+}
+
+function bucketName(bucket: AgentQuotaBucket, t: Translate): string {
+    const window = windowName(bucket.window, t)
+    if (window) return bucket.group ? `${bucket.group} · ${window}` : window
+    if (!bucket.window && !bucket.group) return t('settings.usage.quotas.window.limit')
+    return bucket.label
+}
+
+function creditsText(credits: AgentQuotaCredits | null | undefined, locale: Locale, t: Translate): string | null {
+    if (!credits) return null
+    const parts: string[] = []
+    if (credits.unlimited) {
+        parts.push(t('settings.usage.quotas.credits.unlimited'))
+    } else if (typeof credits.balance === 'number') {
+        const count = credits.balance.toLocaleString(locale, { maximumFractionDigits: 2 })
+        parts.push(credits.unit
+            ? t('settings.usage.quotas.credits.balanceUnit', { count, unit: credits.unit })
+            : t('settings.usage.quotas.credits.balance', { count }))
+    }
+    if (typeof credits.freeResets === 'number' && credits.freeResets > 0) {
+        parts.push(t('settings.usage.quotas.credits.freeResets', { count: credits.freeResets }))
+    }
+    return parts.length > 0 ? parts.join(' · ') : null
 }
 
 /** Nearly out = red (a human has to act, DESIGN.md §1.1); getting low = amber warning text. */
@@ -38,7 +71,7 @@ function quotaTone(remainingPercent: number): 'out' | 'low' | null {
 }
 
 function QuotaBucketRow(props: { bucket: AgentQuotaBucket }) {
-    const { t } = useTranslation()
+    const { t, locale } = useTranslation()
     const { bucket } = props
     const remaining = Math.max(0, Math.min(100, bucket.remainingPercent))
     const tone = quotaTone(remaining)
@@ -46,8 +79,8 @@ function QuotaBucketRow(props: { bucket: AgentQuotaBucket }) {
         <div>
             <div className="flex items-baseline justify-between gap-3 text-[13px]">
                 <span className="min-w-0 truncate text-[var(--app-hint)]">
-                    {bucket.label}
-                    {bucket.resetsAt ? ` · ${t('settings.usage.quotas.resetsAt', { time: formatResetTime(bucket.resetsAt) })}` : null}
+                    {bucketName(bucket, t)}
+                    {bucket.resetsAt ? ` · ${t('settings.usage.quotas.resetsAt', { time: formatResetTime(bucket.resetsAt, locale) })}` : null}
                 </span>
                 <span className={`shrink-0 tabular-nums ${tone === 'out' ? 'text-[var(--app-accent)]' : tone === 'low' ? 'text-[var(--app-badge-warning-text)]' : 'text-[var(--app-fg)]'}`}>
                     {t('settings.usage.quotas.remaining', { remaining: String(Math.round(remaining)) })}
@@ -61,17 +94,22 @@ function QuotaBucketRow(props: { bucket: AgentQuotaBucket }) {
 }
 
 function AccountQuotaRow(props: { account: AgentQuotaAccount; machineLabel: string | null; index: number }) {
-    const { t } = useTranslation()
+    const { t, locale } = useTranslation()
     const { account } = props
-    const statusNote = account.status === 'unauthenticated'
+    // The runner's own notes are English; only an error's detail is worth showing.
+    const note = account.status === 'unauthenticated'
         ? t('settings.usage.quotas.status.unauthenticated')
         : account.status === 'custom_provider'
             ? t('settings.usage.quotas.status.custom_provider')
             : account.status === 'error'
-                ? t('settings.usage.quotas.status.error')
-                : null
-    const note = account.note ?? statusNote
-    const heading = [props.machineLabel, account.planLabel, account.creditsLabel].filter(Boolean).join(' · ')
+                ? (account.note
+                    ? t('settings.usage.quotas.status.errorDetail', { detail: account.note })
+                    : t('settings.usage.quotas.status.error'))
+                : account.spendControlReached
+                    ? t('settings.usage.quotas.spendControlReached')
+                    : null
+    const noteIsAlert = account.status === 'error' || (account.status === 'ok' && account.spendControlReached === true)
+    const heading = [props.machineLabel, account.planLabel, creditsText(account.credits, locale, t)].filter(Boolean).join(' · ')
     return (
         <div style={{ ['--i' as string]: props.index }} className={settingsRowClass}>
             <div className="flex flex-col gap-0.5 sm:flex-row sm:items-baseline sm:justify-between sm:gap-3">
@@ -89,7 +127,7 @@ function AccountQuotaRow(props: { account: AgentQuotaAccount; machineLabel: stri
                 </div>
             ) : null}
             {note ? (
-                <div className={`mt-1.5 text-[13px] leading-snug ${account.status === 'error' ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>{note}</div>
+                <div className={`mt-1.5 text-[13px] leading-snug ${noteIsAlert ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>{note}</div>
             ) : null}
         </div>
     )

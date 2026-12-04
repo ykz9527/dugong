@@ -2039,7 +2039,7 @@ function importSingleCodexSession(options: {
             )
         ))
         if (activeCandidate) {
-            throw new Error('Cannot sync Codex transcript while the matching HAPI session is active')
+            throw new Error('Cannot sync Codex transcript while the matching dugong session is active')
         }
         const target = selectImportTargetSession(
             options.store,

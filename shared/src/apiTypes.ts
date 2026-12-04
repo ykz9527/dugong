@@ -978,13 +978,24 @@ export const AgentQuotaBucketSchema = z.object({
 })
 export type AgentQuotaBucket = z.infer<typeof AgentQuotaBucketSchema>
 
+/** Prepaid credits next to the plan; the web words them in the user's language. */
+export const AgentQuotaCreditsSchema = z.object({
+    unlimited: z.boolean().optional(),
+    balance: z.number().nullable().optional(),
+    /** Credit kind when the agent names one, e.g. agy's "G1". */
+    unit: z.string().nullable().optional(),
+    freeResets: z.number().nullable().optional()
+})
+export type AgentQuotaCredits = z.infer<typeof AgentQuotaCreditsSchema>
+
 export const AgentQuotaAccountSchema = z.object({
     agent: AgentFlavorSchema,
     available: z.boolean(),
     status: AgentQuotaStatusSchema,
     accountLabel: z.string().nullable().optional(),
     planLabel: z.string().nullable().optional(),
-    creditsLabel: z.string().nullable().optional(),
+    credits: AgentQuotaCreditsSchema.nullable().optional(),
+    spendControlReached: z.boolean().optional(),
     buckets: z.array(AgentQuotaBucketSchema),
     note: z.string().nullable().optional(),
     updatedAt: z.number()

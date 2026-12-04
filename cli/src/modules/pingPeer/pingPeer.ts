@@ -86,7 +86,7 @@ function defaultSleep(ms: number): Promise<void> {
 
 const AUTH_RECOVERY_HINT =
     'On a remote runner, set DUGONG_API_URL to the runner hub, and set CLI_API_TOKEN ' +
-    'or run `dugong auth login` to save the token. Inside a HAPI session prefer MCP ' +
+    'or run `dugong auth login` to save the token. Inside a dugong session prefer MCP ' +
     '`list_peers` / `ping_peer` / `inspect_peer`, which use the session CLI credentials.'
 
 function resolveApiUrl(apiUrl?: string): string {
@@ -94,7 +94,7 @@ function resolveApiUrl(apiUrl?: string): string {
     if (!raw) {
         throw new PingPeerError(
             'bad_args',
-            `HAPI API URL is empty. ${AUTH_RECOVERY_HINT}`
+            `dugong hub URL is empty. ${AUTH_RECOVERY_HINT}`
         )
     }
     // Peer messaging only targets the configured hub - never accept host overrides

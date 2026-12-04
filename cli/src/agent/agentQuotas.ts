@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import type {
     AgentQuotaAccount,
     AgentQuotaBucket,
+    AgentQuotaCredits,
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
 import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
@@ -97,24 +98,22 @@ function formatWindowMinutes(mins: number | null | undefined): { window: string 
     return { window: `${mins}m`, label: `${mins}m window` }
 }
 
-function formatCodexCredits(
+function codexCredits(
     rateLimits: CodexRateLimitEntry | null | undefined,
     resetCreditsCount: number | null | undefined
-): string | null {
-    const parts: string[] = []
-    const credits = rateLimits?.credits
-    if (credits?.unlimited === true) {
-        parts.push('Unlimited credits')
-    } else if (credits?.hasCredits && credits.balance !== null && credits.balance !== undefined) {
-        const num = typeof credits.balance === 'number' ? credits.balance : Number(credits.balance)
-        if (Number.isFinite(num)) {
-            parts.push(`${num.toLocaleString('en-US', { maximumFractionDigits: 2 })} credits`)
-        }
+): AgentQuotaCredits | null {
+    const credits: AgentQuotaCredits = {}
+    const raw = rateLimits?.credits
+    if (raw?.unlimited === true) {
+        credits.unlimited = true
+    } else if (raw?.hasCredits && raw.balance !== null && raw.balance !== undefined) {
+        const num = typeof raw.balance === 'number' ? raw.balance : Number(raw.balance)
+        if (Number.isFinite(num)) credits.balance = num
     }
     if (typeof resetCreditsCount === 'number' && Number.isFinite(resetCreditsCount) && resetCreditsCount > 0) {
-        parts.push(`${resetCreditsCount} free reset${resetCreditsCount === 1 ? '' : 's'}`)
+        credits.freeResets = resetCreditsCount
     }
-    return parts.length > 0 ? parts.join(' · ') : null
+    return Object.keys(credits).length > 0 ? credits : null
 }
 
 function parseCodexWindowBucket(
@@ -567,7 +566,7 @@ export async function probeCodexQuota(
                     asNonEmptyString(account?.planType) ?? asNonEmptyString(rateLimitsRes.rateLimits?.planType)
                 )
                 const resetCount = asFiniteNumber(rateLimitsRes.rateLimitResetCredits?.availableCount)
-                const creditsLabel = formatCodexCredits(rateLimitsRes.rateLimits, resetCount)
+                const credits = codexCredits(rateLimitsRes.rateLimits, resetCount)
                 const buckets = extractCodexQuotaBuckets(rateLimitsRes)
 
                 if (accountType === 'apiKey' && buckets.length === 0 && !rateLimitsReadError) {
@@ -577,7 +576,7 @@ export async function probeCodexQuota(
                         status: 'custom_provider',
                         accountLabel,
                         planLabel: planLabel ?? 'API Key',
-                        creditsLabel,
+                        credits,
                         buckets: [],
                         note: 'Authenticated via OpenAI API key',
                         updatedAt
@@ -592,7 +591,7 @@ export async function probeCodexQuota(
                         status: 'error',
                         accountLabel,
                         planLabel,
-                        creditsLabel,
+                        credits,
                         buckets,
                         note: readError instanceof Error ? readError.message : 'Failed to query Codex quota',
                         updatedAt
@@ -605,9 +604,9 @@ export async function probeCodexQuota(
                     status: 'ok',
                     accountLabel,
                     planLabel,
-                    creditsLabel,
+                    credits,
                     buckets,
-                    note: rateLimitsRes.rateLimits?.spendControlReached ? 'Spend control limit reached' : null,
+                    ...(rateLimitsRes.rateLimits?.spendControlReached ? { spendControlReached: true } : {}),
                     updatedAt
                 }
             })(),
@@ -803,8 +802,8 @@ export async function probeAgyQuota(env: NodeJS.ProcessEnv = process.env): Promi
         }
 
         const remainingCredits = parseAgyCreditsCommandJson(creditsOut.stdout)
-        const creditsLabel = remainingCredits !== null && remainingCredits > 0
-            ? `${remainingCredits.toLocaleString('en-US')} G1 credits`
+        const credits = remainingCredits !== null && remainingCredits > 0
+            ? { balance: remainingCredits, unit: 'G1' }
             : null
 
         return {
@@ -813,7 +812,7 @@ export async function probeAgyQuota(env: NodeJS.ProcessEnv = process.env): Promi
             status: 'ok',
             accountLabel: null,
             planLabel: liveAgyTierLabel ?? readPersistedLiveQuotaState(env).agyTierLabel ?? null,
-            creditsLabel,
+            credits,
             buckets: parsedUsage.buckets,
             updatedAt
         }

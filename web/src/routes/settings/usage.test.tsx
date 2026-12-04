@@ -26,9 +26,10 @@ const getUsageQuotas = vi.fn().mockResolvedValue({
                 status: 'ok',
                 accountLabel: 'dev@example.com',
                 planLabel: 'Pro',
+                credits: { balance: 1250.5, freeResets: 2 },
                 buckets: [
-                    { id: 'weekly', label: 'Weekly (7d)', usedPercent: 18, remainingPercent: 82, resetsAt: null },
-                    { id: 'five-hour', label: '5h', usedPercent: 97, remainingPercent: 3, resetsAt: null }
+                    { id: 'weekly', label: 'Weekly (7d)', window: 'weekly', usedPercent: 18, remainingPercent: 82, resetsAt: null },
+                    { id: 'five-hour', label: '5h window', window: '5h', usedPercent: 97, remainingPercent: 3, resetsAt: null }
                 ],
                 updatedAt: 1700000000000
             }]
@@ -56,6 +57,8 @@ describe('SettingsUsagePage account quotas', () => {
         renderPage(<SettingsUsagePage />)
 
         expect(await screen.findByText('dev@example.com')).toBeInTheDocument()
+        expect(screen.getByText('Weekly')).toBeInTheDocument()
+        expect(screen.getByText(/1,250\.5 credits · Free resets: 2/)).toBeInTheDocument()
         expect(screen.getByText('82% left')).toHaveClass('text-[var(--app-fg)]')
         expect(screen.getByText('3% left')).toHaveClass('text-[var(--app-accent)]')
         expect(screen.getByText('Old Box')).toBeInTheDocument()
@@ -74,5 +77,18 @@ describe('SettingsUsagePage account quotas', () => {
 
         expect(await screen.findByText('Refresh quota timeout')).toBeInTheDocument()
         expect(screen.getByText('dev@example.com')).toBeInTheDocument()
+    })
+
+    it('words windows, credits and states in the interface language, not the runner\'s English', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        try {
+            renderPage(<SettingsUsagePage />)
+            expect(await screen.findByText('每周')).toBeInTheDocument()
+            expect(screen.getByText('5 小时')).toBeInTheDocument()
+            expect(screen.getByText(/1,250\.5 积分 · 免费重置 2 次/)).toBeInTheDocument()
+            expect(screen.getByText('剩余 82%')).toBeInTheDocument()
+        } finally {
+            localStorage.removeItem('hapi-lang')
+        }
     })
 })
