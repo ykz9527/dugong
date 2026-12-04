@@ -1008,6 +1008,7 @@ html {
 @keyframes pw-rule-y { from { transform: scaleY(0); } }
 @keyframes pw-star-draw { from { stroke-dashoffset: 64; } }
 @keyframes pw-post { from { opacity: 0; transform: translateX(var(--post-from, -36px)); } }
+@keyframes pw-run { from { transform: translateX(-100%); } to { transform: translateX(360%); } }
 
 @layer components {
     /* A hairline that draws itself left to right. Use on an element that is the line. */
@@ -1021,6 +1022,25 @@ html {
     .pw-rule-down {
         transform-origin: 50% 0;
         animation: pw-rule-y 1s var(--ease) backwards;
+    }
+
+    /*
+     * Running rule: a grey hairline with a black segment crossing it, for as
+     * long as the agent works. The only looping motion besides the pulse.
+     */
+    .pw-running-rule {
+        height: 1px;
+        overflow: hidden;
+        background: var(--app-border);
+    }
+
+    .pw-running-rule::after {
+        content: "";
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 28%;
+        background: var(--app-fg);
+        animation: pw-run 1.8s var(--ease-rule) infinite;
     }
 
     /* Content sliding in from the left (or set --post-from: 36px for the right). */
@@ -1088,3 +1108,4 @@ html {
         margin-left: 4px;
     }
 }
+

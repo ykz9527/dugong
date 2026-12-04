@@ -108,6 +108,7 @@ Two CSS rules (both bit us once):
 | Rule draws | horizontal `.pw-rule-in`, vertical `.pw-rule-down` | template `motion-rule`, `op-draw` |
 | Slide from a rule | ∓36–44px → 0 | `.pw-post-in` (`--post-from`) |
 | Lifecycle ruler | red fill + marker draw to the current step on open | template "month" ruler |
+| Running rule | while the agent works: a black segment (28% wide) crosses a 1px grey hairline above the composer status line, 1.8s `--ease-rule`, looping; stops while a permission request waits. The only loop besides the pulsing dot | `.pw-running-rule` |
 
 ## 6. Components
 
@@ -185,4 +186,5 @@ Two CSS rules (both bit us once):
 | Share | `/share` | Done 2026-11-11 (ledger picker, pills). |
 | Banners (offline, reconnecting, syncing, PWA, runner skew, cursor migration) | global | Done 2026-11-11. Black or grey strips, amber text for warnings, no fills. |
 | Composer session settings | `/sessions/$id` | 2026-11-24 (owner's decision). The gear sheet is the one entry for model, effort, permission and the Codex/Copilot extras, on desktop and phone; it stays open across picks. Options are pill rows (selected = black fill) under 12px/600 group labels on hairlines. Removed: the separate model / effort / permission buttons beside the gear (and their toolbar-layout entries). 2026-11-26 (owner asked for versions on the choices): Claude pills take Claude Code's own names from the machine ("Default · Opus 5.5", "Opus 5.5 1M"); an alias the machine does not offer is a greyed, unpickable pill, explained in one hint-grey line under the group. The group label's hint-grey "当前：claude-opus-5-5" note appears only when the model the agent reported is not the one the selected pill names. |
+| Composer turn line | `/sessions/$id` | 2026-12-03 (owner picked B of three mocks). While the agent works: running rule above the status line; the status line reads `36s · running Bash 18s` in 13px/600 black, char count grey (wider screens only); the random filler word is hidden. Removed: none. |
 | Star on GitHub | `/sessions` sidebar | 2026-11-27 (owner picked from a live demo). Star pill with the hub-cached count in the header and in Settings → About; one-time invite above the task list a week after the first task. Removed: none. |

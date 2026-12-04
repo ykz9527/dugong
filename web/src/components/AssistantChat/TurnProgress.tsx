@@ -97,13 +97,13 @@ export function TurnProgress(props: { sessionId: string; turnStartedAt: number |
     // Narrow screens keep the time and the activity; the count goes first.
     return (
         <span
-            className="min-w-0 truncate whitespace-nowrap text-xs tabular-nums text-[var(--app-hint)]"
+            className="min-w-0 truncate whitespace-nowrap text-[13px] font-semibold tabular-nums text-[var(--app-fg)]"
             title={lastOutputAt !== null ? t('turnProgress.lastOutput', { time: formatElapsed(now - lastOutputAt) }) : undefined}
             data-testid="turn-progress"
         >
-            {parts.elapsed ? <span>· {parts.elapsed}</span> : null}
-            {parts.activity ? <span> · {parts.activity}</span> : null}
-            {parts.chars ? <span className="hidden sm:inline"> · {parts.chars}</span> : null}
+            {parts.elapsed ? <span>{parts.elapsed}</span> : null}
+            {parts.activity ? <span>{parts.elapsed ? ' · ' : ''}{parts.activity}</span> : null}
+            {parts.chars ? <span className="hidden font-normal text-[var(--app-hint)] sm:inline"> · {parts.chars}</span> : null}
         </span>
     )
 }
