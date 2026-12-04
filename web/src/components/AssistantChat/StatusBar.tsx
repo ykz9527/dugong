@@ -321,15 +321,21 @@ export function StatusBar(props: {
     const codexFastMode = shouldShowCodexFastBadge(props.agentFlavor, props.serviceTier)
     const showTurnProgress = props.active && props.thinking && Boolean(props.sessionId)
 
+    // The agent is working on its own (not waiting on a permission answer):
+    // the turn line replaces the filler word and the running rule moves.
+    const agentWorking = showTurnProgress && Boolean(connectionStatus.filler)
+
     return (
-        <div className="flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
+        <div className="relative flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
+            {agentWorking ? (
+                <span aria-hidden="true" data-testid="running-rule" className="pw-running-rule pointer-events-none absolute inset-x-0 -top-1.5" />
+            ) : null}
             <div className="flex min-w-0 items-baseline gap-2">
                 <div className="relative top-px sm:top-0.5 flex shrink-0 items-center gap-1.5">
                     <span
                         className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
                     />
-                    {/* While the turn line shows, phones drop the filler word for it. */}
-                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color} ${showTurnProgress && connectionStatus.filler ? 'hidden sm:inline' : ''}`}>
+                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color} ${agentWorking ? 'hidden' : ''}`}>
                         {connectionStatus.text}
                     </span>
                 </div>

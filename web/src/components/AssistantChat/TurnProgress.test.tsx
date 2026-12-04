@@ -4,6 +4,8 @@ import type { SessionProgress } from '@hapi/protocol/schemas'
 import { I18nProvider } from '@/lib/i18n-context'
 import { noteHubTime, resetHubClockForTests } from '@/lib/hubClock'
 import { setSessionProgress } from '@/lib/sessionProgressStore'
+import type { AgentState } from '@/types/api'
+import { StatusBar } from './StatusBar'
 import { describeTurnProgress, formatElapsed, TurnProgress } from './TurnProgress'
 
 const t = (key: string, params?: Record<string, string | number>) =>
@@ -82,7 +84,7 @@ describe('TurnProgress', () => {
             seen.push(screen.getByTestId('turn-progress').textContent ?? '')
             act(() => { vi.advanceTimersByTime(1_000) })
         }
-        expect(seen).toEqual(['· 0s', '· 1s', '· 2s', '· 3s', '· 4s'])
+        expect(seen).toEqual(['0s', '1s', '2s', '3s', '4s'])
     })
 
     it('is right again the moment a throttled tab comes back', () => {
@@ -90,14 +92,14 @@ describe('TurnProgress', () => {
         // A background tab's timers barely run; the clock moves on anyway.
         vi.setSystemTime(T0 + 95_000)
         act(() => { document.dispatchEvent(new Event('visibilitychange')) })
-        expect(screen.getByTestId('turn-progress').textContent).toBe('· 1m 35s')
+        expect(screen.getByTestId('turn-progress').textContent).toBe('1m 35s')
     })
 
     it('reads hub timestamps on the hub clock even when the device clock is off', () => {
         // Device clock 30s behind the hub.
         noteHubTime(T0 + 30_000, T0)
         renderProgress(T0 + 20_000)
-        expect(screen.getByTestId('turn-progress').textContent).toBe('· 10s')
+        expect(screen.getByTestId('turn-progress').textContent).toBe('10s')
     })
 
     it('updates when progress arrives for its session', () => {
@@ -106,7 +108,29 @@ describe('TurnProgress', () => {
             setSessionProgress('s1', progress({ phase: 'tool', toolName: 'Write', phaseStartedAt: T0, outputChars: 1_200 }))
             vi.advanceTimersByTime(3_000)
         })
-        expect(screen.getByTestId('turn-progress').textContent).toBe('· 3s · preparing Write 3s · 1.2k chars')
+        expect(screen.getByTestId('turn-progress').textContent).toBe('3s · preparing Write 3s · 1.2k chars')
         expect(screen.getByTestId('turn-progress').getAttribute('title')).toBe('Last output 3s ago')
+    })
+})
+
+describe('StatusBar running rule', () => {
+    function renderBar(agentState: AgentState | null) {
+        return render(
+            <I18nProvider>
+                <StatusBar active thinking sessionId="s1" activeTurnStartedAt={Date.now()} agentState={agentState} />
+            </I18nProvider>
+        )
+    }
+
+    it('moves while the agent works, in place of the filler word', () => {
+        renderBar(null)
+        expect(screen.getByTestId('running-rule')).toBeTruthy()
+        expect(screen.getByText(/…$/).className.split(' ')).toContain('hidden')
+    })
+
+    it('stops while the turn waits on a permission answer', () => {
+        renderBar({ requests: { r1: { tool: 'Bash', arguments: {} } } } as unknown as AgentState)
+        expect(screen.queryByTestId('running-rule')).toBeNull()
+        expect(screen.getByText('permission required')).toBeTruthy()
     })
 })
