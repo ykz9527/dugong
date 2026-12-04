@@ -1,3 +1,4 @@
+import { clearStoredTaskLists } from '@/lib/taskListCache'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getTelegramWebApp, isTelegramEnvironment } from './useTelegram'
 import { clearCachedSession, type AuthSource } from './useAuth'
@@ -143,6 +144,7 @@ export function useAuthSource(baseUrl: string): {
     const clearAuth = useCallback(() => {
         clearStoredAccessToken(accessTokenKey)
         clearCachedSession(baseUrl)
+        clearStoredTaskLists()
         setAuthSource(null)
     }, [accessTokenKey, baseUrl])
 

@@ -53,6 +53,8 @@ describe('applyTaskUpdateToLists', () => {
         const list = client.getQueryData<TaskListResponse>(liveKey)
         expect(list?.tasks.map((t) => [t.id, t.column])).toEqual([['a', 'running'], ['b', 'ready']])
         expect(list?.counts).toEqual({ ready: 1, running: 1 })
+        // The event carries the prompt; the list keeps summaries.
+        expect(list?.tasks[0]).not.toHaveProperty('prompt')
     })
 
     it('drops an archived card from live lists but keeps it in archived ones', () => {

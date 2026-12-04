@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useSyncExternalStore } from 'react'
-import type { Task } from '@hapi/protocol'
+import type { Task, TaskSummary } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { FueCallout, FueDot } from '@/components/Fue'
 import { useSidebarResize, type SidebarResizeOptions } from '@/hooks/useSidebarResize'
@@ -49,7 +49,7 @@ export function useIsSplitLayout(): boolean {
 
 export function AssistantHost(props: {
     api: ApiClient | null
-    tasks: Task[]
+    tasks: TaskSummary[]
     selectedSessionId: string | null
     isSessionsIndex: boolean
 }) {

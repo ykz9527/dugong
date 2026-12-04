@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from '@tanstack/react-router'
-import type { Task, TaskColumn, TaskSchedule } from '@hapi/protocol'
+import type { TaskColumn, TaskSchedule, TaskSummary } from '@hapi/protocol'
 import { taskNeedsAttention } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
@@ -53,13 +53,13 @@ const TASK_SWITCHER_COLUMN_ORDER = [
 
 export type TaskSwitcherGroup = {
     column: TaskColumn
-    tasks: Task[]
+    tasks: TaskSummary[]
 }
 
 /** Group into `TASK_SWITCHER_COLUMN_ORDER`, newest first inside each column,
  *  dropping archived tasks and the columns that have nothing left in them. */
-export function groupTasksForSwitcher(tasks: Task[]): TaskSwitcherGroup[] {
-    const byColumn = new Map<TaskColumn, Task[]>(
+export function groupTasksForSwitcher(tasks: TaskSummary[]): TaskSwitcherGroup[] {
+    const byColumn = new Map<TaskColumn, TaskSummary[]>(
         TASK_SWITCHER_COLUMN_ORDER.map((column) => [column, []])
     )
     for (const task of tasks) {
@@ -76,7 +76,7 @@ export function groupTasksForSwitcher(tasks: Task[]): TaskSwitcherGroup[] {
 
 /** Archived tasks, most recently archived first. Kept apart from the column
  *  groups: an archived task's column is where it stopped, not where it is. */
-export function collectArchivedTasks(tasks: Task[]): Task[] {
+export function collectArchivedTasks(tasks: TaskSummary[]): TaskSummary[] {
     return tasks
         .filter((task) => task.archivedAt !== null)
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
@@ -84,7 +84,7 @@ export function collectArchivedTasks(tasks: Task[]): Task[] {
 
 /** Cards that are waiting on a human — what the tab badge counts. Archived
  *  tasks are nobody's problem, which is what `taskNeedsAttention` already says. */
-export function countAttentionTasks(tasks: Task[]): number {
+export function countAttentionTasks(tasks: TaskSummary[]): number {
     return tasks.filter((task) => taskNeedsAttention(task)).length
 }
 
@@ -126,7 +126,7 @@ export function TaskSwitcher(props: {
     }, [props.selectedSessionId])
     const selectedSessionId = clickedSessionId ?? props.selectedSessionId
 
-    const renderRow = (task: Task, index: number) => (
+    const renderRow = (task: TaskSummary, index: number) => (
         <TaskSwitcherRow
             key={task.id}
             index={index}
@@ -252,7 +252,7 @@ export function TaskSwitcher(props: {
 
 function TaskSwitcherRow(props: {
     index: number
-    task: Task
+    task: TaskSummary
     selected: boolean
     pendingCount: number
     schedule?: TaskSchedule

@@ -235,6 +235,20 @@ export const TaskSchema = z.object({
 export type Task = z.infer<typeof TaskSchema>
 
 /**
+ * A task as lists carry it. The prompt is most of a task's bytes (often
+ * several KB) and only the detail view shows it, which fetches the task
+ * itself; a list of every card through the relay should not pay for them.
+ */
+export const TaskSummarySchema = TaskSchema.omit({ prompt: true })
+
+export type TaskSummary = z.infer<typeof TaskSummarySchema>
+
+export function toTaskSummary(task: Task): TaskSummary {
+    const { prompt: _prompt, ...summary } = task
+    return summary
+}
+
+/**
  * Derive a task label from a prompt.
  *
  * Task lists are scanned, not read: the title is the only part of a task most

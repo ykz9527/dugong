@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
-import { ASSISTANT_AGENTS, getFlavorLabel, type AssistantAgent, type Task } from '@hapi/protocol'
+import { ASSISTANT_AGENTS, getFlavorLabel, type AssistantAgent, type TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import { StatusDot, taskColumnTone } from '@/components/Tasks/StatusDot'
 import { CloseIcon } from '@/components/icons'
@@ -67,7 +67,7 @@ function useModalSheet(enabled: boolean, ref: RefObject<HTMLElement | null>, onC
 
 export function AssistantPanel(props: {
     api: ApiClient | null
-    task: Task | null
+    task: TaskSummary | null
     fullScreen?: boolean
     width?: number
     onClose: () => void
@@ -235,7 +235,7 @@ function PanelBody(props: {
     api: ApiClient
     workspaceUserId: string
     paths: string[]
-    task: Task | null
+    task: TaskSummary | null
     titleId: string
     onClose: () => void
 }) {

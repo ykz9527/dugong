@@ -256,6 +256,24 @@ export class ApiClient {
         this.onUnauthorized = options?.onUnauthorized ?? null
     }
 
+    /**
+     * Which hub and namespace this client talks to, for data kept across
+     * page loads. The namespace comes from the JWT (`ns`), so a token for
+     * another namespace never sees this one's cached lists.
+     */
+    cacheScope(): string {
+        let namespace = ''
+        try {
+            const payload = this.token.split('.')[1] ?? ''
+            const json = globalThis.atob(payload.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(payload.length / 4) * 4, '='))
+            const ns = (JSON.parse(json) as { ns?: unknown }).ns
+            namespace = typeof ns === 'string' ? ns : ''
+        } catch {
+            // Not a JWT (tests): one shared scope.
+        }
+        return `${this.baseUrl ?? ''}::${namespace}`
+    }
+
     private buildUrl(path: string): string {
         if (!this.baseUrl) {
             return path

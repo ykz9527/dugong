@@ -7,7 +7,7 @@ import {
     type AssistantMemory,
     type AssistantMemoryScope,
     type AssistantMemoryType,
-    type Task
+    type TaskSummary
 } from '@hapi/protocol'
 import { MarkdownRenderer } from '@/components/MarkdownRenderer'
 import type { useAssistantActions } from '@/hooks/queries/useAssistant'
@@ -49,7 +49,7 @@ function repoLabel(path: string): string {
 
 export function AssistantMemoryTab(props: {
     workspaceUserId: string
-    task: Task | null
+    task: TaskSummary | null
     memories: AssistantMemory[]
     grants: AssistantGrant[]
     actions: Actions
@@ -205,7 +205,7 @@ function AuthorTag(props: { memory: AssistantMemory }) {
 function MemoryRow(props: {
     index: number
     memory: AssistantMemory
-    task: Task | null
+    task: TaskSummary | null
     workspaceUserId: string
     fresh: boolean
     showRepo: boolean
