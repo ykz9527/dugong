@@ -1,5 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { TaskSchema, type Task } from '@hapi/protocol'
+import { TaskSchema, toTaskSummary, type TaskSummary } from '@hapi/protocol'
 import type { TaskListResponse } from '@hapi/protocol/apiTypes'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -19,7 +19,8 @@ export function applyTaskUpdateToLists(queryClient: QueryClient, data: unknown):
     if (!parsed.success) {
         return 'all'
     }
-    const task = parsed.data
+    // Lists carry summaries; the event's prompt belongs to the detail view.
+    const task = toTaskSummary(parsed.data)
     const stale: Array<readonly unknown[]> = []
     for (const [queryKey, list] of queryClient.getQueriesData<TaskListResponse>({ queryKey: queryKeys.taskLists })) {
         if (!list || !Array.isArray(list.tasks)) continue
@@ -45,7 +46,7 @@ function parseFilter(queryKey: readonly unknown[]): ListFilter {
     }
 }
 
-function patchList(list: TaskListResponse, index: number, task: Task, filter: ListFilter): TaskListResponse {
+function patchList(list: TaskListResponse, index: number, task: TaskSummary, filter: ListFilter): TaskListResponse {
     const previous = list.tasks[index]
     const stillListed = (filter.includeArchived || task.archivedAt == null)
         && (filter.column === null || task.column === filter.column)
