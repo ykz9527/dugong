@@ -1168,6 +1168,7 @@ export default {
   'misc.typeMessage': "Type 'continue' to resume...",
   'misc.typeAMessage': 'Type a message...',
   'misc.typeAMessageWithMentions': 'What should the agent do? @ mentions a session',
+  'misc.resuming': 'resuming session…',
   'misc.offline': 'offline',
   'misc.permissionRequired': 'permission required',
   'misc.online': 'online',

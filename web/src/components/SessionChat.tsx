@@ -508,6 +508,8 @@ type SessionChatProps = {
     isSyncingTail: boolean
     isLoadingMoreMessages: boolean
     isSending: boolean
+    /** A stopped session is starting again for the message just sent. */
+    isResuming?: boolean
     sendSettlement: SendMessageSettlement | null
     viewMode: 'tail' | 'history'
     messagesVersion: number
@@ -2082,6 +2084,7 @@ function SessionChatInner(props: SessionChatProps) {
                         onResumeStoredDraft={() => handleSend('', undefined, null)}
                         thinking={props.session.thinking}
                         activeTurnStartedAt={props.session.activeTurnStartedAt ?? null}
+                        resuming={props.isResuming ?? false}
                         agentState={props.session.agentState}
                         backgroundTaskCount={props.session.backgroundTaskCount}
                         backgroundAgentCount={props.session.backgroundAgentCount}

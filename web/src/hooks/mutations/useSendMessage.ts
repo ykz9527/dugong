@@ -96,6 +96,12 @@ export type SessionResolvedContext = {
 
 type UseSendMessageOptions = {
     resolveSessionId?: (sessionId: string) => Promise<ResolvedSession>
+    /**
+     * The session is stopped, so `resolveSessionId` will resume it first
+     * (seconds: the agent has to start). The sent text shows at once
+     * instead of after the resume.
+     */
+    expectResume?: boolean
     onSessionResolved?: (
         sessionId: string,
         context: SessionResolvedContext,
@@ -209,10 +215,13 @@ export function useSendMessage(
     ) => Promise<SendMessageAcceptance | false>
     retryMessage: (localId: string) => boolean
     isSending: boolean
+    /** A stopped session is being resumed for this send. */
+    isResuming: boolean
     sendSettlement: SendMessageSettlement | null
 } {
     const { haptic } = usePlatform()
     const [isResolving, setIsResolving] = useState(false)
+    const [isResuming, setIsResuming] = useState(false)
     const [sendSettlement, setSendSettlement] = useState<SendMessageSettlement | null>(null)
     const resolveGuardRef = useRef(false)
     const isSessionThinkingRef = useRef(options?.isSessionThinking ?? false)
@@ -324,6 +333,19 @@ export function useSendMessage(
         if (options?.resolveSessionId) {
             resolveGuardRef.current = true
             setIsResolving(true)
+            // Text-only sends to a stopped session show at once; attachment
+            // sends keep their existing path (drafts move with the resume).
+            const preShown = Boolean(options.expectResume) && !(attachments && attachments.length > 0)
+            const dropPreShown = (...ids: string[]) => {
+                if (!preShown) return
+                for (const id of ids) removeOptimisticMessage(id, localId)
+            }
+            if (preShown) {
+                setIsResuming(true)
+                appendOptimisticMessage(sessionId, createOptimisticMessage({
+                    sessionId, text, localId, createdAt, attachments, scheduledAt, deliveryMode,
+                }, 'sending'))
+            }
             try {
                 const resolved = await options.resolveSessionId(sessionId)
                 targetSessionId = resolved.sessionId
@@ -337,13 +359,18 @@ export function useSendMessage(
                     )
                     if (resolution?.deferUntilDraftHydrated) {
                         // Target composer still needs to hydrate/re-upload files.
+                        dropPreShown(sessionId, targetSessionId)
                         return false
                     }
                     if (resolution?.attachments) {
                         sendAttachments = resolution.attachments
                     }
                 }
+                // Resumed under a new id: the row now lives there (seeded
+                // window or the send below), not on the stopped session.
+                if (targetSessionId !== sessionId) dropPreShown(sessionId)
             } catch (error) {
+                dropPreShown(sessionId)
                 haptic.notification('error')
                 console.error('Failed to resolve session before send:', error)
                 // #918: surface the failure via onError so the route can render
@@ -368,6 +395,7 @@ export function useSendMessage(
             } finally {
                 resolveGuardRef.current = false
                 setIsResolving(false)
+                setIsResuming(false)
             }
         }
         mutation.mutate({
@@ -419,6 +447,7 @@ export function useSendMessage(
         sendMessage,
         retryMessage,
         isSending: mutation.isPending || isResolving,
+        isResuming,
         sendSettlement,
     }
 }

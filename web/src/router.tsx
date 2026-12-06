@@ -81,7 +81,7 @@ function usePrefetchSessionChat(): void {
 
 function ChunkFallback() {
     return (
-        <div className="flex-1 flex items-center justify-center p-4">
+        <div className="flex h-full flex-1 items-center justify-center p-4">
             <LoadingState className="text-sm" />
         </div>
     )
@@ -598,9 +598,11 @@ function SessionPage() {
         sendMessage,
         retryMessage,
         isSending,
+        isResuming,
         sendSettlement,
     } = useSendMessage(api, sessionId, {
         isSessionThinking: session?.thinking ?? false,
+        expectResume: Boolean(session && !session.active),
         onSuccess: (sentSessionId) => {
             clearDraftsAfterSend(sentSessionId, sessionId)
             // 中文注释：一旦用户已经在 Hapi 内继续这个 Codex 会话，就清除"刚从 Codex 导入"的标记。
@@ -792,8 +794,8 @@ function SessionPage() {
             )
         }
         return (
-            <div className="flex-1 flex items-center justify-center p-4">
-                <LoadingState label="Loading session…" className="text-sm" />
+            <div className="flex h-full flex-1 items-center justify-center p-4">
+                <LoadingState label={t('loading.session')} className="text-sm" />
             </div>
         )
     }
@@ -813,6 +815,7 @@ function SessionPage() {
                 isSyncingTail={messagesSyncingTail}
                 isLoadingMoreMessages={messagesLoadingMore}
                 isSending={isSending}
+                isResuming={isResuming}
                 sendSettlement={sendSettlement}
                 viewMode={messagesViewMode}
                 messagesVersion={messagesVersion}
