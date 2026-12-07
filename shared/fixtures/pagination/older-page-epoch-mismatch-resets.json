@@ -30,7 +30,7 @@
         {
             "expectedRequests": [
                 {
-                    "limit": 200
+                    "limit": 15
                 }
             ],
             "op": "sync-tail",
@@ -83,7 +83,7 @@
                     "limit": 200
                 },
                 {
-                    "limit": 200
+                    "limit": 15
                 }
             ],
             "op": "fetch-older",

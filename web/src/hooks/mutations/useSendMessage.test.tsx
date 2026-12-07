@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { useSendMessage, type SendMessageAcceptance } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
+import { appendOptimisticMessage, removeOptimisticMessage } from '@/lib/message-window-store'
 
 vi.mock('@/lib/message-window-store', () => ({
     appendOptimisticMessage: vi.fn(),
@@ -628,6 +629,51 @@ describe('useSendMessage', () => {
             acceptedPromise = result.current.sendMessage('hello')
         })
         await expect(acceptedPromise!).resolves.toBe(false)
+    })
+
+    it('shows a message to a stopped session at once, and moves it with the resume', async () => {
+        const resume = deferred<{ sessionId: string; resumed: boolean }>()
+        const { result } = renderHook(
+            () => useSendMessage(createMockApi(), 'session-stopped', {
+                expectResume: true,
+                resolveSessionId: () => resume.promise,
+                onSessionResolved: vi.fn(),
+            }),
+            { wrapper: createWrapper() },
+        )
+        let accepted: Promise<SendMessageAcceptance | false> | undefined
+        act(() => {
+            accepted = result.current.sendMessage('hello')
+        })
+        // Before the agent is up: the row is on screen and the status says so.
+        expect(appendOptimisticMessage).toHaveBeenCalledWith('session-stopped', expect.objectContaining({ localId: 'local-id-1', status: 'sending' }))
+        await waitFor(() => expect(result.current.isResuming).toBe(true))
+
+        await act(async () => {
+            resume.resolve({ sessionId: 'session-new', resumed: true })
+            await accepted
+        })
+        expect(removeOptimisticMessage).toHaveBeenCalledWith('session-stopped', 'local-id-1')
+        expect(appendOptimisticMessage).toHaveBeenLastCalledWith('session-new', expect.objectContaining({ localId: 'local-id-1' }))
+        expect(result.current.isResuming).toBe(false)
+    })
+
+    it('takes the shown message back when the resume fails', async () => {
+        const { result } = renderHook(
+            () => useSendMessage(createMockApi(), 'session-stopped', {
+                expectResume: true,
+                resolveSessionId: async () => { throw new Error('no runner') },
+                onSessionResolved: vi.fn(),
+            }),
+            { wrapper: createWrapper() },
+        )
+        let accepted: Promise<SendMessageAcceptance | false> | undefined
+        act(() => {
+            accepted = result.current.sendMessage('hello')
+        })
+        await expect(accepted!).resolves.toBe(false)
+        expect(removeOptimisticMessage).toHaveBeenCalledWith('session-stopped', 'local-id-1')
+        await waitFor(() => expect(result.current.isResuming).toBe(false))
     })
 
     it('resolves false when resolveSessionId throws (inactive-session resume failure)', async () => {

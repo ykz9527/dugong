@@ -275,24 +275,27 @@ describe('message tail synchronization', () => {
         }))
         await syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: 200 })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 15 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['latest'])
         expect(getMessageWindowState(id).hasMore).toBe(true)
         expect('pending' in getMessageWindowState(id)).toBe(false)
     })
 
-    it('opens on the newest 50 rows on a narrow screen', async () => {
-        const id = sessionId('narrow-first-page')
-        vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(max-width: 640px)' }))
-        try {
-            const latest = makeAgentMessage({ id: 'latest', seq: 60, at: 60_000 })
-            const getMessages = vi.fn(async () => latestResponse([latest], { hasMore: true, nextBeforeAt: 59_000, nextBeforeSeq: 59 }))
-            await syncTailMessages(createApi(getMessages), id)
+    it('opens on the newest 15 rows, desktop and phone alike', async () => {
+        // The first screen shows a dozen rows; older ones page in behind it.
+        for (const narrow of [false, true]) {
+            const id = sessionId(`first-page-${narrow}`)
+            vi.stubGlobal('matchMedia', (query: string) => ({ matches: narrow && query === '(max-width: 640px)' }))
+            try {
+                const latest = makeAgentMessage({ id: 'latest', seq: 60, at: 60_000 })
+                const getMessages = vi.fn(async () => latestResponse([latest], { hasMore: true, nextBeforeAt: 59_000, nextBeforeSeq: 59 }))
+                await syncTailMessages(createApi(getMessages), id)
 
-            expect(getMessages).toHaveBeenCalledWith(id, { limit: 50 })
-            expect(getMessageWindowState(id).hasMore).toBe(true)
-        } finally {
-            vi.unstubAllGlobals()
+                expect(getMessages).toHaveBeenCalledWith(id, { limit: 15 })
+                expect(getMessageWindowState(id).hasMore).toBe(true)
+            } finally {
+                vi.unstubAllGlobals()
+            }
         }
     })
 
@@ -321,7 +324,7 @@ describe('message tail synchronization', () => {
         const getMessages = vi.fn(async () => latestResponse([latest], { epoch: 3 }))
         await syncTailMessages(createApi(getMessages), id)
 
-        expect(getMessages).toHaveBeenCalledWith(id, { limit: 200 })
+        expect(getMessages).toHaveBeenCalledWith(id, { limit: 15 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual([
             'local-1',
             'latest'
@@ -586,7 +589,7 @@ describe('message tail synchronization', () => {
         activateMessageWindow(id)
         const reentrySync = syncTailMessages(api, id)
         await vi.waitFor(() => expect(getMessages).toHaveBeenCalledTimes(2))
-        expect(getMessages.mock.calls[1]?.[1]).toEqual({ limit: 200 })
+        expect(getMessages.mock.calls[1]?.[1]).toEqual({ limit: 15 })
         staleResponse.resolve(afterResponse([
             makeAgentMessage({ id: 'stale-page', seq: 41, at: 41_000 })
         ], {
@@ -924,7 +927,7 @@ describe('history view and older pagination', () => {
         setMessageViewMode(id, 'tail')
         await syncTailMessages(api, id)
 
-        expect(getMessages.mock.calls[1]?.[1]).toEqual({ limit: 200 })
+        expect(getMessages.mock.calls[1]?.[1]).toEqual({ limit: 15 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toContain('latest')
     })
 
@@ -1436,7 +1439,7 @@ describe('catching up after a long absence', () => {
         await syncTailMessages(api, id, { ensureAfterCurrent: true })
 
         expect(getMessages).toHaveBeenCalledTimes(3)
-        expect(getMessages.mock.calls[2]?.[1]).toEqual({ limit: 200 })
+        expect(getMessages.mock.calls[2]?.[1]).toEqual({ limit: 15 })
         expect(getMessageWindowState(id).messages.map((message) => message.id)).toEqual(['newest'])
         expect(getMessageWindowState(id).hasMore).toBe(true)
     })

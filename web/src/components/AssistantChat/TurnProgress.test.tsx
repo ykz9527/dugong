@@ -128,6 +128,16 @@ describe('StatusBar running rule', () => {
         expect(screen.getByText(/…$/).className.split(' ')).toContain('hidden')
     })
 
+    it('says a stopped session is resuming instead of offline', () => {
+        render(
+            <I18nProvider>
+                <StatusBar active={false} thinking={false} resuming agentState={null} />
+            </I18nProvider>
+        )
+        expect(screen.getByText('resuming session…')).toBeTruthy()
+        expect(screen.queryByText('offline')).toBeNull()
+    })
+
     it('stops while the turn waits on a permission answer', () => {
         renderBar({ requests: { r1: { tool: 'Bash', arguments: {} } } } as unknown as AgentState)
         expect(screen.queryByTestId('running-rule')).toBeNull()

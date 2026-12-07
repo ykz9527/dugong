@@ -359,8 +359,8 @@ function MessageSkeleton() {
 
     return (
         <div role="status" aria-live="polite">
-            <span className="sr-only">{t('misc.loadingMessages')}</span>
-            <div className="space-y-3 animate-pulse">
+            <p className="mb-3 text-[13px] text-[var(--app-hint)]">{t('misc.loadingMessages')}</p>
+            <div className="space-y-3 animate-pulse" aria-hidden="true">
                 {rows.map((row, index) => (
                     <div key={`skeleton-${index}`} className={row.align === 'end' ? 'flex justify-end' : 'flex justify-start'}>
                         <div className={`${row.height} ${row.width} bg-[var(--app-subtle-bg)]`} />

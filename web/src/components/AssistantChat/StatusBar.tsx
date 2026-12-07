@@ -53,6 +53,7 @@ const CONTEXT_WARNING_THRESHOLD_PERCENT = 70
 const CONTEXT_DANGER_THRESHOLD_PERCENT = 90
 
 function getConnectionStatus(
+    resuming: boolean,
     active: boolean,
     thinking: boolean,
     agentState: AgentState | null | undefined,
@@ -67,6 +68,15 @@ function getConnectionStatus(
     if (voiceStatus === 'connecting') {
         return {
             text: t('voice.connecting'),
+            color: 'text-[var(--app-fg)]',
+            dotColor: 'bg-[var(--app-fg)]',
+            isPulsing: true
+        }
+    }
+
+    if (resuming) {
+        return {
+            text: t('misc.resuming'),
             color: 'text-[var(--app-fg)]',
             dotColor: 'bg-[var(--app-fg)]',
             isPulsing: true
@@ -214,6 +224,8 @@ export function StatusBar(props: {
     sessionId?: string
     /** Hub clock; null when the hub did not see the turn start. */
     activeTurnStartedAt?: number | null
+    /** A stopped session is starting again for a sent message. */
+    resuming?: boolean
     agentState: AgentState | null | undefined
     backgroundTaskCount?: number
     backgroundAgentCount?: number
@@ -241,6 +253,7 @@ export function StatusBar(props: {
     const { preferences: headerMetadata } = useSessionHeaderMetadata()
     const connectionStatus = useMemo(
         () => getConnectionStatus(
+            props.resuming ?? false,
             props.active,
             props.thinking,
             props.agentState,
@@ -249,7 +262,7 @@ export function StatusBar(props: {
             backgroundAgentCountOf(props),
             t
         ),
-        [props.active, props.thinking, props.agentState, props.voiceStatus, props.backgroundTaskCount, props.backgroundAgentCount, t]
+        [props.resuming, props.active, props.thinking, props.agentState, props.voiceStatus, props.backgroundTaskCount, props.backgroundAgentCount, t]
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model
