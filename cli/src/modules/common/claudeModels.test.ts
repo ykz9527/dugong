@@ -9,9 +9,13 @@ describe('listClaudeModels', () => {
         vi.useRealTimers()
     })
 
-    it('keeps value, resolved id and name; drops entries without a value', async () => {
-        const models = await listClaudeModels(async () => [OPUS, { displayName: 'no value' }, null])
-        expect(models).toEqual([{ value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' }])
+    it('keeps value, resolved id, name and the older-version flag; drops entries without a value', async () => {
+        const older = { value: 'claude-opus-5', resolvedModel: 'claude-opus-5', displayName: 'Opus 5', overflow: true }
+        const models = await listClaudeModels(async () => [OPUS, older, { displayName: 'no value' }, null])
+        expect(models).toEqual([
+            { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opus 5.5' },
+            { value: 'claude-opus-5', resolvedModel: 'claude-opus-5', displayName: 'Opus 5', overflow: true }
+        ])
     })
 
     it('starts Claude Code once for concurrent asks and answers from cache after', async () => {

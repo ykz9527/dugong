@@ -81,11 +81,14 @@ function getClaudeModelOptions(
     return nextOptions
 }
 
-function getAgyModelOptions(currentModel?: string | null): ModelOption[] {
-    const options = MODEL_OPTIONS.agy.filter((m) => m.value !== 'auto').map((m) => ({
-        value: m.value,
-        label: m.label
-    }))
+/** agy's own list on the session's machine when known; the built-in mirror until then. */
+function getAgyModelOptions(currentModel?: string | null, customOptions?: ModelOption[]): ModelOption[] {
+    const options = customOptions && customOptions.length > 0
+        ? customOptions
+        : MODEL_OPTIONS.agy.filter((m) => m.value !== 'auto').map((m) => ({
+            value: m.value,
+            label: m.label
+        }))
     return withCurrentModelOption(options, currentModel)
 }
 
@@ -114,7 +117,7 @@ export function getModelOptionsForFlavor(
     claudeModels?: readonly ClaudeModelSummary[]
 ): ModelOption[] {
     if (flavor === 'agy') {
-        return getAgyModelOptions(currentModel)
+        return getAgyModelOptions(currentModel, customOptions)
     }
     if (flavor === 'claude') {
         return getClaudeModelOptions(currentModel, customOptions, claudeModels)
@@ -168,10 +171,11 @@ export function getModelOptionsForFlavor(
 export function getNextModelForFlavor(
     flavor: string | undefined | null,
     currentModel?: string | null,
-    customOptions?: ModelOption[]
+    customOptions?: ModelOption[],
+    claudeModels?: readonly ClaudeModelSummary[]
 ): string | null {
     if (flavor === 'agy') {
-        const options = getAgyModelOptions(currentModel)
+        const options = getAgyModelOptions(currentModel, customOptions)
         const currentIndex = options.findIndex((option) => option.value === (normalizeCurrentModel(currentModel) ?? null))
         if (currentIndex === -1) {
             return options.find((option) => option.value !== null)?.value ?? null
@@ -179,7 +183,8 @@ export function getNextModelForFlavor(
         return options[(currentIndex + 1) % options.length]?.value ?? null
     }
     if (flavor === 'claude') {
-        const options = getClaudeModelOptions(currentModel, customOptions)
+        const options = getClaudeModelOptions(currentModel, customOptions, claudeModels)
+            .filter((option) => !option.unavailable)
         const currentIndex = options.findIndex((option) => option.value === (normalizeCurrentModel(currentModel) ?? null))
         if (currentIndex === -1) {
             return options[0]?.value ?? null

@@ -118,6 +118,7 @@ import { VoiceBackendSession, registerSessionStore, registerVoiceHooksStore, voi
 import { isRemoteTerminalSupported } from '@/utils/terminalSupport'
 import { getClaudeResolvedModel } from '@/components/AssistantChat/claudeModelOptions'
 import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
+import { useAgyModels } from '@/hooks/queries/useAgyModels'
 
 // xterm (~430 KB) loads with the first terminal shown, not with every chat.
 const AgentTerminalView = lazy(() => import('@/components/AgentTerminal/AgentTerminalView')
@@ -988,6 +989,21 @@ function SessionChatInner(props: SessionChatProps) {
             ]
             : undefined
     ), [agentFlavor, copilotModelsState.availableModels])
+    // The machine's own agy list, as the new-session dialog shows it; the
+    // built-in mirror only stands in until it arrives.
+    const agyModelsState = useAgyModels({
+        api: props.api,
+        machineId: props.session.metadata?.machineId ?? null,
+        enabled: agentFlavor === 'agy' && !controlledByUser
+    })
+    const agyModelOptions = useMemo(() => (
+        agentFlavor === 'agy' && agyModelsState.availableModels.length > 0
+            ? agyModelsState.availableModels.map((model) => ({
+                value: model.modelId,
+                label: model.name ?? model.modelId
+            }))
+            : undefined
+    ), [agentFlavor, agyModelsState.availableModels])
     const cursorModelsState = useCursorModels({
         api: props.api,
         sessionId: props.session.id,
@@ -2057,6 +2073,8 @@ function SessionChatInner(props: SessionChatProps) {
                                             ? grokModelOptions
                                         : agentFlavor === 'copilot'
                                             ? copilotModelOptions
+                                        : agentFlavor === 'agy'
+                                            ? agyModelOptions
                                         // Pi gets its provider-qualified model list from the piModels prop;
                                         // feeding piModelOptions here would make the generic Ctrl/Cmd+M
                                         // cycler (getNextModelForFlavor) post a bare modelId string,
