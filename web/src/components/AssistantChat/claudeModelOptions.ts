@@ -9,6 +9,12 @@ export type ClaudeComposerModelOption = {
     resolvedModel?: string
     /** Claude Code on that machine does not offer it (e.g. not in `availableModels`). */
     unavailable?: boolean
+    /** A model Claude Code lists besides the aliases (Opus 5, Sonnet 4.6, ...): shown in its own group. */
+    group?: 'otherVersions'
+}
+
+function isClaudeAlias(value: string): boolean {
+    return (CLAUDE_MODEL_PRESETS as readonly string[]).includes(value)
 }
 
 function normalizeClaudeComposerModel(model?: string | null): string | null {
@@ -25,13 +31,15 @@ export function getClaudeComposerModelOptions(
     catalog?: readonly ClaudeModelSummary[]
 ): ClaudeComposerModelOption[] {
     const normalizedCurrentModel = normalizeClaudeComposerModel(currentModel)
+    const otherVersions = catalog && catalog.length > 0 ? getClaudeOtherVersionOptions(catalog) : []
     const options: ClaudeComposerModelOption[] = [
         { value: null, label: 'Default' }
     ]
 
     if (
         normalizedCurrentModel
-        && !CLAUDE_MODEL_PRESETS.includes(normalizedCurrentModel as typeof CLAUDE_MODEL_PRESETS[number])
+        && !isClaudeAlias(normalizedCurrentModel)
+        && !otherVersions.some((option) => option.value === normalizedCurrentModel)
     ) {
         options.push({
             value: normalizedCurrentModel,
@@ -44,7 +52,8 @@ export function getClaudeComposerModelOptions(
         label: getClaudeModelLabel(model) ?? model
     })))
 
-    return catalog && catalog.length > 0 ? labelClaudeModelOptions(options, catalog) : options
+    if (!catalog || catalog.length === 0) return options
+    return [...labelClaudeModelOptions(options, catalog), ...otherVersions]
 }
 
 const ONE_M_SUFFIX = '[1m]'
@@ -110,10 +119,65 @@ export function labelClaudeModelOptions(
                 ...(entry.resolvedModel ? { resolvedModel: entry.resolvedModel } : {})
             }
         }
-        const isAlias = (CLAUDE_MODEL_PRESETS as readonly string[]).includes(option.value)
+        const isAlias = isClaudeAlias(option.value)
         const familyListed = catalog.some((candidate) => mentionsFamily(candidate, base))
         return isAlias && listsAliases && !familyListed ? { ...option, unavailable: true } : option
     })
+}
+
+/**
+ * The models Claude Code lists besides Default and the aliases (Opus 5,
+ * Sonnet 5, Opus 4.8, ...), in its order and under its names. The aliases
+ * always run the newest version of a family; these are the only way to pick
+ * another one, e.g. when the newest refuses a session. An entry that resolves
+ * to a model an alias already runs is left out.
+ */
+export function getClaudeOtherVersionOptions(catalog: readonly ClaudeModelSummary[]): ClaudeComposerModelOption[] {
+    const coveredByAlias = new Set(
+        catalog
+            .filter((entry) => entry.value === 'default' || isClaudeAlias(entry.value))
+            .map((entry) => entry.resolvedModel)
+            .filter((model): model is string => Boolean(model))
+    )
+    const seen = new Set<string>()
+    const options: ClaudeComposerModelOption[] = []
+    for (const entry of catalog) {
+        if (entry.value === 'default' || isClaudeAlias(entry.value) || seen.has(entry.value)) continue
+        if (entry.resolvedModel && coveredByAlias.has(entry.resolvedModel)) continue
+        seen.add(entry.value)
+        const name = entryName(entry)
+        options.push({
+            value: entry.value,
+            label: entry.value.endsWith(ONE_M_SUFFIX) && !name.endsWith('1M') ? `${name} 1M` : name,
+            ...(entry.resolvedModel ? { resolvedModel: entry.resolvedModel } : {}),
+            group: 'otherVersions'
+        })
+    }
+    return options
+}
+
+/**
+ * The new-session model select for Claude once the machine's list is known
+ * (null before: the dialog keeps its plain alias list). Default is `auto`
+ * there; the other versions sit in an optgroup named `otherVersionsLabel`. A
+ * saved full id the list does not name stays selectable under its own id.
+ */
+export function getClaudeNewSessionModelOptions(
+    catalog: readonly ClaudeModelSummary[],
+    currentModel: string,
+    otherVersionsLabel: string
+): Array<{ value: string; label: string; group?: string }> | null {
+    if (catalog.length === 0) return null
+    const options = getClaudeComposerModelOptions(null, catalog).map((option) => ({
+        value: option.value ?? 'auto',
+        label: option.label,
+        ...(option.group ? { group: otherVersionsLabel } : {})
+    }))
+    const current = normalizeClaudeComposerModel(currentModel)
+    if (current && !options.some((option) => option.value === current)) {
+        options.push({ value: current, label: current, group: otherVersionsLabel })
+    }
+    return options
 }
 
 export function getNextClaudeComposerModel(currentModel?: string | null): string | null {

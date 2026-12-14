@@ -137,6 +137,15 @@ describe('NewSession preferences', () => {
         })
     })
 
+    it('keeps a remembered Claude version picked from the machine list', () => {
+        expect(resolvePreferredLaunchSettings('claude', {
+            model: 'claude-opus-5',
+            cursorSelectedBase: 'auto',
+            effort: 'auto',
+            modelReasoningEffort: 'default'
+        }).model).toBe('claude-opus-5')
+    })
+
     it('keeps dynamic model values for catalog validation after restore', () => {
         expect(resolvePreferredLaunchSettings('codex', {
             model: 'gpt-5.6-sol',

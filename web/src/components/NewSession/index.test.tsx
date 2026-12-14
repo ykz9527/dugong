@@ -71,6 +71,10 @@ vi.mock('@/hooks/useDirectorySuggestions', () => ({
 vi.mock('@/hooks/useActiveSuggestions', () => ({
     useActiveSuggestions: () => [[], -1, vi.fn(), vi.fn(), vi.fn()]
 }))
+vi.mock('@/hooks/queries/useClaudeModels', () => ({
+    useClaudeModels: () => []
+}))
+
 vi.mock('@/hooks/queries/useCodexModels', () => ({
     useCodexModels: () => ({
         models: [

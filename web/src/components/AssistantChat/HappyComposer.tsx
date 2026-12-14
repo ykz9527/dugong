@@ -1725,30 +1725,38 @@ export function HappyComposer(props: {
                                             />
                                         </div>
                                     ))
-                                    : (
-                                        <SettingsChoices
-                                            options={modelOptions.map((option) => ({
-                                                key: option.value ?? 'auto',
-                                                value: option.value,
-                                                label: option.label,
-                                                unavailable: option.unavailable,
-                                                title: option.unavailable
-                                                    ? t('misc.modelUnavailable', { models: option.label, fallback: defaultModelLabel })
-                                                    : undefined,
-                                                selected: selectedModelBase !== undefined
-                                                    ? selectedModelBase === option.value
-                                                    : model === option.value
-                                            }))}
-                                            disabled={modelEffortControlsDisabled}
-                                            onPick={(value) => {
-                                                if (resolveModelVariantsForBase) {
-                                                    handleCursorModelRowClick(value)
-                                                } else {
-                                                    handleModelChange(value)
-                                                }
-                                            }}
-                                        />
-                                    )}
+                                    : [
+                                        modelOptions.filter((option) => !option.group),
+                                        modelOptions.filter((option) => option.group === 'otherVersions')
+                                    ].map((groupOptions, groupIndex) => groupOptions.length === 0 ? null : (
+                                        <div key={groupIndex === 0 ? 'main' : 'otherVersions'} className={groupIndex === 0 ? undefined : 'pt-1.5'}>
+                                            {groupIndex === 0 ? null : (
+                                                <div className="pb-1 text-xs text-[var(--app-hint)]">{t('misc.modelOtherVersions')}</div>
+                                            )}
+                                            <SettingsChoices
+                                                options={groupOptions.map((option) => ({
+                                                    key: option.value ?? 'auto',
+                                                    value: option.value,
+                                                    label: option.label,
+                                                    unavailable: option.unavailable,
+                                                    title: option.unavailable
+                                                        ? t('misc.modelUnavailable', { models: option.label, fallback: defaultModelLabel })
+                                                        : undefined,
+                                                    selected: selectedModelBase !== undefined
+                                                        ? selectedModelBase === option.value
+                                                        : model === option.value
+                                                }))}
+                                                disabled={modelEffortControlsDisabled}
+                                                onPick={(value) => {
+                                                    if (resolveModelVariantsForBase) {
+                                                        handleCursorModelRowClick(value)
+                                                    } else {
+                                                        handleModelChange(value)
+                                                    }
+                                                }}
+                                            />
+                                        </div>
+                                    ))}
                                 {unavailableModelLabels.length > 0 ? (
                                     <div className="pt-1.5 text-xs text-[var(--app-hint)]">
                                         {t('misc.modelUnavailable', {
