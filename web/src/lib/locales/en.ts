@@ -1146,6 +1146,7 @@ export default {
   'misc.model': 'Model',
   'misc.modelResolved': 'Now: {model}',
   'misc.modelUnavailable': '{models}: not offered by Claude Code on this machine; picking it runs {fallback}.',
+  'misc.modelOtherVersions': 'Other versions',
   'misc.listSeparator': ', ',
   'misc.permissions': 'Permissions',
   'composer.permission.queued': 'The agent has {count} open request(s). This mode applies once they are answered and the next turn starts.',

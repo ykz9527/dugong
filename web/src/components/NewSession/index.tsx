@@ -8,6 +8,8 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { useMachinePathsExists } from '@/hooks/useMachinePathsExists'
 import { useSpawnSession } from '@/hooks/mutations/useSpawnSession'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
+import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
+import { getClaudeNewSessionModelOptions } from '@/components/AssistantChat/claudeModelOptions'
 import { useCursorModelsForMachine } from '@/hooks/queries/useCursorModelsForMachine'
 import { useAgyModels } from '@/hooks/queries/useAgyModels'
 import { useOpencodeModelsForCwd } from '@/hooks/queries/useOpencodeModelsForCwd'
@@ -561,6 +563,15 @@ export function NewSession(props: {
                 }))
         ],
         [copilotModelsState.availableModels]
+    )
+    const claudeModels = useClaudeModels({
+        api: props.api,
+        machineId,
+        enabled: agent === 'claude' && Boolean(machineId)
+    })
+    const claudeModelOptions = useMemo(
+        () => getClaudeNewSessionModelOptions(claudeModels, model, t('misc.modelOtherVersions')) ?? undefined,
+        [claudeModels, model, t]
     )
     const grokModelOptions = useMemo(
         () => buildGrokModelOptions(grokModelsState.availableModels),
@@ -1738,6 +1749,8 @@ export function NewSession(props: {
                                         ? copilotModelOptions
                                         : agent === 'pi'
                                             ? (showPiLaunchConfig ? piModelOptions : undefined)
+                                    : agent === 'claude'
+                                        ? claudeModelOptions
                                     : undefined
                         }
                         isDisabled={

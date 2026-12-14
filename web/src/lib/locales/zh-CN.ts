@@ -1150,6 +1150,7 @@ export default {
   'misc.model': '模型',
   'misc.modelResolved': '当前：{model}',
   'misc.modelUnavailable': '{models}：本机 Claude Code 不提供，选了会按 {fallback} 运行。',
+  'misc.modelOtherVersions': '其他版本',
   'misc.listSeparator': '、',
   'misc.permissions': '权限',
   'composer.permission.queued': '智能体有 {count} 个待回答的请求。回答后、下一轮开始时此模式才生效。',

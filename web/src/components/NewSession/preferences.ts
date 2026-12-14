@@ -145,7 +145,9 @@ export function resolvePreferredLaunchSettings(
 ): PreferredLaunchSettings {
     const preferredModel = preferred?.model ?? 'auto'
     const staticModelValues = MODEL_OPTIONS[agent].map((option) => option.value)
-    const model = staticModelValues.length > 0 && agent !== 'codex' && agent !== 'copilot'
+    // Claude also offers full ids from the machine's own list (claude-opus-5, ...).
+    const isClaudeFullId = agent === 'claude' && /^claude-[a-z0-9.-]+(\[1m\])?$/.test(preferredModel)
+    const model = staticModelValues.length > 0 && agent !== 'codex' && agent !== 'copilot' && !isClaudeFullId
         ? resolvePreferredOptionValue(preferredModel, staticModelValues, 'auto')
         : preferredModel
     const effort = agent === 'claude'
