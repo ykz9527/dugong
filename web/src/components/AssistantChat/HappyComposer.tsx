@@ -1424,14 +1424,14 @@ export function HappyComposer(props: {
             if (focusedShell ? focusedShell !== composerShellRef.current : props.globalShortcuts === false) return
             if (e.key === 'm' && (e.metaKey || e.ctrlKey) && onModelChange && supportsModelChange(agentFlavor)) {
                 e.preventDefault()
-                onModelChange(getNextModelForFlavor(agentFlavor, model, availableModelOptions))
+                onModelChange(getNextModelForFlavor(agentFlavor, model, availableModelOptions, claudeModels))
                 haptic('light')
             }
         }
 
         window.addEventListener('keydown', handleGlobalKeyDown)
         return () => window.removeEventListener('keydown', handleGlobalKeyDown)
-    }, [model, onModelChange, haptic, agentFlavor, availableModelOptions, props.globalShortcuts])
+    }, [model, onModelChange, haptic, agentFlavor, availableModelOptions, claudeModels, props.globalShortcuts])
 
     const handleChange = useCallback((e: ReactChangeEvent<HTMLTextAreaElement>) => {
         const selection = {

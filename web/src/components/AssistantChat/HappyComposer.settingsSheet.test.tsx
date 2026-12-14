@@ -191,19 +191,26 @@ describe('HappyComposer session settings sheet', () => {
             { value: 'haiku', resolvedModel: 'claude-haiku-5-5', displayName: 'Haiku 5.5' }
         ]
 
-        it('shows versions on the choices and greys out what the machine lacks', () => {
-            const onModelChange = vi.fn()
-            renderComposer('claude', { model: null, availableModelOptions: undefined, claudeModels, onModelChange })
+        it('offers what Claude Code on the machine lists, under its names', () => {
+            renderComposer('claude', { model: null, availableModelOptions: undefined, claudeModels })
             fireEvent.click(gear())
             const group = screen.getByRole('group', { name: 'Model' })
-            expect(within(group).getByRole('button', { name: 'Default · Opus 5.5' }).getAttribute('aria-pressed')).toBe('true')
-            expect(within(group).getByRole('button', { name: 'Opus 5.5 1M' })).toBeTruthy()
+            expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
+                'Default · Opus 5.5', 'Opus 5.5', 'Opus 5.5 1M', 'Sonnet 5.5', 'Sonnet 5.5 1M', 'Haiku 5.5'
+            ])
+        })
+
+        it('greys out a current model the machine lacks and says what runs instead', () => {
+            const onModelChange = vi.fn()
+            renderComposer('claude', { model: 'fable', availableModelOptions: undefined, claudeModels, onModelChange })
+            fireEvent.click(gear())
+            const group = screen.getByRole('group', { name: 'Model' })
             const fable = within(group).getByRole('button', { name: 'Fable' }) as HTMLButtonElement
             expect(fable.disabled).toBe(true)
             fireEvent.click(fable)
             expect(onModelChange).not.toHaveBeenCalled()
             expect(within(group).getByText(
-                'Fable, Fable 1M: not offered by Claude Code on this machine; picking it runs Default · Opus 5.5.'
+                'Fable: not offered by Claude Code on this machine; picking it runs Default · Opus 5.5.'
             )).toBeTruthy()
         })
 

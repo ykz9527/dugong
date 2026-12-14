@@ -1173,6 +1173,8 @@ export type ClaudeModelSummary = {
     resolvedModel: string | null
     /** Claude Code's name for it, e.g. "Opus 5.5". */
     displayName: string
+    /** Claude Code tucks it under its older versions (Opus 5, Sonnet 4.6, ...). */
+    overflow?: boolean
 }
 
 export type ClaudeModelsResponse = {

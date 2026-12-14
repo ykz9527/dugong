@@ -15,7 +15,8 @@ export function normalizeClaudeModel(entry: unknown): ClaudeModelSummary | null 
     return {
         value,
         resolvedModel: asNonEmptyString(record.resolvedModel),
-        displayName: asNonEmptyString(record.displayName) ?? value
+        displayName: asNonEmptyString(record.displayName) ?? value,
+        ...(record.overflow === true ? { overflow: true } : {})
     };
 }
 

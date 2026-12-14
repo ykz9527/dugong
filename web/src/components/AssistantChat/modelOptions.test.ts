@@ -14,6 +14,15 @@ describe('getModelOptionsForFlavor', () => {
         expect(options.some((option) => option.value === null)).toBe(false)
     })
 
+    it('offers the machine\'s own agy list when it is known, as the new-session dialog does', () => {
+        const machineList = [
+            { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' },
+            { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' }
+        ]
+        expect(getModelOptionsForFlavor('agy', 'gemini-4-neon-high', machineList)).toEqual(machineList)
+        expect(getNextModelForFlavor('agy', 'gemini-4-neon-high', machineList)).toBe('gemini-4-carbon-medium')
+    })
+
     it('returns Gemini model options for gemini flavor', () => {
         const options = getModelOptionsForFlavor('gemini')
         expect(options[0]).toEqual({ value: null, label: 'Default' })

@@ -570,9 +570,18 @@ export function NewSession(props: {
         enabled: agent === 'claude' && Boolean(machineId)
     })
     const claudeModelOptions = useMemo(
-        () => getClaudeNewSessionModelOptions(claudeModels, model, t('misc.modelOtherVersions')) ?? undefined,
-        [claudeModels, model, t]
+        () => getClaudeNewSessionModelOptions(claudeModels, t('misc.modelOtherVersions')) ?? undefined,
+        [claudeModels, t]
     )
+    useEffect(() => {
+        // A remembered Claude model this machine's Claude Code no longer lists
+        // (an alias left out of `availableModels`, a retired version) would
+        // silently run the default: fall back to Default visibly instead.
+        if (agent !== 'claude' || !claudeModelOptions || model === 'auto') return
+        if (!claudeModelOptions.some((option) => option.value === model)) {
+            setModel('auto')
+        }
+    }, [agent, claudeModelOptions, model])
     const grokModelOptions = useMemo(
         () => buildGrokModelOptions(grokModelsState.availableModels),
         [grokModelsState.availableModels]
