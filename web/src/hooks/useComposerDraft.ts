@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { getDraft, saveDraft } from '@/lib/composer-drafts'
+import { takeUnsentText } from '@/lib/unsent-sends'
 import {
     getDraftAttachments,
     getRestoredUploadMetadata,
@@ -80,7 +81,9 @@ export function useComposerDraft(
 
         let disposed = false
         const frame = requestAnimationFrame(() => {
-            const draft = getDraft(sessionId)
+            // A send a reload cut off comes back when there is no newer draft.
+            const unsent = takeUnsentText(sessionId)
+            const draft = getDraft(sessionId) || unsent
             const restoreText = Boolean(draft && !composerTextRef.current)
             if (restoreText) {
                 // Mark before the external composer store gets its render so a

@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { useSendMessage, type SendMessageAcceptance } from './useSendMessage'
+import { SEND_TIMEOUT_MS, SendTimeoutError, useSendMessage, type SendMessageAcceptance } from './useSendMessage'
 import { ApiError, type ApiClient } from '@/api/client'
 import { appendOptimisticMessage, removeOptimisticMessage } from '@/lib/message-window-store'
 
@@ -69,6 +69,42 @@ describe('useSendMessage', () => {
             attemptId: 'local-id-1',
             status: 'success',
         })
+    })
+
+    it('gives up on a send that gets no answer, hands the text back and keeps it across a reload', async () => {
+        vi.useFakeTimers()
+        try {
+            let signal: AbortSignal | undefined
+            const api = createMockApi((...args) => {
+                signal = args[6] as AbortSignal
+                return new Promise(() => {})
+            })
+            const onError = vi.fn()
+            const { result } = renderHook(
+                () => useSendMessage(api, 'session-A', { onError }),
+                { wrapper: createWrapper() },
+            )
+            await act(async () => {
+                void result.current.sendMessage('stuck in the browser')
+                await vi.advanceTimersByTimeAsync(0)
+            })
+            // In flight: a reload now would bring the text back...
+            const stored = JSON.parse(sessionStorage.getItem('hapi:unsent-sends') ?? '{}')
+            expect(stored['session-A']).toMatchObject({ localId: 'local-id-1', text: 'stuck in the browser' })
+
+            await act(async () => { await vi.advanceTimersByTimeAsync(SEND_TIMEOUT_MS) })
+            expect(signal?.aborted).toBe(true)
+            expect(onError).toHaveBeenCalledWith(expect.objectContaining({
+                sessionId: 'session-A',
+                text: 'stuck in the browser',
+                error: expect.any(SendTimeoutError),
+            }))
+            expect(removeOptimisticMessage).toHaveBeenCalledWith('session-A', 'local-id-1')
+            // ...and once the failure has put it in the composer, nothing is left over.
+            expect(sessionStorage.getItem('hapi:unsent-sends')).toBeNull()
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('still sends when the browser last reported offline', async () => {
@@ -157,6 +193,7 @@ describe('useSendMessage', () => {
                 undefined,
                 null,
                 'steer',
+                expect.any(AbortSignal),
             )
         })
         expect(appendOptimisticMessage).toHaveBeenCalledWith(
@@ -956,7 +993,7 @@ describe('useSendMessage', () => {
             expect(sendMock).toHaveBeenCalled()
         })
 
-        // api.sendMessage(sessionId, text, localId, attachments, scheduledAt, deliveryMode)
+        // api.sendMessage(sessionId, text, localId, attachments, scheduledAt, deliveryMode, signal)
         expect(sendMock).toHaveBeenCalledWith(
             'session-A',
             'hi later',
@@ -964,6 +1001,7 @@ describe('useSendMessage', () => {
             undefined,
             scheduledAt,
             'queue',
+            expect.any(AbortSignal),
         )
     })
 
@@ -1006,6 +1044,7 @@ describe('useSendMessage', () => {
                 undefined,
                 null,
                 'queue',
+                expect.any(AbortSignal),
             )
         })
     })

@@ -416,6 +416,7 @@ export default {
   'chat.terminal': '终端',
   'chat.switchRemote': '切换到远程模式',
   'chat.sendError.fallback': '消息未能发送。请修改后重试。',
+  'chat.sendError.timeout': '发送失败：15 秒无响应。消息已放回输入框，请重发。',
   'chat.sendError.sessionInactive': '会话已归档，重新打开后才能发送。',
   'chat.sendError.sessionInactive.action': '重新打开',
 

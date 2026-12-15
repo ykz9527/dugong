@@ -12,6 +12,7 @@ import {
 import { usePlatform } from '@/hooks/usePlatform'
 import type { MessageDeliveryMode } from '@hapi/protocol'
 import { getRetryDeliveryMode } from '@/lib/messageDelivery'
+import { clearUnsent, markUnsent } from '@/lib/unsent-sends'
 
 type SendMessageInput = {
     sessionId: string
@@ -196,6 +197,34 @@ function getMessageDeliveryMode(message: DecryptedMessage): MessageDeliveryMode 
         : 'queue'
 }
 
+/** A send with no answer by then is reported failed instead of spinning. */
+export const SEND_TIMEOUT_MS = 15_000
+
+/** The send got no answer within SEND_TIMEOUT_MS and was abandoned. */
+export class SendTimeoutError extends Error {
+    constructor() {
+        super('send timed out')
+        this.name = 'SendTimeoutError'
+    }
+}
+
+/** Runs one send, aborting it (and rejecting) after SEND_TIMEOUT_MS. */
+async function withSendTimeout(run: (signal: AbortSignal) => Promise<void>): Promise<void> {
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            controller.abort()
+            reject(new SendTimeoutError())
+        }, SEND_TIMEOUT_MS)
+    })
+    try {
+        await Promise.race([run(controller.signal), timeout])
+    } finally {
+        if (timer) clearTimeout(timer)
+    }
+}
+
 export function useSendMessage(
     api: ApiClient | null,
     sessionId: string | null,
@@ -239,28 +268,36 @@ export function useSendMessage(
             if (!api) {
                 throw new Error('API unavailable')
             }
-            if (options?.send) {
-                await options.send({
-                    sessionId: input.sessionId,
-                    text: input.text,
-                    localId: input.localId,
-                    attachments: input.attachments
-                })
-                return
-            }
-            await api.sendMessage(
-                input.sessionId,
-                input.text,
-                input.localId,
-                input.attachments,
-                input.scheduledAt,
-                input.deliveryMode,
-            )
+            const send = options?.send
+            await withSendTimeout(async (signal) => {
+                if (send) {
+                    await send({
+                        sessionId: input.sessionId,
+                        text: input.text,
+                        localId: input.localId,
+                        attachments: input.attachments
+                    })
+                    return
+                }
+                await api.sendMessage(
+                    input.sessionId,
+                    input.text,
+                    input.localId,
+                    input.attachments,
+                    input.scheduledAt,
+                    input.deliveryMode,
+                    signal,
+                )
+            })
         },
         onMutate: async (input) => {
             const successStatus = isSessionThinkingRef.current ? 'queued' as const : 'sent' as const
             appendOptimisticMessage(input.sessionId, createOptimisticMessage(input, 'sending'))
+            markUnsent(input.sessionId, input.localId, input.text)
             return { successStatus }
+        },
+        onSettled: (_, __, input) => {
+            clearUnsent(input.sessionId, input.localId)
         },
         onSuccess: (_, input, context) => {
             setSendSettlement({ attemptId: input.localId, status: 'success' })
