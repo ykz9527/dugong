@@ -865,9 +865,11 @@ export class ApiClient {
         attachments?: AttachmentMetadata[],
         scheduledAt?: number | null,
         deliveryMode?: MessageDeliveryMode,
+        signal?: AbortSignal,
     ): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
+            signal,
             body: JSON.stringify({
                 text,
                 localId: localId ?? undefined,

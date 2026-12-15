@@ -15,6 +15,7 @@ import {
     isToastInActiveWorkspaceScope,
     sessionBelongsInList,
     shouldInvalidateSessionListForEvent,
+    HIDDEN_STREAM_RELEASE_MS,
     useSSE
 } from './useSSE'
 
@@ -116,6 +117,44 @@ describe('useSSE connection liveness (mobile suspend/resume)', () => {
         act(() => { vi.advanceTimersByTime(600) })
         expect(FakeEventSource.instances).toHaveLength(2)
         unmount()
+    })
+
+    it('gives the connection back while the tab stays hidden, and resumes on return', () => {
+        let visibility: DocumentVisibilityState = 'visible'
+        const descriptor = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState')
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility })
+        const setVisibility = (next: DocumentVisibilityState) => {
+            visibility = next
+            act(() => { document.dispatchEvent(new Event('visibilitychange')) })
+        }
+        try {
+            const { unmount } = renderUseSSE()
+            const first = FakeEventSource.instances[0]!
+            act(() => {
+                first.simulateOpen()
+                first.onmessage?.({ data: JSON.stringify({ type: 'heartbeat', data: {} }), lastEventId: '42' } as MessageEvent<string>)
+            })
+
+            // A quick look at another tab keeps the stream.
+            setVisibility('hidden')
+            act(() => { vi.advanceTimersByTime(HIDDEN_STREAM_RELEASE_MS - 1_000) })
+            setVisibility('visible')
+            expect(first.readyState).toBe(FakeEventSource.OPEN)
+
+            // Hidden for the full delay: the browser connection is freed.
+            setVisibility('hidden')
+            act(() => { vi.advanceTimersByTime(HIDDEN_STREAM_RELEASE_MS) })
+            expect(first.readyState).toBe(FakeEventSource.CLOSED)
+            expect(FakeEventSource.instances).toHaveLength(1)
+
+            // Back in view: one new stream, picking up after the last event.
+            setVisibility('visible')
+            expect(FakeEventSource.instances).toHaveLength(2)
+            expect(new URL(FakeEventSource.instances[1]!.url).searchParams.get('lastEventId')).toBe('42')
+            unmount()
+        } finally {
+            if (descriptor) delete (document as { visibilityState?: unknown }).visibilityState
+        }
     })
 
     it('keeps a fresh connection on visibility resume', () => {

@@ -412,6 +412,7 @@ export default {
   'chat.terminal': 'Terminal',
   'chat.switchRemote': 'Switch to remote mode',
   'chat.sendError.fallback': "Couldn't send your message. Edit and try again.",
+  'chat.sendError.timeout': 'Not sent: no answer in 15 s. Your message is back in the box; send it again.',
   'chat.sendError.sessionInactive': 'Session archived. Reopen it to send.',
   'chat.sendError.sessionInactive.action': 'Reopen',
 

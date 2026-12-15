@@ -41,7 +41,7 @@ import { useSkills } from '@/hooks/queries/useSkills'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { buildSessionReferenceText, matchSessionsForMention } from '@/lib/sessionReference'
 import type { Suggestion } from '@/hooks/useActiveSuggestions'
-import { useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
+import { SendTimeoutError, useSendMessage, type SendErrorInfo } from '@/hooks/mutations/useSendMessage'
 import type { ComposerSendError } from '@/components/AssistantChat/HappyComposer'
 import { ApiError } from '@/api/client'
 import type { MessageDeliveryMode } from '@hapi/protocol'
@@ -339,6 +339,9 @@ function classifySendError(
     error: unknown,
     t: (key: string) => string,
 ): { message: string; code: string | null } {
+    if (error instanceof SendTimeoutError) {
+        return { message: t('chat.sendError.timeout'), code: 'timeout' }
+    }
     if (error instanceof ApiError && error.status === 409 && error.code === 'session_inactive') {
         return { message: t('chat.sendError.sessionInactive'), code: 'session_inactive' }
     }

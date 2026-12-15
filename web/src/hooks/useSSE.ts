@@ -131,6 +131,13 @@ const INVALIDATION_BATCH_MS = 16
 // Live patches keep it current; a full refetch more often than this only
 // burns battery and hub time (a woken phone used to fire 100+ a second).
 const SESSION_LIST_REFETCH_MIN_INTERVAL_MS = 1000
+// Over plain HTTP/1.1 (the hub's LAN address) a browser opens at most six
+// connections per host across ALL its tabs, and each open stream holds one
+// for good. A few tabs with a session open used every slot, so sends and
+// loads queued in the browser and never reached the hub. A tab hidden this
+// long gives its streams back; showing it again reconnects from the last
+// event id, so the hub replays the gap. Hidden tabs get no toasts anyway.
+export const HIDDEN_STREAM_RELEASE_MS = 15_000
 
 /**
  * Would the hub's session list include a session with this metadata? The list
@@ -263,6 +270,36 @@ function getMachinePatch(value: unknown): { active?: boolean; activeAt?: number;
     return Object.keys(parsed.data).length > 0 ? parsed.data : null
 }
 
+/** True once the page has been hidden for `delayMs`; false again the moment it is shown. */
+function useHiddenFor(delayMs: number): boolean {
+    const [released, setReleased] = useState(false)
+    useEffect(() => {
+        if (typeof document === 'undefined') return
+        let timer: ReturnType<typeof setTimeout> | null = null
+        const update = () => {
+            if (document.visibilityState === 'hidden') {
+                timer ??= setTimeout(() => {
+                    timer = null
+                    setReleased(true)
+                }, delayMs)
+                return
+            }
+            if (timer) {
+                clearTimeout(timer)
+                timer = null
+            }
+            setReleased(false)
+        }
+        update()
+        document.addEventListener('visibilitychange', update)
+        return () => {
+            document.removeEventListener('visibilitychange', update)
+            if (timer) clearTimeout(timer)
+        }
+    }, [delayMs])
+    return released
+}
+
 function getVisibilityState(): VisibilityState {
     if (typeof document === 'undefined') {
         return 'hidden'
@@ -387,6 +424,8 @@ export function useSSE(options: {
 
     const subscription = options.subscription ?? {}
     const scope = options.scope ?? 'full'
+    const releasedWhileHidden = useHiddenFor(HIDDEN_STREAM_RELEASE_MS)
+    const connect = options.enabled && !releasedWhileHidden
     const workspaceUserId = useActiveWorkspaceUserId()
 
     // The workspace user is part of the key: switching it reconnects so the
@@ -397,7 +436,9 @@ export function useSSE(options: {
     }, [scope, subscription.all, subscription.sessionId, subscription.machineId, workspaceUserId])
 
     useEffect(() => {
-        if (!options.enabled) {
+        // Disabled or released while hidden: no stream. The event cursor is
+        // kept, so the next connection of this subscription resumes.
+        if (!connect) {
             eventSourceRef.current?.close()
             eventSourceRef.current = null
             if (invalidationTimerRef.current) {
@@ -1143,7 +1184,7 @@ export function useSSE(options: {
             reconnectNowRef.current = null
             setSubscriptionId(null)
         }
-    }, [options.baseUrl, options.enabled, options.scope, options.token, scope, subscriptionKey, workspaceUserId, queryClient, reconnectNonce])
+    }, [options.baseUrl, connect, options.scope, options.token, scope, subscriptionKey, workspaceUserId, queryClient, reconnectNonce])
 
     /** The hub no longer knows this subscription (e.g. it dropped the stream
      *  while the phone slept): reconnect now rather than wait for the watchdog. */
