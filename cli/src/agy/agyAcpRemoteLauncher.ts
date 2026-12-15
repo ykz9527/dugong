@@ -33,6 +33,21 @@ import { parseToolCallLifetimeId } from '@/agent/backends/acp/toolCallLifetimes'
 import { AGY_BACKGROUND_COMMAND_RESULT, mapAgyToolCall, mapAgyToolResult } from './agyToolCards';
 import { formatAgySwarmBoard, parseAgySwarmBoardCommand } from './agySwarmBoard';
 import {
+    AGY_GOAL_CANCEL_PROMPT,
+    AGY_GOAL_PAUSED_NOTICE,
+    agyGoalClearedEvent,
+    agyGoalUpdatedEvent,
+    describeAgyGoal,
+    findAgyGoalMarker,
+    findAgyGoalMarkerInSteps,
+    parseAgyGoalCommand,
+    settleAgyGoalTurn,
+    startAgyGoal,
+    withAgyGoalStatus,
+    type AgyGoal,
+    type AgyGoalMarker
+} from './agyGoal';
+import {
     AGY_WAKEUP_CONTINUE_PROMPT,
     addAgyUsage,
     advanceAgyTurnTranscriptCursor,
@@ -304,6 +319,8 @@ type AgyTurn = {
     deferredLiveCommandCalls: Map<string, Extract<AgentMessage, { type: 'tool_call' }>>;
     corroboratedSyntheticMatches: number;
     turnStartStepIndex: number;
+    // The last GOAL_COMPLETE / GOAL_CANCELLED agy wrote in this turn.
+    goalMarker: AgyGoalMarker | null;
     // Settled non-live assistant text segments streamed during this turn, used
     // to distinguish intra-turn SYSTEM_MESSAGE folds from post-turn wakeups.
     streamedTextCounts: Map<string, number>;
@@ -380,6 +397,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly activeBgTasks = new Map<string, string>();
     private lastBgSnapshotIds: string[] = [];
     private acpSessionId: string | null = null;
+    // agy's `/goal`, as far as its markers and turn ends tell; lost on a CLI restart.
+    private goal: AgyGoal | null = null;
     private lastTranscriptStepIndex = -1;
     // Latest step_index seen when an unfinished wakeup hit `maxIdleMs`, so
     // tracking resumes as soon as late output appends a newer step.
@@ -965,6 +984,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                     this.registerTranscriptBackgroundTasks();
                     this.retireSettledBackgroundTasks();
+                    this.applyWakeupGoalMarker(findAgyGoalMarkerInSteps(inspection.steps));
                     if (converted.usage) {
                         const wakeupNumTurns = inspection.steps.filter((step) =>
                             step.source === 'MODEL' && step.type === 'PLANNER_RESPONSE' && step.status === 'DONE'
@@ -1016,6 +1036,86 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             // A Stop that landed while the wakeup was already settling ends with it.
             if (abortController.signal.aborted) this.discardingStoppedStarts = false;
         }
+    }
+
+    /**
+     * `/goal` with no objective, and clearing a goal agy already finished,
+     * never reach agy. With no goal known (as after a CLI restart, while agy
+     * may still hold one), clearing still asks agy.
+     */
+    private answerGoalCommandLocally(command: NonNullable<ReturnType<typeof parseAgyGoalCommand>>): boolean {
+        if (command.kind === 'show') {
+            this.goalNotice(describeAgyGoal(this.goal));
+            return true;
+        }
+        if (command.kind === 'clear' && this.goal?.status === 'complete') {
+            this.emitGoalCleared();
+            this.goal = null;
+            this.goalNotice('Goal cleared.');
+            return true;
+        }
+        return false;
+    }
+
+    /** agy resumes a paused goal on any next message, so that turn is the goal's again. */
+    private beginGoalTurn(command: ReturnType<typeof parseAgyGoalCommand>): void {
+        const now = Date.now();
+        if (command?.kind === 'set') {
+            this.goal = startAgyGoal(command.objective, now);
+        } else if (this.goal?.status === 'paused' && command?.kind !== 'clear') {
+            this.goal = withAgyGoalStatus(this.goal, 'active', now);
+        } else {
+            return;
+        }
+        this.emitGoalUpdated(this.goal, now);
+    }
+
+    private settleGoalTurn(turn: AgyTurn, clearing: boolean): void {
+        const goal = this.goal;
+        if (!goal) return;
+        const now = Date.now();
+        const settled = settleAgyGoalTurn(goal, turn.goalMarker, now);
+        // A goal agy finished instead of cancelling is not armed any more either.
+        const next = clearing && settled?.status === 'complete' ? null : settled;
+        this.goal = next;
+        if (!next) {
+            this.emitGoalCleared();
+            return;
+        }
+        if (next !== goal) this.emitGoalUpdated(next, now);
+        if (clearing) {
+            this.goalNotice('Goal not cleared: Antigravity did not confirm it. Send /goal clear again.');
+        } else if (goal.status === 'active' && next.status === 'paused') {
+            this.goalNotice(AGY_GOAL_PAUSED_NOTICE);
+        }
+    }
+
+    /** agy also works on a paused goal when a wakeup runs; only its markers say how that went. */
+    private applyWakeupGoalMarker(marker: AgyGoalMarker | null): void {
+        const goal = this.goal;
+        if (!goal || !marker) return;
+        const now = Date.now();
+        const next = settleAgyGoalTurn(goal, marker, now);
+        this.goal = next;
+        if (!next) this.emitGoalCleared();
+        else if (next !== goal) this.emitGoalUpdated(next, now);
+    }
+
+    private goalThreadId(): string {
+        return this.acpSessionId ?? this.session.client.sessionId;
+    }
+
+    private emitGoalUpdated(goal: AgyGoal, now: number): void {
+        this.session.sendAgentMessage({ ...agyGoalUpdatedEvent(goal, this.goalThreadId(), now), id: randomUUID() });
+    }
+
+    private emitGoalCleared(): void {
+        this.session.sendAgentMessage({ ...agyGoalClearedEvent(this.goalThreadId()), id: randomUUID() });
+    }
+
+    private goalNotice(text: string): void {
+        this.session.sendSessionEvent({ type: 'message', message: text });
+        this.messageBuffer.addMessage(text, 'status');
     }
 
     private recordAvailableCommands(commands: AcpAvailableCommand[]): void {
@@ -1369,6 +1469,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             deferredLiveCommandCalls: new Map(),
             corroboratedSyntheticMatches: 0,
             turnStartStepIndex: this.lastTranscriptStepIndex,
+            goalMarker: null,
             streamedTextCounts: new Map(),
             numTurns: undefined,
             transcriptNumTurns: undefined,
@@ -1400,6 +1501,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         // Registered before any await so Stop can reach the turn while agy
         // restarts or switches settings.
         this.turn = turn;
+        let goalCommand: ReturnType<typeof parseAgyGoalCommand> = null;
+        let goalPromptSent = false;
         try {
             if (swarmBoardCommand) {
                 if (!this.acpSessionId && (this.backendLost || !this.backend || !this.backend.isTransportAlive())) {
@@ -1421,6 +1524,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     swarmBoardCommand
                 );
                 this.forwardAgentMessage({ type: 'text', text: boardMarkdown });
+                return;
+            }
+            goalCommand = internalWakeup ? null : parseAgyGoalCommand(message);
+            if (goalCommand && this.answerGoalCommandLocally(goalCommand)) {
+                turn.acknowledge();
+                this.messageBuffer.addMessage(message, 'user');
                 return;
             }
             let relaunched = false;
@@ -1487,7 +1596,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     }
                 }
             };
-            const prompt: PromptContent[] = await buildAgyPromptContent(backend, message, mode.imageAttachments, {
+            const promptText = goalCommand?.kind === 'clear' ? AGY_GOAL_CANCEL_PROMPT : message;
+            const prompt: PromptContent[] = await buildAgyPromptContent(backend, promptText, mode.imageAttachments, {
                 sessionId: session.client.sessionId,
                 onNotice: (notice) => {
                     session.sendSessionEvent({ type: 'message', message: notice });
@@ -1504,6 +1614,10 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                 this.messageBuffer.addMessage(message, 'user');
             }
             session.client.updateAgentState((state) => ({ ...state, steeringActive: true }));
+            if (!internalWakeup) {
+                goalPromptSent = true;
+                this.beginGoalTurn(goalCommand);
+            }
             try {
                 await backend.prompt(acpSessionId, prompt, (update) => this.handleTurnUpdate(turn, update), {
                     ...(live ? { beforeHandlerSwap: beginWindow } : {}),
@@ -1566,6 +1680,8 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             if (this.turn === turn) this.turn = null;
             session.client.updateAgentState((state) => ({ ...state, steeringActive: false }));
             this.turnPermissionMode = undefined;
+            if (goalPromptSent) this.settleGoalTurn(turn, goalCommand?.kind === 'clear');
+            else this.applyWakeupGoalMarker(turn.goalMarker);
             // agy's usage adds up every model call of a request, so it is not a
             // context size: it goes to the response footer, not the context
             // indicator (no token_count).
@@ -2211,6 +2327,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     if (trimmed) {
                         turn.streamedTextCounts.set(trimmed, (turn.streamedTextCounts.get(trimmed) ?? 0) + 1);
                     }
+                    if (this.turn === turn) turn.goalMarker = findAgyGoalMarker(effective.text) ?? turn.goalMarker;
                 }
                 this.trackOpenCommand(turn, effective, !reconciled.suppressForward);
                 if (!reconciled.suppressForward) {
