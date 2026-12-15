@@ -17,6 +17,7 @@ import { prependTaskContext, setAssistantRole, type AssistantRole } from '@/clau
 import { splitAgyModelSelection } from '@hapi/protocol';
 import { listAgyModels } from '@/modules/common/agyModels';
 import { parseAgySwarmBoardCommand } from './agySwarmBoard';
+import { parseAgyGoalCommand } from './agyGoal';
 import { normalizeAgyModelSelection } from './utils/agyModelSelection';
 import { agyImageAttachmentsFor } from './utils/agyPromptContent';
 
@@ -179,7 +180,9 @@ export async function runAgy(opts: {
                 effort: sessionEffort,
                 ...agyImageAttachmentsFor(message.content.attachments)
             };
-            if (parseAgySwarmBoardCommand(formattedText)) {
+            // A `/goal` turn is followed on its own: batched with other text,
+            // it would no longer start with the command.
+            if (parseAgySwarmBoardCommand(formattedText) || parseAgyGoalCommand(message.content.text)) {
                 messageQueue.pushIsolated(formattedText, mode, localId);
                 return;
             }

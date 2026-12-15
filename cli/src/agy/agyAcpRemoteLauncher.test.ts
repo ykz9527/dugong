@@ -3648,3 +3648,80 @@ describe('AgyAcpRemoteLauncher as a task assistant', () => {
         }
     });
 });
+
+describe('AgyAcpRemoteLauncher /goal', () => {
+    beforeEach(() => {
+        vi.mocked(probeAgySignIn).mockReset().mockResolvedValue('inconclusive');
+        process.stdin.isTTY = false;
+        process.stdout.isTTY = false;
+    });
+
+    afterEach(() => {
+        vi.clearAllMocks();
+    });
+
+    function goalEvents(client: ReturnType<typeof makeClient>): Array<{ type: string; goal?: { status: string; objective: string } }> {
+        return client.sendAgentMessage.mock.calls
+            .map(([message]) => message as { type: string; goal?: { status: string; objective: string } })
+            .filter((message) => message.type === 'thread_goal_updated' || message.type === 'thread_goal_cleared');
+    }
+
+    function reply(text: string, stopReason: string) {
+        return async (onUpdate: (message: AgentMessage) => void) => {
+            onUpdate({ type: 'text', text });
+            onUpdate({ type: 'turn_complete', stopReason });
+        };
+    }
+
+    it('follows a goal through Stop, the resuming message, and agy\'s completion marker', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(
+            reply('Working on it.', 'cancelled'),
+            reply('All tests pass.\n\n<!-- GOAL_COMPLETE -->', 'end_turn')
+        );
+        queue.pushIsolated('/goal make the tests pass', REVIEW, 'local-1');
+        queue.pushIsolated('keep going', REVIEW, 'local-2');
+        queue.pushIsolated('/goal', REVIEW, 'local-3');
+        queue.pushIsolated('/goal clear', REVIEW, 'local-4');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        // `/goal` goes to agy as typed; `/goal` alone is answered here.
+        expect(backend.prompts.map((prompt) => prompt[0])).toEqual([
+            { type: 'text', text: '/goal make the tests pass' },
+            { type: 'text', text: 'keep going' }
+        ]);
+        // Clearing a finished goal needs no word from agy.
+        expect(goalEvents(client).map((event) => event.type === 'thread_goal_cleared' ? 'cleared' : event.goal?.status))
+            .toEqual(['active', 'paused', 'active', 'complete', 'cleared']);
+        expect(goalEvents(client)[0]).toMatchObject({ threadId: 'agy-conv-new', goal: { objective: 'make the tests pass' } });
+        const notices = sessionEvents(client).filter((event) => (event as { type: string }).type === 'message');
+        expect(notices).toContainEqual({ type: 'message', message: 'Goal paused. Your next message resumes it; send /goal clear to cancel it.' });
+        expect(notices).toContainEqual({ type: 'message', message: 'Goal (complete): make the tests pass' });
+        expect(notices).toContainEqual({ type: 'message', message: 'Goal cleared.' });
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-3']);
+    });
+
+    it('clears a paused goal by asking agy to cancel it', async () => {
+        const { session, queue, client } = makeSession();
+        const backend = new FakeAgyBackend();
+        backend.promptScripts.push(
+            reply('Working on it.', 'cancelled'),
+            reply('Cancelled.\n\n<!-- GOAL_CANCELLED -->', 'end_turn')
+        );
+        queue.pushIsolated('/goal make the tests pass', REVIEW, 'local-1');
+        queue.pushIsolated('/goal clear', REVIEW, 'local-2');
+        queue.close();
+
+        await launch(session, [backend]).run;
+
+        expect(backend.prompts.map((prompt) => prompt[0])).toEqual([
+            { type: 'text', text: '/goal make the tests pass' },
+            { type: 'text', text: 'Cancel the active goal now. Do not do any more work on it.' }
+        ]);
+        expect(goalEvents(client).map((event) => event.type === 'thread_goal_cleared' ? 'cleared' : event.goal?.status))
+            .toEqual(['active', 'paused', 'cleared']);
+    });
+});
