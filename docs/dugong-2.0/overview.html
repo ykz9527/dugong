@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dugong 2.0 · 设计一览</title>
+<style>
+:root{
+    --white:#fff;--black:#0b0b0b;--g1:#f2f2f2;--g2:#dadada;--g3:#8f8f8f;--g4:#6b6b6b;--red:#d12a1e;
+    --ease:cubic-bezier(0.7,0,0.2,1);
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--white);color:var(--black);font:15px/1.6 "Host Grotesk","PingFang SC","Noto Sans CJK SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif;letter-spacing:-0.005em}
+.wrap{max-width:1120px;margin:0 auto;padding:0 28px}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,"Noto Sans Mono CJK SC",monospace;font-size:12px;color:var(--g4)}
+.eyebrow{font-size:12px;font-weight:600;color:var(--g4)}
+.hint{color:var(--g4)}
+.red{color:var(--red)}
+section{border-top:1px solid var(--black);padding:36px 0 44px}
+h1{font-size:40px;line-height:1.2;font-weight:500;letter-spacing:-0.035em;margin:14px 0 12px}
+h2{font-size:24px;font-weight:500;letter-spacing:-0.025em;margin:6px 0 6px}
+h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
+.lead{font-size:17px;color:var(--g4);max-width:760px}
+.sechead{display:flex;justify-content:space-between;align-items:baseline;gap:16px;margin-bottom:22px;flex-wrap:wrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--black);flex:none}
+.dot.red{background:var(--red)}
+.dot.grey{background:var(--g3)}
+.dot.half{background:linear-gradient(90deg,var(--black) 50%,transparent 50%);box-shadow:inset 0 0 0 1.5px var(--black)}
+.dot.ring{background:transparent;box-shadow:inset 0 0 0 1.5px var(--red)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--g2);border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;white-space:nowrap}
+.pill.solid{background:var(--black);color:var(--white);border-color:var(--black)}
+.pill.line{border-color:var(--black)}
+.btn{display:inline-flex;align-items:center;border-radius:999px;padding:6px 16px;font-size:13px;font-weight:600;border:1px solid var(--black);background:var(--white)}
+.btn.primary{background:var(--black);color:var(--white)}
+.frame{border:1px solid var(--black)}
+.grey{background:var(--g1)}
+
+/* hero */
+.hero{padding:44px 0 40px;border-top:none}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);margin-top:30px;border-top:1px solid var(--g2)}
+.stat{padding:16px 18px 4px 0;border-right:1px solid var(--g2);margin-right:18px}
+.stat:last-child{border-right:none}
+.stat b{display:block;font-size:44px;font-weight:500;letter-spacing:-0.04em;line-height:1.1}
+.stat span{font-size:13px;color:var(--g4)}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin-top:30px;border-top:1px solid var(--g2)}
+.three div{padding:14px 18px 0 0}
+.three .n{font-size:12px;font-weight:600;color:var(--red)}
+
+/* curve */
+.curve svg{width:100%;height:auto;display:block}
+.tiers{display:grid;grid-template-columns:repeat(4,1fr);border-top:1px solid var(--g2)}
+.tier{padding:14px 16px 0 0;border-right:1px solid var(--g2);margin-right:16px}
+.tier:last-child{border-right:none}
+.tier .stuck{font-size:13px;color:var(--g4);margin:2px 0 10px;min-height:3.3em}
+.tier .phase{display:flex;gap:8px;align-items:center;font-weight:600;font-size:14px}
+.tier ul{list-style:none;margin-top:6px}
+.tier li{font-size:13px;padding:3px 0;border-top:1px solid var(--g2)}
+.tier li:first-child{border-top:none}
+
+/* bars */
+.bars{max-width:860px}
+.bar{display:grid;grid-template-columns:170px 1fr 64px;gap:14px;align-items:center;padding:7px 0;border-top:1px solid var(--g2);cursor:default}
+.bar:hover .fill{opacity:.8}
+.bar .lab{font-size:14px}
+.bar .track{height:14px;position:relative}
+.bar .fill{height:14px;background:var(--black);border-radius:0 4px 4px 0;transition:opacity .3s}
+.bar.hot .fill{background:var(--red)}
+.bar .val{font-size:14px;font-weight:600;text-align:right;font-variant-numeric:tabular-nums}
+.bar .tag{font-size:12px;color:var(--red);font-weight:600;margin-left:8px}
+.callout{display:flex;gap:28px;margin-top:22px;flex-wrap:wrap}
+.callout div{max-width:300px;font-size:14px}
+.callout b{font-size:28px;font-weight:500;letter-spacing:-0.03em;display:block}
+#tip{position:fixed;pointer-events:none;background:var(--white);border:1px solid var(--black);padding:8px 10px;font-size:13px;max-width:280px;opacity:0;transition:opacity .2s;z-index:9}
+
+/* capability map */
+.legend{display:flex;gap:18px;font-size:13px;align-items:center;flex-wrap:wrap}
+.legend span{display:inline-flex;gap:6px;align-items:center}
+.capgroups{display:grid;grid-template-columns:repeat(3,1fr);gap:28px}
+.capgroup h3{padding-bottom:8px;border-bottom:1px solid var(--black);display:flex;justify-content:space-between}
+.cap{padding:9px 0;border-bottom:1px solid var(--g2)}
+.cap .t{display:flex;gap:8px;align-items:center;font-size:15px}
+.cap .t em{font-style:normal;font-size:12px;font-weight:600;color:var(--g4);margin-left:auto}
+.cap .t em.no{color:var(--red)}
+.cap p{font-size:13px;color:var(--g4);margin:2px 0 0 17px}
+.cap .mono{margin-left:17px;display:block;font-size:11px;word-break:break-all}
+
+/* mockups */
+.mock-grid{display:grid;grid-template-columns:1.35fr 1fr;gap:28px;align-items:start}
+.mocklabel{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.card{border:1px solid var(--black);background:var(--white)}
+.card-h{padding:14px 18px;border-bottom:1px solid var(--g2)}
+.card-h .meta{display:flex;gap:12px;flex-wrap:wrap;font-size:12px;color:var(--g4);margin-top:6px;align-items:center}
+.card-b{display:grid;grid-template-columns:1fr 1fr}
+.card-b > div{padding:14px 18px;border-bottom:1px solid var(--g2)}
+.card-b > div:nth-child(odd){border-right:1px solid var(--g2)}
+.card-b ul{list-style:none;font-size:13px}
+.card-b li{padding:3px 0;display:flex;gap:8px}
+.ok{font-weight:700}
+.bad{color:var(--red);font-weight:700}
+.thumbs{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:6px}
+.thumb{background:var(--g1);aspect-ratio:4/3;position:relative;overflow:hidden}
+.thumb i{position:absolute;left:10%;right:10%;height:5px;background:var(--g2)}
+.thumb .cap2{position:absolute;bottom:4px;left:6px;right:6px;font-size:10px;color:var(--g4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-f{padding:12px 18px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.ladder{list-style:none}
+.ladder li{display:grid;grid-template-columns:22px 1fr auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--g2);font-size:14px}
+.ladder li .k{font-weight:600;color:var(--g4)}
+.ladder li small{display:block;font-size:12px;color:var(--g4)}
+.ladder li.pick{font-weight:500}
+.bubble{background:var(--g1);padding:12px 14px;font-size:14px;margin-bottom:10px}
+.flow{display:grid;grid-template-columns:repeat(5,1fr);gap:0;margin-top:8px}
+.step{border-top:2px solid var(--black);padding:10px 14px 0 0;position:relative}
+.step::after{content:"→";position:absolute;right:10px;top:-14px;font-size:14px;color:var(--g4)}
+.step:last-child::after{content:""}
+.step .eyebrow{display:block;margin-bottom:4px}
+.step p{font-size:13px;color:var(--g4)}
+.src{display:flex;gap:6px;flex-wrap:wrap;margin-top:12px}
+
+.base{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}
+.base th{text-align:left;font-size:12px;font-weight:600;color:var(--g4);padding:6px 10px 6px 0;border-bottom:1px solid var(--black)}
+.base td{padding:8px 10px 8px 0;border-bottom:1px solid var(--g2);vertical-align:top}
+.base td.num{font-variant-numeric:tabular-nums;font-weight:600}
+
+/* roadmap */
+.road{display:grid;grid-template-columns:repeat(5,1fr);position:relative}
+.road .ph{padding:0 16px 0 0;position:relative}
+.road .rule{height:2px;background:var(--g2);margin:10px 0 16px;position:relative}
+.road .ph:first-child .rule{background:var(--red)}
+.road .rule::before{content:"";position:absolute;left:0;top:-4px;width:10px;height:10px;border-radius:50%;background:var(--black)}
+.road .ph:first-child .rule::before{background:var(--red)}
+.road .wk{font-size:12px;color:var(--g4)}
+.road h3{margin:2px 0 8px}
+.feat{display:flex;justify-content:space-between;gap:6px;font-size:13px;padding:5px 0;border-top:1px solid var(--g2)}
+.feat .sz{font-size:11px;font-weight:600;color:var(--g4)}
+.accept{margin-top:10px;font-size:12px;color:var(--g4)}
+.accept b{color:var(--black);font-weight:600;display:block;font-size:12px}
+
+/* repos */
+.top3{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;margin-bottom:28px}
+.top3 .r{border-top:2px solid var(--black);padding-top:12px}
+.top3 .r h3{font-size:16px;word-break:break-all}
+.top3 .r p{font-size:13px;color:var(--g4);margin:6px 0 10px}
+.repocats{display:grid;grid-template-columns:repeat(4,1fr);gap:24px}
+.repocat h4{font-size:12px;font-weight:600;color:var(--g4);padding-bottom:6px;border-bottom:1px solid var(--black)}
+.repo{padding:7px 0;border-bottom:1px solid var(--g2);font-size:13px}
+.repo .nm{display:flex;justify-content:space-between;gap:8px}
+.repo .nm a{color:var(--black);text-decoration:none;word-break:break-all}
+.repo .nm a:hover{text-decoration:underline}
+.repo .st{font-size:11px;color:var(--g4);white-space:nowrap}
+.repo .why{font-size:12px;color:var(--g4)}
+.repo .why .pill{font-size:10px;padding:0 7px;margin-right:4px}
+
+/* decisions */
+.decs{display:grid;grid-template-columns:repeat(3,1fr);gap:0 28px}
+.dec{padding:14px 0;border-top:1px solid var(--g2)}
+.dec .q{display:flex;gap:10px;font-size:15px;font-weight:500}
+.dec .q span{color:var(--g4);font-weight:600;font-size:12px;padding-top:3px}
+.dec .opts{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 6px}
+.dec .why{font-size:12px;color:var(--g4)}
+.foot{font-size:12px;color:var(--g4);padding:24px 0 60px;border-top:1px solid var(--black)}
+
+@media (max-width:820px){
+    .wrap{padding:0 16px}
+    h1{font-size:30px}
+    .stats,.tiers,.three{grid-template-columns:1fr 1fr}
+    .stat b{font-size:34px}
+    .capgroups,.mock-grid,.top3,.decs{grid-template-columns:1fr}
+    .repocats{grid-template-columns:1fr 1fr}
+    .road{grid-template-columns:1fr}
+    .road .ph{padding-bottom:18px}
+    .flow{grid-template-columns:1fr}
+    .step::after{content:""}
+    .bar{grid-template-columns:110px 1fr 48px}
+    .card-b{grid-template-columns:1fr}
+    .card-b > div:nth-child(odd){border-right:none}
+}
+</style>
+</head>
+<body>
+<div id="tip"></div>
+<div class="wrap">
+
+<!-- ============ HERO ============ -->
+<section class="hero">
+    <div class="eyebrow">dugong 2.0 · 设计一览 · 2026-12-14 · 讨论稿</div>
+    <h1>能并行跑很多 agent，<br>但我们还在<span class="red">「盯着 1–5 个」</span>这一档。</h1>
+    <p class="lead">缺的不是并行能力，是信任：交付看不见证据，卡收不了尾，纠正过的东西留不下来。</p>
+    <div class="stats">
+        <div class="stat"><b>15</b><span>条人工消息 / 每张卡的会话（中位数）</span></div>
+        <div class="stat"><b>98<span style="font-size:22px;color:var(--g4)"> / 101</span></b><span>个会话中途要人插话</span></div>
+        <div class="stat"><b>0<span style="font-size:22px;color:var(--g4)"> / 98</span></b><span>张卡用过 dugong 自带的 PR 流程</span></div>
+        <div class="stat"><b class="red">237</b><span>条插话补上产品功能就能消掉</span></div>
+    </div>
+    <div class="three">
+        <div><span class="n">先做 ①</span><h3>证据和交付单上卡</h3><p class="hint" style="font-size:13px">审阅先看截图、测试、验收对照，不再盘问</p></div>
+        <div><span class="n">先做 ②</span><h3>PR / CI 闭环</h3><p class="hint" style="font-size:13px">自动审、CI 红了自动返工、合并后自动归档</p></div>
+        <div><span class="n">先做 ③</span><h3>纠正按五级沉淀</h3><p class="hint" style="font-size:13px">一键把纠正变成 lint、规则或 skill，并下发给干活的会话</p></div>
+    </div>
+</section>
+
+<!-- ============ TRUST CURVE ============ -->
+<section class="curve">
+    <div class="sechead">
+        <div><div class="eyebrow">01 · 路线总图</div><h2>沿信任曲线往上爬，每一档解决一个卡点</h2></div>
+        <div class="legend"><span><i class="dot red"></i>我们在这里</span><span><i class="dot"></i>阶段终点</span><span class="hint">横轴：同时放手的 agent 数</span></div>
+    </div>
+    <svg viewBox="0 0 1060 260" role="img" aria-label="信任曲线：横轴 agent 数量，纵轴信任；dugong 目前位于 1–5 个">
+        <line x1="40" y1="230" x2="1040" y2="230" stroke="#0b0b0b" stroke-width="1"/>
+        <line x1="40" y1="20" x2="40" y2="230" stroke="#0b0b0b" stroke-width="1"/>
+        <text x="48" y="30" font-size="12" fill="#6b6b6b" font-weight="600">信任</text>
+                <g font-size="12" fill="#6b6b6b" text-anchor="middle">
+            <text x="165" y="250">1–5</text><text x="415" y="250">5–20</text><text x="665" y="250">20–100</text><text x="915" y="250">上百</text>
+        </g>
+        <g stroke="#dadada" stroke-width="1"><line x1="290" y1="40" x2="290" y2="230"/><line x1="540" y1="40" x2="540" y2="230"/><line x1="790" y1="40" x2="790" y2="230"/></g>
+        <path d="M40 222 C 160 218, 230 205, 290 186 S 470 140, 540 124 S 720 78, 790 66 S 960 38, 1040 32" fill="none" stroke="#0b0b0b" stroke-width="2"/>
+        <circle cx="165" cy="212" r="8" fill="#d12a1e" stroke="#fff" stroke-width="2"/>
+        <text x="165" y="196" font-size="13" fill="#d12a1e" font-weight="600" text-anchor="middle">我们在这里</text>
+        <circle cx="290" cy="186" r="6" fill="#0b0b0b" stroke="#fff" stroke-width="2"/>
+        <circle cx="540" cy="124" r="6" fill="#0b0b0b" stroke="#fff" stroke-width="2"/>
+        <circle cx="790" cy="66" r="6" fill="#0b0b0b" stroke="#fff" stroke-width="2"/>
+        <circle cx="1030" cy="33" r="6" fill="#0b0b0b" stroke="#fff" stroke-width="2"/>
+        <g font-size="12" fill="#0b0b0b" font-weight="600">
+            <text x="298" y="206">阶段 1 看得见</text><text x="548" y="146">阶段 2 闭环</text><text x="798" y="90">阶段 3 外循环</text><text x="1030" y="58" text-anchor="end">阶段 4 规模</text>
+        </g>
+    </svg>
+    <div class="tiers">
+        <div class="tier"><div class="eyebrow">1–5 个 · 卡在</div><div class="stuck">看不见：没证据、不报进度，只能一直盯着问</div>
+            <div class="phase"><i class="dot"></i>阶段 1 看得见</div>
+            <ul><li>证据上卡</li><li>交付单（完成定义）</li><li>进度自报、列变化通知</li><li>dugong 自己的验证 skill 和功能地图</li></ul></div>
+        <div class="tier"><div class="eyebrow">5–20 个 · 卡在</div><div class="stuck">收不了尾：每张都要人合并、带回 CI、重复纠正</div>
+            <div class="phase"><i class="dot"></i>阶段 2 闭环</div>
+            <ul><li>PR / CI 闭环</li><li>自动审 PR</li><li>纠正按五级沉淀</li><li>规则和记忆下发到任务会话</li></ul></div>
+        <div class="tier"><div class="eyebrow">20–100 个 · 卡在</div><div class="stuck">活从哪来、谁来看：只靠人和 cron 开卡</div>
+            <div class="phase"><i class="dot"></i>阶段 3 外循环</div>
+            <ul><li>事件触发（GitHub、CI、飞书、告警）</li><li>团队 skill 仓</li><li>园丁周任务</li><li>信任面板、审阅收件箱</li></ul></div>
+        <div class="tier"><div class="eyebrow">上百个 · 卡在</div><div class="stuck">机器和磁盘：人选机器，没有队列和配额</div>
+            <div class="phase"><i class="dot"></i>阶段 4 规模</div>
+            <ul><li>多机调度和排队</li><li>磁盘配额、worktree 回收</li><li>进程沙箱</li><li>token 成本归到卡</li></ul></div>
+    </div>
+</section>
+
+<!-- ============ DATA ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">02 · 真实使用（本机 hub，10-21 至 12-14，只读）</div><h2>人插话都在干什么</h2></div>
+        <div class="hint" style="font-size:13px">101 个用户发起的会话，首条之后共 3 212 条人工消息；悬停看例子</div>
+    </div>
+    <div class="bars" id="bars"></div>
+    <div class="callout">
+        <div><b>698</b>条在问「为什么这么做」：信任现在靠人工盘问建立。证据和交付单就是为它准备的。</div>
+        <div><b class="red">237</b>条是放行、追问进度、同步合并：不需要更聪明的模型，补产品功能就能消掉。</div>
+        <div><b>67 小时</b>是一次 run 的中位时长：一张卡就是一个挂几天的长会话，所以度量要按「交付」算，不按 run 算。</div>
+    </div>
+</section>
+
+<!-- ============ CAPABILITIES ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">03 · 对照演讲</div><h2>dugong 现在有什么</h2></div>
+        <div class="legend"><span><i class="dot"></i>已有 4</span><span><i class="dot half"></i>部分有 14</span><span><i class="dot ring"></i>没有 7</span></div>
+    </div>
+    <div class="capgroups" id="caps"></div>
+</section>
+
+<!-- ============ MOCKUPS ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">04 · 2.0 用起来是什么样（示意稿）</div><h2>一张进了 review 的卡</h2></div>
+        <div class="hint" style="font-size:13px">示意稿，内容取自 PR #16，不是真实截图</div>
+    </div>
+    <div class="mock-grid">
+        <div>
+            <div class="mocklabel"><span class="pill line">F1 证据</span><span class="pill line">F2 交付单</span><span class="pill line">F5 PR / CI</span><span class="pill line">F6 自动审</span></div>
+            <div class="card">
+                <div class="card-h">
+                    <div style="display:flex;gap:8px;align-items:center"><i class="dot red"></i><span class="eyebrow red">review · 等你接受</span></div>
+                    <h3 style="margin-top:6px">模型列表改为跟随各机器自己的 CLI</h3>
+                    <div class="meta"><span>PR #16</span><span>·</span><span style="display:inline-flex;gap:5px;align-items:center"><i class="dot"></i>CI 通过 · 自动关联</span></div>
+                </div>
+                <div class="card-b">
+                    <div><div class="eyebrow">改动摘要</div>
+                        <ul><li>· hub 按机器缓存模型列表</li><li>· 网页模型选择器读当前机器</li><li>· 删掉写死的列表</li></ul></div>
+                    <div><div class="eyebrow">验收项</div>
+                        <ul><li><span class="ok">✓</span>两台机器各自列出自己的模型</li><li><span class="ok">✓</span>机器离线时显示上次结果</li><li><span class="bad">?</span>旧版 CLI 不上报列表 → <b>待你拍板</b></li></ul></div>
+                    <div style="grid-column:1/-1;border-right:none"><div class="eyebrow">证据 · 3 条 · 都对应 commit 803ea4f</div>
+                        <div class="thumbs">
+                            <div class="thumb"><i style="top:18%"></i><i style="top:34%;right:30%"></i><i style="top:50%;right:45%"></i><span class="cap2">37.1 模型列表.png</span></div>
+                            <div class="thumb"><i style="top:18%"></i><i style="top:34%;right:40%"></i><span class="cap2">37.2 模型列表.png</span></div>
+                            <div class="thumb" style="background:var(--white);border:1px solid var(--g2);padding:8px"><span class="mono" style="font-size:10px;line-height:1.5;display:block">$ bun run test<br>✓ all passed<br>✗ 0 failed</span><span class="cap2">测试输出</span></div>
+                        </div></div>
+                    <div style="grid-column:1/-1;border-right:none"><div class="eyebrow">自动审 · 另一个模型 · 2 条</div>
+                        <ul><li><span class="pill">次要</span>拉模型列表没有超时，机器卡住会拖住页面</li><li><span class="pill">风格</span>新增一处 rgba 颜色，DESIGN.md 不允许</li></ul></div>
+                </div>
+                <div class="card-f"><span class="btn primary">接受</span><span class="btn">打回…</span><span class="btn">合并并部署</span><span class="hint" style="font-size:12px;margin-left:auto">打回理由自动记为一次纠正</span></div>
+            </div>
+        </div>
+        <div>
+            <div class="mocklabel"><span class="pill line">F7 纠正沉淀</span><span class="pill line">F8 下发</span></div>
+            <div class="card" style="padding:16px 18px">
+                <div class="eyebrow" style="margin-bottom:8px">你在会话里说</div>
+                <div class="bubble">别在组件里写 rgba，颜色只从 DESIGN.md 取。</div>
+                <div style="display:flex;gap:8px;margin-bottom:14px"><span class="pill solid">标为纠正</span><span class="hint" style="font-size:12px;padding-top:2px">或打回交付单时自动记录</span></div>
+                <div class="eyebrow">建议落到哪一级（越靠上越牢）</div>
+                <ol class="ladder">
+                    <li><span class="k">1</span><span>代码库<small>把颜色收成 token，组件拿不到字面量</small></span><span></span></li>
+                    <li class="pick"><span class="k" style="color:var(--black)">2</span><span>lint<small>ast-grep 规则：web/src 禁止新的 hex / rgba</small></span><span class="pill solid">建议</span></li>
+                    <li><span class="k">3</span><span>规则<small>写进 AGENTS.md</small></span><span></span></li>
+                    <li><span class="k">4</span><span>skill<small>前端改版 skill 加一步自查</small></span><span></span></li>
+                    <li><span class="k">5</span><span>记忆<small>只影响你自己的助理</small></span><span></span></li>
+                </ol>
+                <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap"><span class="btn primary">开沉淀卡</span><span class="hint" style="font-size:12px">产出规则 + 测试用例，走自动审后合并；纠正账本里跟踪是否复发</span></div>
+            </div>
+        </div>
+    </div>
+
+    <h2 style="margin-top:40px">外面来的事件，自动变成「已复现」的卡</h2>
+    <div class="mocklabel" style="margin-top:8px"><span class="pill line">F10 事件触发</span><span class="pill line">F1 证据</span><span class="pill line">F16 沙箱</span></div>
+    <div class="flow">
+        <div class="step"><span class="eyebrow">事件</span>GitHub issue 打上 <span class="mono">bug</span><p>或 main 上 CI 失败、飞书群 @dugong、告警 webhook</p></div>
+        <div class="step"><span class="eyebrow">模板卡</span>按触发器开卡<p>触发条件、prompt、权限写在仓库里的一个 markdown 里；同一事件只开一次</p></div>
+        <div class="step"><span class="eyebrow">第一步固定</span>复现并附证据<p>在沙箱里跑；复现不了就回「无法复现」并附证据</p></div>
+        <div class="step"><span class="eyebrow">修复</span>开 PR，自动审<p>CI 红了自动返工，最多 N 次，超了进 blocked</p></div>
+        <div class="step"><span class="eyebrow">回到原处</span>回复 issue / 飞书<p>「已复现，已修复，见 PR」；合并后卡自动归档</p></div>
+    </div>
+
+    <h2 style="margin-top:40px">怎么知道能放手了：今天的基线和各阶段目标</h2>
+    <table class="base">
+        <thead><tr><th>指标</th><th>今天（实测）</th><th>阶段 1 后</th><th>阶段 2 后</th><th>阶段 3 后</th></tr></thead>
+        <tbody>
+            <tr><td>每次交付的人工消息</td><td class="num">15</td><td>放行、追问进度各降 50%</td><td>「我合并了」趋近 0</td><td>20 张卡并行时的总量 ≤ 阶段 1 时 5 张卡的总量</td></tr>
+            <tr><td>进 review 时带证据和交付单</td><td class="num">0%</td><td>代码卡 ≥ 80%</td><td>—</td><td>—</td></tr>
+            <tr><td>PR 自动关联到卡</td><td class="num">0 / 98</td><td>—</td><td>100%，合并后自动进 done</td><td>—</td></tr>
+            <tr><td>CI 失败不靠人就转绿</td><td class="num">无数据</td><td>—</td><td>≥ 50%</td><td>—</td></tr>
+            <tr><td>纠正落到 lint 或规则（而不是记忆）</td><td class="num">0%（42 条记忆全是个人范围）</td><td>—</td><td>≥ 30%</td><td>—</td></tr>
+        </tbody>
+    </table>
+</section>
+
+<!-- ============ ROADMAP ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">05 · 分阶段</div><h2>先定稿，再看得见，再闭环，再放大</h2></div>
+        <div class="legend"><span><i class="dot red"></i>下一步</span><span class="hint">S 不到 1 周 · M 1–3 周 · L 3 周以上</span></div>
+    </div>
+    <div class="road">
+        <div class="ph"><div class="wk">1–2 周</div><div class="rule"></div><h3>阶段 0 · 设计定稿</h3>
+            <div class="feat"><span>交付单字段</span></div><div class="feat"><span>证据模型</span></div><div class="feat"><span>纠正分级规则</span></div><div class="feat"><span>触发器格式</span></div><div class="feat"><span>度量口径 + 基线</span></div>
+            <div class="accept"><b>验收</b>五份设计你审过；第 07 节 9 个拍板项有结论</div></div>
+        <div class="ph"><div class="wk">3–4 周</div><div class="rule"></div><h3>阶段 1 · 看得见</h3>
+            <div class="feat"><span>证据上卡</span><span class="sz">M</span></div><div class="feat"><span>交付单</span><span class="sz">S</span></div><div class="feat"><span>进度自报、列通知</span><span class="sz">S</span></div><div class="feat"><span>dugong 验证 skill + 功能地图</span><span class="sz">M</span></div><div class="feat"><span>度量最小版</span><span class="sz">S</span></div>
+            <div class="accept"><b>验收</b>代码卡 ≥80% 带证据；agent 只看功能地图就能驱动到任意 3 个页面并截图</div></div>
+        <div class="ph"><div class="wk">4–6 周</div><div class="rule"></div><h3>阶段 2 · 闭环</h3>
+            <div class="feat"><span>PR / CI 闭环</span><span class="sz">M</span></div><div class="feat"><span>自动审 PR</span><span class="sz">M</span></div><div class="feat"><span>纠正沉淀 v1</span><span class="sz">M</span></div><div class="feat"><span>规则、记忆下发</span><span class="sz">S</span></div><div class="feat"><span>dugong 补 lint</span><span class="sz">S</span></div>
+            <div class="accept"><b>验收</b>回放 10 个历史 PR，自动审有用意见 ≥50%；CI 失败 ≥50% 自己转绿</div></div>
+        <div class="ph"><div class="wk">4–6 周</div><div class="rule"></div><h3>阶段 3 · 外循环</h3>
+            <div class="feat"><span>事件触发框架</span><span class="sz">M</span></div><div class="feat"><span>GitHub、飞书接入</span><span class="sz">S×2</span></div><div class="feat"><span>团队 skill 仓</span><span class="sz">M</span></div><div class="feat"><span>园丁周任务</span><span class="sz">M</span></div><div class="feat"><span>信任面板、审阅收件箱</span><span class="sz">M</span></div>
+            <div class="accept"><b>验收</b>打标签的 issue 自动产出带复现证据的卡；园丁连续 4 周产出被接受的清理 PR</div></div>
+        <div class="ph"><div class="wk">4–6 周</div><div class="rule"></div><h3>阶段 4 · 规模</h3>
+            <div class="feat"><span>多机调度、排队</span><span class="sz">L</span></div><div class="feat"><span>磁盘配额、回收</span><span class="sz">S–M</span></div><div class="feat"><span>进程沙箱</span><span class="sz">M</span></div><div class="feat"><span>成本归到卡</span><span class="sz">S</span></div>
+            <div class="accept"><b>验收</b>100 张卡排队跑完，没有机器磁盘低于下限</div></div>
+    </div>
+</section>
+
+<!-- ============ REPOS ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">06 · 可借鉴的开源仓库（12-14 用 GitHub API 实测）</div><h2>最值得借鉴的三个</h2></div>
+        <div class="legend"><span class="pill solid">直接集成</span><span class="pill">借鉴思路</span><span class="hint">dugong 是 AGPL-3.0</span></div>
+    </div>
+    <div class="top3">
+        <div class="r"><div class="eyebrow">验证 skill 的蓝本 · 演讲者本人</div><h3>poteto/verification-skill-example</h3>
+            <p>SKILL.md 写 launch、doctor、drive、prove、clean up 五步；每个功能一个文件，回答有什么、用户怎么到达、怎么驱动、哪里容易骗人。</p>
+            <span class="pill">借鉴思路</span> <span class="st mono">★303 · 无许可证</span></div>
+        <div class="r"><div class="eyebrow">PR / CI 闭环 · 审阅泳道</div><h3>OrchestratorInc/agent-orchestrator</h3>
+            <p>卡按 agent、PR、CI、review 状态自动分泳道；CI 失败、review 意见、合并冲突回灌给负责该分支的 worker。</p>
+            <span class="pill">借鉴思路</span> <span class="st mono">★15.8k · Apache-2.0</span></div>
+        <div class="r"><div class="eyebrow">自动审 PR</div><h3>The-PR-Agent/pr-agent + reviewdog</h3>
+            <p>/review、/describe 自动审和写描述；reviewdog 把 lint 和 ast-grep 的结果贴成 PR 行级评论。</p>
+            <span class="pill solid">直接集成</span> <span class="st mono">★17.1k / ★9.8k · MIT</span></div>
+    </div>
+    <div class="repocats" id="repos"></div>
+</section>
+
+<!-- ============ DECISIONS ============ -->
+<section>
+    <div class="sechead">
+        <div><div class="eyebrow">07 · 要你拍板</div><h2>9 个取舍，黑色是我的建议</h2></div>
+    </div>
+    <div class="decs" id="decs"></div>
+</section>
+
+<div class="foot">
+    统计口径：人工消息取自 <span class="mono">/api/sessions/:id/messages/user-turns</span>，只算用户发起的 run，首条开卡 prompt 不计。分类用关键词和长度规则：放行 = ≤40 字且以「可以 / 继续 / 好的 / 改吧」等开头；追问进度 = 含「进度 / 跑完 / 卡了吗」；纠正 = 含「不对 / 错了 / 我说的是 / 改回」等，是下限。全程只读。
+    完整文字版和每一项的代码位置见同目录 <span class="mono">factory-gap-analysis.md</span>。
+</div>
+</div>
+
+<script>
+const tip = document.getElementById('tip')
+function bindTip(el, html){
+    el.addEventListener('mousemove', e => { tip.innerHTML = html; tip.style.opacity = 1; tip.style.left = Math.min(e.clientX + 14, innerWidth - 300) + 'px'; tip.style.top = (e.clientY + 14) + 'px' })
+    el.addEventListener('mouseleave', () => { tip.style.opacity = 0 })
+}
+
+// --- bars (single series; red = removable by product, labelled in text too)
+const bars = [
+    { k: '问「为什么」', v: 698, ex: '「new field 为什么要这么设计？」「这个上限不合理吧，为什么设置上限呢」' },
+    { k: '放行', v: 106, hot: true, ex: '「可以」40 次 ·「继续」33 次 ·「改吧」「开始吧」' },
+    { k: '明确纠正（下限）', v: 89, ex: '「我之前只希望你调整第三页，其他部分先不要大的改动」「这些颜色我还是不喜欢，换一批」' },
+    { k: '追问进度', v: 88, hot: true, ex: '「现在进度咋样了」12 次 ·「跑完了吗」「卡了吗」' },
+    { k: '同步合并', v: 43, hot: true, ex: '「我合并了」10 次 ·「我都合并了」6 次' },
+    { k: '手动 /compact', v: 20, ex: '上下文快满时人手动压缩' },
+    { k: '「部署吧」', v: 14, ex: '部署也要人点头' },
+]
+const max = 698
+const barsEl = document.getElementById('bars')
+for (const b of bars) {
+    const row = document.createElement('div')
+    row.className = 'bar' + (b.hot ? ' hot' : '')
+    row.innerHTML = `<div class="lab">${b.k}${b.hot ? '<span class="tag">可消掉</span>' : ''}</div><div class="track"><div class="fill" style="width:${Math.max(b.v / max * 100, 0.8)}%"></div></div><div class="val">${b.v}</div>`
+    bindTip(row, `<b>${b.k} · ${b.v} 条</b><br><span style="color:#6b6b6b">${b.ex}</span>`)
+    barsEl.appendChild(row)
+}
+
+// --- capabilities
+const S = { y: ['dot', '已有', ''], p: ['dot half', '部分有', ''], n: ['dot ring', '没有', 'no'] }
+const caps = [
+    ['跑 agent 的底座', [
+        ['y', '多 agent 并行', '卡 = prompt + 目录 + agent，六列状态由会话信号驱动', 'hub/src/sync/taskOrchestrator.ts:228'],
+        ['p', 'run 历史', '有来源和 baseCommit；没有返工次数和交付结果，done 只能手动拖', 'hub/src/store/index.ts:144'],
+        ['p', '工作区隔离', '每卡一个 worktree；没有沙箱、磁盘配额和回收', 'cli/src/runner/worktree.ts:162'],
+        ['y', '定时任务', 'cron + 时区、补跑、重叠策略、连续失败 3 次暂停', 'hub/src/sync/taskScheduler.ts:113'],
+        ['p', '多机 runner', '人选机器；没有队列、并发上限和故障转移', 'hub/src/web/routes/machines.ts:68'],
+        ['y', '卡间互发消息', 'ping / inspect / list peers，加 work-graph 事件账本', 'cli/src/modules/pingPeer/pingPeer.ts:458'],
+        ['p', '通知', '跟会话事件走，不跟卡的列走；review 放久了没提醒', 'hub/src/notifications/notificationHub.ts:7'],
+    ]],
+    ['信任三要素：验证、skill、代码库', [
+        ['n', '验证 CLI', '只能把图片贴进聊天，不挂卡、不进 PR', 'cli/src/modules/common/generatedImages.ts:323'],
+        ['n', '功能地图', 'docs/guide 是写给人看的', '—'],
+        ['n', '证据上卡', '卡详情只有 PR 号和 CI 汇总标签', 'web/src/components/Tasks/TaskDetail.tsx:533'],
+        ['p', '工程师式 skill', '只认本机已装的；没有团队共享仓和下发', 'cli/src/modules/common/skills.ts:336'],
+        ['p', '规则', '固定系统提示；AGENTS.md 靠 agent 自己读', 'cli/src/claude/utils/systemPrompt.ts:41'],
+        ['p', '静态分析 / CI', 'typecheck、测试、fixtures；dugong 仓库没有 lint', '.github/workflows/test.yml'],
+        ['n', '自动审 PR', '.github/prompts 里的审查提示词没被引用', '.github/prompts/'],
+        ['p', '风格指南', 'DESIGN.md、AGENTS.md 只是文档，没有检查', 'web/DESIGN.md'],
+        ['p', '对 agent 友好的代码库', '有单一出口和 fixtures 链；没有防反模式的 lint', 'AGENTS.md'],
+    ]],
+    ['记忆、纠正和外循环', [
+        ['p', '记忆', '只给助理看；42 条全是个人范围', 'hub/src/sync/assistantService.ts:363'],
+        ['p', '纠正沉淀到五级', '只有待答问题改判时记一条记忆', 'hub/src/sync/assistantService.ts:409'],
+        ['y', '先做再问', '助理先按自己的选择做，同时登记待答问题', 'hub/src/store/index.ts:250'],
+        ['p', '助理当外循环大脑', '能开卡、停卡、代答权限；看不到 CI、diff、PR', 'shared/src/assistant.ts:266'],
+        ['p', '事件触发', '只有 cron，没有 webhook 和外部接入', 'hub/src/sync/taskScheduler.ts'],
+        ['p', '自动提 PR', '能开 PR、读 checks；没有轮询，合并后不归档', 'hub/src/sync/taskReview.ts:105'],
+        ['n', '园丁', '没有', '—'],
+        ['n', '信任度量', '只有按会话的 token 统计', 'hub/src/sync/usageService.ts:365'],
+        ['n', '资源配额、排队', '「quota」只指 agent 账号额度', 'hub/src/web/routes/usage.ts:38'],
+    ]],
+]
+const capsEl = document.getElementById('caps')
+for (const [title, items] of caps) {
+    const g = document.createElement('div')
+    g.className = 'capgroup'
+    const counts = items.reduce((a, i) => (a[i[0]]++, a), { y: 0, p: 0, n: 0 })
+    g.innerHTML = `<h3><span>${title}</span><span class="eyebrow">${counts.y}·${counts.p}·<span class="red">${counts.n}</span></span></h3>` + items.map(([s, n, d, p]) =>
+        `<div class="cap"><div class="t"><i class="${S[s][0]}"></i>${n}<em class="${S[s][2]}">${S[s][1]}</em></div><p>${d}</p><span class="mono">${p}</span></div>`).join('')
+    capsEl.appendChild(g)
+}
+
+// --- repos
+const repos = [
+    ['编排和看板', [
+        ['openai/symphony', '28.4k', 'Apache-2.0', 0, '管任务不管 agent；交付「工作证明」，SPEC.md 可对照状态机'],
+        ['BloopAI/vibe-kanban', '29.0k', 'Apache-2.0', 0, 'diff 行内评论回灌 agent；已宣布停止维护'],
+        ['ParadevAI/Paradev', '17.4k', 'MIT', 0, '远程机器上的并行工作区，形态接近 runner'],
+        ['coder/xum', '2.1k', 'AGPL-3.0', 0, 'Local / Worktree / SSH 三种 runtime 抽象'],
+    ]],
+    ['事件触发', [
+        ['langchain-ai/open-swe', '11.3k', 'MIT', 0, '多入口进同一线程；盯 PR 的 CI，只重跑有证据的 flaky'],
+        ['github/gh-aw', '5.8k', 'MIT', 0, '触发器 + prompt + 权限写在一个 markdown 里'],
+        ['openai/codex-action', '1.3k', 'Apache-2.0', 1, 'PR / issue 评论触发 agent'],
+        ['terragon-labs/terragon-oss', '266', 'Apache-2.0', 0, '最像 dugong 的完整产品（已停运，可读源码）'],
+    ]],
+    ['验证和沙箱', [
+        ['microsoft/playwright-cli', '16.0k', 'Apache-2.0', 1, '给 agent 的 Playwright CLI，操作可重放'],
+        ['ChromeDevTools/chrome-devtools-mcp', '63.6k', 'BSD-3', 1, '性能 trace、Lighthouse、控制台和网络日志'],
+        ['simonw/showboat', '1.3k', 'Apache-2.0', 0, '命令、输出、截图穿插的可执行证据报告'],
+        ['superradcompany/microsandbox', '9.4k', 'Apache-2.0', 1, '本地 microVM，给外部触发的卡用'],
+    ]],
+    ['skill、lint、园丁', [
+        ['obra/superpowers', '337.7k', 'MIT', 1, '像工程师干活的 skill 包，可作默认包'],
+        ['vercel-labs/skills', '43.7k', 'MIT', 1, 'skill 安装和分发'],
+        ['ast-grep/ast-grep', '17.2k', 'MIT', 1, 'YAML 规则带测试，最适合「纠正 → lint」'],
+        ['webpro-nl/knip', '12.8k', 'ISC', 1, '死代码检测，园丁用'],
+    ]],
+]
+const reposEl = document.getElementById('repos')
+for (const [cat, list] of repos) {
+    const c = document.createElement('div')
+    c.className = 'repocat'
+    c.innerHTML = `<h4>${cat}</h4>` + list.map(([n, s, l, d, w]) =>
+        `<div class="repo"><div class="nm"><a href="https://github.com/${n}">${n}</a><span class="st">★${s}</span></div><div class="why"><span class="pill ${d ? 'solid' : ''}">${d ? '直接集成' : '借鉴'}</span>${w} · ${l}</div></div>`).join('')
+    reposEl.appendChild(c)
+}
+
+// --- decisions
+const decs = [
+    ['一张卡对应长会话，还是一次交付？', ['长会话 + 交付单当检查点', '一卡一交付'], 0, '兼容现在的用法；度量按交付单算'],
+    ['没有证据能不能进 review？', ['硬性门槛', '允许，但标「无证据」'], 1, '研究、PPT 类卡不一定有可执行证据；代码卡默认要求'],
+    ['自动审用什么模型、拦不拦？', ['同模型', '异模型，重大问题打回会话', '拦合并'], 1, '打回原会话，但不锁合并按钮'],
+    ['纠正默认落到哪？', ['个人记忆', '能进仓库就进仓库'], 1, '「代码库就是记忆」；记忆只放个人偏好'],
+    ['外部事件怎么进内网 hub？', ['轮询 + 飞书长连接', '公网 webhook 中转', 'Actions 回调'], 0, '不暴露 hub；relay 稳定性另议'],
+    ['dugong 仓库本身加哪个 lint？', ['Biome', 'oxlint', 'eslint'], 0, '规则和格式化一套；GritQL 自定义规则 agent 好写'],
+    ['看板要不要回来？', ['审阅收件箱按泳道', '恢复旧看板', '只保留侧栏'], 0, '参考 agent-orchestrator 的泳道，不恢复 11 月删掉的看板'],
+    ['隔离强度', ['worktree', '外部触发用进程沙箱', '全部 microVM'], 1, '内部卡照旧，外部触发的卡默认沙箱'],
+    ['研究和文档类卡算不算进度量？', ['算', '只算代码卡'], 0, '用接受率和干预次数；PR 类指标只算代码卡'],
+]
+const decsEl = document.getElementById('decs')
+decs.forEach(([q, opts, pick, why], i) => {
+    const d = document.createElement('div')
+    d.className = 'dec'
+    d.innerHTML = `<div class="q"><span>D${i + 1}</span>${q}</div><div class="opts">${opts.map((o, j) => `<span class="pill ${j === pick ? 'solid' : ''}">${o}</span>`).join('')}</div><div class="why">${why}</div>`
+    decsEl.appendChild(d)
+})
+</script>
+</body>
+</html>
