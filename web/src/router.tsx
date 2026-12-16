@@ -21,6 +21,9 @@ import { App } from '@/App'
 import { SidebarHeader } from '@/components/SidebarHeader'
 import { GitHubStarButton, GitHubStarIcon, STAR_INVITE_AFTER_MS, StarInvite, firstUseAt } from '@/components/GitHubStar'
 import { useFue } from '@/lib/use-fue'
+import { FueDot } from '@/components/Fue'
+import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
+import { BugReportDialog } from '@/components/BugReport/BugReportDialog'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useNewTaskDialog } from '@/components/Tasks/useNewTaskDialog'
 import { LoadingState } from '@/components/LoadingState'
@@ -232,6 +235,10 @@ function SessionsPage() {
     const showStarInvite = starInvite.status !== 'acknowledged'
         && firstUse !== null
         && Date.now() - firstUse >= STAR_INVITE_AFTER_MS
+    // Always in the header, not only in the ⋯ menu: a problem is easiest to
+    // report the moment it shows. The dot goes once the form has been opened.
+    const bugReportFue = useFue('bug-report')
+    const [bugReportOpen, setBugReportOpen] = useState(false)
     const sidebarActions = (
         <div className="pw-sidebar-actions flex shrink-0 items-center gap-1">
             {canBrowse && (
@@ -253,6 +260,19 @@ function SessionsPage() {
             />
             {/* The phone's list has the floating button instead. */}
             {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
+            <button
+                type="button"
+                onClick={() => {
+                    bugReportFue.dismiss()
+                    setBugReportOpen(true)
+                }}
+                className="relative p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors"
+                title={t('bugReport.title')}
+                aria-label={t('bugReport.title')}
+            >
+                <BugReportIcon className="h-5 w-5" />
+                {bugReportFue.status !== 'acknowledged' ? <FueDot pulsing /> : null}
+            </button>
             <button
                 type="button"
                 onClick={() => navigate({ to: '/settings' })}
@@ -317,6 +337,12 @@ function SessionsPage() {
             {/* Outside the sidebar column, which is hidden on a phone once a
                 session is open — a dialog inside it would vanish with it. */}
             {newTask.dialog}
+            <BugReportDialog
+                isOpen={bugReportOpen}
+                onClose={() => setBugReportOpen(false)}
+                api={api}
+                sessionId={selectedSessionId ?? undefined}
+            />
         </>
     )
 }

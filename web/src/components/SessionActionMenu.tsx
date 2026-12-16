@@ -8,6 +8,7 @@ import {
     type CSSProperties
 } from 'react'
 import { useTranslation } from '@/lib/use-translation'
+import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
 import { HoverTooltip } from '@/components/HoverTooltip'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { buildSessionReferenceText } from '@/lib/sessionReference'
@@ -37,16 +38,6 @@ type SessionActionMenuProps = {
     onDelete: () => void
     anchorPoint: { x: number; y: number }
     menuId?: string
-}
-
-function FlagIcon(props: { className?: string }) {
-    return (
-        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
-            stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className}>
-            <path d="M4 22V4" />
-            <path d="M4 4h12l-2 4 2 4H4" />
-        </svg>
-    )
 }
 
 function EditIcon(props: { className?: string }) {
@@ -484,7 +475,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                         className={baseItemClassName}
                         onClick={handleReportBug}
                     >
-                        <FlagIcon className="h-[18px] w-[18px] shrink-0 text-[var(--app-hint)]" />
+                        <BugReportIcon className="h-[18px] w-[18px] shrink-0 text-[var(--app-hint)]" />
                         {t('bugReport.menuItem')}
                     </button>
                 ) : null}
