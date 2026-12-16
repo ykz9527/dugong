@@ -42,7 +42,7 @@ function makeMachine(id: string, host: string) {
 function makeApi(overrides: Partial<Record<keyof ApiClient, unknown>> = {}): ApiClient {
     return {
         getWorkspaceUsers: vi.fn(async () => ({
-            workspaceUsers: [{ id: 'user-kai', namespace: 'default', name: 'Kai', paths: ['/srv'], createdAt: 1, updatedAt: 1 }]
+            workspaceUsers: [{ id: 'user-kai', namespace: 'default', name: 'Kai', paths: ['/srv'], pilot: false, createdAt: 1, updatedAt: 1 }]
         })),
         getAssistantSession: vi.fn(async () => ({ sessionId: null, agent: 'claude', machineId: null, sessionMachineId: null })),
         getMachines: vi.fn(async () => ({ machines: [makeMachine('m-71', '37-1'), makeMachine('m-72', '37-2')] })),

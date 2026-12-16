@@ -218,7 +218,7 @@ describe('New task composer', () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([], {
             getWorkspaceUsers: vi.fn(async () => ({
-                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv/notes'], createdAt: 0, updatedAt: 0 }]
+                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv/notes'], pilot: false, createdAt: 0, updatedAt: 0 }]
             }))
         })
         renderComposer(api)

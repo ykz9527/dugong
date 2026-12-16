@@ -6,6 +6,7 @@ import {
     type WorkspaceUserResponse
 } from '@hapi/protocol'
 import { Hono } from 'hono'
+import type { Pilot } from '../../pilot'
 import type { Store, StoredWorkspaceUser } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 
@@ -18,19 +19,18 @@ import type { WebAppEnv } from '../middleware/auth'
  * are Kai's, those are Ming's", not to keep the two apart by force.
  */
 
-function toWorkspaceUser(row: StoredWorkspaceUser): WorkspaceUser {
-    return {
+export function createWorkspaceUserRoutes(store: Store, pilot: Pilot): Hono<WebAppEnv> {
+    const app = new Hono<WebAppEnv>()
+
+    const toWorkspaceUser = (row: StoredWorkspaceUser): WorkspaceUser => ({
         id: row.id,
         namespace: row.namespace,
         name: row.name,
         paths: row.paths,
+        pilot: pilot.includesUser(row),
         createdAt: row.createdAt,
         updatedAt: row.updatedAt
-    }
-}
-
-export function createWorkspaceUserRoutes(store: Store): Hono<WebAppEnv> {
-    const app = new Hono<WebAppEnv>()
+    })
 
     app.get('/workspace-users', (c) => {
         const rows = store.workspaceUsers.list(c.get('namespace'))

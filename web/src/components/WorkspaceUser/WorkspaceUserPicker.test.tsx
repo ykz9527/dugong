@@ -27,6 +27,7 @@ function makeUser(overrides: Partial<WorkspaceUser> = {}): WorkspaceUser {
         namespace: 'default',
         name: 'Kai',
         paths: ['/srv/repo'],
+        pilot: false,
         createdAt: 1,
         updatedAt: 1,
         ...overrides

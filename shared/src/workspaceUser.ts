@@ -40,6 +40,8 @@ export const WorkspaceUserSchema = z.object({
      * ever what the operator meant.
      */
     paths: z.array(z.string()),
+    /** In the dugong 2.0 pilot (`DUGONG_PILOT_USERS`). Set by the hub, not editable here. */
+    pilot: z.boolean(),
     createdAt: z.number(),
     updatedAt: z.number()
 })

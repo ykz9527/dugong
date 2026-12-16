@@ -38,6 +38,7 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
+import { createPilot, readPilotUsers } from './pilot'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -524,6 +525,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: notifyBugFollowers })
         : null
 
+    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
+    if (pilot.enabled) console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
+
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
         getSyncEngine: () => syncEngine,
@@ -551,7 +555,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             onUpdated: notifyBugFollowers,
             retriage: (reportId) => void bugTriage?.enqueue(reportId),
             forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined
-        }
+        },
+        pilot
     })
     bugForwarder?.start()
     bugTriage?.start()
