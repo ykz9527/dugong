@@ -225,6 +225,45 @@ describe('HappyComposer session settings sheet', () => {
         })
     })
 
+    it('marks the agy entry the session runs, though it keeps model and effort apart', () => {
+        const onModelChange = vi.fn()
+        renderComposer('agy', {
+            model: 'gemini-4-carbon',
+            effort: 'high',
+            onModelChange,
+            availableModelOptions: [
+                { value: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
+                { value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' },
+                { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+            ],
+        })
+        fireEvent.click(gear())
+        const group = screen.getByRole('group', { name: 'Model' })
+        expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
+            'Gemini 4 Carbon (Medium)', 'Gemini 4 Carbon (High)', 'Gemini 4 Hydrogen (High)',
+        ])
+        expect(isSelected('Gemini 4 Carbon (High)')).toBe(true)
+        fireEvent.click(choice('Gemini 4 Hydrogen (High)'))
+        expect(onModelChange).toHaveBeenCalledWith('gemini-4-hydrogen-high')
+    })
+
+    it('says a stopped session must resume before its model can change', () => {
+        const onModelChange = vi.fn()
+        renderComposer('agy', {
+            active: false,
+            allowSendWhenInactive: true,
+            model: 'gemini-4-carbon',
+            effort: 'high',
+            onModelChange,
+            availableModelOptions: [{ value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' }, { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }],
+        })
+        fireEvent.click(gear())
+        expect(screen.getByText('Session stopped. Send a message to resume it, then switch.')).toBeTruthy()
+        expect((choice('Gemini 4 Neon (High)') as HTMLButtonElement).disabled).toBe(true)
+        fireEvent.click(choice('Gemini 4 Neon (High)'))
+        expect(onModelChange).not.toHaveBeenCalled()
+    })
+
     it('stays open after a pick so several settings change in one visit', () => {
         const onModelChange = vi.fn()
         const onEffortChange = vi.fn()

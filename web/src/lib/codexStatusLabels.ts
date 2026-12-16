@@ -23,7 +23,7 @@ export function getReasoningEffortForFlavor(
     if (agentFlavor === 'codex' || agentFlavor === 'opencode') {
         return modelReasoningEffort?.trim() || null
     }
-    if (agentFlavor === 'pi') {
+    if (agentFlavor === 'pi' || agentFlavor === 'agy') {
         return effort?.trim() || null
     }
     return null

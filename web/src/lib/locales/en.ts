@@ -1147,6 +1147,7 @@ export default {
   'misc.model': 'Model',
   'misc.modelResolved': 'Now: {model}',
   'misc.modelUnavailable': '{models}: not offered by Claude Code on this machine; picking it runs {fallback}.',
+  'misc.modelChangeNeedsResume': 'Session stopped. Send a message to resume it, then switch.',
   'misc.modelOtherVersions': 'Other versions',
   'misc.listSeparator': ', ',
   'misc.permissions': 'Permissions',

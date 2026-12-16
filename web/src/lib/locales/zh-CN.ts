@@ -1151,6 +1151,7 @@ export default {
   'misc.model': '模型',
   'misc.modelResolved': '当前：{model}',
   'misc.modelUnavailable': '{models}：本机 Claude Code 不提供，选了会按 {fallback} 运行。',
+  'misc.modelChangeNeedsResume': '会话已停止。发条消息恢复后再切换。',
   'misc.modelOtherVersions': '其他版本',
   'misc.listSeparator': '、',
   'misc.permissions': '权限',
