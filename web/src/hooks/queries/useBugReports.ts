@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AddBugReportEventRequest, BugReport, BugReportListResponse, CreateBugReportRequest } from '@hapi/protocol'
+import type { AddBugReportEventRequest, BugReport, BugReportListResponse, CreateBugReportRequest, ReplyBugReportRequest, UpdateBugReportTriageRequest } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -43,6 +43,28 @@ export function useAddBugReportEvent(api: ApiClient | null, id: string) {
         mutationFn: async (payload: AddBugReportEventRequest) => {
             if (!api) throw new Error('API unavailable')
             return (await api.addBugReportEvent(id, payload)).report
+        },
+        onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+export function useReplyToBugReport(api: ApiClient | null, id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: ReplyBugReportRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.replyToBugReport(id, payload)).report
+        },
+        onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+export function useUpdateBugReportTriage(api: ApiClient | null, id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: UpdateBugReportTriageRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.updateBugReportTriage(id, payload)).report
         },
         onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
     })

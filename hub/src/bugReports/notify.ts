@@ -9,6 +9,8 @@ import type { StoredBugReport } from '../store'
 const STATUS_TITLES: Record<BugReportStatus, string> = {
     received: '已收到',
     triaging: '正在看',
+    needs_info: '需要补充一句',
+    needs_human: '等管理员处理',
     not_ours: '不需要修',
     duplicate: '已有人报过',
     queued: '排队中',
@@ -61,4 +63,21 @@ export async function notifyReporter(
     } catch (error) {
         console.error('[bugReports] Push to reporter failed:', error)
     }
+}
+
+/**
+ * The reporter, and everyone whose report was folded into this one as a
+ * duplicate (design §2.1: they follow the original's progress). Each push
+ * links to the person's own report.
+ */
+export async function notifyFollowers(
+    sender: BugReportPushSender | null,
+    duplicates: StoredBugReport[],
+    report: StoredBugReport,
+    update: BugReportUpdate
+): Promise<void> {
+    await notifyReporter(sender, report, update)
+    // A duplicate's own "duplicate" status was already pushed; what follows is the original's.
+    if (!update.status || update.status === 'duplicate') return
+    await Promise.all(duplicates.map((duplicate) => notifyReporter(sender, duplicate, { status: update.status, note: update.note })))
 }

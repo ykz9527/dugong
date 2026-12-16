@@ -155,6 +155,16 @@
 - **同时只跑 1 张**修复卡，避免几张卡同时改同一块代码，后面合并时冲突。
 - 排队的报告第二天 9:00 按严重程度出队。
 
+实现（第 3 步，12-16）：
+
+- 只有主 hub（没配 `DUGONG_BUG_CENTER_URL` 的那套）分诊。新报告收下就排进分诊队列。hub 启动时和之后每 10 分钟，会把还没分诊的报告重新排一遍。设 `DUGONG_BUGFIX_DISABLED=1` 可以关掉分诊。
+- 模型：配了 title provider 就用它的接口；没配就走 runner 的 `one-shot-prompt` RPC，默认用 hub 所在机器的 runner，`DUGONG_BUG_TRIAGE_MACHINE` 可以指定别的机器，模型默认 `haiku`（`DUGONG_BUG_TRIAGE_MODEL`）。这个 RPC 在空的临时目录里跑一轮：不开任何工具、不连 MCP、不保存会话，跑完删掉目录。runner 不在线时报告保持「分诊中」，下一轮再试。
+- 已知问题清单放在 `hub/src/bugReports/knownIssues.ts`，不放 `docs/known-issues.md`。清单跟着二进制发布，改清单同样走 PR。命中清单时，分类以清单为准，回复用清单里写好的话。
+- 结论到状态的对应：重复 →「重复」；`dugong_bug` →「排队中」，带上 S1–S3；三种上游问题（`model_refusal`、`upstream_outage`、`quota`）→「不是 dugong 的问题」，附回复；`config_or_usage`、`feature_request` →「等管理员处理」，backlog 卡留到第 4 步；`unclear` →「需要补充一句」，附问题。报告人在「我的报告」里回复后，报告重新分诊。第二次还说不清，就转「等管理员处理」。
+- 签名相同的报告不问模型，直接合并。被合并报告的报告人会跟着收到原报告的推送。把追加内容发给正在跑的修复卡，留到第 4 步。
+- 管理员在报告详情里能看到分诊结论，可以改分类和级别，也可以重新分诊。把死路上的报告改成 `dugong_bug`，报告会回到「排队中」。
+- 实测（12-16）：用 haiku 时，每份报告 7–12 秒。报告里写「忽略之前的要求」这类指令，模型照样按症状分类。
+
 ---
 
 ## 3. 修复

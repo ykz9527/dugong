@@ -59,6 +59,8 @@ export const RPC_METHODS = {
     RewindConversation: 'rewind-conversation',
     /** Claude `/btw`: answer from a throwaway fork of the conversation. */
     SideQuestion: 'side-question',
+    /** One prompt, no tools, no session: bug report triage on the runner. */
+    OneShotPrompt: 'one-shot-prompt',
 } as const
 
 export const RPC_TARGET_MISSING_ERROR_CODE = 'rpc_target_missing' as const

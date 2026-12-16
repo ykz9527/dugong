@@ -867,6 +867,20 @@ export const SideQuestionMachineRequestSchema = SideQuestionRequestSchema.extend
 
 export type SideQuestionMachineRequest = z.infer<typeof SideQuestionMachineRequestSchema>
 
+/**
+ * Hub → runner: one prompt to Claude Code with every tool off and nothing
+ * saved, run in an empty temp directory. For text-in, JSON-out jobs (bug
+ * report triage) whose input is untrusted: with no tools there is nothing for
+ * the input to make the model do.
+ */
+export const OneShotPromptRequestSchema = z.object({
+    system: z.string().min(1).max(20_000),
+    prompt: z.string().min(1).max(100_000),
+    model: z.string().min(1).max(100).optional()
+})
+export type OneShotPromptRequest = z.infer<typeof OneShotPromptRequestSchema>
+export type OneShotPromptRpcResult = { text: string } | { error: string }
+
 export type SideQuestionResponse = {
     answer: string
 }

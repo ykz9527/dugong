@@ -41,8 +41,10 @@ describe('schema migration v36 to v37', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(37)
-        expect(store.bugReports.get('r-old')).toMatchObject({ status: 'fixing', forwarding: null, centerId: null, originId: null })
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
+        expect(store.bugReports.get('r-old')).toMatchObject({ status: 'fixing', forwarding: null, centerId: null, originId: null, triage: null, signature: null, duplicateOf: null })
+        // Already past triage: the queue leaves it alone.
+        expect(store.bugReports.listUntriaged()).toEqual([])
 
         // Forwarding hub side.
         const local = store.bugReports.create({

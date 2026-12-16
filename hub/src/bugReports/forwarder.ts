@@ -1,4 +1,5 @@
 import type {
+    BugReportIntakeReplyRequest,
     BugReportIntakeRequest,
     BugReportIntakeResponse,
     BugReportIntakeStatusResponse,
@@ -126,6 +127,13 @@ export class BugReportForwarder {
         return await response.json() as T
     }
 
+    /** The reporter's reply, straight to the center (the caller says if it failed). */
+    async reply(report: StoredBugReport, text: string, actorName: string | null, eventId: string): Promise<void> {
+        if (!report.centerId) throw new Error('report not forwarded yet')
+        const request: BugReportIntakeReplyRequest = { id: report.centerId, eventId, text, actorName }
+        await this.call<{ ok: boolean }>('/api/bug-reports/intake/reply', request)
+    }
+
     private async deliverPending(): Promise<void> {
         const { store, dataDir } = this.options
         for (const report of store.bugReports.listPendingForward()) {
@@ -175,7 +183,8 @@ export class BugReportForwarder {
             const added = store.bugReports.mirrorCenter(local.id, remote.status, remote.events)
             const statusChanged = remote.status !== local.status
             if (!statusChanged && added.length === 0) continue
-            const lastNote = [...added].reverse().find((event) => event.note)?.note ?? null
+            // The reporter's own reply comes back too; it is not news to them.
+            const lastNote = [...added].reverse().find((event) => event.kind === 'note' && event.note)?.note ?? null
             const updated = store.bugReports.get(local.id)
             if (updated) {
                 this.options.onCenterUpdate(updated, {

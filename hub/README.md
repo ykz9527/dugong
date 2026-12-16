@@ -54,6 +54,8 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `DUGONG_BUG_ADMINS` - Comma-separated workspace user ids or names (owner namespace) who see and handle every bug report. Unset: everyone in the owner namespace.
 - `DUGONG_BUG_INTAKE_TOKEN` - Makes this hub the bug report center: other hubs presenting this token may forward reports to it. Unset: intake is off.
 - `DUGONG_BUG_CENTER_URL`, `DUGONG_BUG_CENTER_TOKEN` - Forward this hub's bug reports to the center at that URL with its intake token (both or neither). Reports are kept here too; the center owns their status, and this hub mirrors it every minute and pushes the reporter.
+- `DUGONG_BUG_TRIAGE_MACHINE`, `DUGONG_BUG_TRIAGE_MODEL` - Machine whose runner triages bug reports (default: the runner on the hub's own host, else any online one in the owner namespace) and its model (default `haiku`). The title provider's endpoint, when configured, is used instead. Only a hub that does not forward triages.
+- `DUGONG_BUGFIX_DISABLED=1` - Turn automatic bug report triage off.
 
 ## Running
 
@@ -158,6 +160,9 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `POST /api/bug-reports/:id/events` - Admins: change the status and/or add a note to the timeline. The reporter's devices (those that picked that workspace user) get a Web Push. 409 for a report forwarded to the center.
 - `POST /api/bug-reports/intake` - Center only, `Authorization: Bearer <DUGONG_BUG_INTAKE_TOKEN>` (not a user JWT): take a report from a forwarding hub. Idempotent per (source hub, origin id).
 - `POST /api/bug-reports/intake/status` - Center only, same token: status and timeline of forwarded reports by center id.
+- `POST /api/bug-reports/:id/reply` - The reporter adds a line. While the report is `needs_info` this answers triage's question and triage runs again. On a forwarding hub the reply goes to the center first (409 until the report is delivered, 502 if the center cannot be reached).
+- `POST /api/bug-reports/:id/triage` - Admins: set the classification and severity (`classification: dugong_bug` turns a dead end back into `queued`), or `retriage: true` to run triage again.
+- `POST /api/bug-reports/intake/reply` - Center only, intake token: a reporter's reply relayed by a forwarding hub.
 
 ### Settings, git hosts, storage
 

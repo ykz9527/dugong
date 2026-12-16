@@ -1,5 +1,5 @@
 import { createConfiguration, type ConfigSource } from './configuration'
-import { Store } from './store'
+import { Store, type StoredBugReport } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { TaskOrchestrator, toTaskUpdatedEvent } from './sync/taskOrchestrator'
 import { TaskScheduler } from './sync/taskScheduler'
@@ -23,7 +23,8 @@ import { getOrCreateVapidKeys } from './config/vapidKeys'
 import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
 import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
-import { notifyReporter } from './bugReports/notify'
+import { notifyFollowers, type BugReportUpdate } from './bugReports/notify'
+import { BugTriageService, createTriageBackend } from './bugReports/triage'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
 import { resolveFcmConfig } from './fcm/fcmConfig'
@@ -509,18 +510,19 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         suppressReady: (sessionId) => assistantCompaction.consumeQuietReady(sessionId)
     })
 
-    // Bug reports (design §1.4, §5): push the reporter when their report
-    // moves; forward to a center hub if one is configured.
+    // Bug reports (design §1.4, §2, §5): forward to a center if one is
+    // configured, otherwise triage here; push reporters (and those whose
+    // reports were folded in as duplicates) when a report moves.
+    const notifyBugFollowers = (report: StoredBugReport, update: BugReportUpdate) =>
+        void notifyFollowers(pushService, store.bugReports.listDuplicatesOf(report.id), report, update)
     const bugCenter = readBugCenterConfig()
     const bugForwarder = bugCenter
-        ? new BugReportForwarder({
-            store,
-            dataDir: config.dataDir,
-            center: bugCenter,
-            onCenterUpdate: (report, update) => void notifyReporter(pushService, report, update)
-        })
+        ? new BugReportForwarder({ store, dataDir: config.dataDir, center: bugCenter, onCenterUpdate: notifyBugFollowers })
         : null
     const bugIntakeToken = process.env.DUGONG_BUG_INTAKE_TOKEN?.trim() || null
+    const bugTriage = !bugForwarder && process.env.DUGONG_BUGFIX_DISABLED !== '1'
+        ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: notifyBugFollowers })
+        : null
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
@@ -542,11 +544,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         bugReports: {
             forwarding: bugForwarder !== null,
             intakeToken: bugIntakeToken,
-            onFiled: () => void bugForwarder?.kick(),
-            onUpdated: (report, update) => void notifyReporter(pushService, report, update)
+            onFiled: (report) => {
+                void bugForwarder?.kick()
+                void bugTriage?.enqueue(report.id)
+            },
+            onUpdated: notifyBugFollowers,
+            retriage: (reportId) => void bugTriage?.enqueue(reportId),
+            forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined
         }
     })
     bugForwarder?.start()
+    bugTriage?.start()
     if (bugCenter) console.log(`[Hub] Bug reports: forwarded to ${bugCenter.url}`)
     if (bugIntakeToken) console.log('[Hub] Bug reports: accepting forwarded reports')
 
@@ -630,6 +638,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await happyBot?.stop()
             notificationHub?.stop()
             bugForwarder?.stop()
+            bugTriage?.stop()
             taskScheduler?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()

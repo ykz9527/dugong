@@ -17,7 +17,7 @@ import { WorkspaceUserStore } from './workspaceUserStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
-import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL } from './bugReportStore'
+import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL } from './bugReportStore'
 
 export type {
     NativeDevicePlatform,
@@ -70,7 +70,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 37
+export const SCHEMA_VERSION: number = 38
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -629,6 +629,7 @@ export class Store {
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
+            37: () => this.migrateFromV37ToV38(),
         })
 
         if (currentVersion === 0) {
@@ -903,6 +904,7 @@ export class Store {
         this.db.exec(TASK_SCHEDULE_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
+        this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1381,6 +1383,14 @@ export class Store {
         this.addColumnIfMissing('bug_reports', 'center_id')
         this.addColumnIfMissing('bug_reports', 'forwarding')
         this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
+    }
+
+    /** v37->v38: triage verdicts, error signatures, duplicates. */
+    private migrateFromV37ToV38(): void {
+        this.addColumnIfMissing('bug_reports', 'triage')
+        this.addColumnIfMissing('bug_reports', 'signature')
+        this.addColumnIfMissing('bug_reports', 'duplicate_of')
+        this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

@@ -12,6 +12,10 @@ import { z } from 'zod'
 export const BUG_REPORT_STATUSES = [
     'received',
     'triaging',
+    /** Triage asked the reporter one question; their reply re-runs triage. */
+    'needs_info',
+    /** Waiting on an admin: triage failed, a feature request, or a fix gave up. */
+    'needs_human',
     'not_ours',
     'duplicate',
     'queued',
@@ -71,6 +75,60 @@ export const CreateBugReportRequestSchema = z.object({
 })
 export type CreateBugReportRequest = z.infer<typeof CreateBugReportRequestSchema>
 
+/**
+ * Triage (design §2): what a tool-less model made of a report. `dugong_bug`
+ * goes on to be fixed; the others get a reply and stop.
+ */
+export const BUG_REPORT_CLASSIFICATIONS = [
+    'dugong_bug',
+    'model_refusal',
+    'upstream_outage',
+    'quota',
+    'config_or_usage',
+    'feature_request',
+    'unclear'
+] as const
+export const BugReportClassificationSchema = z.enum(BUG_REPORT_CLASSIFICATIONS)
+export type BugReportClassification = z.infer<typeof BugReportClassificationSchema>
+
+export const BUG_REPORT_SEVERITIES = ['S1', 'S2', 'S3'] as const
+export const BugReportSeveritySchema = z.enum(BUG_REPORT_SEVERITIES)
+export type BugReportSeverity = z.infer<typeof BugReportSeveritySchema>
+
+export type BugReportTriage = {
+    classification: BugReportClassification | null
+    severity: BugReportSeverity | null
+    /** One line for admins and the fix card. */
+    summary: string | null
+    /** Known-issue entry it matched, if any. */
+    knownIssue: string | null
+    /** Report this one duplicates. */
+    duplicateOf: string | null
+    /** How it was decided: same error signature, the model, or an admin. */
+    by: 'signature' | 'model' | 'admin' | null
+    at: number
+    /** Set when triage could not run or gave nothing usable. */
+    error: string | null
+}
+
+/** An admin correcting triage, or asking for it to run again. */
+export const UpdateBugReportTriageRequestSchema = z.object({
+    workspaceUserId: z.string().min(1).nullable().optional(),
+    classification: BugReportClassificationSchema.optional(),
+    severity: BugReportSeveritySchema.optional(),
+    retriage: z.boolean().optional()
+}).refine((body) => body.classification !== undefined || body.severity !== undefined || body.retriage === true, {
+    message: 'classification, severity or retriage is required'
+})
+export type UpdateBugReportTriageRequest = z.infer<typeof UpdateBugReportTriageRequestSchema>
+
+/** The reporter answering triage's question (or adding something). */
+export const ReplyBugReportRequestSchema = z.object({
+    workspaceUserId: z.string().min(1).nullable().optional(),
+    text: z.string().trim().min(1).max(BUG_REPORT_MAX_TEXT)
+})
+export type ReplyBugReportRequest = z.infer<typeof ReplyBugReportRequestSchema>
+
 /** An admin moving a report along, or leaving a note on it. */
 export const AddBugReportEventRequestSchema = z.object({
     workspaceUserId: z.string().min(1).nullable().optional(),
@@ -82,7 +140,8 @@ export type AddBugReportEventRequest = z.infer<typeof AddBugReportEventRequestSc
 export type BugReportEvent = {
     id: string
     at: number
-    kind: 'created' | 'status' | 'note'
+    /** `reply`: the reporter wrote back. */
+    kind: 'created' | 'status' | 'note' | 'reply'
     status: BugReportStatus | null
     note: string | null
     actorName: string | null
@@ -116,6 +175,8 @@ export type BugReport = BugReportSummary & {
     events: BugReportEvent[]
     /** Client and hub context; only sent to admins. */
     context: unknown | null
+    /** Only sent to admins. */
+    triage: BugReportTriage | null
 }
 
 export type BugReportListResponse = {
@@ -145,6 +206,16 @@ export const BugReportIntakeRequestSchema = z.object({
 export type BugReportIntakeRequest = z.infer<typeof BugReportIntakeRequestSchema>
 
 export type BugReportIntakeResponse = { id: string }
+
+/** Hub to hub: the reporter's reply, passed on to the center (center id). */
+export const BugReportIntakeReplyRequestSchema = z.object({
+    id: z.string().min(1).max(100),
+    /** The event id the forwarding hub gave the reply, so the mirror does not repeat it. */
+    eventId: z.string().min(1).max(100),
+    text: z.string().trim().min(1).max(BUG_REPORT_MAX_TEXT),
+    actorName: z.string().max(200).nullable()
+})
+export type BugReportIntakeReplyRequest = z.infer<typeof BugReportIntakeReplyRequestSchema>
 
 /** The forwarding hub asking where its reports stand (center ids). */
 export const BugReportIntakeStatusRequestSchema = z.object({

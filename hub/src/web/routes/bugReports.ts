@@ -1,10 +1,13 @@
-import { timingSafeEqual } from 'node:crypto'
+import { randomUUID, timingSafeEqual } from 'node:crypto'
 import {
     AddBugReportEventRequestSchema,
     BUG_REPORT_MAX_SCREENSHOT_BYTES,
+    BugReportIntakeReplyRequestSchema,
     BugReportIntakeRequestSchema,
     BugReportIntakeStatusRequestSchema,
     CreateBugReportRequestSchema,
+    ReplyBugReportRequestSchema,
+    UpdateBugReportTriageRequestSchema,
     type BugReport,
     type BugReportIntakeResponse,
     type BugReportIntakeStatusResponse,
@@ -61,6 +64,30 @@ export type BugReportRoutesOptions = {
     forwarding?: boolean
     onFiled?: (report: StoredBugReport) => void
     onUpdated?: (report: StoredBugReport, update: BugReportUpdate) => void
+    /** Run triage on this report (this hub owns its reports). */
+    retriage?: (reportId: string) => void
+    /** Forwarding hub: pass the reporter's reply on to the center. */
+    forwardReply?: (report: StoredBugReport, text: string, actorName: string | null, eventId: string) => Promise<void>
+}
+
+/**
+ * The reporter wrote back. While triage is waiting for an answer, the reply
+ * re-runs triage with it; otherwise it is a note on the timeline.
+ */
+export function applyReply(
+    store: Store,
+    report: StoredBugReport,
+    text: string,
+    actorName: string | null,
+    eventId: string,
+    retriage: ((reportId: string) => void) | undefined
+): StoredBugReport | null {
+    const updated = store.bugReports.addReply(report.id, text, actorName, Date.now(), eventId)
+    if (!updated || report.forwarding !== null || report.status !== 'needs_info') return updated
+    store.bugReports.clearTriage(report.id)
+    const reopened = store.bugReports.addEvent(report.id, { status: 'received', actorName })
+    retriage?.(report.id)
+    return reopened
 }
 
 function toSummary(row: StoredBugReport): BugReportSummary {
@@ -104,7 +131,8 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
     const toReport = (row: StoredBugReport, withContext: boolean): BugReport => ({
         ...toSummary(row),
         events: store.bugReports.listEvents(row.id),
-        context: withContext ? row.context : null
+        context: withContext ? row.context : null,
+        triage: withContext ? row.triage : null
     })
 
     app.post('/bug-reports', async (c) => {
@@ -246,6 +274,84 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         return c.json(response)
     })
 
+    app.post('/bug-reports/:id/reply', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = ReplyBugReportRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        const row = store.bugReports.get(c.req.param('id'))
+        // The reporter's own report only: an admin answers with a note.
+        if (!row || row.originId !== null || row.namespace !== viewer.namespace || row.reporterId !== (viewer.user?.id ?? null)) {
+            return c.json({ error: 'Bug report not found' }, 404)
+        }
+        const actorName = viewer.user?.name ?? null
+        const eventId = randomUUID()
+        if (row.forwarding !== null) {
+            if (row.forwarding === 'pending' || !options.forwardReply) {
+                return c.json({ error: 'The report has not reached the center hub yet' }, 409)
+            }
+            try {
+                await options.forwardReply(row, parsed.data.text, actorName, eventId)
+            } catch (error) {
+                console.warn('[bugReports] Forwarding a reply failed:', error instanceof Error ? error.message : error)
+                return c.json({ error: 'The center hub cannot be reached' }, 502)
+            }
+        }
+        const updated = applyReply(store, row, parsed.data.text, actorName, eventId, options.retriage)
+        if (!updated) {
+            return c.json({ error: 'Bug report not found' }, 404)
+        }
+        const response: BugReportResponse = { report: toReport(updated, viewer.isAdmin) }
+        return c.json(response)
+    })
+
+    app.post('/bug-reports/:id/triage', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = UpdateBugReportTriageRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        if (!viewer.isAdmin) {
+            return c.json({ error: 'Only admins can change triage' }, 403)
+        }
+        const row = store.bugReports.get(c.req.param('id'))
+        if (!row) {
+            return c.json({ error: 'Bug report not found' }, 404)
+        }
+        if (row.forwarding !== null) {
+            return c.json({ error: 'This report is handled on the center hub' }, 409)
+        }
+        const actorName = viewer.user?.name ?? null
+        if (parsed.data.retriage) {
+            store.bugReports.clearTriage(row.id)
+            const reset = store.bugReports.addEvent(row.id, { status: 'received', actorName })
+            options.retriage?.(row.id)
+            return c.json({ report: toReport(reset ?? row, true) } satisfies BugReportResponse)
+        }
+        const classification = parsed.data.classification ?? row.triage?.classification ?? null
+        store.bugReports.setTriage(row.id, {
+            classification,
+            severity: classification === 'dugong_bug' ? parsed.data.severity ?? row.triage?.severity ?? 'S2' : null,
+            summary: row.triage?.summary ?? null,
+            knownIssue: row.triage?.knownIssue ?? null,
+            duplicateOf: classification === row.triage?.classification ? row.triage?.duplicateOf ?? null : null,
+            by: 'admin',
+            at: Date.now(),
+            error: null
+        })
+        // Overruled into a bug from a dead end: it goes to the fix queue.
+        const deadEnd = row.status === 'not_ours' || row.status === 'needs_human' || row.status === 'needs_info' || row.status === 'duplicate'
+        let updated = store.bugReports.get(row.id) ?? row
+        if (classification === 'dugong_bug' && deadEnd) {
+            updated = store.bugReports.addEvent(row.id, { status: 'queued', actorName }) ?? updated
+            options.onUpdated?.(updated, { status: 'queued', note: null })
+        }
+        return c.json({ report: toReport(updated, true) } satisfies BugReportResponse)
+    })
+
     return app
 }
 
@@ -254,6 +360,8 @@ export type BugReportIntakeRoutesOptions = {
     dataDir: string
     /** `DUGONG_BUG_INTAKE_TOKEN`; null: this hub is not a center. */
     token: string | null
+    onFiled?: (report: StoredBugReport) => void
+    retriage?: (reportId: string) => void
 }
 
 function tokenMatches(header: string | undefined, token: string): boolean {
@@ -327,8 +435,25 @@ export function createBugReportIntakeRoutes(options: BugReportIntakeRoutesOption
             return c.json({ error: 'Could not store screenshots' }, 500)
         }
         console.log(`[bugReports] Report ${row.id} forwarded from ${row.sourceHub}`)
+        options.onFiled?.(row)
         const response: BugReportIntakeResponse = { id: row.id }
         return c.json(response, 201)
+    })
+
+    app.post('/bug-reports/intake/reply', async (c) => {
+        const refused = refuse(c)
+        if (refused) return refused
+        const body = await c.req.json().catch(() => null)
+        const parsed = BugReportIntakeReplyRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const row = store.bugReports.get(parsed.data.id)
+        if (!row || row.originId === null) {
+            return c.json({ error: 'Bug report not found' }, 404)
+        }
+        applyReply(store, row, parsed.data.text, parsed.data.actorName, parsed.data.eventId, options.retriage)
+        return c.json({ ok: true })
     })
 
     app.post('/bug-reports/intake/status', async (c) => {

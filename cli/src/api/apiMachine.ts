@@ -65,8 +65,9 @@ import { buildSocketIoExtraHeaderOptions } from './hubExtraHeaders'
 import { collectMachineHealth } from '@/utils/machineHealth'
 import { inspectCursorChatStore } from '@/cursor/cursorChatStoreStatus'
 import { homedir } from 'node:os'
-import { SideQuestionMachineRequestSchema, type CursorChatStoreStatus, type SideQuestionRpcResult } from '@hapi/protocol/apiTypes'
+import { OneShotPromptRequestSchema, SideQuestionMachineRequestSchema, type CursorChatStoreStatus, type OneShotPromptRpcResult, type SideQuestionRpcResult } from '@hapi/protocol/apiTypes'
 import { answerSideQuestionRpc } from '@/claude/sideQuestion'
+import { answerOneShotRpc } from '@/claude/oneShot'
 import { getAgentQuotasResponse } from '@/agent/agentQuotas'
 
 type MachineRpcHandlers = {
@@ -201,6 +202,16 @@ export class ApiMachineClient {
                 cwd,
                 model: parsed.data.model
             })
+        })
+
+        // Tool-less, session-less prompt (bug report triage): runs in a temp
+        // dir, so no workspace-root check applies.
+        this.rpcHandlerManager.registerHandler<unknown, OneShotPromptRpcResult>(RPC_METHODS.OneShotPrompt, async (params) => {
+            const parsed = OneShotPromptRequestSchema.safeParse(params)
+            if (!parsed.success) {
+                throw new Error('Invalid one-shot prompt')
+            }
+            return await answerOneShotRpc(parsed.data)
         })
 
         this.rpcHandlerManager.registerHandler<CursorChatStoreStatusRequest, CursorChatStoreStatus>(

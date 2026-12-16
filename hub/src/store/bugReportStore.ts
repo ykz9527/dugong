@@ -1,6 +1,12 @@
 import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { BugReportStatusSchema, type BugReportEvent, type BugReportForwarding, type BugReportStatus } from '@hapi/protocol'
+import {
+    BugReportStatusSchema,
+    type BugReportEvent,
+    type BugReportForwarding,
+    type BugReportStatus,
+    type BugReportTriage
+} from '@hapi/protocol'
 import { safeJsonParse } from './json'
 
 /**
@@ -19,6 +25,10 @@ import { safeJsonParse } from './json'
  * center's id in `center_id`. On the center, a forwarded report carries the
  * forwarding hub's id in `origin_id`; (source_hub, origin_id) is unique so a
  * retried delivery cannot file it twice.
+ *
+ * Triage (v38): `triage` is the JSON verdict, `signature` the error
+ * fingerprint used to spot the same bug twice, `duplicate_of` the report
+ * this one was folded into.
  */
 export const BUG_REPORT_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS bug_reports (
@@ -37,7 +47,10 @@ export const BUG_REPORT_SCHEMA_SQL = `
         updated_at INTEGER NOT NULL,
         origin_id TEXT,
         center_id TEXT,
-        forwarding TEXT
+        forwarding TEXT,
+        triage TEXT,
+        signature TEXT,
+        duplicate_of TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_bug_reports_reporter
         ON bug_reports(namespace, reporter_id, created_at);
@@ -64,6 +77,17 @@ export const BUG_REPORT_FORWARDING_INDEX_SQL = `
         ON bug_reports(forwarding) WHERE forwarding IS NOT NULL;
 `
 
+/** Indexes on the v38 columns; run after they exist. */
+export const BUG_REPORT_TRIAGE_INDEX_SQL = `
+    CREATE INDEX IF NOT EXISTS idx_bug_reports_signature
+        ON bug_reports(signature, created_at) WHERE signature IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_bug_reports_duplicate_of
+        ON bug_reports(duplicate_of) WHERE duplicate_of IS NOT NULL;
+`
+
+/** Statuses after which a report is not worth folding a new one into. */
+const SETTLED = `('closed', 'not_ours', 'duplicate')`
+
 export type StoredBugReportScreenshot = { mimeType: string; size: number }
 
 export type StoredBugReport = {
@@ -83,6 +107,9 @@ export type StoredBugReport = {
     originId: string | null
     centerId: string | null
     forwarding: BugReportForwarding | null
+    triage: BugReportTriage | null
+    signature: string | null
+    duplicateOf: string | null
 }
 
 export type NewBugReport = {
@@ -118,6 +145,9 @@ type DbBugReportRow = {
     origin_id: string | null
     center_id: string | null
     forwarding: string | null
+    triage: string | null
+    signature: string | null
+    duplicate_of: string | null
 }
 
 type DbBugReportEventRow = {
@@ -163,12 +193,15 @@ function toStoredBugReport(row: DbBugReportRow): StoredBugReport {
         updatedAt: row.updated_at,
         originId: row.origin_id,
         centerId: row.center_id,
-        forwarding: row.forwarding === 'pending' || row.forwarding === 'sent' ? row.forwarding : null
+        forwarding: row.forwarding === 'pending' || row.forwarding === 'sent' ? row.forwarding : null,
+        triage: row.triage === null ? null : (safeJsonParse(row.triage) as BugReportTriage | null) ?? null,
+        signature: row.signature,
+        duplicateOf: row.duplicate_of
     }
 }
 
 function toEvent(row: DbBugReportEventRow): BugReportEvent {
-    const kind = row.kind === 'status' || row.kind === 'note' ? row.kind : 'created'
+    const kind = row.kind === 'status' || row.kind === 'note' || row.kind === 'reply' ? row.kind : 'created'
     return {
         id: row.id,
         at: row.at,
@@ -292,6 +325,70 @@ export class BugReportStore {
                 this.db.prepare('UPDATE bug_reports SET status = ?, updated_at = ? WHERE id = ?').run(status, now, reportId)
             }
             return added
+        })()
+    }
+
+    /** Center: reports nobody has triaged yet, oldest first (resumed on start). */
+    listUntriaged(limit: number = 50): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE forwarding IS NULL AND triage IS NULL AND status IN ('received', 'triaging')
+            ORDER BY created_at ASC LIMIT ?
+        `).all(limit) as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    /** The oldest unsettled report with this error signature since `since`. */
+    findOpenBySignature(signature: string, excludeId: string, since: number): StoredBugReport | null {
+        const row = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE signature = ? AND id != ? AND created_at >= ? AND duplicate_of IS NULL AND status NOT IN ${SETTLED}
+            ORDER BY created_at ASC LIMIT 1
+        `).get(signature, excludeId, since) as DbBugReportRow | undefined
+        return row ? toStoredBugReport(row) : null
+    }
+
+    /** Unsettled, non-duplicate reports since `since`: what a new one might repeat. */
+    listOpenSince(excludeId: string, since: number, limit: number = 30): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE id != ? AND created_at >= ? AND duplicate_of IS NULL AND forwarding IS NULL AND status NOT IN ${SETTLED}
+            ORDER BY created_at DESC LIMIT ?
+        `).all(excludeId, since, limit) as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    listDuplicatesOf(reportId: string): StoredBugReport[] {
+        const rows = this.db.prepare('SELECT * FROM bug_reports WHERE duplicate_of = ? ORDER BY created_at ASC')
+            .all(reportId) as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    setSignature(reportId: string, signature: string | null): void {
+        this.db.prepare('UPDATE bug_reports SET signature = ? WHERE id = ?').run(signature, reportId)
+    }
+
+    /** Record a verdict (no timeline entry; the status change that follows makes one). */
+    setTriage(reportId: string, triage: BugReportTriage): void {
+        this.db.prepare('UPDATE bug_reports SET triage = ?, duplicate_of = ? WHERE id = ?')
+            .run(JSON.stringify(triage), triage.duplicateOf, reportId)
+    }
+
+    /** Forget the verdict so triage runs again. */
+    clearTriage(reportId: string): void {
+        this.db.prepare('UPDATE bug_reports SET triage = NULL, duplicate_of = NULL WHERE id = ?').run(reportId)
+    }
+
+    /** The reporter writing back. */
+    addReply(reportId: string, text: string, actorName: string | null, now: number = Date.now(), eventId?: string): StoredBugReport | null {
+        return this.db.transaction(() => {
+            if (!this.get(reportId)) return null
+            this.db.prepare('UPDATE bug_reports SET updated_at = ? WHERE id = ?').run(now, reportId)
+            this.db.prepare(`
+                INSERT OR IGNORE INTO bug_report_events (id, report_id, at, kind, status, note, actor_name)
+                VALUES (?, ?, ?, 'reply', NULL, ?, ?)
+            `).run(eventId ?? randomUUID(), reportId, now, text, actorName)
+            return this.get(reportId)
         })()
     }
 

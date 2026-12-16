@@ -26,7 +26,7 @@ describe('schema migration v35 to v36', () => {
 
         const migrated = new Store(dbPath)
         const db = (migrated as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(37)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(38)
 
         const report = migrated.bugReports.create({
             namespace: 'default',

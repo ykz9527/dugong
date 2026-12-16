@@ -87,6 +87,8 @@ import type {
     BugReportResponse,
     CreateBugReportRequest,
     MessageDeliveryMode,
+    ReplyBugReportRequest,
+    UpdateBugReportTriageRequest,
     Task,
     TaskColumn,
     TaskPullRequest,
@@ -1831,6 +1833,20 @@ export class ApiClient {
 
     async addBugReportEvent(id: string, payload: AddBugReportEventRequest): Promise<BugReportResponse> {
         return await this.request<BugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}/events`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async replyToBugReport(id: string, payload: ReplyBugReportRequest): Promise<BugReportResponse> {
+        return await this.request<BugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}/reply`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async updateBugReportTriage(id: string, payload: UpdateBugReportTriageRequest): Promise<BugReportResponse> {
+        return await this.request<BugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}/triage`, {
             method: 'POST',
             body: JSON.stringify(payload)
         })

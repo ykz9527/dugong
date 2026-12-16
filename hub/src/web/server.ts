@@ -277,7 +277,7 @@ function missingAsset(c: Context): Response {
 
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
-export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated'> & {
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply'> & {
     /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
     intakeToken: string | null
 }
@@ -365,7 +365,9 @@ export function createWebApp(options: {
     app.route('/api', createBugReportIntakeRoutes({
         store: options.store,
         dataDir: configuration.dataDir,
-        token: options.bugReports?.intakeToken ?? null
+        token: options.bugReports?.intakeToken ?? null,
+        onFiled: options.bugReports?.onFiled,
+        retriage: options.bugReports?.retriage
     }))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
@@ -429,7 +431,9 @@ export function createWebApp(options: {
         hubLabel: process.env.DUGONG_HUB_LABEL?.trim() || `${hostname()}:${configuration.listenPort}`,
         forwarding: options.bugReports?.forwarding,
         onFiled: options.bugReports?.onFiled,
-        onUpdated: options.bugReports?.onUpdated
+        onUpdated: options.bugReports?.onUpdated,
+        retriage: options.bugReports?.retriage,
+        forwardReply: options.bugReports?.forwardReply
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,

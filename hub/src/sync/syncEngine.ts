@@ -1242,6 +1242,10 @@ export class SyncEngine {
         return await this.rpcGateway.runBash(sessionId, options)
     }
 
+    async oneShotPrompt(machineId: string, request: import('@hapi/protocol/apiTypes').OneShotPromptRequest): Promise<string> {
+        return await this.rpcGateway.oneShotPrompt(machineId, request)
+    }
+
     async askSideQuestion(sessionId: string, question: string): Promise<{ answer: string }> {
         const session = this.getSession(sessionId)
         return await this.rpcGateway.askSideQuestion(session ?? { id: sessionId, metadata: null }, question)

@@ -26,14 +26,14 @@ async function headers(namespace: string) {
     return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
 }
 
-function setup(admins: string[] | null) {
+function setup(admins: string[] | null, retriage?: (id: string) => void) {
     const dataDir = mkdtempSync(join(tmpdir(), 'hapi-bug-reports-'))
     dirs.push(dataDir)
     const store = new Store(':memory:')
     const ring = new LogRing()
     const app = new Hono<WebAppEnv>()
     app.use('*', createAuthMiddleware(JWT_SECRET))
-    app.route('/api', createBugReportRoutes({ store, getSyncEngine: () => null, dataDir, hubLabel: '37.1', admins, ring }))
+    app.route('/api', createBugReportRoutes({ store, getSyncEngine: () => null, dataDir, hubLabel: '37.1', admins, ring, retriage }))
     return { app, store, ring }
 }
 
@@ -145,5 +145,42 @@ describe('bug report routes', () => {
             method: 'POST', headers: h, body: JSON.stringify(report({ screenshots: [{ mimeType: 'image/png', content: big }] }))
         })
         expect(tooBig.status).toBe(413)
+    })
+
+    it('lets the reporter answer triage, and admins overrule or rerun it', async () => {
+        const retriaged: string[] = []
+        const { app, store } = setup(['Kai'], (id) => retriaged.push(id))
+        const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const lee = store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
+        const h = await headers('default')
+        const created = await app.request('/api/bug-reports', { method: 'POST', headers: h, body: JSON.stringify(report({ workspaceUserId: lee.id })) })
+        const { report: filed } = await created.json() as BugReportResponse
+        store.bugReports.setTriage(filed.id, {
+            classification: 'unclear', severity: null, summary: 'vague', knownIssue: null, duplicateOf: null, by: 'model', at: 1, error: null
+        })
+        store.bugReports.addEvent(filed.id, { status: 'needs_info', note: '是哪个页面？', actorName: '自动分诊' })
+
+        const post = (path: string, body: unknown) => app.request(`/api/bug-reports/${filed.id}/${path}`, { method: 'POST', headers: h, body: JSON.stringify(body) })
+        expect((await post('reply', { workspaceUserId: kai.id, text: '不是我的' })).status).toBe(404)
+        const replied = await post('reply', { workspaceUserId: lee.id, text: '会话页' })
+        expect(replied.status).toBe(200)
+        expect(retriaged).toEqual([filed.id])
+        expect(store.bugReports.get(filed.id)).toMatchObject({ status: 'received', triage: null })
+        expect(store.bugReports.listEvents(filed.id).at(-2)).toMatchObject({ kind: 'reply', note: '会话页', actorName: 'lee' })
+
+        expect((await post('triage', { workspaceUserId: lee.id, retriage: true })).status).toBe(403)
+        store.bugReports.setTriage(filed.id, {
+            classification: 'config_or_usage', severity: null, summary: 'vague', knownIssue: null, duplicateOf: null, by: 'model', at: 2, error: null
+        })
+        store.bugReports.addEvent(filed.id, { status: 'needs_human', actorName: '自动分诊' })
+        const overruled = await post('triage', { workspaceUserId: kai.id, classification: 'dugong_bug', severity: 'S1' })
+        const { report: after } = await overruled.json() as BugReportResponse
+        expect(after.status).toBe('queued')
+        expect(after.triage).toMatchObject({ classification: 'dugong_bug', severity: 'S1', by: 'admin', summary: 'vague' })
+
+        const rerun = await post('triage', { workspaceUserId: kai.id, retriage: true })
+        expect(rerun.status).toBe(200)
+        expect(retriaged).toEqual([filed.id, filed.id])
+        expect(store.bugReports.get(filed.id)?.triage).toBeNull()
     })
 })

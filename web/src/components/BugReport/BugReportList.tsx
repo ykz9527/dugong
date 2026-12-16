@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
-import { BUG_REPORT_STATUSES, type BugReportStatus, type BugReportSummary } from '@hapi/protocol'
+import {
+    BUG_REPORT_CLASSIFICATIONS,
+    BUG_REPORT_SEVERITIES,
+    BUG_REPORT_STATUSES,
+    type BugReport,
+    type BugReportClassification,
+    type BugReportSeverity,
+    type BugReportStatus,
+    type BugReportSummary
+} from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { ImageAttachmentTile } from '@/components/AssistantChat/ImageAttachmentTile'
 import { Button } from '@/components/ui/button'
 import { settingsFieldClass, settingsFieldLabelClass, settingsSelectClass } from '@/components/settings/SettingsPrimitives'
-import { useAddBugReportEvent, useBugReport } from '@/hooks/queries/useBugReports'
+import { useAddBugReportEvent, useBugReport, useReplyToBugReport, useUpdateBugReportTriage } from '@/hooks/queries/useBugReports'
 import { formatMessageTimestamp } from '@/chat/presentation'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
@@ -21,6 +30,8 @@ const STATUS_TONES: Record<BugReportStatus, Tone> = {
     received: READY,
     queued: READY,
     triaging: LIVE,
+    needs_info: HOT,
+    needs_human: HOT,
     reproducing: LIVE,
     fixing: LIVE,
     cannot_reproduce: HOT,
@@ -105,7 +116,124 @@ function AdminControls(props: { api: ApiClient | null; reportId: string; status:
     )
 }
 
-function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUserId: string | null; isAdmin: boolean }) {
+function TriageBlock(props: { api: ApiClient | null; report: BugReport; workspaceUserId: string | null }) {
+    const { t } = useTranslation()
+    const update = useUpdateBugReportTriage(props.api, props.report.id)
+    const triage = props.report.triage
+    const [classification, setClassification] = useState<BugReportClassification | ''>(triage?.classification ?? '')
+    const [severity, setSeverity] = useState<BugReportSeverity>(triage?.severity ?? 'S2')
+    useEffect(() => {
+        setClassification(triage?.classification ?? '')
+        setSeverity(triage?.severity ?? 'S2')
+    }, [triage?.classification, triage?.severity])
+    const changed = classification !== '' && (classification !== triage?.classification
+        || (classification === 'dugong_bug' && severity !== triage?.severity))
+
+    return (
+        <div className="flex flex-col gap-3">
+            <span className={settingsFieldLabelClass}>{t('bugReport.triage')}</span>
+            {triage ? (
+                <div className="flex flex-col gap-1 text-[13px]">
+                    <span className="text-[var(--app-fg)]">
+                        {triage.classification ? t(`bugReport.class.${triage.classification}`) : t('bugReport.triageNone')}
+                        {triage.severity ? ` · ${triage.severity}` : ''}
+                        {triage.by ? <span className="text-[var(--app-hint)]"> · {t(`bugReport.triageBy.${triage.by}`)}</span> : null}
+                    </span>
+                    {triage.summary ? <span className="text-[var(--app-fg)]">{triage.summary}</span> : null}
+                    {triage.knownIssue ? <span className="text-[var(--app-hint)]">{t('bugReport.knownIssue', { id: triage.knownIssue })}</span> : null}
+                    {triage.duplicateOf ? <span className="text-[var(--app-hint)]">{t('bugReport.duplicateOf', { id: triage.duplicateOf.slice(0, 8) })}</span> : null}
+                    {triage.error ? <span className="text-[var(--app-accent)]">{triage.error}</span> : null}
+                </div>
+            ) : (
+                <span className="text-[13px] text-[var(--app-hint)]">{t('bugReport.triagePending')}</span>
+            )}
+            <form
+                className="flex flex-wrap items-end gap-4"
+                onSubmit={(event) => {
+                    event.preventDefault()
+                    if (!changed) return
+                    update.mutate({
+                        workspaceUserId: props.workspaceUserId,
+                        classification,
+                        severity: classification === 'dugong_bug' ? severity : undefined
+                    })
+                }}
+            >
+                <label className="flex flex-col gap-1.5">
+                    <span className={settingsFieldLabelClass}>{t('bugReport.classLabel')}</span>
+                    <select
+                        value={classification}
+                        onChange={(event) => setClassification(event.target.value as BugReportClassification)}
+                        className={settingsSelectClass}
+                    >
+                        {classification === '' ? <option value="" disabled>{t('bugReport.triageNone')}</option> : null}
+                        {BUG_REPORT_CLASSIFICATIONS.map((value) => (
+                            <option key={value} value={value}>{t(`bugReport.class.${value}`)}</option>
+                        ))}
+                    </select>
+                </label>
+                {classification === 'dugong_bug' ? (
+                    <label className="flex flex-col gap-1.5">
+                        <span className={settingsFieldLabelClass}>{t('bugReport.severityLabel')}</span>
+                        <select
+                            value={severity}
+                            onChange={(event) => setSeverity(event.target.value as BugReportSeverity)}
+                            className={settingsSelectClass}
+                        >
+                            {BUG_REPORT_SEVERITIES.map((value) => (
+                                <option key={value} value={value}>{t(`bugReport.severity.${value}`)}</option>
+                            ))}
+                        </select>
+                    </label>
+                ) : null}
+                <Button type="submit" size="sm" disabled={!changed || update.isPending}>{t('button.save')}</Button>
+                <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={update.isPending || props.report.status === 'triaging'}
+                    onClick={() => update.mutate({ workspaceUserId: props.workspaceUserId, retriage: true })}
+                >
+                    {t('bugReport.retriage')}
+                </Button>
+            </form>
+            {update.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{t('bugReport.updateError')}</div> : null}
+        </div>
+    )
+}
+
+function ReplyBox(props: { api: ApiClient | null; reportId: string; workspaceUserId: string | null }) {
+    const { t } = useTranslation()
+    const reply = useReplyToBugReport(props.api, props.reportId)
+    const [text, setText] = useState('')
+    return (
+        <form
+            className="flex flex-col gap-3"
+            onSubmit={(event) => {
+                event.preventDefault()
+                const trimmed = text.trim()
+                if (!trimmed) return
+                reply.mutate({ workspaceUserId: props.workspaceUserId, text: trimmed }, { onSuccess: () => setText('') })
+            }}
+        >
+            <label className="flex flex-col gap-1.5">
+                <span className={settingsFieldLabelClass}>{t('bugReport.replyLabel')}</span>
+                <input
+                    value={text}
+                    onChange={(event) => setText(event.target.value)}
+                    placeholder={t('bugReport.replyPlaceholder')}
+                    className={settingsFieldClass}
+                />
+            </label>
+            {reply.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{t('bugReport.replyError')}</div> : null}
+            <div>
+                <Button type="submit" size="sm" disabled={!text.trim() || reply.isPending}>{t('bugReport.send')}</Button>
+            </div>
+        </form>
+    )
+}
+
+function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUserId: string | null; isAdmin: boolean; isReporter: boolean }) {
     const { t } = useTranslation()
     const { data: report, isLoading, isError } = useBugReport(props.api, props.id, props.workspaceUserId)
     const [showContext, setShowContext] = useState(false)
@@ -128,19 +256,27 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                     <li key={event.id} className="flex gap-3 text-[13px]">
                         <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--app-hint)]">{formatMessageTimestamp(new Date(event.at))}</span>
                         <span className="min-w-0 text-[var(--app-fg)]">
-                            {event.status ? t(`bugReport.status.${event.status}`) : null}
-                            {event.note ? <span className="whitespace-pre-wrap">{event.status ? ' · ' : ''}{event.note}</span> : null}
+                            {event.status ? t(`bugReport.status.${event.status}`) : event.kind === 'reply' ? t('bugReport.replied') : null}
+                            {event.note ? <span className="whitespace-pre-wrap">{event.status || event.kind === 'reply' ? ' · ' : ''}{event.note}</span> : null}
                             {event.actorName ? <span className="text-[var(--app-hint)]"> · {event.actorName}</span> : null}
                         </span>
                     </li>
                 ))}
             </ol>
+            {props.isReporter && report.status === 'needs_info' ? (
+                <ReplyBox api={props.api} reportId={report.id} workspaceUserId={props.workspaceUserId} />
+            ) : null}
             {props.isAdmin && report.forwarding !== null ? (
                 <p className="text-[13px] text-[var(--app-hint)]">{t('bugReport.handledOnCenter')}</p>
             ) : null}
             {props.isAdmin ? (
                 <>
-                    {report.forwarding === null ? <AdminControls api={props.api} reportId={report.id} status={report.status} workspaceUserId={props.workspaceUserId} /> : null}
+                    {report.forwarding === null ? (
+                        <>
+                            <TriageBlock api={props.api} report={report} workspaceUserId={props.workspaceUserId} />
+                            <AdminControls api={props.api} reportId={report.id} status={report.status} workspaceUserId={props.workspaceUserId} />
+                        </>
+                    ) : null}
                     <div>
                         <button
                             type="button"
@@ -221,7 +357,7 @@ export function BugReportList(props: {
                             <span className="pw-plus text-[var(--app-fg)]" data-open={open || undefined} aria-hidden="true" />
                         </button>
                         {open ? (
-                            <BugReportDetail api={props.api} id={report.id} workspaceUserId={props.workspaceUserId} isAdmin={props.isAdmin} />
+                            <BugReportDetail api={props.api} id={report.id} workspaceUserId={props.workspaceUserId} isAdmin={props.isAdmin} isReporter={!props.showReporter} />
                         ) : null}
                     </li>
                 )

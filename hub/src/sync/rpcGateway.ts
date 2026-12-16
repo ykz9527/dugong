@@ -10,7 +10,9 @@ import {
     ListPiSessionsRpcResponseSchema,
     RemoveWorktreeResponseSchema,
     type SideQuestionFailureCode,
-    type SideQuestionMachineRequest
+    type SideQuestionMachineRequest,
+    type OneShotPromptRequest,
+    type OneShotPromptRpcResult
 } from '@hapi/protocol/apiTypes'
 import type {
     AbortChunkedUploadResponse,
@@ -99,6 +101,7 @@ export class SideQuestionFailedError extends Error {
 
 const SIDE_QUESTION_FAILURE_CODES: readonly string[] = ['side_question_no_answer', 'side_question_timeout', 'side_question_outside_roots'] satisfies NonNullable<SideQuestionFailedError['code']>[]
 const SIDE_QUESTION_RPC_TIMEOUT_MS = 180_000
+const ONE_SHOT_RPC_TIMEOUT_MS = 180_000
 
 export type SideQuestionTarget = {
     id: string
@@ -689,6 +692,13 @@ export class RpcGateway {
             { question },
             SIDE_QUESTION_RPC_TIMEOUT_MS
         ))
+    }
+
+    /** Tool-less one-shot prompt on a machine's runner (bug report triage). */
+    async oneShotPrompt(machineId: string, request: OneShotPromptRequest): Promise<string> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.OneShotPrompt, request, ONE_SHOT_RPC_TIMEOUT_MS) as OneShotPromptRpcResult
+        if (result && typeof result === 'object' && 'text' in result && typeof result.text === 'string') return result.text
+        throw new Error(result && typeof result === 'object' && 'error' in result ? String(result.error) : 'No answer from the runner')
     }
 
     async rewindConversation(
