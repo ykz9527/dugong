@@ -857,7 +857,7 @@ export default {
   'bugReport.receivedHintPush': '有进展会推送到选了这个用户、开了通知的设备；也可以在 设置 → 问题报告 里看。',
   'bugReport.receivedHint': '进度在 设置 → 问题报告 里看。',
   'bugReport.viewMine': '我的报告',
-  'bugReport.mine': '全部报告',
+  'bugReport.mine': '我的报告',
   'bugReport.all': '全部报告',
   'bugReport.emptyMine': '还没有报告',
   'bugReport.emptyAll': '这套 hub 上还没有报告',
