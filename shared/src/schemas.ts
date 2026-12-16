@@ -175,7 +175,10 @@ export const MetadataSchema = z.object({
     // adopts it, and notifications go to `workspaceUserId` rather than to
     // whoever owns its directory.
     role: z.literal('assistant').optional(),
-    workspaceUserId: z.string().optional()
+    workspaceUserId: z.string().optional(),
+    // Bug fix card: the agent runs in the bugfix sandbox. The hub keeps it
+    // there on every respawn (resume, reopen) of this session.
+    sandbox: z.literal('bugfix').optional()
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>

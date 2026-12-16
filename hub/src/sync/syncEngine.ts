@@ -224,6 +224,14 @@ export class SyncEngine {
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
+        this.rpcGateway.sandboxPolicy = ({ directory, existingSessionId, resumeSessionId }) => {
+            const sandboxed = this.sessionCache.getSessions().filter((session) => session.metadata?.sandbox === 'bugfix')
+            return sandboxed.some((session) =>
+                session.id === existingSessionId
+                || session.metadata?.path === directory
+                || (resumeSessionId !== undefined && session.metadata?.claudeSessionId === resumeSessionId)
+            ) ? 'bugfix' : undefined
+        }
         this.reloadAll()
         this.inactivityTimer = setInterval(() => this.expireInactive(), 5_000)
     }

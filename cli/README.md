@@ -136,6 +136,14 @@ controls for DSH.
 - `DUGONG_RUNNER_HEARTBEAT_INTERVAL` - Heartbeat interval in ms (default: 60000).
 - `DUGONG_RUNNER_HTTP_TIMEOUT` - HTTP timeout for runner control in ms (default: 10000).
 
+### Bug fix sandbox
+
+A bug fix card (spawned by a hub with `DUGONG_BUGFIX_REPO`) runs Claude Code inside bubblewrap: no network of its own, only the model API and the npm registry through a proxy on a unix socket, the session's own MCP and hook ports relayed in, `$HOME` replaced by a scratch directory with the toolchain mounted read-only, and none of `~/.ssh`, dugong homes, other worktrees or other transcripts. The runner refuses the spawn when `bwrap` is missing. Set these on the runner host:
+
+- `DUGONG_BUGFIX_GIT_NAME`, `DUGONG_BUGFIX_GIT_EMAIL` - Commit identity inside the sandbox (default: the host's global git identity).
+- `DUGONG_BUGFIX_ALLOWED_DOMAINS` - Comma-separated hosts the sandbox may reach (`*.example.com` for subdomains). Replaces the default list (model API, npm registry).
+- `DUGONG_BUGFIX_SANDBOX_RO` - Colon-separated extra paths to mount read-only (toolchains outside `~/.nvm`, `~/.bun`, `~/.local/bin`, `~/.local/share/claude`).
+
 ### Worktree (set by runner)
 
 - `DUGONG_WORKTREE_BASE_PATH` - Base repository path.

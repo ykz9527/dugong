@@ -1,3 +1,4 @@
+import type { SpawnWrapper } from './sdk/types';
 import { ApiClient, ApiSessionClient } from '@/lib';
 import { MessageQueue2 } from '@/utils/MessageQueue2';
 import { logger } from '@/ui/logger';
@@ -18,6 +19,8 @@ export class Session extends AgentSessionBase<EnhancedMode> {
     readonly mcpServers: Record<string, any>;
     readonly allowedTools?: string[];
     readonly hookSettingsPath: string;
+    /** Bugfix sessions: wraps every Claude Code spawn in the sandbox. */
+    readonly wrapSpawn: SpawnWrapper | null;
     /** Settings for the interactive TUI: also forwards permission-mode-carrying hooks. */
     readonly localHookSettingsPath: string;
     readonly startedBy: 'runner' | 'terminal';
@@ -41,6 +44,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         startedBy: 'runner' | 'terminal';
         startingMode: 'local' | 'remote';
         hookSettingsPath: string;
+        wrapSpawn?: SpawnWrapper | null;
         localHookSettingsPath?: string;
         permissionMode?: PermissionMode;
         model?: SessionModel;
@@ -71,6 +75,7 @@ export class Session extends AgentSessionBase<EnhancedMode> {
         this.mcpServers = opts.mcpServers;
         this.allowedTools = opts.allowedTools;
         this.hookSettingsPath = opts.hookSettingsPath;
+        this.wrapSpawn = opts.wrapSpawn ?? null;
         this.localHookSettingsPath = opts.localHookSettingsPath ?? opts.hookSettingsPath;
         this.startedBy = opts.startedBy;
         this.startingMode = opts.startingMode;

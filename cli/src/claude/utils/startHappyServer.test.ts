@@ -212,6 +212,24 @@ describe('startHappyServer skill_lookup', () => {
         ])
     })
 
+    it('gives a bug fix card the progress tool and nothing that reads host files or reaches other sessions', async () => {
+        const sessionClient = {
+            sessionId: 'fix-session',
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, { bugfix: true })
+        stopServer = server.stop
+        const mcp = new Client({ name: 'hapi-test', version: '1.0.0' })
+        client = mcp
+
+        await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const tools = await mcp.listTools()
+
+        expect(server.toolNames).toEqual(['change_title', 'await_background_task', 'bug_report_progress'])
+        expect(tools.tools.map((tool) => tool.name).sort()).toEqual(['await_background_task', 'bug_report_progress', 'change_title'])
+    })
 })
 
 describe('toClaudeAllowedHapiMcpTools', () => {

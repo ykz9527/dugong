@@ -1,3 +1,4 @@
+import type { SpawnWrapper } from './sdk/types'
 import { ApiSessionClient } from "@/api/apiSession"
 import { MessageQueue2 } from "@/utils/MessageQueue2"
 import { logger } from "@/ui/logger"
@@ -41,6 +42,7 @@ interface LoopOptions {
     onSessionReady?: (session: Session) => void
     hookSettingsPath: string
     localHookSettingsPath?: string
+    wrapSpawn?: SpawnWrapper | null
     resumeSessionId?: string
 }
 
@@ -67,6 +69,7 @@ export async function loop(opts: LoopOptions) {
         startingMode,
         hookSettingsPath: opts.hookSettingsPath,
         localHookSettingsPath: opts.localHookSettingsPath,
+        wrapSpawn: opts.wrapSpawn,
         permissionMode: opts.permissionMode ?? DEFAULT_CLAUDE_PERMISSION_MODE,
         model: opts.model,
         effort: opts.effort

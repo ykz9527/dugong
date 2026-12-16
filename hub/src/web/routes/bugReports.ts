@@ -68,11 +68,14 @@ export type BugReportRoutesOptions = {
     retriage?: (reportId: string) => void
     /** Forwarding hub: pass the reporter's reply on to the center. */
     forwardReply?: (report: StoredBugReport, text: string, actorName: string | null, eventId: string) => Promise<void>
+    /** The fix card asked the reporter something: pass their answer on. */
+    relayToFix?: (report: StoredBugReport, text: string) => void
 }
 
 /**
  * The reporter wrote back. While triage is waiting for an answer, the reply
- * re-runs triage with it; otherwise it is a note on the timeline.
+ * re-runs triage with it; while the fix card is, it goes to the card;
+ * otherwise it is a note on the timeline.
  */
 export function applyReply(
     store: Store,
@@ -80,10 +83,16 @@ export function applyReply(
     text: string,
     actorName: string | null,
     eventId: string,
-    retriage: ((reportId: string) => void) | undefined
+    retriage: ((reportId: string) => void) | undefined,
+    relayToFix?: (report: StoredBugReport, text: string) => void
 ): StoredBugReport | null {
     const updated = store.bugReports.addReply(report.id, text, actorName, Date.now(), eventId)
-    if (!updated || report.forwarding !== null || report.status !== 'needs_info') return updated
+    if (!updated || report.forwarding !== null) return updated
+    if (report.status === 'cannot_reproduce') {
+        relayToFix?.(updated, text)
+        return store.bugReports.get(report.id)
+    }
+    if (report.status !== 'needs_info') return updated
     store.bugReports.clearTriage(report.id)
     const reopened = store.bugReports.addEvent(report.id, { status: 'received', actorName })
     retriage?.(report.id)
@@ -132,7 +141,12 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         ...toSummary(row),
         events: store.bugReports.listEvents(row.id),
         context: withContext ? row.context : null,
-        triage: withContext ? row.triage : null
+        triage: withContext ? row.triage : null,
+        fix: withContext && row.fix ? {
+            taskId: row.fix.taskId,
+            sessionId: store.tasks.get(row.fix.taskId)?.currentSessionId ?? null,
+            pullRequestUrl: row.fix.pullRequestUrl
+        } : null
     })
 
     app.post('/bug-reports', async (c) => {
@@ -299,7 +313,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
                 return c.json({ error: 'The center hub cannot be reached' }, 502)
             }
         }
-        const updated = applyReply(store, row, parsed.data.text, actorName, eventId, options.retriage)
+        const updated = applyReply(store, row, parsed.data.text, actorName, eventId, options.retriage, options.relayToFix)
         if (!updated) {
             return c.json({ error: 'Bug report not found' }, 404)
         }
@@ -362,6 +376,7 @@ export type BugReportIntakeRoutesOptions = {
     token: string | null
     onFiled?: (report: StoredBugReport) => void
     retriage?: (reportId: string) => void
+    relayToFix?: (report: StoredBugReport, text: string) => void
 }
 
 function tokenMatches(header: string | undefined, token: string): boolean {
@@ -452,7 +467,7 @@ export function createBugReportIntakeRoutes(options: BugReportIntakeRoutesOption
         if (!row || row.originId === null) {
             return c.json({ error: 'Bug report not found' }, 404)
         }
-        applyReply(store, row, parsed.data.text, parsed.data.actorName, parsed.data.eventId, options.retriage)
+        applyReply(store, row, parsed.data.text, parsed.data.actorName, parsed.data.eventId, options.retriage, options.relayToFix)
         return c.json({ ok: true })
     })
 

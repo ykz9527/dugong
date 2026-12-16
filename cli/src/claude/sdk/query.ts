@@ -352,6 +352,7 @@ export function query(config: {
             strictMcpConfig,
             canCallTool,
             includePartialMessages,
+            wrapSpawn,
             promptFailureCleanupTimeoutMs = DEFAULT_PROMPT_FAILURE_CLEANUP_TIMEOUT_MS
         } = {}
     } = config
@@ -412,13 +413,10 @@ export function query(config: {
         throw new ReferenceError(`Claude Code executable not found at ${pathToClaudeCodeExecutable}. Is options.pathToClaudeCodeExecutable set?`)
     }
 
-    const spawnCommand = pathToClaudeCodeExecutable
-    const spawnArgs = args
+    cleanupMcpConfig = appendMcpConfigArg(args, mcpServers)
 
-    cleanupMcpConfig = appendMcpConfigArg(spawnArgs, mcpServers)
-
-    // Spawn Claude Code process
-    const spawnEnv = withBunRuntimeEnv(process.env, { allowBunBeBun: false })
+    const spawn0 = { command: pathToClaudeCodeExecutable, args, env: withBunRuntimeEnv(process.env, { allowBunBeBun: false }) }
+    const { command: spawnCommand, args: spawnArgs, env: spawnEnv } = wrapSpawn ? wrapSpawn(spawn0) : spawn0
     logDebug(`Spawning Claude Code process: ${spawnCommand} ${spawnArgs.join(' ')}`)
 
     const child = spawn(spawnCommand, spawnArgs, {

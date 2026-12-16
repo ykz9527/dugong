@@ -890,6 +890,8 @@ export default {
   'bugReport.replyPlaceholder': '回答上面的问题',
   'bugReport.replyError': '没有发出去，稍后再试',
   'bugReport.replied': '补充',
+  'bugReport.fixCard': '修复卡',
+  'bugReport.pullRequest': 'Pull request',
   'settings.usage.title': 'Token 用量',
   'settings.gitHost.title': 'Git 托管',
   'settings.gitHost.description': 'hub 推送任务分支、创建 PR 用的令牌。支持 GitHub 与 GitHub Enterprise。',

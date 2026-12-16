@@ -177,6 +177,8 @@ export type BugReport = BugReportSummary & {
     context: unknown | null
     /** Only sent to admins. */
     triage: BugReportTriage | null
+    /** The fix card and its pull request. Only sent to admins. */
+    fix: { taskId: string; sessionId: string | null; pullRequestUrl: string | null } | null
 }
 
 export type BugReportListResponse = {
@@ -226,3 +228,20 @@ export type BugReportIntakeStatusRequest = z.infer<typeof BugReportIntakeStatusR
 export type BugReportIntakeStatusResponse = {
     reports: Array<{ id: string; status: BugReportStatus; events: BugReportEvent[] }>
 }
+
+/**
+ * A fix card reporting on its report (design §3.2), through the
+ * `bug_report_progress` tool. The hub finds the report from the session.
+ */
+export const BUGFIX_PROGRESS_STAGES = ['reproduced', 'cannot_reproduce', 'fixed', 'needs_human'] as const
+export const BugfixProgressStageSchema = z.enum(BUGFIX_PROGRESS_STAGES)
+export type BugfixProgressStage = z.infer<typeof BugfixProgressStageSchema>
+
+export const BugfixProgressRequestSchema = z.object({
+    sessionId: z.string().min(1),
+    stage: BugfixProgressStageSchema,
+    evidence: z.string().min(1).max(4000),
+    question: z.string().max(200).optional(),
+    prTitle: z.string().max(120).optional()
+})
+export type BugfixProgressRequest = z.infer<typeof BugfixProgressRequestSchema>

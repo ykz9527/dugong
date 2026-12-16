@@ -81,6 +81,7 @@ export type SpawnTaskSessionInput = {
     /** The agent's own session id to continue, for an adopted task. Becomes
      *  `claude --resume <id>` in the runner's argv. */
     resumeSessionId?: string
+    sandbox?: 'bugfix'
 }
 
 export type SpawnTaskSessionResult =
@@ -1462,7 +1463,8 @@ export class TaskOrchestrator {
             sessionType: task.isolation === 'simple' ? 'simple' : 'worktree',
             worktreeName: task.worktreeName ?? undefined,
             worktreeBaseRef: task.baseRef ?? undefined,
-            resumeSessionId: spawn.adoptedNativeSessionId
+            resumeSessionId: spawn.adoptedNativeSessionId,
+            sandbox: spawn.sandbox
         }
     }
 

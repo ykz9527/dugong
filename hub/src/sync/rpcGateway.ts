@@ -75,7 +75,15 @@ export type SpawnExtra = {
     /** Spawn (or resume) a workspace user's task assistant; see the runner's
      *  `SpawnSessionOptions.assistant`. */
     assistant?: { workspaceUserId: string; addDirs: string[] }
+    /** Bug fix card: run the agent in the bugfix sandbox. */
+    sandbox?: 'bugfix'
 }
+
+/**
+ * Decides whether a spawn must be sandboxed even though the caller did not
+ * ask: it reuses, or works in the directory of, a sandboxed session.
+ */
+export type SandboxPolicy = (spawn: { directory: string; existingSessionId?: string; resumeSessionId?: string }) => 'bugfix' | undefined
 
 export class RpcTargetMissingError extends Error {
     readonly code: 'handler-not-registered' | 'socket-disconnected'
@@ -158,6 +166,9 @@ export type RpcListAgyModelsResponse = AgyModelsResponse
 export type RpcListPiModelsResponse = PiModelsResponse
 
 export class RpcGateway {
+    /** Set by the sync engine; see {@link SandboxPolicy}. */
+    sandboxPolicy: SandboxPolicy | null = null
+
     constructor(
         private readonly io: Server,
         private readonly rpcRegistry: RpcRegistry
@@ -273,6 +284,9 @@ export class RpcGateway {
         // arguments to add one field.
         extra?: SpawnExtra
     ): Promise<{ type: 'success'; sessionId: string } | { type: 'error'; message: string }> {
+        // Every spawn passes here, so a bug fix card's agent cannot be resumed,
+        // reopened or forked out of its sandbox by a path that forgot to ask.
+        const sandbox = extra?.sandbox ?? this.sandboxPolicy?.({ directory, existingSessionId, resumeSessionId })
         try {
             const result = await this.machineRpc(
                 machineId,
@@ -297,7 +311,8 @@ export class RpcGateway {
                     copilotAgentMode,
                     startingMode,
                     forkSession: forkSession === true,
-                    ...(extra?.assistant ? { assistant: extra.assistant } : {})
+                    ...(extra?.assistant ? { assistant: extra.assistant } : {}),
+                    ...(sandbox ? { sandbox } : {})
                 }
             )
             if (result && typeof result === 'object') {

@@ -25,7 +25,9 @@ import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
 import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
 import { notifyFollowers, type BugReportUpdate } from './bugReports/notify'
-import { BugTriageService, createTriageBackend } from './bugReports/triage'
+import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
+import { BugFixService, readBugfixConfig } from './bugReports/fixer'
+import { GIT_HOST_OWNER_NAMESPACE } from './gitHost'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
 import { resolveFcmConfig } from './fcm/fcmConfig'
@@ -289,7 +291,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 input.collaborationMode as CodexCollaborationMode | undefined,
                 input.copilotAgentMode as CopilotAgentMode | undefined,
                 undefined,
-                { worktreeBaseRef: input.worktreeBaseRef }
+                { worktreeBaseRef: input.worktreeBaseRef, sandbox: input.sandbox }
             )
         },
         sendMessage: async (sessionId, text) => {
@@ -553,8 +555,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Bug reports (design §1.4, §2, §5): forward to a center if one is
     // configured, otherwise triage here; push reporters (and those whose
     // reports were folded in as duplicates) when a report moves.
-    const notifyBugFollowers = (report: StoredBugReport, update: BugReportUpdate) =>
+    let bugFixer: BugFixService | null = null
+    const notifyBugFollowers = (report: StoredBugReport, update: BugReportUpdate) => {
         void notifyFollowers(pushService, store.bugReports.listDuplicatesOf(report.id), report, update)
+        if (update.status === 'queued') void bugFixer?.kick()
+    }
     const bugCenter = readBugCenterConfig()
     const bugForwarder = bugCenter
         ? new BugReportForwarder({ store, dataDir: config.dataDir, center: bugCenter, onCenterUpdate: notifyBugFollowers })
@@ -563,6 +568,46 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const bugTriage = !bugForwarder && process.env.DUGONG_BUGFIX_DISABLED !== '1'
         ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: notifyBugFollowers })
         : null
+    // Fix cards (design §3): only where triage runs and a checkout is configured.
+    const bugfixConfig = bugTriage ? readBugfixConfig() : null
+    const ownerNamespace = GIT_HOST_OWNER_NAMESPACE
+    bugFixer = bugfixConfig ? new BugFixService({
+        store,
+        config: bugfixConfig,
+        pickMachine: () => (syncEngine ? pickHostMachine(syncEngine)?.id ?? null : null),
+        startTask: async (taskId) => {
+            if (!taskOrchestrator) return { ok: false, message: 'Hub is still starting up' }
+            const result = await taskOrchestrator.startTask(taskId, ownerNamespace)
+            if (result.outcome === 'started') return { ok: true }
+            return { ok: false, message: 'message' in result ? result.message : result.outcome }
+        },
+        stopTask: async (taskId) => {
+            await taskOrchestrator?.cancelTask(taskId, ownerNamespace)
+        },
+        sendToTask: async (taskId, text) => {
+            const task = store.tasks.get(taskId)
+            const live = task?.currentSessionId ? syncEngine?.getSession(task.currentSessionId) : undefined
+            if (live?.active && syncEngine) {
+                await syncEngine.sendMessage(live.id, { text, sentFrom: 'webapp' })
+                return
+            }
+            if (!taskOrchestrator) throw new Error('Hub is still starting up')
+            const result = await taskOrchestrator.continueTask(taskId, ownerNamespace, { origin: 'followup', prompt: text })
+            if (result.outcome !== 'started') throw new Error('message' in result ? result.message : result.outcome)
+        },
+        openPullRequest: async (taskId, options) => {
+            if (!taskReview) return { ok: false, message: 'Hub is still starting up' }
+            const result = await taskReview.openPullRequest(taskId, ownerNamespace, { ...options, untrustedWorktree: true })
+            if (result.outcome === 'ok') return { ok: true, url: result.value.url }
+            return { ok: false, message: 'message' in result && typeof result.message === 'string' ? result.message : result.outcome }
+        },
+        onUpdated: notifyBugFollowers
+    }) : null
+    if (bugFixer) {
+        syncEngine.subscribe((event) => {
+            if (event.type === 'session-ended') bugFixer?.onSessionEnded(event.sessionId)
+        })
+    }
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
@@ -590,12 +635,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             },
             onUpdated: notifyBugFollowers,
             retriage: (reportId) => void bugTriage?.enqueue(reportId),
-            forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined
+            forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined,
+            relayToFix: (report, text) => void bugFixer?.relayReply(report, text),
+            getFixer: () => bugFixer
         },
         pilot
     })
     bugForwarder?.start()
     bugTriage?.start()
+    bugFixer?.start()
+    if (bugfixConfig) console.log(`[Hub] Bug reports: fix cards in ${bugfixConfig.repo} from ${bugfixConfig.baseRef}`)
     if (bugCenter) console.log(`[Hub] Bug reports: forwarded to ${bugCenter.url}`)
     if (bugIntakeToken) console.log('[Hub] Bug reports: accepting forwarded reports')
 
@@ -680,6 +729,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             notificationHub?.stop()
             bugForwarder?.stop()
             bugTriage?.stop()
+            bugFixer?.stop()
             taskScheduler?.stop()
             taskPrSync?.stop()
             taskOrchestrator?.stop()

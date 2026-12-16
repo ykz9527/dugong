@@ -78,6 +78,9 @@ export const claudeCommand: CommandDefinition = {
                 }
                 options.effort = effort
                 unknownArgs.push('--effort', effort)
+            } else if (arg === '--dugong-sandbox') {
+                // Set by the runner for bug fix cards: the agent runs in the bugfix sandbox.
+                options.sandbox = z.literal('bugfix').parse(args[++i])
             } else if (arg === '--started-by') {
                 options.startedBy = args[++i] as 'runner' | 'terminal'
             } else if (arg === '--existing-session-id') {

@@ -211,7 +211,12 @@ export interface QueryOptions {
     promptFailureCleanupTimeoutMs?: number
     /** `--include-partial-messages`: also yield `stream_event` deltas. */
     includePartialMessages?: boolean
+    /** Rewrites the Claude Code spawn, e.g. to run it inside the bugfix sandbox. */
+    wrapSpawn?: SpawnWrapper
 }
+
+export type SpawnSpec = { command: string; args: string[]; env: NodeJS.ProcessEnv }
+export type SpawnWrapper = (spec: SpawnSpec) => SpawnSpec
 
 /**
  * Query prompt types

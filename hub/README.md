@@ -56,7 +56,11 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `DUGONG_BUG_INTAKE_TOKEN` - Makes this hub the bug report center: other hubs presenting this token may forward reports to it. Unset: intake is off.
 - `DUGONG_BUG_CENTER_URL`, `DUGONG_BUG_CENTER_TOKEN` - Forward this hub's bug reports to the center at that URL with its intake token (both or neither). Reports are kept here too; the center owns their status, and this hub mirrors it every minute and pushes the reporter.
 - `DUGONG_BUG_TRIAGE_MACHINE`, `DUGONG_BUG_TRIAGE_MODEL` - Machine whose runner triages bug reports (default: the runner on the hub's own host, else any online one in the owner namespace) and its model (default `haiku`). The title provider's endpoint, when configured, is used instead. Only a hub that does not forward triages.
-- `DUGONG_BUGFIX_DISABLED=1` - Turn automatic bug report triage off.
+- `DUGONG_BUGFIX_DISABLED=1` - Turn automatic bug report triage (and fix cards) off.
+- `DUGONG_BUGFIX_REPO` - A dugong checkout on the fixing machine. Set, queued dugong bugs get a fix card there: a Claude task card in a fresh worktree, run in the runner's bugfix sandbox (see the CLI README), which reports through the `bug_report_progress` tool; on `fixed` the hub pushes the branch (no hooks) and opens the pull request. Unset, reports stop at `queued`.
+- `DUGONG_BUGFIX_MACHINE` - Runner to fix on (default: the hub host's own). `DUGONG_BUGFIX_BASE_REF` - Branch point, fetched first (default `origin/main`).
+- `DUGONG_BUGFIX_DAILY_LIMIT` (default 3; S1 may use one more), `DUGONG_BUGFIX_PER_REPORTER_DAILY` (default 2), `DUGONG_BUGFIX_TIMEOUT_MINUTES` (default 90) - One card at a time within these.
+- `DUGONG_BUGFIX_PROFILES` - JSON per severity, e.g. `{"S1":{"model":"opus","effort":"high"},"S3":{"model":"sonnet"}}`.
 
 ## Running
 
@@ -163,6 +167,7 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `POST /api/bug-reports/intake/status` - Center only, same token: status and timeline of forwarded reports by center id.
 - `POST /api/bug-reports/:id/reply` - The reporter adds a line. While the report is `needs_info` this answers triage's question and triage runs again. On a forwarding hub the reply goes to the center first (409 until the report is delivered, 502 if the center cannot be reached).
 - `POST /api/bug-reports/:id/triage` - Admins: set the classification and severity (`classification: dugong_bug` turns a dead end back into `queued`), or `retriage: true` to run triage again.
+- `POST /cli/bugfix/progress` - CLI token: a fix card's `bug_report_progress` call (`reproduced`, `cannot_reproduce`, `fixed`, `needs_human`). The session decides which report moves.
 - `POST /api/bug-reports/intake/reply` - Center only, intake token: a reporter's reply relayed by a forwarding hub.
 
 ### Settings, git hosts, storage

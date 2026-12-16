@@ -6,6 +6,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ASSISTANT_CONFIRM_TOOLS } from "@hapi/protocol";
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools } from "./assistantTools";
+import { BUGFIX_TOOL_NAMES, registerBugfixTools } from "./bugfixTools";
 import { createServer, type IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AddressInfo } from "node:net";
@@ -47,6 +48,12 @@ export type ConfirmToolGate = (
 type StartHappyServerOptions = {
     /** Register the task assistant's memory and task tools. */
     assistant?: boolean;
+    /**
+     * Bug fix card: add `bug_report_progress`, and leave out the display and
+     * peer tools, which read host files and act on other sessions from
+     * outside the sandbox.
+     */
+    bugfix?: boolean;
     confirmTool?: ConfirmToolGate;
     emitTitleSummary?: boolean;
     enableChangeTitle?: boolean;
@@ -107,7 +114,13 @@ function createHapiMcpServer(
     emitTitleSummary: boolean,
     enableChangeTitle: boolean,
     skillLookup: StartHappyServerOptions['skillLookup'],
-    confirmTool?: ConfirmToolGate
+    confirmTool?: ConfirmToolGate,
+    /**
+     * Tools that act outside the agent's own reach, with this CLI's files and
+     * hub credentials: the display tools read any host path, the peer tools
+     * talk to other sessions. Off for a sandboxed bug fix card.
+     */
+    hostTools: boolean = true
 ): McpServer {
     const handler = async (title: string) => {
         logger.debug('[hapiMCP] Changing title to:', title);
@@ -254,6 +267,7 @@ function createHapiMcpServer(
         });
     }
 
+    if (hostTools) {
     mcp.registerTool<any, any>('display_image', {
         description: `Display a local image file to the human user inline in the current dugong chat session. ${DISPLAY_IMAGE_PROMPT_CURSOR}`,
         title: 'Display Image',
@@ -466,6 +480,7 @@ function createHapiMcpServer(
             };
         }
     });
+    }
 
     mcp.registerTool<any, any>('await_background_task', {
         description: AWAIT_BACKGROUND_TASK_TOOL_DESCRIPTION,
@@ -548,7 +563,12 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     const mcps = new Map<string, McpServer>();
 
     const createMcpTransport = () => {
-        const mcp = createHapiMcpServer(client, emitTitleSummary, enableChangeTitle, options.skillLookup, options.confirmTool);
+        const mcp = createHapiMcpServer(client, emitTitleSummary, enableChangeTitle, options.skillLookup, options.confirmTool, !options.bugfix);
+        if (options.bugfix) {
+            registerBugfixTools({
+                registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
+            }, client.sessionId);
+        }
         if (options.assistant) {
             // `<any, any>` as for the tools above: the SDK types its schemas
             // against its own copy of zod.
@@ -609,9 +629,13 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         hapiMcpUrl: mcpUrl,
     }));
 
+    const hostToolNames = options.bugfix ? [] : ['display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer'];
     const toolNames = enableChangeTitle
-        ? ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'await_background_task']
-        : ['display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'await_background_task'];
+        ? ['change_title', ...hostToolNames, 'await_background_task']
+        : [...hostToolNames, 'await_background_task'];
+    if (options.bugfix) {
+        toolNames.push(...BUGFIX_TOOL_NAMES);
+    }
     if (options.skillLookup) {
         toolNames.push('skill_lookup');
     }

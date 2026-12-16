@@ -1,3 +1,5 @@
+import { createCliBugfixRoutes } from './routes/cliBugfix'
+import type { BugFixService } from '../bugReports/fixer'
 import { Hono, type Context } from 'hono'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
@@ -278,9 +280,11 @@ function missingAsset(c: Context): Response {
 
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
-export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply'> & {
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply' | 'relayToFix'> & {
     /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
     intakeToken: string | null
+    /** Fix cards, when `DUGONG_BUGFIX_REPO` is set. */
+    getFixer?: () => BugFixService | null
 }
 
 export function createWebApp(options: {
@@ -360,6 +364,10 @@ export function createWebApp(options: {
         getTaskOrchestrator: options.getTaskOrchestrator,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
+    app.route('/cli', createCliBugfixRoutes({
+        getSyncEngine: options.getSyncEngine,
+        getFixer: () => options.bugReports?.getFixer?.() ?? null
+    }))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -370,7 +378,8 @@ export function createWebApp(options: {
         dataDir: configuration.dataDir,
         token: options.bugReports?.intakeToken ?? null,
         onFiled: options.bugReports?.onFiled,
-        retriage: options.bugReports?.retriage
+        retriage: options.bugReports?.retriage,
+        relayToFix: options.bugReports?.relayToFix
     }))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
@@ -436,7 +445,8 @@ export function createWebApp(options: {
         onFiled: options.bugReports?.onFiled,
         onUpdated: options.bugReports?.onUpdated,
         retriage: options.bugReports?.retriage,
-        forwardReply: options.bugReports?.forwardReply
+        forwardReply: options.bugReports?.forwardReply,
+        relayToFix: options.bugReports?.relayToFix
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,

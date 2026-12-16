@@ -10,6 +10,7 @@ import { parseSpecialCommand } from '@/parsers/specialCommands';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from '@/claude/utils/startHappyServer';
 import { startHookServer } from '@/claude/utils/startHookServer';
+import { prepareBugfixSandbox } from '@/sandbox/bugfix';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/modules/common/hooks/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
 import type { Session } from './session';
@@ -48,6 +49,8 @@ export interface StartOptions {
     resumeSessionId?: string
     /** Run as a workspace user's task assistant. */
     assistant?: AssistantRole
+    /** Bug fix card: run Claude Code in the bugfix sandbox (remote mode only). */
+    sandbox?: 'bugfix'
 }
 
 export async function runClaude(options: StartOptions = {}): Promise<void> {
@@ -58,6 +61,11 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     // Log environment info at startup
     logger.debugLargeJson('[START] dugong process started', getEnvironmentInfo());
     logger.debug(`[START] Options: startedBy=${startedBy}, startingMode=${options.startingMode}`);
+
+    if (options.sandbox) {
+        // Only the remote path wraps Claude Code in the sandbox.
+        options.startingMode = 'remote';
+    }
 
     // Validate runner spawn requirements
     if (startedBy === 'runner' && options.startingMode === 'local') {
@@ -87,6 +95,9 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         });
     const { api, session, sessionInfo } = bootstrap;
     logger.debug(`Session created: ${sessionInfo.id}`);
+    if (options.sandbox) {
+        session.updateMetadata((metadata) => ({ ...metadata, sandbox: options.sandbox }));
+    }
 
     const currentSessionRef: { current: Session | null } = { current: null };
     let resolveSessionReady!: (session: Session) => void;
@@ -154,7 +165,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     });
 
     // Start dugong MCP server
-    const happyServer = await startHappyServer(session, { assistant: Boolean(options.assistant) });
+    const happyServer = await startHappyServer(session, { assistant: Boolean(options.assistant), bugfix: options.sandbox === 'bugfix' });
     logger.debug(`[START] dugong MCP server started at ${happyServer.url}`);
 
     const formatFailureReason = (message: string): string => {
@@ -223,6 +234,14 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     });
     logger.debug(`[START] Generated hook settings files: ${hookSettingsPath}, ${localHookSettingsPath}`);
 
+    // Fails closed: no sandbox, no session.
+    const sandbox = options.sandbox === 'bugfix'
+        ? await prepareBugfixSandbox({
+            cwd: workingDirectory,
+            loopbackPorts: [Number(new URL(happyServer.url).port), hookServer.port]
+        })
+        : null;
+
     // Print log file path
     const logPath = logger.logFilePath;
     logger.infoDeveloper(`Session: ${sessionInfo.id}`);
@@ -237,6 +256,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             hookServer.stop();
             cleanupHookSettingsFile(hookSettingsPath, 'generateHookSettings');
             cleanupHookSettingsFile(localHookSettingsPath, 'generateHookSettings');
+            sandbox?.close();
         }
     });
 
@@ -634,7 +654,8 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
             startedBy,
             resumeSessionId: options.resumeSessionId,
             hookSettingsPath,
-            localHookSettingsPath
+            localHookSettingsPath,
+            wrapSpawn: sandbox?.wrap ?? null
         });
     } catch (error) {
         loopError = error;

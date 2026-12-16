@@ -8,7 +8,7 @@ import { PushableAsyncIterable } from "@/utils/PushableAsyncIterable";
 import { getProjectPath } from "./utils/path";
 import { awaitFileExist } from "@/modules/watcher/awaitFileExist";
 import { getSystemPrompt } from "./utils/systemPrompt";
-import { PermissionResult } from "./sdk/types";
+import type { PermissionResult, SpawnWrapper } from "./sdk/types";
 import { getHapiBlobsDir } from "@/constants/uploadPaths";
 import { getAssistantRole } from './assistantRole';
 import { getDefaultClaudeCodePath } from "./sdk/utils";
@@ -31,6 +31,8 @@ export async function claudeRemote(opts: {
     claudeArgs?: string[],
     allowedTools: string[],
     hookSettingsPath: string,
+    /** Set for bugfix sessions: runs Claude Code inside the sandbox. */
+    wrapSpawn?: SpawnWrapper,
     signal?: AbortSignal,
     canCallTool: (toolName: string, input: unknown, mode: EnhancedMode, options: { signal: AbortSignal }) => Promise<PermissionResult>,
     /** Session modes used to spawn Claude before the first fork child prompt. */
@@ -201,6 +203,7 @@ export async function claudeRemote(opts: {
         canCallTool: (toolName: string, input: unknown, options: { signal: AbortSignal }) => opts.canCallTool(toolName, input, mode, options),
         abort: opts.signal,
         settingsPath: opts.hookSettingsPath,
+        wrapSpawn: opts.wrapSpawn,
         additionalDirectories: [getHapiBlobsDir(), ...(getAssistantRole()?.addDirs ?? [])],
         includePartialMessages: Boolean(opts.onProgressMessage),
     }

@@ -29,6 +29,9 @@ import { safeJsonParse } from './json'
  * Triage (v38): `triage` is the JSON verdict, `signature` the error
  * fingerprint used to spot the same bug twice, `duplicate_of` the report
  * this one was folded into.
+ *
+ * Fix cards (v40): `fix_task_id` is the task card fixing the report, `fix`
+ * the JSON bookkeeping around it (when it started, how many tries, the PR).
  */
 export const BUG_REPORT_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS bug_reports (
@@ -50,7 +53,9 @@ export const BUG_REPORT_SCHEMA_SQL = `
         forwarding TEXT,
         triage TEXT,
         signature TEXT,
-        duplicate_of TEXT
+        duplicate_of TEXT,
+        fix_task_id TEXT,
+        fix TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_bug_reports_reporter
         ON bug_reports(namespace, reporter_id, created_at);
@@ -85,6 +90,21 @@ export const BUG_REPORT_TRIAGE_INDEX_SQL = `
         ON bug_reports(duplicate_of) WHERE duplicate_of IS NOT NULL;
 `
 
+/** Index on the v40 columns; run after they exist. */
+export const BUG_REPORT_FIX_INDEX_SQL = `
+    CREATE INDEX IF NOT EXISTS idx_bug_reports_fix_task
+        ON bug_reports(fix_task_id) WHERE fix_task_id IS NOT NULL;
+`
+
+/** A fix card's bookkeeping on its report. */
+export type StoredBugFix = {
+    taskId: string
+    startedAt: number
+    /** Times the card said it could not reproduce. */
+    cannotReproduce: number
+    pullRequestUrl: string | null
+}
+
 /** Statuses after which a report is not worth folding a new one into. */
 const SETTLED = `('closed', 'not_ours', 'duplicate')`
 
@@ -110,6 +130,7 @@ export type StoredBugReport = {
     triage: BugReportTriage | null
     signature: string | null
     duplicateOf: string | null
+    fix: StoredBugFix | null
 }
 
 export type NewBugReport = {
@@ -148,6 +169,8 @@ type DbBugReportRow = {
     triage: string | null
     signature: string | null
     duplicate_of: string | null
+    fix_task_id: string | null
+    fix: string | null
 }
 
 type DbBugReportEventRow = {
@@ -174,6 +197,16 @@ function toScreenshots(raw: string): StoredBugReportScreenshot[] {
         && typeof (entry as StoredBugReportScreenshot).size === 'number')
 }
 
+function toFix(taskId: string, raw: string | null): StoredBugFix {
+    const parsed = (raw === null ? null : safeJsonParse(raw)) as Partial<StoredBugFix> | null
+    return {
+        taskId,
+        startedAt: typeof parsed?.startedAt === 'number' ? parsed.startedAt : 0,
+        cannotReproduce: typeof parsed?.cannotReproduce === 'number' ? parsed.cannotReproduce : 0,
+        pullRequestUrl: typeof parsed?.pullRequestUrl === 'string' ? parsed.pullRequestUrl : null
+    }
+}
+
 function toStoredBugReport(row: DbBugReportRow): StoredBugReport {
     return {
         id: row.id,
@@ -196,7 +229,8 @@ function toStoredBugReport(row: DbBugReportRow): StoredBugReport {
         forwarding: row.forwarding === 'pending' || row.forwarding === 'sent' ? row.forwarding : null,
         triage: row.triage === null ? null : (safeJsonParse(row.triage) as BugReportTriage | null) ?? null,
         signature: row.signature,
-        duplicateOf: row.duplicate_of
+        duplicateOf: row.duplicate_of,
+        fix: row.fix_task_id === null ? null : toFix(row.fix_task_id, row.fix)
     }
 }
 
@@ -375,6 +409,45 @@ export class BugReportStore {
     }
 
     /** Forget the verdict so triage runs again. */
+    /** Record (or update) the fix card on a report. */
+    setFix(reportId: string, fix: StoredBugFix): void {
+        const { taskId, ...rest } = fix
+        this.db.prepare('UPDATE bug_reports SET fix_task_id = ?, fix = ? WHERE id = ?').run(taskId, JSON.stringify(rest), reportId)
+    }
+
+    getByFixTask(taskId: string): StoredBugReport | null {
+        const row = this.db.prepare('SELECT * FROM bug_reports WHERE fix_task_id = ? ORDER BY created_at DESC LIMIT 1')
+            .get(taskId) as DbBugReportRow | undefined
+        return row ? toStoredBugReport(row) : null
+    }
+
+    /** Reports with a fix card started at or after `since`. */
+    listFixesSince(since: number): StoredBugReport[] {
+        const rows = this.db.prepare('SELECT * FROM bug_reports WHERE fix_task_id IS NOT NULL ORDER BY created_at ASC')
+            .all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport).filter((report) => (report.fix?.startedAt ?? 0) >= since)
+    }
+
+    /** Triaged dugong bugs waiting for a fix card, oldest first. */
+    listAwaitingFix(): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE status = 'queued' AND forwarding IS NULL AND fix_task_id IS NULL
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    /** Reports whose fix card is still working on them. */
+    listFixing(): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE fix_task_id IS NOT NULL AND status IN ('reproducing', 'fixing')
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
     clearTriage(reportId: string): void {
         this.db.prepare('UPDATE bug_reports SET triage = NULL, duplicate_of = NULL WHERE id = ?').run(reportId)
     }

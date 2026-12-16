@@ -7,6 +7,10 @@ import { BaseLocalLauncher } from "@/modules/common/launcher/BaseLocalLauncher";
 import { applySessionTitleFallback } from './utils/sessionTitleFallback';
 
 export async function claudeLocalLauncher(session: Session): Promise<'switch' | 'exit'> {
+    if (session.wrapSpawn) {
+        // The terminal path spawns Claude Code directly, outside the sandbox.
+        throw new Error('A sandboxed bugfix session cannot run in a terminal')
+    }
 
     // Create scanner
     const scanner = await createSessionScanner({

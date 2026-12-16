@@ -407,3 +407,23 @@ export async function deleteMergedBranch(options: {
     return /not fully merged/i.test(message) ? 'kept-unmerged' : 'failed';
   }
 }
+
+/**
+ * Bring a remote-tracking base ref (`origin/main`) up to date before a
+ * worktree is cut from it. Bug fix cards start from the public main; their
+ * sandbox cannot fetch. Anything that is not `<remote>/<branch>` for a known
+ * remote is left alone.
+ */
+export async function fetchBaseRef(basePath: string, baseRef: string | undefined): Promise<string | null> {
+  const match = baseRef ? /^([\w.-]+)\/(.+)$/.exec(baseRef) : null;
+  if (!match) return null;
+  const [, remote, branch] = match as unknown as [string, string, string];
+  try {
+    const remotes = (await runGit(['remote'], basePath)).stdout.split('\n').map((line) => line.trim());
+    if (!remotes.includes(remote)) return null;
+    await runGit(['fetch', '--no-tags', remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`], basePath);
+    return null;
+  } catch (error) {
+    return `Could not fetch ${baseRef}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+}

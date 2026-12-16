@@ -77,7 +77,9 @@ export const TaskSpawnConfigSchema = z.object({
      * conversation. Only when that session cannot come back does a start
      * open a new HAPI session resuming this native id.
      */
-    adoptedNativeSessionId: z.string().min(1).optional()
+    adoptedNativeSessionId: z.string().min(1).optional(),
+    /** Bug fix card: the agent runs in the bugfix sandbox (Claude only). */
+    sandbox: z.literal('bugfix').optional()
 })
 
 export type TaskSpawnConfig = z.infer<typeof TaskSpawnConfigSchema>

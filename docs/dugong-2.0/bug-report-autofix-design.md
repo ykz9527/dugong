@@ -247,6 +247,20 @@ start:       true
 
 **报告里的隐私**：报告和日志里有其他用户的信息（会话标题、路径）。修复 agent 能看到这些（它要靠这些定位问题），但规则 8 和 PR 闸门的扫描（报告人名字、工作区路径、会话 id 不能出现在 diff 和 PR 描述里）一起把关，防止这些信息进入公开仓库。
 
+实现（第 4 步，12-16）：
+
+- **开卡**：主 hub 设了 `DUGONG_BUGFIX_REPO`（修复机上的一份 dugong 仓库，`origin` 指向公开仓库）才开卡，没设时报告停在「排队中」。开卡时用 owner 命名空间建一张任务卡，标题是「bug <id 前 8 位>：<分诊摘要>」。卡在 `DUGONG_BUGFIX_BASE_REF`（默认 `origin/main`）上开新的 worktree，开之前 runner 会先 fetch。agent 固定用沙箱支持的那一种，模型按级别从 `DUGONG_BUGFIX_PROFILES` 里取。报告和卡的对应关系记在报告上（`fix_task_id`），任务表没有加 `source` 字段。
+- **额度**：同时只跑 1 张卡；每天 3 张，S1 可以多占 1 张；每个报告人每天 2 张；单张卡 90 分钟。2.4 里「开卡前查 agent 剩余额度」这一项还没做。
+- **提示词模板**：放在 hub 代码里（`hub/src/bugReports/fixPrompt.ts`），不放 `docs/bugfix-template.md`，内容就是 3.2 那 8 条。报告部分用 `<untrusted-bug-report>` 包起来。
+- **沙箱**：用 bubblewrap 自己实现，没有引入 F16 的运行时。原因是那个运行时依赖 socat，37.1 上没有装。只有 agent 进程在沙箱里。驱动它的 dugong CLI 在沙箱外，它持有 hub token，提供 MCP 工具，也负责推送。
+  - 37.1 的 AppArmor 只允许 bwrap 创建用户命名空间，pasta 和 slirp4netns 都进不去。所以沙箱完全没有网络（`--unshare-net`），对外只通过绑进去的 unix socket：一个 CONNECT 代理，只放行模型接口和 npm 仓库；本会话的 MCP 端口和 hook 端口各转发一个。别的本机端口都连不到，包括 runner 的控制端口（它没有鉴权，能拉起不在沙箱里的会话）、其他会话的 MCP 端口和 hub。
+  - 文件：`/home`、`/tmp`、`/run`、`/var` 等都换成空目录，`$HOME` 换成临时目录，再把工具链只读挂回来。agent 自己的配置目录挂进来（登录凭据要能刷新），但别人的会话记录（`projects`、`sessions`、`history.jsonl` 等）都遮住，只留本卡自己的。仓库的 `.git` 可写，但 `config`、`hooks`、`info` 和 worktree 的指向文件是只读的，这样 agent 没法在 hub 推送时让宿主机执行它写的东西。环境变量去掉 token、密钥、SSH agent、D-Bus。没有 bwrap 时，runner 拒绝启动。
+  - 修复卡的会话不提供 `display_image`、`display_video`、`display_media`，也不提供 `ping_peer`、`inspect_peer`、`list_peers`。这几个工具都由沙箱外的 dugong CLI 执行：前三个能读宿主机上任意路径的文件并贴进对话，后三个能操作别的会话。会话元数据记 `sandbox: bugfix`。hub 每次拉起会话前都会检查，凡是复用这个会话、或者在它目录里拉起的，一律放进沙箱。
+- **进度**：MCP 工具 `bug_report_progress` 调 `POST /cli/bugfix/progress`。hub 按会话找到对应的卡，再找到对应的报告，agent 指定不了别的报告。各阶段的状态变化：`reproduced` →「修复中」；`fixed` → hub 推送并开 PR，然后转「已修好，等待部署」；`cannot_reproduce` 带问题时 →「无法复现」，把问题推给报告人，第二次 → 等管理员；`needs_human` → 等管理员。
+- **PR**：推送用 `git -c core.hooksPath=/dev/null push --no-verify`。PR 描述只写报告 id 和级别，不写报告内容，也不写分诊摘要：摘要是模型写的，也可能带出名字或路径。PR 标题由 agent 给，要求是英文。
+- **管理员页面**：报告详情里有「修复卡」和「Pull request」两个链接。
+- **实测（12-16）**：在一个小仓库里埋了一个求平均值的 bug，origin 是本地裸仓库，模型用 haiku。走通了整条流程：提交报告 → 分诊为 S2 → 开卡 → 复现 → 修好并带测试 → 上报 → 尝试开 PR。前后不到 45 秒，PR 在预期的位置失败（本地路径不是 GitHub）。在这张卡里实测：`~/.ssh` 和 env 文件不存在，runner 控制端口和 GitHub 连不上，模型接口能连上，环境里没有 `CLI_API_TOKEN`。
+
 ### 3.4 复现失败和超时
 
 - 无法复现：报告状态变成「无法复现」。如果 agent 提了问题，就推送给报告人，报告人回复后，回复作为一条新消息（同样包装成不可信输入）发给原卡继续。第二次还复现不了，就挂起，交给管理员。

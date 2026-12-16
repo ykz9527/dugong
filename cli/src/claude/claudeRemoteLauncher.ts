@@ -401,6 +401,7 @@ class ClaudeRemoteLauncher extends RemoteLauncherBase {
                         allowedTools: session.allowedTools ?? [],
                         mcpServers: session.mcpServers,
                         hookSettingsPath: session.hookSettingsPath,
+                        wrapSpawn: session.wrapSpawn ?? undefined,
                         canCallTool: permissionHandler.handleToolCall,
                         bootstrapMode: {
                             permissionMode: session.getPermissionMode() ?? DEFAULT_CLAUDE_PERMISSION_MODE,

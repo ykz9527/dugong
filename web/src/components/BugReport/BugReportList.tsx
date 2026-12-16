@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { Link } from '@tanstack/react-router'
 import {
     BUG_REPORT_CLASSIFICATIONS,
     BUG_REPORT_SEVERITIES,
@@ -263,6 +264,22 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                     </li>
                 ))}
             </ol>
+            {props.isAdmin && report.fix ? (
+                <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
+                    {report.fix.sessionId ? (
+                        <Link to="/sessions/$sessionId" params={{ sessionId: report.fix.sessionId }} className="pw-underline text-[var(--app-fg)]">
+                            {t('bugReport.fixCard')}
+                        </Link>
+                    ) : (
+                        <span className="text-[var(--app-hint)]">{t('bugReport.fixCard')}</span>
+                    )}
+                    {report.fix.pullRequestUrl ? (
+                        <a href={report.fix.pullRequestUrl} target="_blank" rel="noreferrer" className="pw-underline text-[var(--app-fg)]">
+                            {t('bugReport.pullRequest')}
+                        </a>
+                    ) : null}
+                </p>
+            ) : null}
             {props.isReporter && report.status === 'needs_info' ? (
                 <ReplyBox api={props.api} reportId={report.id} workspaceUserId={props.workspaceUserId} />
             ) : null}

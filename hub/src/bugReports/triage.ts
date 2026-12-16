@@ -180,6 +180,12 @@ export function decideOutcome(
     }
 }
 
+/** An online runner in the owner namespace, preferring the hub's own host. */
+export function pickHostMachine(engine: SyncEngine): { id: string } | undefined {
+    const online = engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).filter((machine) => machine.active)
+    return online.find((candidate) => candidate.metadata?.host === hostname()) ?? online[0]
+}
+
 /** Claude Code on a runner, tools off. */
 function machineBackend(getSyncEngine: () => SyncEngine | null, env: NodeJS.ProcessEnv): TriageBackend {
     const pinned = env.DUGONG_BUG_TRIAGE_MACHINE?.trim() || null
@@ -189,10 +195,9 @@ function machineBackend(getSyncEngine: () => SyncEngine | null, env: NodeJS.Proc
         complete: async (system, prompt) => {
             const engine = getSyncEngine()
             if (!engine) throw new TriageUnavailableError('hub is starting')
-            const online = engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).filter((machine) => machine.active)
             const machine = pinned
-                ? online.find((candidate) => candidate.id === pinned)
-                : online.find((candidate) => candidate.metadata?.host === hostname()) ?? online[0]
+                ? engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).find((candidate) => candidate.active && candidate.id === pinned)
+                : pickHostMachine(engine)
             if (!machine) throw new TriageUnavailableError('no runner online to triage with')
             try {
                 return await engine.oneShotPrompt(machine.id, { system, prompt, model })

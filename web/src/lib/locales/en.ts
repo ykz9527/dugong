@@ -886,6 +886,8 @@ export default {
   'bugReport.replyPlaceholder': 'Answer the question above',
   'bugReport.replyError': 'Not sent. Try again later.',
   'bugReport.replied': 'Added',
+  'bugReport.fixCard': 'Fix card',
+  'bugReport.pullRequest': 'Pull request',
   'settings.usage.title': 'Token usage',
   'settings.gitHost.title': 'Git hosts',
   'settings.gitHost.description': 'Tokens the hub uses to push task branches and open pull requests. GitHub and GitHub Enterprise.',

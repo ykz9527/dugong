@@ -107,7 +107,18 @@ export class TaskReviewService {
     async openPullRequest(
         taskId: string,
         namespace: string,
-        options?: { baseBranch?: string; title?: string; draft?: boolean }
+        options?: {
+            baseBranch?: string
+            title?: string
+            draft?: boolean
+            /** Replaces the default body, which quotes the task prompt. */
+            body?: string
+            /**
+             * The worktree was written by an agent that may have been steered
+             * (bug fix cards): push without running any hook.
+             */
+            untrustedWorktree?: boolean
+        }
     ): Promise<TaskReviewResult<TaskPullRequest>> {
         if (!isGitHostOwner(namespace)) return { outcome: 'owner-only' }
         const store = this.deps.store
@@ -149,7 +160,9 @@ export class TaskReviewService {
         // Push before asking the forge for anything: a PR against a branch the
         // remote has never seen fails with a confusing 422.
         const push = await this.deps.runCommand(sessionId, {
-            command: `git push --set-upstream origin ${shellQuote(task.branch)}`,
+            command: options?.untrustedWorktree
+                ? `git -c core.hooksPath=/dev/null push --no-verify --set-upstream origin ${shellQuote(task.branch)}`
+                : `git push --set-upstream origin ${shellQuote(task.branch)}`,
             cwd,
             timeout: PUSH_TIMEOUT_MS
         })
@@ -165,7 +178,7 @@ export class TaskReviewService {
 
         const created = await createPull(target.value, {
             title: options?.title ?? task.title,
-            body: buildPullBody(task),
+            body: options?.body ?? buildPullBody(task),
             headBranch: task.branch,
             baseBranch,
             draft: options?.draft === true

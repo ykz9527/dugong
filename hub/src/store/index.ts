@@ -17,7 +17,7 @@ import { WorkspaceUserStore } from './workspaceUserStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
-import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL } from './bugReportStore'
+import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL, BUG_REPORT_FIX_INDEX_SQL } from './bugReportStore'
 import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
 
 export type {
@@ -71,7 +71,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 39
+export const SCHEMA_VERSION: number = 40
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -635,6 +635,7 @@ export class Store {
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
+            39: () => this.migrateFromV39ToV40(),
         })
 
         if (currentVersion === 0) {
@@ -911,6 +912,7 @@ export class Store {
         this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
         this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
+        this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1402,6 +1404,13 @@ export class Store {
     /** v38->v39: dugong 2.0 remembers the CI / conflict / review feedback it sent. */
     private migrateFromV38ToV39(): void {
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
+    }
+
+    /** v39->v40: fix cards on bug reports. */
+    private migrateFromV39ToV40(): void {
+        this.addColumnIfMissing('bug_reports', 'fix_task_id')
+        this.addColumnIfMissing('bug_reports', 'fix')
+        this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with
