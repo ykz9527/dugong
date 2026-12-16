@@ -161,10 +161,12 @@ function FueCalloutPanel(props: FueCalloutProps) {
         placement: 'above' | 'below'
     } | null>(null)
 
-    // Esc-to-dismiss for keyboard users.
+    // Esc-to-dismiss for keyboard users. Not while a modal is over the anchor:
+    // that Escape is the modal's, and this listener can outlive the unmount
+    // by a tick (passive effect cleanup).
     useEffect(() => {
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === 'Escape') props.onDismiss()
+            if (e.key === 'Escape' && !modalOverAnchor(props.anchorRef.current)) props.onDismiss()
         }
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
