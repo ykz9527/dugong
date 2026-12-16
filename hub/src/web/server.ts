@@ -45,6 +45,7 @@ import { createWorkGraphRoutes } from './routes/workGraph'
 import { createTasksRoutes } from './routes/tasks'
 import { createTaskScheduleRoutes } from './routes/taskSchedules'
 import { createWorkspaceUserRoutes } from './routes/workspaceUsers'
+import { createPilot, type Pilot } from '../pilot'
 import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoutesOptions } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
 import { createGitHostRoutes } from './routes/gitHost'
@@ -299,6 +300,8 @@ export function createWebApp(options: {
     relayMode?: boolean
     officialWebUrl?: string
     bugReports?: WebBugReportOptions
+    /** dugong 2.0 pilot scope; absent means off. */
+    pilot?: Pilot
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -423,7 +426,7 @@ export function createWebApp(options: {
         store: options.store,
         getTaskScheduler: options.getTaskScheduler ?? (() => null)
     }))
-    app.route('/api', createWorkspaceUserRoutes(options.store))
+    app.route('/api', createWorkspaceUserRoutes(options.store, options.pilot ?? createPilot(options.store.workspaceUsers, [])))
     app.route('/api', createBugReportRoutes({
         store: options.store,
         getSyncEngine: options.getSyncEngine,
@@ -592,6 +595,8 @@ export async function startWebServer(options: {
     relayMode?: boolean
     officialWebUrl?: string
     bugReports?: WebBugReportOptions
+    /** dugong 2.0 pilot scope; absent means off. */
+    pilot?: Pilot
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
@@ -611,7 +616,8 @@ export async function startWebServer(options: {
         embeddedAssetMap,
         relayMode: options.relayMode,
         officialWebUrl: options.officialWebUrl,
-        bugReports: options.bugReports
+        bugReports: options.bugReports,
+        pilot: options.pilot
     })
 
     const configuration = getConfiguration()

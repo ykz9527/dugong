@@ -51,6 +51,7 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `DUGONG_RELAY_FORCE_TCP` - Force TCP relay mode (true/1).
 - `VAPID_SUBJECT` - Contact email/URL for Web Push.
 - `DUGONG_HUB_LABEL` - Name this hub gives itself in bug reports, e.g. `37.1` (default: hostname:port).
+- `DUGONG_PILOT_USERS` - Comma-separated workspace user ids or names (owner namespace) who get the dugong 2.0 behaviour (`docs/dugong-2.0/README.md`). Unset: 2.0 is off for everyone.
 - `DUGONG_BUG_ADMINS` - Comma-separated workspace user ids or names (owner namespace) who see and handle every bug report. Unset: everyone in the owner namespace.
 - `DUGONG_BUG_INTAKE_TOKEN` - Makes this hub the bug report center: other hubs presenting this token may forward reports to it. Unset: intake is off.
 - `DUGONG_BUG_CENTER_URL`, `DUGONG_BUG_CENTER_TOKEN` - Forward this hub's bug reports to the center at that URL with its intake token (both or neither). Reports are kept here too; the center owns their status, and this hub mirrors it every minute and pushes the reporter.
