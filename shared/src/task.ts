@@ -167,6 +167,17 @@ export const TASK_PR_CHECK_STATES = ['none', 'pending', 'passing', 'failing'] as
 export type TaskPullRequestChecks = typeof TASK_PR_CHECK_STATES[number]
 export const TaskPullRequestChecksSchema = z.enum(TASK_PR_CHECK_STATES)
 
+export const TASK_PR_REVIEW_DECISIONS = ['approved', 'changes_requested', 'none'] as const
+export type TaskPullRequestReviewDecision = typeof TASK_PR_REVIEW_DECISIONS[number]
+export const TaskPullRequestReviewDecisionSchema = z.enum(TASK_PR_REVIEW_DECISIONS)
+
+export const TaskPullRequestFailingCheckSchema = z.object({
+    name: z.string(),
+    /** Where the failure can be read: the check run or the status's target. */
+    url: z.string().nullable()
+})
+export type TaskPullRequestFailingCheck = z.infer<typeof TaskPullRequestFailingCheckSchema>
+
 export const TaskPullRequestSchema = z.object({
     url: z.string(),
     number: z.number(),
@@ -181,7 +192,22 @@ export const TaskPullRequestSchema = z.object({
     mergeable: z.boolean().nullable(),
     checks: TaskPullRequestChecksSchema.nullable(),
     /** Epoch ms of the last successful refresh. */
-    checkedAt: z.number()
+    checkedAt: z.number(),
+    /*
+     * The fields below came with dugong 2.0's PR polling (B1). Optional
+     * because snapshots stored before it lack them; the next refresh fills
+     * them in.
+     */
+    /** Head commit the checks and reviews below are about. */
+    headSha: z.string().optional(),
+    /** GitHub's `mergeable_state`: clean, dirty (conflicts), blocked, behind, unstable, unknown, draft. */
+    mergeState: z.string().optional(),
+    /** Latest verdict per reviewer, rolled up: any change request wins over approvals. */
+    reviewDecision: TaskPullRequestReviewDecisionSchema.optional(),
+    /** Checks and commit statuses that failed on `headSha` — what CI feedback needs to name. */
+    failingChecks: z.array(TaskPullRequestFailingCheckSchema).optional(),
+    /** Epoch ms the PR was opened. */
+    openedAt: z.number().optional()
 })
 
 export type TaskPullRequest = z.infer<typeof TaskPullRequestSchema>

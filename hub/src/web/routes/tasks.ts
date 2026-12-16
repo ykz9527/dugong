@@ -198,6 +198,8 @@ function reviewFailureResponse(c: Context<WebAppEnv>, failure: TaskReviewFailure
                 error: 'Pull requests use the hub owner\'s git host tokens and are only available to the owner',
                 code: 'git_host_owner_only'
             }, 403)
+        case 'rate-limited':
+            return c.json({ error: failure.message, code: 'git_host_rate_limited', retryAt: failure.retryAt }, 429)
         case 'rejected':
         case 'network-error':
             return c.json({ error: failure.message, code: 'git_host_error' }, 502)

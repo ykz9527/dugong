@@ -68,16 +68,18 @@ export type TaskReviewDeps = {
  * `https://github.com/owner/repo/pull/12` — the same shape GitHub Enterprise
  * uses. This is what lets refresh work without touching the machine.
  */
-export function parsePullRequestUrl(url: string): { host: string; owner: string; repo: string } | null {
+export function parsePullRequestUrl(url: string): { host: string; owner: string; repo: string; number: number | null } | null {
     try {
         const parsed = new URL(url)
         const segments = parsed.pathname.split('/').filter(Boolean)
         const pullIndex = segments.indexOf('pull')
         if (pullIndex < 2) return null
+        const number = Number(segments[pullIndex + 1])
         return {
             host: parsed.hostname.toLowerCase(),
             owner: segments.slice(0, pullIndex - 1).join('/'),
-            repo: segments[pullIndex - 1]
+            repo: segments[pullIndex - 1],
+            number: Number.isInteger(number) && number > 0 ? number : null
         }
     } catch {
         return null
@@ -191,28 +193,69 @@ export class TaskReviewService {
         const task = store.tasks.getByNamespace(taskId, namespace)
         if (!task) return { outcome: 'task-not-found' }
 
-        // An unreadable snapshot counts as none: the task can open a new one.
-        const snapshot = task.pullRequest === null ? null : TaskPullRequestSchema.safeParse(task.pullRequest)
-        const stored = snapshot?.success ? snapshot.data : null
+        const stored = readStoredPull(task)
         if (!stored) {
             return { outcome: 'no-pull-request', message: 'This task has no pull request yet' }
         }
 
-        const parsed = parsePullRequestUrl(stored.url)
-        if (!parsed) {
-            return { outcome: 'rejected', message: `Could not parse pull request URL: ${stored.url}` }
-        }
-
-        const tokens = await this.deps.readTokens()
-        // Rebuild a target from the URL: `resolveGitHostTarget` takes a git
-        // remote, and an https PR URL parses identically for these purposes.
-        const target = resolveGitHostTarget(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`, tokens)
-        if (target.outcome !== 'ok') return target
-
-        const fresh = await getPull(target.value, stored.number)
+        const fresh = await this.readPull(stored.url, stored.number)
         if (fresh.outcome !== 'ok') return fresh
 
         return { outcome: 'ok', value: this.persist(task, namespace, fresh.value) }
+    }
+
+    /**
+     * Attach a PR the agent opened itself (`gh pr create`), seen in its output.
+     *
+     * The agent may have opened it from a branch of its own rather than the
+     * card's, so the branch cannot vouch for it; these guards do instead.
+     * A link alone could be any PR the agent happened to print, so it is
+     * only taken when the PR was opened after the card, no other card has
+     * it, and the card is not already tracking an open one.
+     */
+    async adoptPullRequest(
+        taskId: string,
+        namespace: string,
+        url: string
+    ): Promise<TaskReviewResult<TaskPullRequest>> {
+        if (!isGitHostOwner(namespace)) return { outcome: 'owner-only' }
+        const store = this.deps.store
+        const task = store.tasks.getByNamespace(taskId, namespace)
+        if (!task) return { outcome: 'task-not-found' }
+
+        const stored = readStoredPull(task)
+        if (stored?.url === url) return { outcome: 'ok', value: stored }
+        if (stored?.state === 'open') {
+            return { outcome: 'rejected', message: `Already tracking open pull request ${stored.url}` }
+        }
+        const claimedBy = store.tasks.list(namespace, { includeArchived: true }).find((other) =>
+            other.id !== task.id && readStoredPull(other)?.url === url
+        )
+        if (claimedBy) {
+            return { outcome: 'rejected', message: `${url} belongs to task ${claimedBy.id}` }
+        }
+
+        const number = parsePullRequestUrl(url)?.number ?? null
+        if (number === null) return { outcome: 'rejected', message: `Not a pull request URL: ${url}` }
+        const fresh = await this.readPull(url, number)
+        if (fresh.outcome !== 'ok') return fresh
+        if (fresh.value.openedAt !== undefined && fresh.value.openedAt < task.createdAt) {
+            return { outcome: 'rejected', message: `${url} was opened before this task` }
+        }
+
+        return { outcome: 'ok', value: this.persist(task, namespace, fresh.value) }
+    }
+
+    private async readPull(url: string, number: number): Promise<TaskReviewResult<TaskPullRequest>> {
+        const parsed = parsePullRequestUrl(url)
+        if (!parsed) {
+            return { outcome: 'rejected', message: `Could not parse pull request URL: ${url}` }
+        }
+        // Rebuild a target from the URL: `resolveGitHostTarget` takes a git
+        // remote, and an https PR URL parses identically for these purposes.
+        const target = resolveGitHostTarget(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`, await this.deps.readTokens())
+        if (target.outcome !== 'ok') return target
+        return await getPull(target.value, number)
     }
 
     /** Drop the cached PR — used when it was opened against the wrong repo, or
@@ -240,10 +283,27 @@ export class TaskReviewService {
     }
 
     private persist(task: StoredTask, namespace: string, pull: TaskPullRequest): TaskPullRequest {
+        const previous = readStoredPull(task)
         const updated = this.deps.store.tasks.setPullRequest(task.id, namespace, pull)
-        if (updated) this.deps.onTaskChanged?.(updated)
+        // Polling refreshes every open PR every 30 s; telling every browser
+        // each time when only `checkedAt` moved would be pure noise.
+        if (updated && !samePullExceptCheckedAt(previous, pull)) this.deps.onTaskChanged?.(updated)
         return pull
     }
+}
+
+/** The task's stored PR. An unreadable snapshot counts as none: the task can open a new one. */
+export function readStoredPull(task: Pick<StoredTask, 'pullRequest'>): TaskPullRequest | null {
+    if (task.pullRequest === null) return null
+    const parsed = TaskPullRequestSchema.safeParse(task.pullRequest)
+    return parsed.success ? parsed.data : null
+}
+
+function samePullExceptCheckedAt(a: TaskPullRequest | null, b: TaskPullRequest): boolean {
+    if (!a) return false
+    // Both through the schema so key order cannot make equal snapshots differ.
+    const normal = (pull: TaskPullRequest) => JSON.stringify(TaskPullRequestSchema.parse({ ...pull, checkedAt: 0 }))
+    return normal(a) === normal(b)
 }
 
 /** Single-quote a branch name for `sh -c`. Branch names allow very little, but

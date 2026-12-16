@@ -94,10 +94,10 @@ afterEach(() => {
 describe('helpers', () => {
     it('parses a pull request URL back into its repo', () => {
         expect(parsePullRequestUrl('https://github.com/acme/widget/pull/7')).toEqual({
-            host: 'github.com', owner: 'acme', repo: 'widget'
+            host: 'github.com', owner: 'acme', repo: 'widget', number: 7
         })
         expect(parsePullRequestUrl('https://ghe.corp.example/team/sub/widget/pull/12')).toEqual({
-            host: 'ghe.corp.example', owner: 'team/sub', repo: 'widget'
+            host: 'ghe.corp.example', owner: 'team/sub', repo: 'widget', number: 12
         })
         expect(parsePullRequestUrl('https://github.com/acme/widget')).toBeNull()
         expect(parsePullRequestUrl('nonsense')).toBeNull()
@@ -202,7 +202,7 @@ describe('openPullRequest', () => {
 
     it('adopts the pull request that already exists for the branch', async () => {
         stubFetch([
-            ['/pulls?state=all', { status: 200, body: [OPEN_PULL] }],
+            ['/pulls?state=open', { status: 200, body: [OPEN_PULL] }],
             ['/pulls', { status: 422, body: { message: 'A pull request already exists for acme:hapi/fix.' } }],
             ['/check-runs', { status: 200, body: { check_runs: [] } }]
         ])
@@ -225,7 +225,8 @@ describe('openPullRequest', () => {
             if (url.includes('/check-runs')) {
                 return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
             }
-            pullBody = init?.body ? JSON.parse(init.body as string) : {}
+            // Only the create call; the snapshot's follow-up reads have no body.
+            if (init?.method === 'POST') pullBody = JSON.parse(init.body as string)
             return new Response(JSON.stringify(OPEN_PULL), { status: 201 })
         }) as typeof fetch
 
@@ -243,7 +244,8 @@ describe('openPullRequest', () => {
             if (url.includes('/check-runs')) {
                 return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
             }
-            pullBody = init?.body ? JSON.parse(init.body as string) : {}
+            // Only the create call; the snapshot's follow-up reads have no body.
+            if (init?.method === 'POST') pullBody = JSON.parse(init.body as string)
             return new Response(JSON.stringify(OPEN_PULL), { status: 201 })
         }) as typeof fetch
 
@@ -294,6 +296,63 @@ describe('refreshPullRequest', () => {
     })
 })
 
+describe('adoptPullRequest', () => {
+    // A PR the agent opened with `gh pr create`, possibly from a branch of its own.
+    const AGENT_PULL = { ...OPEN_PULL, head: { ref: 'agent/own-branch', sha: 'def' }, created_at: '2999-01-01T00:00:00Z' }
+
+    function stubAgentPull(body: Record<string, unknown> = AGENT_PULL): void {
+        stubFetch([
+            ['/pulls/7/reviews', { status: 200, body: [] }],
+            ['/pulls/7', { status: 200, body }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+    }
+
+    it('attaches a PR opened from another branch and tells the board', async () => {
+        stubAgentPull()
+        const task = reviewableTask()
+        const result = await service.adoptPullRequest(task.id, 'default', AGENT_PULL.html_url)
+        expect(result.outcome).toBe('ok')
+        expect(store.tasks.get(task.id)?.pullRequest).toMatchObject({ number: 7, headBranch: 'agent/own-branch' })
+        expect(published).toHaveLength(1)
+    })
+
+    it('does not take a PR opened before the card', async () => {
+        stubAgentPull({ ...AGENT_PULL, created_at: '2000-01-01T00:00:00Z' })
+        const task = reviewableTask()
+        const result = await service.adoptPullRequest(task.id, 'default', AGENT_PULL.html_url)
+        expect(result.outcome).toBe('rejected')
+        expect(store.tasks.get(task.id)?.pullRequest).toBeNull()
+    })
+
+    it('does not take a PR another card already has, or replace an open one', async () => {
+        stubAgentPull()
+        const first = reviewableTask()
+        await service.adoptPullRequest(first.id, 'default', AGENT_PULL.html_url)
+        const second = store.tasks.create({ namespace: 'default', title: 't', prompt: 'p', workdir: '/repo', machineId: 'box-1', spawn: { flavor: 'claude' } })
+        expect((await service.adoptPullRequest(second.id, 'default', AGENT_PULL.html_url)).outcome).toBe('rejected')
+
+        const other = 'https://github.com/acme/widget/pull/8'
+        expect((await service.adoptPullRequest(first.id, 'default', other)).outcome).toBe('rejected')
+        expect(store.tasks.get(first.id)?.pullRequest).toMatchObject({ number: 7 })
+    })
+
+    it('stays quiet when a refresh changes nothing but the check time', async () => {
+        stubAgentPull()
+        const task = reviewableTask()
+        await service.adoptPullRequest(task.id, 'default', AGENT_PULL.html_url)
+        published.length = 0
+
+        await service.refreshPullRequest(task.id, 'default')
+        expect(published).toHaveLength(0)
+
+        stubAgentPull({ ...AGENT_PULL, state: 'closed', merged_at: '2999-01-02T00:00:00Z' })
+        await service.refreshPullRequest(task.id, 'default')
+        expect(published).toHaveLength(1)
+    })
+})
+
 describe('forgetPullRequest', () => {
     it('clears the cached pull request', async () => {
         stubFetch([
@@ -332,6 +391,7 @@ describe('owner-only', () => {
         expect(await service.openPullRequest(task.id, 'tenant')).toEqual({ outcome: 'owner-only' })
         expect(await service.refreshPullRequest(task.id, 'tenant')).toEqual({ outcome: 'owner-only' })
         expect(service.forgetPullRequest(task.id, 'tenant')).toEqual({ outcome: 'owner-only' })
+        expect(await service.adoptPullRequest(task.id, 'tenant', OPEN_PULL.html_url)).toEqual({ outcome: 'owner-only' })
         expect(commands).toHaveLength(0)
     })
 })

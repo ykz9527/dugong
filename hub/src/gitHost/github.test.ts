@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { createPull, findPullByHead, getPull, rollUpChecks } from './github'
+import { createPull, findPullByHead, getPull, rateLimitRetryAt, rollUpChecks, rollUpReviews } from './github'
 import type { GitHostTarget } from './types'
 
 const TARGET: GitHostTarget = {
@@ -115,7 +115,7 @@ describe('createPull', () => {
     it('surfaces an existing pull request instead of failing on the 422', async () => {
         stubFetch([
             // Order matters: the list query also contains "/pulls".
-            ['/pulls?state=all', { status: 200, body: [OPEN_PULL] }],
+            ['/pulls?state=open', { status: 200, body: [OPEN_PULL] }],
             ['/pulls', { status: 422, body: { message: 'A pull request already exists for acme:hapi/fix.' } }],
             ['/check-runs', { status: 200, body: { check_runs: [] } }]
         ])
@@ -185,9 +185,18 @@ describe('getPull', () => {
 })
 
 describe('findPullByHead', () => {
+    it('asks for open pull requests only, so a reused branch name cannot pick up an old closed one', async () => {
+        const { calls } = stubFetch([
+            ['/pulls?state=open', { status: 200, body: [] }]
+        ])
+
+        await findPullByHead(TARGET, 'hapi/fix')
+        expect(calls[0].url).toContain('state=open')
+    })
+
     it('qualifies the head with the owner', async () => {
         const { calls } = stubFetch([
-            ['/pulls?state=all', { status: 200, body: [OPEN_PULL] }],
+            ['/pulls?state=open', { status: 200, body: [OPEN_PULL] }],
             ['/check-runs', { status: 200, body: { check_runs: [] } }]
         ])
 
@@ -196,8 +205,71 @@ describe('findPullByHead', () => {
     })
 
     it('reports not-found for a branch with no pull request', async () => {
-        stubFetch([['/pulls?state=all', { status: 200, body: [] }]])
+        stubFetch([['/pulls?state=open', { status: 200, body: [] }]])
         const result = await findPullByHead(TARGET, 'hapi/none')
         expect(result.outcome).toBe('not-found')
+    })
+})
+
+describe('PR snapshot details', () => {
+    it('names failing checks and commit statuses on the head commit, and rolls up reviews', async () => {
+        stubFetch([
+            ['/pulls/42/reviews', { status: 200, body: [
+                { user: { login: 'kai' }, state: 'CHANGES_REQUESTED' },
+                { user: { login: 'ming' }, state: 'APPROVED' }
+            ] }],
+            ['/pulls/42', { status: 200, body: { ...OPEN_PULL, mergeable_state: 'dirty', created_at: '2026-12-16T00:00:00Z' } }],
+            ['/check-runs', { status: 200, body: { check_runs: [
+                { name: 'test', status: 'completed', conclusion: 'failure', html_url: 'https://ci/test' },
+                { name: 'lint', status: 'completed', conclusion: 'success' }
+            ] } }],
+            ['/status', { status: 200, body: { statuses: [
+                { context: 'deploy-preview', state: 'error', target_url: 'https://ci/preview' }
+            ] } }]
+        ])
+
+        const result = await getPull(TARGET, 42)
+        if (result.outcome !== 'ok') throw new Error('expected ok')
+        expect(result.value).toMatchObject({
+            headSha: 'abc123',
+            mergeState: 'dirty',
+            checks: 'failing',
+            reviewDecision: 'changes_requested',
+            failingChecks: [
+                { name: 'test', url: 'https://ci/test' },
+                { name: 'deploy-preview', url: 'https://ci/preview' }
+            ],
+            openedAt: Date.parse('2026-12-16T00:00:00Z')
+        })
+    })
+
+    it('lets a later approval replace a reviewer\'s change request, and ignores comments', () => {
+        expect(rollUpReviews([
+            { user: { login: 'kai' }, state: 'CHANGES_REQUESTED' },
+            { user: { login: 'kai' }, state: 'COMMENTED' },
+            { user: { login: 'kai' }, state: 'APPROVED' }
+        ])).toBe('approved')
+        expect(rollUpReviews([{ user: { login: 'kai' }, state: 'COMMENTED' }])).toBe('none')
+    })
+})
+
+describe('rate limits', () => {
+    const response = (status: number, headers: Record<string, string>) => ({ status, headers: new Headers(headers) })
+
+    it('tells the rate limit apart from a bad token', () => {
+        expect(rateLimitRetryAt(response(403, { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '2000' }), {}, 0)).toBe(2_000_000)
+        expect(rateLimitRetryAt(response(429, { 'retry-after': '30' }), {}, 1000)).toBe(31_000)
+        expect(rateLimitRetryAt(response(403, {}), { message: 'You have exceeded a secondary rate limit' }, 0)).toBe(60_000)
+        expect(rateLimitRetryAt(response(403, { 'x-ratelimit-remaining': '4000' }), { message: 'Resource not accessible' }, 0)).toBeNull()
+        expect(rateLimitRetryAt(response(401, {}), {}, 0)).toBeNull()
+    })
+
+    it('reports rate-limited instead of unauthorized', async () => {
+        globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+            status: 403,
+            headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '2000000000' }
+        })) as unknown as typeof fetch
+        const result = await getPull(TARGET, 42)
+        expect(result).toEqual({ outcome: 'rate-limited', message: 'API rate limit exceeded', retryAt: 2_000_000_000_000 })
     })
 })

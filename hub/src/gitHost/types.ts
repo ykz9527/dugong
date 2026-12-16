@@ -28,6 +28,8 @@ export type GitHostFailure =
     | { outcome: 'already-exists'; message: string; url: string | null }
     | { outcome: 'rejected'; message: string }
     | { outcome: 'network-error'; message: string }
+    /** GitHub's rate limit. Back off until `retryAt` (epoch ms); keep what you had. */
+    | { outcome: 'rate-limited'; message: string; retryAt: number }
 
 export type GitHostResult<T> = { outcome: 'ok'; value: T } | GitHostFailure
 

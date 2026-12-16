@@ -1,4 +1,9 @@
-import type { TaskPullRequestChecks, TaskPullRequestState } from '@hapi/protocol'
+import type {
+    TaskPullRequestChecks,
+    TaskPullRequestFailingCheck,
+    TaskPullRequestReviewDecision,
+    TaskPullRequestState
+} from '@hapi/protocol'
 import type {
     CreatePullInput,
     GitHostResult,
@@ -27,13 +32,30 @@ type GitHubPullResponse = {
     merged?: boolean
     merged_at?: string | null
     mergeable?: boolean | null
+    mergeable_state?: string
+    created_at?: string
     head?: { ref?: string; sha?: string }
     base?: { ref?: string }
 }
 
 type GitHubCheckRun = {
+    name?: string
     status?: string
     conclusion?: string | null
+    html_url?: string | null
+    details_url?: string | null
+}
+
+/** One context's latest state from the combined status endpoint (older CI, bots). */
+type GitHubCommitStatus = {
+    context?: string
+    state?: string
+    target_url?: string | null
+}
+
+type GitHubReview = {
+    user?: { login?: string } | null
+    state?: string
 }
 
 function authHeaders(target: GitHostTarget): Record<string, string> {
@@ -81,6 +103,10 @@ async function call<T>(
     }
 
     const body = await response.json().catch(() => null)
+    const rateLimited = rateLimitRetryAt(response, body)
+    if (rateLimited !== null) {
+        return { outcome: 'rate-limited', message: messageFrom(body, 'GitHub rate limit exceeded'), retryAt: rateLimited }
+    }
     if (response.status === 401 || response.status === 403) {
         return { outcome: 'unauthorized', message: messageFrom(body, 'GitHub rejected the token') }
     }
@@ -90,6 +116,26 @@ async function call<T>(
         return { outcome: 'not-found', message: messageFrom(body, 'Repository or pull request not found') }
     }
     return { outcome: 'rejected', message: messageFrom(body, `GitHub returned HTTP ${response.status}`) }
+}
+
+/**
+ * When a 403/429 is GitHub's rate limit, the time it lifts; null otherwise.
+ *
+ * GitHub sends the primary limit as 403 with `x-ratelimit-remaining: 0` and a
+ * reset time, and the secondary limit as 403/429 with `retry-after`. Telling
+ * them apart from a bad token matters: a poller that took this for
+ * "unauthorized" would give up on a token that works again in a minute.
+ */
+export function rateLimitRetryAt(response: Pick<Response, 'status' | 'headers'>, body: unknown, now = Date.now()): number | null {
+    if (response.status !== 403 && response.status !== 429) return null
+    const retryAfter = Number(response.headers.get('retry-after'))
+    if (Number.isFinite(retryAfter) && retryAfter > 0) return now + retryAfter * 1000
+    if (response.headers.get('x-ratelimit-remaining') === '0') {
+        const reset = Number(response.headers.get('x-ratelimit-reset'))
+        return Number.isFinite(reset) && reset > 0 ? reset * 1000 : now + 60_000
+    }
+    if (response.status === 429 || /rate limit/i.test(messageFrom(body, ''))) return now + 60_000
+    return null
 }
 
 /**
@@ -117,32 +163,91 @@ export function rollUpChecks(runs: GitHubCheckRun[]): TaskPullRequestChecks {
     return sawPending ? 'pending' : 'passing'
 }
 
+/** Commit statuses in check-run terms, so one roll-up covers both. */
+function statusAsRun(status: GitHubCommitStatus): GitHubCheckRun {
+    const state = status.state ?? ''
+    return {
+        name: status.context,
+        status: state === 'pending' ? 'in_progress' : 'completed',
+        conclusion: state === 'failure' || state === 'error' ? 'failure' : 'success',
+        html_url: status.target_url ?? null
+    }
+}
+
+function isFailedRun(run: GitHubCheckRun): boolean {
+    return run.status === 'completed'
+        && (run.conclusion === 'failure' || run.conclusion === 'timed_out' || run.conclusion === 'cancelled')
+}
+
+/** Latest verdict per reviewer; a pending change request beats any approval. */
+export function rollUpReviews(reviews: GitHubReview[]): TaskPullRequestReviewDecision {
+    const latest = new Map<string, string>()
+    for (const review of reviews) {
+        const login = review.user?.login
+        const state = review.state ?? ''
+        // A comment does not change where a reviewer stands.
+        if (!login || state === 'COMMENTED' || state === 'PENDING') continue
+        latest.set(login, state)
+    }
+    const states = [...latest.values()]
+    if (states.includes('CHANGES_REQUESTED')) return 'changes_requested'
+    return states.includes('APPROVED') ? 'approved' : 'none'
+}
+
 function toState(pull: GitHubPullResponse): TaskPullRequestState {
     if (pull.merged || pull.merged_at) return 'merged'
     return pull.state === 'closed' ? 'closed' : 'open'
 }
 
-async function fetchChecks(
-    target: GitHostTarget,
-    sha: string | undefined
-): Promise<TaskPullRequestChecks | null> {
-    if (!sha) return null
-    const result = await call<{ check_runs?: GitHubCheckRun[] }>(
-        repoUrl(target, `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`),
-        { method: 'GET' },
-        target
-    )
-    // Checks are advisory here: a repo with the Checks API disabled, or a token
-    // without that scope, must not turn a healthy PR into an error.
-    if (result.outcome !== 'ok') return null
-    return rollUpChecks(result.value.check_runs ?? [])
+type PullDetails = {
+    checks: TaskPullRequestChecks | null
+    failingChecks: TaskPullRequestFailingCheck[] | undefined
+    reviewDecision: TaskPullRequestReviewDecision | undefined
+}
+
+/**
+ * Checks, commit statuses and reviews for one PR.
+ *
+ * Each is advisory: a repo with the Checks API disabled, or a token without
+ * that scope, must not turn a healthy PR into an error, so a failed call
+ * leaves its part unknown rather than failing the snapshot. The check-runs
+ * endpoint already returns only the latest run per check, so a re-run that
+ * went green does not leave the old failure behind.
+ */
+async function fetchDetails(target: GitHostTarget, pull: GitHubPullResponse): Promise<PullDetails> {
+    const sha = pull.head?.sha
+    const [runs, statuses, reviews] = await Promise.all([
+        sha
+            ? call<{ check_runs?: GitHubCheckRun[] }>(repoUrl(target, `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`), { method: 'GET' }, target)
+            : null,
+        sha
+            ? call<{ statuses?: GitHubCommitStatus[] }>(repoUrl(target, `/commits/${encodeURIComponent(sha)}/status?per_page=100`), { method: 'GET' }, target)
+            : null,
+        call<GitHubReview[]>(repoUrl(target, `/pulls/${pull.number}/reviews?per_page=100`), { method: 'GET' }, target)
+    ])
+
+    const all: GitHubCheckRun[] | null = runs?.outcome === 'ok'
+        ? [
+            ...(runs.value.check_runs ?? []),
+            ...(statuses?.outcome === 'ok' ? (statuses.value.statuses ?? []).map(statusAsRun) : [])
+        ]
+        : null
+
+    return {
+        checks: all ? rollUpChecks(all) : null,
+        failingChecks: all
+            ? all.filter(isFailedRun).map((run) => ({ name: run.name ?? 'check', url: run.html_url ?? run.details_url ?? null }))
+            : undefined,
+        reviewDecision: reviews.outcome === 'ok' && Array.isArray(reviews.value) ? rollUpReviews(reviews.value) : undefined
+    }
 }
 
 function toSnapshot(
     pull: GitHubPullResponse,
-    checks: TaskPullRequestChecks | null,
+    details: PullDetails,
     input?: { headBranch: string; baseBranch: string }
 ): PullSnapshot {
+    const openedAt = pull.created_at ? Date.parse(pull.created_at) : NaN
     return {
         url: pull.html_url,
         number: pull.number,
@@ -152,8 +257,13 @@ function toSnapshot(
         baseBranch: pull.base?.ref ?? input?.baseBranch ?? '',
         isDraft: pull.draft === true,
         mergeable: typeof pull.mergeable === 'boolean' ? pull.mergeable : null,
-        checks,
-        checkedAt: Date.now()
+        checks: details.checks,
+        checkedAt: Date.now(),
+        ...(pull.head?.sha ? { headSha: pull.head.sha } : {}),
+        ...(pull.mergeable_state ? { mergeState: pull.mergeable_state } : {}),
+        ...(details.reviewDecision ? { reviewDecision: details.reviewDecision } : {}),
+        ...(details.failingChecks ? { failingChecks: details.failingChecks } : {}),
+        ...(Number.isFinite(openedAt) ? { openedAt } : {})
     }
 }
 
@@ -200,11 +310,16 @@ export async function createPull(
     }
     if (result.outcome !== 'ok') return result
 
-    const checks = await fetchChecks(target, result.value.head?.sha)
-    return { outcome: 'ok', value: toSnapshot(result.value, checks, input) }
+    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value), input) }
 }
 
-/** Look up the open PR whose head is `branch`, if there is one. */
+/**
+ * Look up the open PR whose head is `branch`, if there is one.
+ *
+ * Open only: branch names get reused (every run of a card can land on the
+ * same `dugong/...` name), and with `state=all` GitHub may hand back a PR that
+ * was closed months ago for an earlier piece of work.
+ */
 export async function findPullByHead(
     target: GitHostTarget,
     branch: string
@@ -212,7 +327,7 @@ export async function findPullByHead(
     // `head` must be qualified with the owner; GitHub ignores a bare branch name.
     const head = `${target.owner}:${branch}`
     const result = await call<GitHubPullResponse[]>(
-        repoUrl(target, `/pulls?state=all&head=${encodeURIComponent(head)}&per_page=1`),
+        repoUrl(target, `/pulls?state=open&head=${encodeURIComponent(head)}&per_page=1`),
         { method: 'GET' },
         target
     )
@@ -223,8 +338,7 @@ export async function findPullByHead(
         return { outcome: 'not-found', message: `No pull request found for ${branch}` }
     }
 
-    const checks = await fetchChecks(target, pull.head?.sha)
-    return { outcome: 'ok', value: toSnapshot(pull, checks) }
+    return { outcome: 'ok', value: toSnapshot(pull, await fetchDetails(target, pull)) }
 }
 
 export async function getPull(
@@ -238,6 +352,5 @@ export async function getPull(
     )
     if (result.outcome !== 'ok') return result
 
-    const checks = await fetchChecks(target, result.value.head?.sha)
-    return { outcome: 'ok', value: toSnapshot(result.value, checks) }
+    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value)) }
 }

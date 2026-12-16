@@ -7,6 +7,7 @@ import { AssistantService, ASSISTANT_DEFAULT_MODEL } from './sync/assistantServi
 import { AssistantCompaction, readCompactThreshold } from './sync/assistantCompaction'
 import { NativeNotificationComposer } from './notifications/nativeNotificationComposer'
 import { TaskReviewService } from './sync/taskReview'
+import { TaskPrSync } from './sync/taskPrSync'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
@@ -139,6 +140,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let taskOrchestrator: TaskOrchestrator | null = null
     let assistantService: AssistantService | null = null
     let taskReview: TaskReviewService | null = null
+    let taskPrSync: TaskPrSync | null = null
     let taskWorktree: TaskWorktreeService | null = null
     let taskScheduler: TaskScheduler | null = null
     let happyBot: HappyBot | null = null
@@ -421,6 +423,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
     taskScheduler.start()
 
+    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
+    if (pilot.enabled) console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
+
     // Review loop: pushes a task branch through the machine's session and opens
     // the pull request against its forge. Tokens are read per call so adding
     // one in Settings takes effect without a restart.
@@ -438,6 +443,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onTaskChanged: (task) => sseManager?.broadcast(toTaskUpdatedEvent(task))
     })
+
+    // dugong 2.0 B1, pilot cards only: claim PRs agents open themselves and
+    // keep every open one current.
+    taskPrSync = new TaskPrSync({ store, pilot, review: taskReview })
+    syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
+    taskPrSync.start()
 
     const fcmConfig = resolveFcmConfig(config)
 
@@ -524,9 +535,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const bugTriage = !bugForwarder && process.env.DUGONG_BUGFIX_DISABLED !== '1'
         ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: notifyBugFollowers })
         : null
-
-    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
-    if (pilot.enabled) console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
@@ -645,6 +653,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             bugForwarder?.stop()
             bugTriage?.stop()
             taskScheduler?.stop()
+            taskPrSync?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()
             sseManager?.stop()
