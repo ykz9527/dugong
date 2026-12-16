@@ -20,3 +20,15 @@ development history is not included in this repository's active history.
 Fixes taken from HAPI after the fork are squashed into "sync: upstream
 HAPI ..." commits; each one lists the upstream commits it contains and
 their authors, who keep the copyright in that code.
+
+dugong 2.0 borrows from two projects (docs/dugong-2.0/):
+
+- The pull request loop in hub/src/sync/taskPrSync.ts and taskFeedback.ts
+  (claiming PRs, polling them one by one, CI / conflict / review feedback
+  to the authoring agent, rework caps) follows the design of
+  agent-orchestrator (https://github.com/OrchestratorInc/agent-orchestrator),
+  licensed under the Apache License 2.0. No source files were copied.
+- The review instructions in hub/src/sync/taskAutoReviewPrompt.ts are
+  adapted from PR-Agent (https://github.com/The-PR-Agent/pr-agent),
+  Copyright (c) 2026 The PR Agent, MIT License; the full notice is kept in
+  that file.
