@@ -72,12 +72,22 @@ function repoUrl(target: GitHostTarget, path: string): string {
     return `${target.apiBase}/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}${path}`
 }
 
+/**
+ * GitHub's top-level message is often just "Validation Failed"; the reason
+ * ("must be a collaborator", "A pull request already exists for …") is in
+ * `errors[].message`.
+ */
 function messageFrom(body: unknown, fallback: string): string {
-    if (body && typeof body === 'object' && 'message' in body) {
-        const message = (body as { message?: unknown }).message
-        if (typeof message === 'string' && message) return message
-    }
-    return fallback
+    if (!body || typeof body !== 'object') return fallback
+    const { message, errors } = body as { message?: unknown; errors?: unknown }
+    const details = Array.isArray(errors)
+        ? errors
+            .map((error) => (error && typeof error === 'object' ? (error as { message?: unknown }).message : null))
+            .filter((detail): detail is string => typeof detail === 'string' && detail.length > 0)
+        : []
+    const head = typeof message === 'string' && message ? message : null
+    if (details.length === 0) return head ?? fallback
+    return head ? `${head}: ${details.join('; ')}` : details.join('; ')
 }
 
 async function call<T>(

@@ -203,7 +203,7 @@ describe('openPullRequest', () => {
     it('adopts the pull request that already exists for the branch', async () => {
         stubFetch([
             ['/pulls?state=open', { status: 200, body: [OPEN_PULL] }],
-            ['/pulls', { status: 422, body: { message: 'A pull request already exists for acme:hapi/fix.' } }],
+            ['/pulls', { status: 422, body: { message: 'Validation Failed', errors: [{ resource: 'PullRequest', code: 'custom', message: 'A pull request already exists for acme:hapi/fix.' }] } }],
             ['/check-runs', { status: 200, body: { check_runs: [] } }]
         ])
         const task = reviewableTask()

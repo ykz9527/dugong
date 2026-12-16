@@ -116,7 +116,7 @@ describe('createPull', () => {
         stubFetch([
             // Order matters: the list query also contains "/pulls".
             ['/pulls?state=open', { status: 200, body: [OPEN_PULL] }],
-            ['/pulls', { status: 422, body: { message: 'A pull request already exists for acme:hapi/fix.' } }],
+            ['/pulls', { status: 422, body: { message: 'Validation Failed', errors: [{ resource: 'PullRequest', code: 'custom', message: 'A pull request already exists for acme:hapi/fix.' }] } }],
             ['/check-runs', { status: 200, body: { check_runs: [] } }]
         ])
 
@@ -127,6 +127,14 @@ describe('createPull', () => {
         expect(result.outcome).toBe('already-exists')
         if (result.outcome !== 'already-exists') return
         expect(result.url).toBe('https://github.com/acme/widget/pull/42')
+    })
+
+    it('says why GitHub refused, not just "Validation Failed"', async () => {
+        stubFetch([['/pulls', { status: 422, body: { message: 'Validation Failed', errors: [{ resource: 'Issue', code: 'custom', message: 'must be a collaborator' }] } }]])
+        const result = await createPull(TARGET, {
+            title: 't', body: 'b', headBranch: 'b', baseBranch: 'main', draft: false
+        })
+        expect(result).toEqual({ outcome: 'rejected', message: 'Validation Failed: must be a collaborator' })
     })
 
     it('classifies an expired token', async () => {
