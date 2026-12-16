@@ -809,6 +809,7 @@ export default {
   'bugReport.settingsSummary': 'Report a problem; see what happened to it',
   'bugReport.placeholder': 'What went wrong? One line is enough',
   'bugReport.addScreenshot': 'Add screenshot',
+  'bugReport.imagesOnly': 'Only images can be attached',
   'bugReport.removeScreenshot': 'Remove screenshot',
   'bugReport.screenshotTooLarge': 'This image cannot be read or is still over 5 MB',
   'bugReport.includeBodies': 'Include the text of the last 20 messages (off: only their types, tools and times)',

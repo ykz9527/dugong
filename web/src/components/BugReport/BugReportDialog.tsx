@@ -10,6 +10,9 @@ import {
 } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { AttachmentIcon } from '@/components/AssistantChat/ComposerButtons'
+import { FileDropZone } from '@/components/AssistantChat/DragDropZone'
+import { AttachmentRemoveIcon, ImageAttachmentTile, imageAttachmentRemoveClass } from '@/components/AssistantChat/ImageAttachmentTile'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { settingsSelectClass } from '@/components/settings/SettingsPrimitives'
 import { useCreateBugReport } from '@/hooks/queries/useBugReports'
@@ -23,7 +26,7 @@ import { useTranslation } from '@/lib/use-translation'
 import type { SessionsResponse } from '@/types/api'
 import { shrinkScreenshot, type ScreenshotType } from './shrinkScreenshot'
 
-type Shot = { blob: Blob; url: string; mimeType: ScreenshotType }
+type Shot = { blob: Blob; url: string; name: string; mimeType: ScreenshotType }
 
 function isScreenshotType(type: string): type is ScreenshotType {
     return (BUG_REPORT_SCREENSHOT_TYPES as readonly string[]).includes(type)
@@ -115,7 +118,9 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
         setError(null)
         const room = BUG_REPORT_MAX_SCREENSHOTS - shots.length
         const next: Shot[] = []
-        for (const file of files.filter((entry) => entry.type.startsWith('image/')).slice(0, room)) {
+        const images = files.filter((entry) => entry.type.startsWith('image/'))
+        if (images.length < files.length) setError(t('bugReport.imagesOnly'))
+        for (const file of images.slice(0, room)) {
             const shrunk = await shrinkScreenshot(file)
             if (!shrunk || !isScreenshotType(shrunk.mimeType) || shrunk.blob.size > BUG_REPORT_MAX_SCREENSHOT_BYTES) {
                 setError(t('bugReport.screenshotTooLarge'))
@@ -123,7 +128,7 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
             }
             const url = URL.createObjectURL(shrunk.blob)
             urlsRef.current.add(url)
-            next.push({ blob: shrunk.blob, url, mimeType: shrunk.mimeType })
+            next.push({ blob: shrunk.blob, url, name: file.name || 'screenshot', mimeType: shrunk.mimeType })
         }
         if (next.length > 0) setShots((current) => [...current, ...next].slice(0, BUG_REPORT_MAX_SCREENSHOTS))
     }
@@ -211,50 +216,72 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                     </div>
                 ) : (
                     <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
-                        <textarea
-                            value={text}
-                            onChange={(event) => setText(event.target.value)}
-                            onPaste={handlePaste}
-                            onKeyDown={handleKeyDown}
-                            placeholder={t('bugReport.placeholder')}
-                            aria-label={t('bugReport.textLabel')}
-                            maxLength={BUG_REPORT_MAX_TEXT}
-                            rows={3}
-                            autoFocus
-                            className="w-full resize-none rounded-none border-0 border-b border-[var(--app-rule)] bg-transparent pb-2 pt-2 text-[17px] leading-[1.35] text-[var(--app-fg)] outline-none placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)]"
-                        />
-
-                        <div className="flex flex-wrap items-center gap-2">
-                            {shots.map((shot, index) => (
-                                <span key={shot.url} className="relative h-14 w-14 shrink-0 border border-[var(--app-border)]">
-                                    <img src={shot.url} alt="" className="h-full w-full object-cover" />
+                        {/* Same box as the chat composer: images on top, text, paperclip below;
+                            paste or drop images anywhere on it. */}
+                        <FileDropZone className="relative" disabled={busy} onFiles={addFiles}>
+                            <div className="overflow-hidden border border-[var(--app-rule)] bg-[var(--app-dialog-bg)] transition-[border-color] duration-300 focus-within:border-[var(--app-accent)]">
+                                {shots.length > 0 ? (
+                                    <div className="flex flex-wrap gap-2 px-4 pt-3">
+                                        {shots.map((shot, index) => (
+                                            <ImageAttachmentTile
+                                                key={shot.url}
+                                                previewUrl={shot.url}
+                                                name={shot.name}
+                                                galleryId="bug-report-screenshots"
+                                                remove={(
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => removeShot(index)}
+                                                        className={imageAttachmentRemoveClass}
+                                                        aria-label={t('bugReport.removeScreenshot')}
+                                                        title={t('bugReport.removeScreenshot')}
+                                                    >
+                                                        <AttachmentRemoveIcon />
+                                                    </button>
+                                                )}
+                                            />
+                                        ))}
+                                    </div>
+                                ) : null}
+                                <div className="px-4 py-3">
+                                    <textarea
+                                        value={text}
+                                        onChange={(event) => setText(event.target.value)}
+                                        onPaste={handlePaste}
+                                        onKeyDown={handleKeyDown}
+                                        placeholder={t('bugReport.placeholder')}
+                                        aria-label={t('bugReport.textLabel')}
+                                        maxLength={BUG_REPORT_MAX_TEXT}
+                                        rows={3}
+                                        autoFocus
+                                        className="block w-full resize-none bg-transparent text-base leading-snug text-[var(--app-fg)] placeholder-[var(--app-hint)] focus:outline-none"
+                                    />
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
                                     <button
                                         type="button"
-                                        aria-label={t('bugReport.removeScreenshot')}
-                                        onClick={() => removeShot(index)}
-                                        className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--app-fg)] text-[11px] text-[var(--app-bg)]"
+                                        onClick={() => fileInputRef.current?.click()}
+                                        disabled={busy || shots.length >= BUG_REPORT_MAX_SCREENSHOTS}
+                                        aria-label={t('bugReport.addScreenshot')}
+                                        title={t('bugReport.addScreenshot')}
+                                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] disabled:cursor-not-allowed disabled:opacity-50"
                                     >
-                                        ×
+                                        <AttachmentIcon />
                                     </button>
-                                </span>
-                            ))}
-                            {shots.length < BUG_REPORT_MAX_SCREENSHOTS ? (
-                                <Button type="button" variant="secondary" size="sm" onClick={() => fileInputRef.current?.click()}>
-                                    {t('bugReport.addScreenshot')}
-                                </Button>
-                            ) : null}
-                            <input
-                                ref={fileInputRef}
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                className="hidden"
-                                onChange={(event) => {
-                                    void addFiles(Array.from(event.target.files ?? []))
-                                    event.target.value = ''
-                                }}
-                            />
-                        </div>
+                                    <input
+                                        ref={fileInputRef}
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        className="hidden"
+                                        onChange={(event) => {
+                                            void addFiles(Array.from(event.target.files ?? []))
+                                            event.target.value = ''
+                                        }}
+                                    />
+                                </div>
+                            </div>
+                        </FileDropZone>
 
                         {request?.sessionId && attachSession ? (
                             <div className="flex flex-col gap-2">

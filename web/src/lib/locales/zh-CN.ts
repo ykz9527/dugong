@@ -813,6 +813,7 @@ export default {
   'bugReport.settingsSummary': '报告问题，查看处理进度',
   'bugReport.placeholder': '哪里不对？一句话就行',
   'bugReport.addScreenshot': '加截图',
+  'bugReport.imagesOnly': '只能加图片',
   'bugReport.removeScreenshot': '删除截图',
   'bugReport.screenshotTooLarge': '这张图读不了，或压缩后仍超过 5 MB',
   'bugReport.includeBodies': '附带最近 20 条消息的正文（不勾只附类型、工具名和时间）',
