@@ -1,4 +1,5 @@
 import { TaskPullRequestSchema, type TaskPullRequest } from '@hapi/protocol'
+import { buildFixPullBody } from '../bugReports/fixPrompt'
 import type { Store, StoredTask } from '../store'
 import {
     createPull,
@@ -141,6 +142,10 @@ export class TaskReviewService {
 
         const cwd = task.worktreePath ?? task.workdir
         const sessionId = task.currentSessionId
+        // A bug fix card, opened by hand: its prompt holds the report, which
+        // must not reach a public PR, and its agent may have been steered.
+        const fixOf = store.bugReports.getByFixTask(task.id)
+        const untrusted = options?.untrustedWorktree === true || fixOf !== null
 
         const remote = await this.deps.runCommand(sessionId, {
             command: 'git remote get-url origin',
@@ -161,7 +166,7 @@ export class TaskReviewService {
         // Push before asking the forge for anything: a PR against a branch the
         // remote has never seen fails with a confusing 422.
         const push = await this.deps.runCommand(sessionId, {
-            command: options?.untrustedWorktree
+            command: untrusted
                 ? `git -c core.hooksPath=/dev/null push --no-verify --set-upstream origin ${shellQuote(task.branch)}`
                 : `git push --set-upstream origin ${shellQuote(task.branch)}`,
             cwd,
@@ -179,7 +184,7 @@ export class TaskReviewService {
 
         const created = await createPull(target.value, {
             title: options?.title ?? task.title,
-            body: options?.body ?? buildPullBody(task),
+            body: options?.body ?? (fixOf ? buildFixPullBody(fixOf) : buildPullBody(task)),
             headBranch: task.branch,
             baseBranch,
             draft: options?.draft === true
@@ -300,8 +305,10 @@ export class TaskReviewService {
         // The pinned base ref is the honest default: it is what the worktree
         // branched from. It may be a tag or a sha though, and a PR base has to
         // be a branch — so fall back to the repo default when it is not one.
-        if (task.baseRef && /^[\w./-]+$/.test(task.baseRef) && !/^[0-9a-f]{7,40}$/i.test(task.baseRef)) {
-            return task.baseRef
+        // A remote-tracking ref (`origin/main`) names the branch on the forge.
+        const base = task.baseRef?.replace(/^(refs\/remotes\/origin\/|origin\/|refs\/heads\/)/, '')
+        if (base && /^[\w./-]+$/.test(base) && !/^[0-9a-f]{7,40}$/i.test(base)) {
+            return base
         }
         const fallback = await getDefaultBranch(target)
         return fallback.outcome === 'ok' ? fallback.value : fallback

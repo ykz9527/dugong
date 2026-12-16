@@ -124,6 +124,27 @@ describe('bug fix cards', () => {
         expect(await fixer.progress(sessionId, { stage: 'fixed', evidence: 'again' })).toMatchObject({ ok: false, status: 409 })
     })
 
+    it('picks up the PR an admin opened from the card when the hub could not', async () => {
+        const { store, fixer } = setup({ openPullRequest: async () => ({ ok: false, message: 'Validation Failed' }) })
+        const report = queued(store, 'x', 'S3')
+        await fixer.kick()
+        const taskId = store.bugReports.get(report.id)?.fix?.taskId as string
+        const sessionId = attachSession(store, taskId)
+        await fixer.progress(sessionId, { stage: 'fixed', evidence: 'root cause' })
+        expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+
+        await fixer.kick()
+        expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+
+        const url = 'https://github.com/ykz9527/dugong/pull/100'
+        store.tasks.setPullRequest(taskId, 'default', {
+            url, number: 100, state: 'open', title: 'fix', headBranch: 'b', baseBranch: 'main',
+            isDraft: false, mergeable: null, checks: null, checkedAt: 1
+        })
+        await fixer.kick()
+        expect(store.bugReports.get(report.id)).toMatchObject({ status: 'awaiting_deploy', fix: { pullRequestUrl: url } })
+    })
+
     it('asks the reporter once when it cannot reproduce, passes the answer on, then gives up', async () => {
         const { store, fixer, sent } = setup()
         const report = queued(store, '偶尔卡住', 'S2')

@@ -237,6 +237,48 @@ describe('openPullRequest', () => {
         expect(pullBody.base).toBe('trunk')
     })
 
+    it('turns a remote-tracking base ref into the branch it tracks', async () => {
+        let pullBody: Record<string, unknown> = {}
+        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.includes('/check-runs')) {
+                return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            }
+            if (init?.method === 'POST') pullBody = JSON.parse(init.body as string)
+            return new Response(JSON.stringify(OPEN_PULL), { status: 201 })
+        }) as typeof fetch
+
+        const task = reviewableTask({ baseRef: 'origin/main' })
+        await service.openPullRequest(task.id, 'default')
+
+        expect(pullBody.base).toBe('main')
+    })
+
+    it('keeps a bug fix card\'s report out of the PR and pushes without hooks', async () => {
+        let pullBody: Record<string, unknown> = {}
+        globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.includes('/check-runs')) {
+                return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            }
+            if (init?.method === 'POST') pullBody = JSON.parse(init.body as string)
+            return new Response(JSON.stringify(OPEN_PULL), { status: 201 })
+        }) as typeof fetch
+
+        const task = reviewableTask({ prompt: 'Report: 我是 lr，路径 /home/lr/secret' })
+        const report = store.bugReports.create({
+            namespace: 'default', sourceHub: 'h', reporterId: 'lr', reporterName: 'lr', text: '路径 /home/lr/secret',
+            sessionId: null, taskId: null, screenshots: [], context: null
+        }, 1)
+        store.bugReports.setFix(report.id, { taskId: task.id, startedAt: 1, cannotReproduce: 0, pullRequestUrl: null })
+
+        await service.openPullRequest(task.id, 'default')
+
+        expect(String(pullBody.body)).toContain(report.id.slice(0, 8))
+        expect(String(pullBody.body)).not.toContain('/home/lr')
+        expect(commands.find((c) => c.command.includes('push'))?.command).toContain('--no-verify')
+    })
+
     it('honours an explicit base branch and draft flag', async () => {
         let pullBody: Record<string, unknown> = {}
         globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {

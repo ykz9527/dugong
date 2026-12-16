@@ -22,7 +22,7 @@ export function buildFixPrompt(report: StoredBugReport, replies: readonly string
         '4. Fix the root cause, not the symptom. Search the repository for the same mistake elsewhere and fix those too.',
         '5. Keep the test that reproduced the bug; it must pass now.',
         '6. Run `bun install` if node_modules is missing, then `bun typecheck && bun run test`. If you changed web/src/chat/**, web/src/lib/message-window-store.ts or web/src/lib/sessionPatch.ts, run `bun run gen:fixtures` too.',
-        '7. Commit on this branch. Do not push and do not open a pull request: call `bug_report_progress` with stage `fixed` (root cause, what changed, which test passes now, and a short English `prTitle`), and the hub opens the pull request.',
+        '7. Commit on this branch, with a plain message: no Co-Authored-By or other trailers. Do not push and do not open a pull request: call `bug_report_progress` with stage `fixed` (root cause, what changed, which test passes now, and a short English `prTitle`), and the hub opens the pull request.',
         '8. dugong is a public repository. Commits, tests, fixtures and the pull request title must not contain the reporter\'s name, session content, raw log lines, hostnames, or user names inside paths. Make test data up.',
         'If the fix needs a decision or access you do not have, call `bug_report_progress` with stage `needs_human` and say why.',
         'You have no network access except the model API and the npm registry, and cannot reach GitHub or the live hubs. That is intended.',

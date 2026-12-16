@@ -448,6 +448,16 @@ export class BugReportStore {
         return rows.map(toStoredBugReport)
     }
 
+    /** Handed to an admin after a fix card ran, before any pull request. */
+    listNeedsHumanWithoutPull(): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE fix_task_id IS NOT NULL AND status = 'needs_human'
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport).filter((report) => !report.fix?.pullRequestUrl)
+    }
+
     /** Fixed, with a pull request, waiting for the fix to be merged and deployed. */
     listAwaitingDeploy(): StoredBugReport[] {
         const rows = this.db.prepare(`

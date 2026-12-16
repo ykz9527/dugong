@@ -2,6 +2,7 @@ import type { BugfixProgressRequest, BugReportSeverity, BugReportStatus } from '
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import type { Store, StoredBugReport } from '../store'
 import type { StoredBugFix } from '../store/bugReportStore'
+import { readStoredPull } from '../sync/taskReview'
 import { buildFixPrompt, buildFixPullBody, buildReplyMessage } from './fixPrompt'
 import type { BugReportUpdate } from './notify'
 
@@ -157,6 +158,15 @@ export class BugFixService {
                 await this.deps.stopTask(report.fix.taskId).catch(() => {})
                 this.move(report, 'needs_human', '修复超时，交给管理员')
             }
+        }
+        // The hub could not open the PR, so an admin opened it from the card:
+        // carry on as if the hub had, so the merge still gets deployed.
+        for (const report of store.bugReports.listNeedsHumanWithoutPull()) {
+            const task = report.fix ? store.tasks.get(report.fix.taskId) : null
+            const pull = task ? readStoredPull(task) : null
+            if (!report.fix || !pull) continue
+            store.bugReports.setFix(report.id, { ...report.fix, pullRequestUrl: pull.url })
+            this.move(report, 'awaiting_deploy', '管理员开了 PR，合并后部署')
         }
         // One card at a time: two cards on the same code would conflict at merge.
         if (store.bugReports.listFixing().length > 0) return
