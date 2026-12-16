@@ -14,6 +14,7 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { installConsoleCapture } from './bugReports/logRing'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
@@ -120,6 +121,8 @@ function logUnhandledRejection(reason: unknown): void {
 }
 
 export async function startHub(options: StartHubOptions = {}): Promise<HubInstance> {
+    // Before the first line, so bug reports can carry the hub's own log.
+    installConsoleCapture()
     console.log('dugong hub starting...')
 
     // Bun exits on an unhandled rejection. One stray promise in a timer or a

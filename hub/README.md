@@ -50,6 +50,8 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `DUGONG_RELAY_AUTH` - Explicit relay auth key. By default the hub obtains and persists an individually revocable key from the relay. A persisted key rejected with HTTP 403 is discarded and reissued once; an explicitly configured environment key must be updated manually.
 - `DUGONG_RELAY_FORCE_TCP` - Force TCP relay mode (true/1).
 - `VAPID_SUBJECT` - Contact email/URL for Web Push.
+- `DUGONG_HUB_LABEL` - Name this hub gives itself in bug reports, e.g. `37.1` (default: hostname:port).
+- `DUGONG_BUG_ADMINS` - Comma-separated workspace user ids or names (owner namespace) who see and handle every bug report. Unset: everyone in the owner namespace.
 
 ## Running
 
@@ -145,6 +147,13 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `GET/POST /api/assistant/memories`, `PATCH/DELETE /api/assistant/memories/:id`, `POST /api/assistant/memories/:id/undo` - Memory.
 - `GET /api/assistant/grants`, `DELETE /api/assistant/grants/:id` - Standing grants.
 - `GET /api/assistant/questions`, `POST /api/assistant/questions/:id/answer` - Decisions the assistant made and asks about afterwards.
+
+### Bug reports (`src/web/routes/bugReports.ts`)
+
+- `POST /api/bug-reports` - File a report: text, up to 3 base64 screenshots (5 MB each), the browser's context, optionally a session. The hub adds its version, the session, machine and task, the shape of the last 20 messages (text only when `includeMessageBodies`), and its own redacted log lines from the last 5 minutes.
+- `GET /api/bug-reports?workspaceUser=` - The selected workspace user's reports; `&scope=all` lists every report for admins. The response says whether the caller is an admin.
+- `GET /api/bug-reports/:id`, `GET /api/bug-reports/:id/screenshots/:index` - A report with its timeline (context for admins only), and its screenshots.
+- `POST /api/bug-reports/:id/events` - Admins: change the status and/or add a note to the timeline.
 
 ### Settings, git hosts, storage
 

@@ -5,6 +5,7 @@ import { logger } from 'hono/logger'
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
+import { hostname } from 'node:os'
 import { getConfiguration } from '../configuration'
 import { PROTOCOL_VERSION } from '@hapi/protocol'
 import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
@@ -44,6 +45,7 @@ import { createWorkGraphRoutes } from './routes/workGraph'
 import { createTasksRoutes } from './routes/tasks'
 import { createTaskScheduleRoutes } from './routes/taskSchedules'
 import { createWorkspaceUserRoutes } from './routes/workspaceUsers'
+import { createBugReportRoutes } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
@@ -407,6 +409,12 @@ export function createWebApp(options: {
         getTaskScheduler: options.getTaskScheduler ?? (() => null)
     }))
     app.route('/api', createWorkspaceUserRoutes(options.store))
+    app.route('/api', createBugReportRoutes({
+        store: options.store,
+        getSyncEngine: options.getSyncEngine,
+        dataDir: configuration.dataDir,
+        hubLabel: process.env.DUGONG_HUB_LABEL?.trim() || `${hostname()}:${configuration.listenPort}`
+    }))
     app.route('/api', createAssistantRoutes({
         store: options.store,
         publish: (event) => options.getSseManager()?.broadcast(event),

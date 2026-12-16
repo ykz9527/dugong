@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { recordClientEvent } from '@/lib/errorRing'
 
 /**
  * EventSource reports an error the moment a connection drops, including while
@@ -37,6 +38,7 @@ export function useReconnectingState(): {
     }, [clearPending])
 
     const reportDisconnect = useCallback((nextReason: string) => {
+        recordClientEvent('sse', `disconnected: ${nextReason}`)
         // A reconnect attempt can fail repeatedly; keep the grace period
         // anchored to the first drop so the banner is not pushed back forever,
         // and keep the reason that started the outage.

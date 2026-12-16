@@ -17,6 +17,7 @@ import { WorkspaceUserStore } from './workspaceUserStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
+import { BugReportStore, BUG_REPORT_SCHEMA_SQL } from './bugReportStore'
 
 export type {
     NativeDevicePlatform,
@@ -60,6 +61,8 @@ export { WorkspaceUserStore } from './workspaceUserStore'
 export { AssistantStore } from './assistantStore'
 export { AssistantMemoryNameTakenError } from './assistant'
 export { UsageStore } from './usageStore'
+export { BugReportStore } from './bugReportStore'
+export type { StoredBugReport, StoredBugReportScreenshot } from './bugReportStore'
 export { WorkGraphStore } from './workGraphStore'
 export {
     WorkGraphNotFoundError,
@@ -67,7 +70,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-const SCHEMA_VERSION: number = 35
+export const SCHEMA_VERSION: number = 36
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -88,7 +91,9 @@ const REQUIRED_TABLES = [
     'assistant_grants',
     'assistant_questions',
     'task_schedules',
-    'task_schedule_slots'
+    'task_schedule_slots',
+    'bug_reports',
+    'bug_report_events'
 ] as const
 
 /**
@@ -331,6 +336,7 @@ export class Store {
     readonly usage: UsageStore
     readonly workGraph: WorkGraphStore
     readonly assistant: AssistantStore
+    readonly bugReports: BugReportStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -389,6 +395,7 @@ export class Store {
         this.usage = new UsageStore(this.db)
         this.workGraph = new WorkGraphStore(this.db)
         this.assistant = new AssistantStore(this.db)
+        this.bugReports = new BugReportStore(this.db)
     }
 
     /**
@@ -620,6 +627,7 @@ export class Store {
             32: () => this.migrateFromV32ToV33(),
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
+            35: () => this.migrateFromV35ToV36(),
         })
 
         if (currentVersion === 0) {
@@ -892,6 +900,7 @@ export class Store {
         this.db.exec(ASSISTANT_SCHEMA_SQL)
         this.db.exec(ASSISTANT_QUESTIONS_SCHEMA_SQL)
         this.db.exec(TASK_SCHEDULE_SCHEMA_SQL)
+        this.db.exec(BUG_REPORT_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1357,6 +1366,11 @@ export class Store {
     /** v34->v35: the machine a workspace user's assistant is pinned to. */
     private migrateFromV34ToV35(): void {
         this.addColumnIfMissing('workspace_users', 'assistant_machine_id')
+    }
+
+    /** v35->v36: bug reports filed from the web app. */
+    private migrateFromV35ToV36(): void {
+        this.db.exec(BUG_REPORT_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

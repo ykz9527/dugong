@@ -1,0 +1,49 @@
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import type { AddBugReportEventRequest, BugReport, BugReportListResponse, CreateBugReportRequest } from '@hapi/protocol'
+import type { ApiClient } from '@/api/client'
+import { queryKeys } from '@/lib/query-keys'
+
+export function useBugReportList(api: ApiClient | null, workspaceUserId: string | null, scope: 'mine' | 'all') {
+    return useQuery<BugReportListResponse>({
+        queryKey: queryKeys.bugReportList(scope, workspaceUserId),
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getBugReports({ workspaceUserId, all: scope === 'all' })
+        },
+        enabled: Boolean(api),
+        refetchOnWindowFocus: true
+    })
+}
+
+export function useBugReport(api: ApiClient | null, id: string | null, workspaceUserId: string | null) {
+    return useQuery<BugReport>({
+        queryKey: queryKeys.bugReport(id ?? '', workspaceUserId),
+        queryFn: async () => {
+            if (!api || !id) throw new Error('API unavailable')
+            return (await api.getBugReport(id, workspaceUserId)).report
+        },
+        enabled: Boolean(api && id)
+    })
+}
+
+export function useCreateBugReport(api: ApiClient | null) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: CreateBugReportRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.createBugReport(payload)).report
+        },
+        onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+export function useAddBugReportEvent(api: ApiClient | null, id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: AddBugReportEventRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.addBugReportEvent(id, payload)).report
+        },
+        onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
