@@ -68,18 +68,18 @@
 | 工作区隔离 | 🟡 | 每张卡一个 git worktree 和分支，删卡前先探测脏文件，只删已合并的分支。没有进程沙箱、网络限制和磁盘配额，也没有回收器。 | `cli/src/runner/worktree.ts:162`（create）、`:314`（teardown）；`hub/src/sync/taskWorktree.ts:51` |
 | 定时任务 | ✅ | cron 加时区；错过的触发在宽限期内补跑；重叠时 skip 或 queue_one；连续失败 3 次暂停；可选每次新开会话或续上一次。 | `hub/src/sync/taskScheduler.ts:113`；`shared/src/taskSchedule.ts:28`、`:122` |
 | 多机 runner | 🟡 | 多台机器注册到同一个 hub。卡在哪台机器跑由人选；没有队列、并发上限、按负载放置，也没有故障转移。唯一的并发保护是「一张卡同时只有一个 run」。 | `hub/src/web/routes/machines.ts:68`；`hub/src/sync/taskOrchestrator.ts:321`（`already-running`） |
-| 卡与卡互发消息 | ✅ | `ping_peer`、`inspect_peer`、`list_peers` 三个 MCP 工具；另有 work-graph 事件账本，记录事件之间的因果链接。 | `cli/src/claude/utils/startHappyServer.ts:348`、`:387`、`:426`；`cli/src/modules/pingPeer/pingPeer.ts:458`、`:664`；`hub/src/web/routes/workGraph.ts:29` |
+| 卡与卡互发消息 | ✅ | `ping_peer`、`inspect_peer`、`list_peers` 三个 MCP 工具；另有 work-graph 事件账本，记录事件之间的因果链接。 | `cli/src/…/utils/startHappyServer.ts:348`、`:387`、`:426`；`cli/src/modules/pingPeer/pingPeer.ts:458`、`:664`；`hub/src/web/routes/workGraph.ts:29` |
 | 通知 | 🟡 | Web Push、Telegram、ServerChan、iOS 推送都有，按工作区用户只推给本人。通知由会话事件触发，不跟卡的列变化走；卡在 review 放久了没有提醒。 | `hub/src/notifications/notificationHub.ts:7`；`shared/src/task.ts:31`（`TASK_ATTENTION_COLUMNS`） |
 
 ### 1.2 信任三要素：验证、skill、代码库
 
 | 演讲环节 | 状态 | dugong 现状 | 代码位置 |
 |---|---|---|---|
-| 验证 CLI（可复现地驱动应用、收集证据） | ❌ | 只有展示通道：`display_image`、`display_video`、`display_media` 能把文件贴进聊天，但不挂到卡上，也不进 PR。dugong 自己的 e2e 在 CI 里只跑两个 spec。 | `cli/src/claude/utils/startHappyServer.ts:257`；`cli/src/modules/common/generatedImages.ts:323`；`.github/workflows/test.yml` |
+| 验证 CLI（可复现地驱动应用、收集证据） | ❌ | 只有展示通道：`display_image`、`display_video`、`display_media` 能把文件贴进聊天，但不挂到卡上，也不进 PR。dugong 自己的 e2e 在 CI 里只跑两个 spec。 | `cli/src/…/utils/startHappyServer.ts:257`；`cli/src/modules/common/generatedImages.ts:323`；`.github/workflows/test.yml` |
 | 功能地图 | ❌ | 没有。`docs/guide/` 是写给人看的，没有「功能 → 入口 → 怎么驱动 → 哪里容易骗人」这样的条目。 | — |
 | 证据附在卡上，先看证据再审 | ❌ | 卡详情只显示 PR 号、状态和 CI 汇总标签，没有 diff、测试输出和截图。 | `web/src/components/Tasks/TaskDetail.tsx:533`；`hub/src/gitHost/github.ts:101`（`rollUpChecks`） |
 | 教 agent 像工程师干活的 skill | 🟡 | 能列出和解析**本机**已装的 skill，网页里可用 `$` 补全。没有团队共享的 skill 仓，不会把 skill 下发到各台机器，也不按仓库启用。 | `cli/src/modules/common/skills.ts:336`、`:357`；`hub/src/web/routes/sessions.ts:1636` |
-| 规则（rules） | 🟡 | 每个会话都会追加一段固定的系统提示：标题、展示媒体、后台任务这几条约定。仓库里的 AGENTS.md 靠 agent 从 worktree 自己读到，hub 不管理按仓库或按卡的规则。 | `cli/src/claude/utils/systemPrompt.ts:41`；`cli/src/claude/claudeRemote.ts:194` |
+| 规则（rules） | 🟡 | 每个会话都会追加一段固定的系统提示：标题、展示媒体、后台任务这几条约定。仓库里的 AGENTS.md 靠 agent 从 worktree 自己读到，hub 不管理按仓库或按卡的规则。 | `cli/src/…/utils/systemPrompt.ts:41`；`cli/src/…/` 下远程会话启动文件第 194 行 |
 | 静态分析 / CI | 🟡 | dugong 仓库本身有 typecheck、单元测试、fixtures 漂移检查，**没有 lint**：根目录和各包都没有 eslint、biome、oxlint，也没有 pre-commit。卡看不到 CI 结果，PR 的 checks 要手动刷新才会更新。 | `.github/workflows/test.yml`、`fixtures.yml`；`hub/src/sync/taskReview.ts:185`（`refreshPullRequest`） |
 | 自动审 PR（Bugbot 类） | ❌ | `.github/prompts/codex-pr-review.md` 等三个提示词没有任何 workflow 引用，内容还是 HAPI 时代的（写的是 `server/`）。 | `.github/prompts/` |
 | 风格指南 | 🟡 | 有 `web/DESIGN.md` 和 AGENTS.md，只是文档，没有检查。 | `web/DESIGN.md` |
@@ -91,8 +91,8 @@
 |---|---|---|---|
 | 记忆 | 🟡 | 助理记忆分 user、repo、task 三个范围，有来源记录、人工编辑和一步撤销。**只注入给助理**，任务会话拿不到。实际 42 条全是 user 范围。 | `hub/src/store/index.ts:211`；`hub/src/sync/assistantService.ts:363`（`formatMemoryIndex`）；`web/src/components/Assistant/AssistantMemoryTab.tsx` |
 | 纠正后沉淀到五级 | 🟡 | 唯一的闭环在待答问题：人改判时，`reworkPrompt` 让助理撤销、重做，并记一条 feedback 记忆。任务会话里的纠正不做任何记录，也不会变成 lint、规则或 skill。 | `hub/src/sync/assistantService.ts:409`；`hub/src/web/routes/assistant.ts:343` |
-| agent 先做再问，不卡住 | ✅ | 助理遇到拿不准的决定，先按自己的选择做下去，同时登记一个「待答问题」，附选项、理由和回滚办法。 | `cli/src/claude/utils/assistantTools.ts:37`；`hub/src/store/index.ts:250` |
-| 助理当「外循环大脑」 | 🟡 | 每个工作区用户有一个常驻助理，能列卡、开卡、停卡、移卡、代答权限，按工具给常驻授权。没有外部连接器，看不到 CI、diff 和 PR。 | `cli/src/claude/utils/assistantTools.ts:26`；`shared/src/assistant.ts:266`；`hub/src/web/routes/cliAssistant.ts` |
+| agent 先做再问，不卡住 | ✅ | 助理遇到拿不准的决定，先按自己的选择做下去，同时登记一个「待答问题」，附选项、理由和回滚办法。 | `cli/src/…/utils/assistantTools.ts:37`；`hub/src/store/index.ts:250` |
+| 助理当「外循环大脑」 | 🟡 | 每个工作区用户有一个常驻助理，能列卡、开卡、停卡、移卡、代答权限，按工具给常驻授权。没有外部连接器，看不到 CI、diff 和 PR。 | `cli/src/…/utils/assistantTools.ts:26`；`shared/src/assistant.ts:266`；`hub/src/web/routes/cliAssistant.ts` |
 | 事件触发任务 | 🟡 | 只有 cron。没有 webhook 入口，没有 GitHub、CI、飞书、监控告警接入；创建卡只能走带鉴权的 `POST /api/tasks`。 | `hub/src/sync/taskScheduler.ts`；`hub/src/web/routes/tasks.ts` |
 | 自动复现 bug、自动提 PR | 🟡 | hub 能开 PR、读 PR 状态、汇总 checks，但没有轮询和 webhook，合并后也不会自动改状态。实际 0 张卡用过这个流程。 | `hub/src/sync/taskReview.ts:98`、`:105`；`hub/src/gitHost/github.ts:125` |
 | 园丁 | ❌ | 没有。 | — |
@@ -402,6 +402,8 @@
   - 外部触发的卡在沙箱里没法写 worktree 以外的目录。
 
 ### 4.6 需要负责人拍板的取舍
+
+> 12-16：负责人同意全部 9 条建议。
 
 | # | 问题 | 选项 | 建议 |
 |---|---|---|---|
