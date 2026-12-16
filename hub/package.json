@@ -10,6 +10,10 @@
         "./startHub": {
             "types": "./src/startHub.d.ts",
             "default": "./src/startHub.ts"
+        },
+        "./deployRun": {
+            "types": "./src/deploy/deployRun.d.ts",
+            "default": "./src/deploy/run.ts"
         }
     },
     "scripts": {

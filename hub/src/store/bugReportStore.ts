@@ -448,6 +448,16 @@ export class BugReportStore {
         return rows.map(toStoredBugReport)
     }
 
+    /** Fixed, with a pull request, waiting for the fix to be merged and deployed. */
+    listAwaitingDeploy(): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE fix_task_id IS NOT NULL AND status = 'awaiting_deploy'
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport).filter((report) => report.fix?.pullRequestUrl)
+    }
+
     clearTriage(reportId: string): void {
         this.db.prepare('UPDATE bug_reports SET triage = NULL, duplicate_of = NULL WHERE id = ?').run(reportId)
     }

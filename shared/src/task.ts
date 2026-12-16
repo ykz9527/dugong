@@ -193,6 +193,8 @@ export const TaskPullRequestSchema = z.object({
      *  GitHub answers `null` for a few seconds after every push. */
     mergeable: z.boolean().nullable(),
     checks: TaskPullRequestChecksSchema.nullable(),
+    /** The commit a merge left on the base branch; null until merged. */
+    mergeCommitSha: z.string().nullable().optional(),
     /** Epoch ms of the last successful refresh. */
     checkedAt: z.number(),
     /*

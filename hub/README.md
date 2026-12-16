@@ -61,6 +61,23 @@ Dictation and voice-assistant provider keys can also be added from **Settings �
 - `DUGONG_BUGFIX_MACHINE` - Runner to fix on (default: the hub host's own). `DUGONG_BUGFIX_BASE_REF` - Branch point, fetched first (default `origin/main`).
 - `DUGONG_BUGFIX_DAILY_LIMIT` (default 3; S1 may use one more), `DUGONG_BUGFIX_PER_REPORTER_DAILY` (default 2), `DUGONG_BUGFIX_TIMEOUT_MINUTES` (default 90) - One card at a time within these.
 - `DUGONG_BUGFIX_PROFILES` - JSON per severity, e.g. `{"S1":{"model":"opus","effort":"high"},"S3":{"model":"sonnet"}}`.
+- `DUGONG_DEPLOY_CONFIG` - Path to a JSON file describing where the programs live; set (with fix cards on), merged fix PRs get one-tap deploys. Every 5 minutes the hub looks for fix PRs that were merged and starts a check run in its own systemd unit (`systemd-run --user`, `dugong deploy-run`): fetch main, the never-auto list (`hub/src/deploy/policy.ts`), size and secrets scan, schema unchanged, disk, install, typecheck, all tests, fixtures, the reproduce test (fails without the fix, passes with it), build, and a dry run on a database copy. Then admins get a push; tapping 「部署」 backs up the binary and database, swaps them in the runbook's order, watches for 15/30 minutes and puts the old binary back if `/health`, the runner, the error rate or a machine goes wrong. A rollback sends the fix back to its card and pauses automatic checks. Example:
+
+  ```json
+  {
+      "repo": "~/dugong-bugfix",
+      "envFile": "~/.config/dugong-local.env",
+      "hub": { "unit": "dugong-local-hub", "binary": "~/.local/bin/dugong-local-bin", "url": "http://127.0.0.1:3008", "backupDir": "~/.pitwall-local/backups", "minFreeGb": 5 },
+      "runner": { "unit": "dugong-local-runner", "stop": ["~/.local/bin/dugong-local", "runner", "stop"], "stateFile": "~/.pitwall-local/runner.state.json" },
+      "extraRunners": [
+          { "name": "37.2 → 37.1", "host": "10.176.37.2", "unit": "pitwall-runner-37-1", "binary": "~/.local/bin/dugong-37-1-bin" },
+          { "name": "37.1 → 37.2", "unit": "pitwall-runner", "binary": "~/.local/bin/dugong-37-2-bin" }
+      ],
+      "dryRun": { "port": 3133, "lanHost": "10.176.37.1" }
+  }
+  ```
+
+  `repo` is a clone whose `origin` is the public repo. `extraRunners` are swapped only when `cli/` or `shared/` changed. Optional: `branch` (main), `buildRoot` (/tmp), `testTmpRoot` (/var/tmp), `watchMinutes` ({web: 15, other: 30}), `command` (how to start `deploy-run`; default this executable).
 
 ## Running
 
@@ -168,6 +185,10 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `POST /api/bug-reports/:id/reply` - The reporter adds a line. While the report is `needs_info` this answers triage's question and triage runs again. On a forwarding hub the reply goes to the center first (409 until the report is delivered, 502 if the center cannot be reached).
 - `POST /api/bug-reports/:id/triage` - Admins: set the classification and severity (`classification: dugong_bug` turns a dead end back into `queued`), or `retriage: true` to run triage again.
 - `POST /cli/bugfix/progress` - CLI token: a fix card's `bug_report_progress` call (`reproduced`, `cannot_reproduce`, `fixed`, `needs_human`). The session decides which report moves.
+- `GET /api/bug-reports/deploys?workspaceUser=` - Admins: recent deploy runs with their steps (`configured: false` without a deploy config).
+- `POST /api/bug-reports/deploys/check` - Admins: start a check run over every merged fix waiting for deploy (also after a rollback paused automatic checks).
+- `POST /api/bug-reports/deploys/:id/confirm`, `POST /api/bug-reports/deploys/:id/cancel` - Admins: deploy a run whose checks passed, or don't.
+- `GET /cli/deploy/status` - CLI token: sessions mid-turn and machines online, for the deploy process.
 - `POST /api/bug-reports/intake/reply` - Center only, intake token: a reporter's reply relayed by a forwarding hub.
 
 ### Settings, git hosts, storage

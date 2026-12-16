@@ -118,18 +118,22 @@ export class BugFixService {
             this.again = true
             return this.ticking
         }
+        // Cleared inside the body, in the same tick the loop ends: a kick
+        // between the last check and a `.finally` would be lost.
         this.ticking = (async () => {
-            do {
-                this.again = false
-                try {
-                    await this.tick()
-                } catch (error) {
-                    console.error('[bugReports] Fix scheduling failed:', error)
-                }
-            } while (this.again)
-        })().finally(() => {
-            this.ticking = null
-        })
+            try {
+                do {
+                    this.again = false
+                    try {
+                        await this.tick()
+                    } catch (error) {
+                        console.error('[bugReports] Fix scheduling failed:', error)
+                    }
+                } while (this.again)
+            } finally {
+                this.ticking = null
+            }
+        })()
         return this.ticking
     }
 

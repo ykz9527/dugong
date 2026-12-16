@@ -204,6 +204,20 @@ function ensureEmbeddedAssetsManifest(workspaceRoot: string, includeWebAssets: b
     writeStubEmbeddedAssets(workspaceRoot);
 }
 
+/**
+ * The commit `/health` reports, so a deploy can tell what is live. A tree
+ * with local changes is marked: it is not that commit.
+ */
+function resolveBuildCommit(projectRoot: string): string | null {
+    const fromEnv = process.env.DUGONG_BUILD_COMMIT?.trim();
+    if (fromEnv) return fromEnv;
+    const head = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: projectRoot });
+    if (head.exitCode !== 0) return null;
+    const sha = head.stdout.toString().trim();
+    const status = Bun.spawnSync(['git', 'status', '--porcelain', '--untracked-files=no'], { cwd: projectRoot });
+    return status.exitCode === 0 && status.stdout.toString().trim() === '' ? sha : `${sha}-dirty`;
+}
+
 async function buildTarget(projectRoot: string, target: string, outdir: string, name: string): Promise<void> {
     const { platform, arch } = parseTarget(target);
     assertArchivesExist(projectRoot, platform, arch);
@@ -211,6 +225,7 @@ async function buildTarget(projectRoot: string, target: string, outdir: string, 
     const outfile = join(outdir, target, outputName);
     mkdirSync(dirname(outfile), { recursive: true });
     const featureFlag = getFeatureFlag(platform, arch);
+    const buildCommit = resolveBuildCommit(projectRoot);
 
     const cmd = [
         process.execPath,
@@ -226,6 +241,7 @@ async function buildTarget(projectRoot: string, target: string, outdir: string, 
         `--feature=${featureFlag}`,
         `--target=${target}`,
         `--outfile=${outfile}`,
+        ...(buildCommit ? [`--define`, `process.env.DUGONG_BUILD_COMMIT=${JSON.stringify(buildCommit)}`] : []),
         join(projectRoot, 'src', 'bootstrap.ts')
     ];
 

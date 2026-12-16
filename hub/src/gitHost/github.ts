@@ -31,6 +31,7 @@ type GitHubPullResponse = {
     draft?: boolean
     merged?: boolean
     merged_at?: string | null
+    merge_commit_sha?: string | null
     mergeable?: boolean | null
     mergeable_state?: string
     created_at?: string
@@ -258,6 +259,7 @@ function toSnapshot(
         isDraft: pull.draft === true,
         mergeable: typeof pull.mergeable === 'boolean' ? pull.mergeable : null,
         checks: details.checks,
+        mergeCommitSha: toState(pull) === 'merged' ? pull.merge_commit_sha ?? null : null,
         checkedAt: Date.now(),
         ...(pull.head?.sha ? { headSha: pull.head.sha } : {}),
         ...(pull.mergeable_state ? { mergeState: pull.mergeable_state } : {}),

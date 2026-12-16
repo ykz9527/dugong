@@ -9,7 +9,7 @@ import { existsSync } from 'node:fs'
 import { serveStatic } from 'hono/bun'
 import { hostname } from 'node:os'
 import { getConfiguration } from '../configuration'
-import { PROTOCOL_VERSION } from '@hapi/protocol'
+import { BUILD_COMMIT, PROTOCOL_VERSION } from '@hapi/protocol'
 import { buildGeminiLiveSetupMessage, QWEN_REALTIME_MODEL } from '@hapi/protocol/voice'
 import { getProviderEnvironment } from '../config/providerCredentials'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
@@ -280,7 +280,7 @@ function missingAsset(c: Context): Response {
 
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
-export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply' | 'relayToFix'> & {
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer'> & {
     /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
     intakeToken: string | null
     /** Fix cards, when `DUGONG_BUGFIX_REPO` is set. */
@@ -330,6 +330,8 @@ export function createWebApp(options: {
     app.get('/health', (c) => c.json({
         status: 'ok',
         protocolVersion: PROTOCOL_VERSION,
+        // What a deploy compares against: the commit this binary was built from.
+        commit: BUILD_COMMIT,
         capabilities: {
             workGraph: true,
             titleSuggestion: readTitleProviderConfig() !== null
@@ -446,7 +448,8 @@ export function createWebApp(options: {
         onUpdated: options.bugReports?.onUpdated,
         retriage: options.bugReports?.retriage,
         forwardReply: options.bugReports?.forwardReply,
-        relayToFix: options.bugReports?.relayToFix
+        relayToFix: options.bugReports?.relayToFix,
+        getDeployer: options.bugReports?.getDeployer
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,

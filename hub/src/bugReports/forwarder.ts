@@ -84,14 +84,18 @@ export class BugReportForwarder {
             this.again = true
             return this.running
         }
+        // Cleared inside the body, in the same tick the loop ends: a kick
+        // between the last check and a `.finally` would be lost.
         this.running = (async () => {
-            do {
-                this.again = false
-                await this.round()
-            } while (this.again)
-        })().finally(() => {
-            this.running = null
-        })
+            try {
+                do {
+                    this.again = false
+                    await this.round()
+                } while (this.again)
+            } finally {
+                this.running = null
+            }
+        })()
         return this.running
     }
 

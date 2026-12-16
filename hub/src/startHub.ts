@@ -27,6 +27,11 @@ import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
 import { notifyFollowers, type BugReportUpdate } from './bugReports/notify'
 import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
+import { readDeployConfig } from './deploy/config'
+import { cleanupBuild } from './deploy/run'
+import { DeployService } from './deploy/service'
+import { isDeployRunActive, launchDeployRun, notifyBugAdmins } from './deploy/launch'
+import { readBugAdmins } from './web/routes/bugReports'
 import { GIT_HOST_OWNER_NAMESPACE } from './gitHost'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
@@ -571,6 +576,18 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Fix cards (design §3): only where triage runs and a checkout is configured.
     const bugfixConfig = bugTriage ? readBugfixConfig() : null
     const ownerNamespace = GIT_HOST_OWNER_NAMESPACE
+    /** Into the card's live session, or by continuing the card. */
+    const sendToFixCard = async (taskId: string, text: string) => {
+        const task = store.tasks.get(taskId)
+        const live = task?.currentSessionId ? syncEngine?.getSession(task.currentSessionId) : undefined
+        if (live?.active && syncEngine) {
+            await syncEngine.sendMessage(live.id, { text, sentFrom: 'webapp' })
+            return
+        }
+        if (!taskOrchestrator) throw new Error('Hub is still starting up')
+        const result = await taskOrchestrator.continueTask(taskId, ownerNamespace, { origin: 'followup', prompt: text })
+        if (result.outcome !== 'started') throw new Error('message' in result ? result.message : result.outcome)
+    }
     bugFixer = bugfixConfig ? new BugFixService({
         store,
         config: bugfixConfig,
@@ -584,17 +601,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         stopTask: async (taskId) => {
             await taskOrchestrator?.cancelTask(taskId, ownerNamespace)
         },
-        sendToTask: async (taskId, text) => {
-            const task = store.tasks.get(taskId)
-            const live = task?.currentSessionId ? syncEngine?.getSession(task.currentSessionId) : undefined
-            if (live?.active && syncEngine) {
-                await syncEngine.sendMessage(live.id, { text, sentFrom: 'webapp' })
-                return
-            }
-            if (!taskOrchestrator) throw new Error('Hub is still starting up')
-            const result = await taskOrchestrator.continueTask(taskId, ownerNamespace, { origin: 'followup', prompt: text })
-            if (result.outcome !== 'started') throw new Error('message' in result ? result.message : result.outcome)
-        },
+        sendToTask: sendToFixCard,
         openPullRequest: async (taskId, options) => {
             if (!taskReview) return { ok: false, message: 'Hub is still starting up' }
             const result = await taskReview.openPullRequest(taskId, ownerNamespace, { ...options, untrustedWorktree: true })
@@ -608,6 +615,31 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             if (event.type === 'session-ended') bugFixer?.onSessionEnded(event.sessionId)
         })
     }
+
+    // One-tap deploys of merged fixes (design §4): only with a deploy config.
+    const deploySetup = bugFixer ? readDeployConfig() : null
+    const deployer = deploySetup ? new DeployService({
+        store,
+        refreshPull: async (taskId) => {
+            if (!taskReview) return null
+            const result = await taskReview.refreshPullRequest(taskId, ownerNamespace)
+            return result.outcome === 'ok' ? result.value : null
+        },
+        launch: (runId, phase) => launchDeployRun({
+            runId,
+            phase,
+            config: deploySetup.config,
+            configPath: deploySetup.path,
+            dbPath: config.dbPath,
+            dataDir: config.dataDir,
+            token: config.cliApiToken
+        }),
+        isRunning: (runId, phase) => isDeployRunActive(runId, phase),
+        cleanup: (run) => cleanupBuild(deploySetup.config, run),
+        onReportUpdated: notifyBugFollowers,
+        notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
+        sendToTask: sendToFixCard
+    }) : null
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
@@ -637,13 +669,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             retriage: (reportId) => void bugTriage?.enqueue(reportId),
             forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined,
             relayToFix: (report, text) => void bugFixer?.relayReply(report, text),
-            getFixer: () => bugFixer
+            getFixer: () => bugFixer,
+            getDeployer: () => deployer
         },
         pilot
     })
     bugForwarder?.start()
     bugTriage?.start()
     bugFixer?.start()
+    deployer?.start()
+    if (deploySetup) console.log(`[Hub] Bug reports: one-tap deploys per ${deploySetup.path}`)
     if (bugfixConfig) console.log(`[Hub] Bug reports: fix cards in ${bugfixConfig.repo} from ${bugfixConfig.baseRef}`)
     if (bugCenter) console.log(`[Hub] Bug reports: forwarded to ${bugCenter.url}`)
     if (bugIntakeToken) console.log('[Hub] Bug reports: accepting forwarded reports')
@@ -730,6 +765,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             bugForwarder?.stop()
             bugTriage?.stop()
             bugFixer?.stop()
+            deployer?.stop()
             taskScheduler?.stop()
             taskPrSync?.stop()
             taskOrchestrator?.stop()

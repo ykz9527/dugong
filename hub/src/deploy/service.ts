@@ -1,0 +1,281 @@
+import { DEPLOY_RUN_ACTIVE, type DeployPull, type DeployRunListResponse, type DeployScope, type TaskPullRequest } from '@hapi/protocol'
+import type { BugReportUpdate } from '../bugReports/notify'
+import type { PushPayload } from '../push/pushService'
+import type { Store, StoredBugReport } from '../store'
+import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
+
+/**
+ * One-tap deploys (design §4, level 3), the hub's half. Every few minutes it
+ * looks for fix pull requests an admin merged and starts a check run; the
+ * runs themselves happen in a separate process (`deploy-run`). This side
+ * follows the runs in the database and acts on what they reach: asks admins
+ * to deploy, tells reporters it is live, sends a rolled-back fix back to its
+ * card.
+ */
+
+export const DEPLOY_ACTOR = '自动部署'
+
+const DISCOVER_MS = 5 * 60_000
+const SYNC_MS = 15_000
+/** A run that has not written anything for this long, with its unit gone, died. */
+const STALE_MS = 2 * 60_000
+
+export type DeployPhase = 'check' | 'deploy'
+export type LaunchResult = { ok: true } | { ok: false; message: string }
+
+export type DeployServiceDeps = {
+    store: Store
+    /** Re-read a fix card's pull request from the forge. */
+    refreshPull: (taskId: string) => Promise<TaskPullRequest | null>
+    launch: (runId: string, phase: DeployPhase) => Promise<LaunchResult>
+    isRunning: (runId: string, phase: DeployPhase) => Promise<boolean>
+    /** Remove the build a run left behind. */
+    cleanup: (run: StoredDeployRun) => Promise<void>
+    onReportUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
+    notifyAdmins: (payload: PushPayload) => Promise<void>
+    sendToTask: (taskId: string, text: string) => Promise<void>
+    now?: () => number
+}
+
+export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409; error: string }
+
+const DEPLOYED_NOTES: Record<DeployScope, string> = {
+    web: '刷新页面后生效',
+    hub: '刷新页面后生效',
+    cli: '新开的会话生效，正在跑的会话重启后生效'
+}
+
+function pullsLabel(run: StoredDeployRun): string {
+    return run.pulls.map((pull) => `#${pull.number}`).join('、') || '（无 PR）'
+}
+
+function firstLine(text: string | null): string {
+    return (text ?? '').split('\n')[0].slice(0, 120)
+}
+
+export function buildRollbackMessage(reason: string): string {
+    return [
+        'Your fix was merged and deployed, then rolled back: the programs misbehaved after the swap.',
+        '',
+        'What the deploy watch saw:',
+        reason,
+        '',
+        'The old programs are live again. Find out whether your change caused this. If it did: merge the current main into your branch, fix it, run the checks, commit, and report `fixed` again (a new pull request is opened from the same branch). If it is unrelated to your change, report `needs_human` and say why.'
+    ].join('\n')
+}
+
+export class DeployService {
+    private discoverTimer: ReturnType<typeof setInterval> | null = null
+    private syncTimer: ReturnType<typeof setInterval> | null = null
+    private syncing: Promise<void> | null = null
+    private syncAgain = false
+    private discovering: Promise<unknown> | null = null
+
+    constructor(private readonly deps: DeployServiceDeps) {}
+
+    start(): void {
+        if (this.discoverTimer) return
+        void this.sync()
+        this.discoverTimer = setInterval(() => void this.discover(false), DISCOVER_MS)
+        this.syncTimer = setInterval(() => void this.sync(), SYNC_MS)
+    }
+
+    stop(): void {
+        if (this.discoverTimer) clearInterval(this.discoverTimer)
+        if (this.syncTimer) clearInterval(this.syncTimer)
+        this.discoverTimer = null
+        this.syncTimer = null
+    }
+
+    private now(): number {
+        return this.deps.now?.() ?? Date.now()
+    }
+
+    /** A rollback pauses automatic checks until an admin starts one by hand. */
+    paused(): boolean {
+        return this.deps.store.deployRuns.listRecent(1)[0]?.status === 'rolled_back'
+    }
+
+    list(): DeployRunListResponse {
+        return { configured: true, paused: this.paused(), runs: this.deps.store.deployRuns.listRecent(10).map(toDeployRun) }
+    }
+
+    private busy(): StoredDeployRun | null {
+        return this.deps.store.deployRuns.listRecent(10).find((run) => run.status === 'ready' || DEPLOY_RUN_ACTIVE.includes(run.status)) ?? null
+    }
+
+    /**
+     * Start a check run over merged fixes that are waiting. Automatic runs
+     * skip reports an earlier run already covered (a person said no, or a
+     * gate sent it to them); an admin's request takes every one.
+     */
+    async discover(manual: boolean): Promise<DeployActionResult> {
+        if (this.discovering) await this.discovering.catch(() => {})
+        const work = this.discoverNow(manual)
+        this.discovering = work
+        try {
+            return await work
+        } finally {
+            this.discovering = null
+        }
+    }
+
+    private async discoverNow(manual: boolean): Promise<DeployActionResult> {
+        const { store } = this.deps
+        const busy = this.busy()
+        if (busy) return { ok: false, status: 409, error: `已有一次部署在进行（${busy.status}）` }
+        if (!manual && this.paused()) return { ok: false, status: 409, error: '上次部署回滚了，自动检查已暂停' }
+
+        const covered = manual ? new Set<string>() : store.deployRuns.reportIdsInRuns()
+        const reports: StoredBugReport[] = []
+        const pulls: DeployPull[] = []
+        for (const report of store.bugReports.listAwaitingDeploy()) {
+            if (!report.fix || covered.has(report.id)) continue
+            const pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
+            if (pull?.state !== 'merged' || !pull.mergeCommitSha) continue
+            reports.push(report)
+            if (!pulls.some((other) => other.mergeCommit === pull.mergeCommitSha)) {
+                pulls.push({ url: pull.url, number: pull.number, mergeCommit: pull.mergeCommitSha })
+            }
+        }
+        if (reports.length === 0) return { ok: false, status: 409, error: '没有已合并、等待部署的修复' }
+
+        const run = store.deployRuns.create({ reportIds: reports.map((report) => report.id), pulls }, this.now())
+        console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)}`)
+        const launched = await this.deps.launch(run.id, 'check')
+        if (!launched.ok) {
+            store.deployRuns.transition(run.id, ['checking'], 'failed', `没能启动部署进程：${launched.message}`, this.now())
+        }
+        void this.sync()
+        return { ok: true, run: store.deployRuns.get(run.id) ?? run }
+    }
+
+    /** The admin's tap. */
+    async confirm(runId: string): Promise<DeployActionResult> {
+        const { store } = this.deps
+        if (!store.deployRuns.get(runId)) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (!store.deployRuns.transition(runId, ['ready'], 'deploying', null, this.now())) {
+            return { ok: false, status: 409, error: '这次部署不在等待确认' }
+        }
+        // So a failure before the swap (it goes back to ready) is announced again.
+        store.deployRuns.markNotified(runId, 'deploying')
+        const launched = await this.deps.launch(runId, 'deploy')
+        if (!launched.ok) {
+            store.deployRuns.transition(runId, ['deploying'], 'ready', `没能启动部署进程：${launched.message}`, this.now())
+        }
+        return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
+    }
+
+    /** 「不部署」. The reports stay waiting; an admin can start another check. */
+    async cancel(runId: string): Promise<DeployActionResult> {
+        const { store } = this.deps
+        const run = store.deployRuns.get(runId)
+        if (!run) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (!store.deployRuns.transition(runId, ['ready'], 'cancelled', null, this.now())) {
+            return { ok: false, status: 409, error: '只能取消等待确认的部署' }
+        }
+        await this.deps.cleanup(run).catch((error) => console.warn('[deploy] Cleanup failed:', error))
+        store.deployRuns.markNotified(runId, 'cancelled')
+        return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
+    }
+
+    /** Follow the runs. Coalesces; a call during a pass gets one more pass. */
+    sync(): Promise<void> {
+        if (this.syncing) {
+            this.syncAgain = true
+            return this.syncing
+        }
+        // Cleared inside the body, in the same tick the loop ends: a call
+        // between the last check and a `.finally` would be lost.
+        this.syncing = (async () => {
+            try {
+                do {
+                    this.syncAgain = false
+                    try {
+                        await this.syncNow()
+                    } catch (error) {
+                        console.error('[deploy] Sync failed:', error)
+                    }
+                } while (this.syncAgain)
+            } finally {
+                this.syncing = null
+            }
+        })()
+        return this.syncing
+    }
+
+    private async syncNow(): Promise<void> {
+        const { store } = this.deps
+        const now = this.now()
+        for (const run of store.deployRuns.listRecent(10)) {
+            if (!DEPLOY_RUN_ACTIVE.includes(run.status) || now - run.updatedAt < STALE_MS) continue
+            const phase: DeployPhase = run.status === 'checking' ? 'check' : 'deploy'
+            if (await this.deps.isRunning(run.id, phase)) continue
+            console.warn(`[deploy] Run ${run.id} stopped without finishing`)
+            store.deployRuns.transition(run.id, [run.status], 'failed',
+                phase === 'check' ? '检查进程意外结束' : '部署进程意外结束，程序可能已经换了一半，需要人工检查', now)
+        }
+        for (const run of store.deployRuns.listUnnotified()) {
+            await this.act(run)
+            store.deployRuns.markNotified(run.id, run.status)
+        }
+    }
+
+    private reportsOf(run: StoredDeployRun): StoredBugReport[] {
+        return run.reportIds
+            .map((id) => this.deps.store.bugReports.get(id))
+            .filter((report): report is StoredBugReport => report !== null)
+    }
+
+    private move(report: StoredBugReport, status: StoredBugReport['status'], note: string | null): StoredBugReport {
+        const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: DEPLOY_ACTOR }, this.now())
+        if (!updated) return report
+        this.deps.onReportUpdated(updated, { status: updated.status !== report.status ? updated.status : undefined, note })
+        return updated
+    }
+
+    private async act(run: StoredDeployRun): Promise<void> {
+        const label = pullsLabel(run)
+        const push = (title: string, body: string) => this.deps.notifyAdmins({
+            title,
+            body,
+            tag: `deploy-${run.id}`,
+            data: { type: 'deploy', url: '/settings/bug-reports' }
+        }).catch((error) => console.warn('[deploy] Admin push failed:', error))
+
+        switch (run.status) {
+            case 'ready':
+                console.log(`[deploy] Run ${run.id} passed every check`)
+                await push(run.notifiedStatus === 'deploying' ? `没部署 ${label}` : `部署 ${label}？`,
+                    run.notifiedStatus === 'deploying' ? `${firstLine(run.error)}。可以再点部署。` : '检查全部通过，点开后确认部署')
+                return
+            case 'failed':
+                console.warn(`[deploy] Run ${run.id} failed: ${firstLine(run.error)}`)
+                await push(`${label} 需要人工部署`, firstLine(run.error))
+                return
+            case 'done': {
+                console.log(`[deploy] Run ${run.id} is live`)
+                const note = DEPLOYED_NOTES[run.scope ?? 'web']
+                for (const report of this.reportsOf(run)) {
+                    if (report.status === 'awaiting_deploy') this.move(report, 'deployed', note)
+                }
+                await push(`${label} 已部署`, note)
+                return
+            }
+            case 'rolled_back': {
+                console.warn(`[deploy] Run ${run.id} rolled back: ${firstLine(run.error)}`)
+                for (const report of this.reportsOf(run)) {
+                    if (report.status !== 'awaiting_deploy' || !report.fix) continue
+                    this.deps.store.bugReports.setFix(report.id, { ...report.fix, startedAt: this.now() })
+                    this.move(report, 'fixing', '上线后发现新问题，已经撤回，继续修')
+                    await this.deps.sendToTask(report.fix.taskId, buildRollbackMessage(run.error ?? '（没有记录）'))
+                        .catch((error) => console.warn(`[deploy] Telling fix card ${report.fix?.taskId} failed:`, error))
+                }
+                await push(`${label} 已回滚`, `${firstLine(run.error)}。自动检查已暂停。`)
+                return
+            }
+            default:
+                return
+        }
+    }
+}

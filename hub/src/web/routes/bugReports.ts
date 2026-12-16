@@ -13,9 +13,12 @@ import {
     type BugReportIntakeStatusResponse,
     type BugReportListResponse,
     type BugReportResponse,
-    type BugReportSummary
+    type BugReportSummary,
+    type DeployRunListResponse,
+    type DeployRunResponse
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
+import { z } from 'zod'
 import { buildBugReportContext } from '../../bugReports/context'
 import { hubLogRing, type LogRing } from '../../bugReports/logRing'
 import type { BugReportUpdate } from '../../bugReports/notify'
@@ -24,6 +27,8 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import type { DeployActionResult, DeployService } from '../../deploy/service'
+import { toDeployRun } from '../../store/deployRunStore'
 
 /**
  * Bug reports filed from the web app (step 1 of
@@ -70,7 +75,13 @@ export type BugReportRoutesOptions = {
     forwardReply?: (report: StoredBugReport, text: string, actorName: string | null, eventId: string) => Promise<void>
     /** The fix card asked the reporter something: pass their answer on. */
     relayToFix?: (report: StoredBugReport, text: string) => void
+    /** One-tap deploys, when `DUGONG_DEPLOY_CONFIG` is set. */
+    getDeployer?: () => DeployService | null
 }
+
+const DeployActionRequestSchema = z.object({
+    workspaceUserId: z.string().min(1).nullable().optional()
+})
 
 /**
  * The reporter wrote back. While triage is waiting for an answer, the reply
@@ -222,6 +233,32 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         const response: BugReportListResponse = { reports: rows.map(toSummary), isAdmin: viewer.isAdmin }
         return c.json(response)
     })
+
+    // Deploys (design §4): admins only. Before `/bug-reports/:id`.
+    app.get('/bug-reports/deploys', (c) => {
+        const viewer = resolveViewer(c, c.req.query('workspaceUser'))
+        if (!viewer.isAdmin) return c.json({ error: 'Only admins can see deploys' }, 403)
+        const deployer = options.getDeployer?.() ?? null
+        const response: DeployRunListResponse = deployer ? deployer.list() : { configured: false, paused: false, runs: [] }
+        return c.json(response)
+    })
+
+    const deployAction = (action: (deployer: DeployService, runId: string) => Promise<DeployActionResult>) => async (c: Context<WebAppEnv>) => {
+        const parsed = DeployActionRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+        if (!parsed.success) return c.json({ error: 'Invalid request' }, 400)
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        if (!viewer.isAdmin) return c.json({ error: 'Only admins can deploy' }, 403)
+        const deployer = options.getDeployer?.() ?? null
+        if (!deployer) return c.json({ error: 'Deploys are not configured on this hub' }, 503)
+        const result = await action(deployer, c.req.param('id') ?? '')
+        if (!result.ok) return c.json({ error: result.error }, result.status)
+        console.log(`[deploy] ${viewer.user?.name ?? 'admin'}: ${c.req.path.split('/').pop()} ${result.run.id}`)
+        const response: DeployRunResponse = { run: toDeployRun(result.run) }
+        return c.json(response)
+    }
+    app.post('/bug-reports/deploys/check', deployAction((deployer) => deployer.discover(true)))
+    app.post('/bug-reports/deploys/:id/confirm', deployAction((deployer, id) => deployer.confirm(id)))
+    app.post('/bug-reports/deploys/:id/cancel', deployAction((deployer, id) => deployer.cancel(id)))
 
     app.get('/bug-reports/:id', (c) => {
         const viewer = resolveViewer(c, c.req.query('workspaceUser'))

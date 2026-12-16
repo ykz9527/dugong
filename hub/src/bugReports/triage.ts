@@ -278,18 +278,22 @@ export class BugTriageService {
     enqueue(reportId: string): Promise<void> {
         if (!this.queue.includes(reportId)) this.queue.push(reportId)
         if (!this.running) {
+            // Cleared inside the body, in the same tick the queue runs dry:
+            // an id enqueued before a `.finally` ran would sit unprocessed.
             this.running = (async () => {
-                while (this.queue.length > 0) {
-                    const next = this.queue.shift() as string
-                    try {
-                        await this.triage(next)
-                    } catch (error) {
-                        console.error(`[bugReports] Triage of ${next} failed:`, error)
+                try {
+                    while (this.queue.length > 0) {
+                        const next = this.queue.shift() as string
+                        try {
+                            await this.triage(next)
+                        } catch (error) {
+                            console.error(`[bugReports] Triage of ${next} failed:`, error)
+                        }
                     }
+                } finally {
+                    this.running = null
                 }
-            })().finally(() => {
-                this.running = null
-            })
+            })()
         }
         return this.running
     }

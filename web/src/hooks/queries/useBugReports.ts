@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { AddBugReportEventRequest, BugReport, BugReportListResponse, CreateBugReportRequest, ReplyBugReportRequest, UpdateBugReportTriageRequest } from '@hapi/protocol'
+import { DEPLOY_RUN_ACTIVE, type AddBugReportEventRequest, type BugReport, type BugReportListResponse, type CreateBugReportRequest, type DeployRunListResponse, type ReplyBugReportRequest, type UpdateBugReportTriageRequest } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -67,5 +67,30 @@ export function useUpdateBugReportTriage(api: ApiClient | null, id: string) {
             return (await api.updateBugReportTriage(id, payload)).report
         },
         onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+/** Admins only. Polls while a run is moving: the deploy process writes its steps as it goes. */
+export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | null) {
+    return useQuery<DeployRunListResponse>({
+        queryKey: queryKeys.deployRuns(workspaceUserId),
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getDeployRuns(workspaceUserId)
+        },
+        enabled: Boolean(api),
+        refetchOnWindowFocus: true,
+        refetchInterval: (query) => query.state.data?.runs.some((run) => DEPLOY_RUN_ACTIVE.includes(run.status)) ? 5000 : false
+    })
+}
+
+export function useDeployAction(api: ApiClient | null, workspaceUserId: string | null) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm' | 'cancel'; runId: string }) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.deployAction(action, workspaceUserId)).run
+        },
+        onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
     })
 }

@@ -42,6 +42,7 @@ export const queryKeys = {
     workspaceUsers: ['workspace-users'] as const,
     // One prefix so filing or moving a report refreshes every list and detail.
     bugReports: ['bug-reports'] as const,
+    deployRuns: (workspaceUserId: string | null) => ['bug-reports', 'deploys', workspaceUserId ?? ''] as const,
     bugReportList: (scope: 'mine' | 'all', workspaceUserId: string | null) => ['bug-reports', 'list', scope, workspaceUserId ?? ''] as const,
     bugReport: (id: string, workspaceUserId: string | null) => ['bug-reports', 'detail', id, workspaceUserId ?? ''] as const,
     // Task assistant, per workspace user. One prefix so an SSE nudge can drop

@@ -19,6 +19,7 @@ import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
 import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL, BUG_REPORT_FIX_INDEX_SQL } from './bugReportStore'
 import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
+import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 
 export type {
     NativeDevicePlatform,
@@ -71,7 +72,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 40
+export const SCHEMA_VERSION: number = 41
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -95,7 +96,8 @@ const REQUIRED_TABLES = [
     'task_schedule_slots',
     'bug_reports',
     'bug_report_events',
-    'task_feedback'
+    'task_feedback',
+    'deploy_runs'
 ] as const
 
 /**
@@ -340,6 +342,7 @@ export class Store {
     readonly assistant: AssistantStore
     readonly bugReports: BugReportStore
     readonly taskFeedback: TaskFeedbackStore
+    readonly deployRuns: DeployRunStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -400,6 +403,7 @@ export class Store {
         this.assistant = new AssistantStore(this.db)
         this.bugReports = new BugReportStore(this.db)
         this.taskFeedback = new TaskFeedbackStore(this.db)
+        this.deployRuns = new DeployRunStore(this.db)
     }
 
     /**
@@ -636,6 +640,7 @@ export class Store {
             37: () => this.migrateFromV37ToV38(),
             38: () => this.migrateFromV38ToV39(),
             39: () => this.migrateFromV39ToV40(),
+            40: () => this.migrateFromV40ToV41(),
         })
 
         if (currentVersion === 0) {
@@ -913,6 +918,7 @@ export class Store {
         this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
+        this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1411,6 +1417,11 @@ export class Store {
         this.addColumnIfMissing('bug_reports', 'fix_task_id')
         this.addColumnIfMissing('bug_reports', 'fix')
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
+    }
+
+    /** v40->v41: one-tap deploys of merged fixes. */
+    private migrateFromV40ToV41(): void {
+        this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with
