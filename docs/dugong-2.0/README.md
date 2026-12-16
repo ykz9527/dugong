@@ -9,6 +9,7 @@
 | `overview.html` | 一页总览：信任曲线、能力地图（已有 / 部分 / 没有）、路线图、9 个决定 |
 | `factory-gap-analysis.md` | 完整调研：真实使用统计、现有能力（带代码位置）、缺口 F1–F16、参考仓库 A–H、阶段 0–4、决定 D1–D9 |
 | `borrow-plan.html` | 三个参考仓库怎么借鉴：拿什么、落到哪个模块、排期、每个 PR 的验收、要避开的坑 |
+| `handoff-explained.html` | 交付单怎么来、怎么用：一张卡的 5 步、三个按钮、和「软件工厂」的关系 |
 | `frontend-changes.html` | 前端会变多少：2.0 主界面示意稿、7 处改动、不变的部分、怎么只影响试点用户 |
 | `bug-report-autofix-design.md` | 另一张卡：bug 报告自动修复。和本计划共用验证工具（A）和自动审（C） |
 

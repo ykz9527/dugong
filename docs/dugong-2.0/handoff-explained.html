@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>交付单是怎么来的</title>
+<style>
+:root{--g1:#f2f2f2;--g2:#dadada;--g3:#8f8f8f;--g4:#6b6b6b;--red:#d12a1e;--black:#0b0b0b}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#fff;color:var(--black);font:15px/1.6 "Host Grotesk","PingFang SC","Noto Sans CJK SC","Noto Sans SC",system-ui,sans-serif}
+.wrap{max-width:1440px;margin:0 auto;padding:36px 28px 50px}
+.eyebrow{font-size:12px;font-weight:600;color:var(--g4)}
+h1{font-size:32px;line-height:1.25;font-weight:500;letter-spacing:-0.03em;margin:10px 0 8px}
+h2{font-size:22px;font-weight:500;letter-spacing:-0.02em;margin:4px 0 16px}
+.lead{font-size:16px;color:var(--g4);max-width:980px}
+section{border-top:1px solid var(--black);padding:26px 0 32px;margin-top:26px}
+.hint{color:var(--g4)}
+.red{color:var(--red)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--black);flex:none}
+.dot.red{background:var(--red)}.dot.grey{background:var(--g3)}
+.pill{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--g2);border-radius:999px;padding:0 9px;font-size:11px;font-weight:600;white-space:nowrap}
+.pill.line{border-color:var(--black)}
+.btn{display:inline-flex;border-radius:999px;padding:2px 12px;font-size:12px;font-weight:600;border:1px solid var(--black)}
+.btn.p{background:var(--black);color:#fff}
+.who{display:inline-flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+
+.steps{display:grid;grid-template-columns:repeat(5,1fr);gap:0}
+.step{border-left:1px solid var(--g2);padding:0 16px 0 16px;display:flex;flex-direction:column}
+.step:first-child{border-left:none;padding-left:0}
+.num{width:26px;height:26px;border-radius:50%;border:1px solid var(--black);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:13px}
+.num.r{background:var(--red);border-color:var(--red);color:#fff}
+.st{font-size:16px;font-weight:500;margin:10px 0 2px;letter-spacing:-0.01em}
+.lane{font-size:12px;margin:2px 0 10px}
+.mock{border:1px solid var(--black);padding:10px;font-size:12px;min-height:200px;background:#fff}
+.mock .row{display:flex;gap:6px;align-items:center;padding:3px 0}
+.mock .row .hint{white-space:nowrap}
+.msg{background:var(--g1);padding:6px 8px;margin:4px 0}
+.ag{padding:4px 0}
+.tool{border-top:1px solid var(--g2);border-bottom:1px solid var(--g2);padding:4px 0;margin:4px 0;font-family:ui-monospace,Menlo,monospace;font-size:11px}
+.ho{border:1px solid var(--black);padding:6px 8px;margin-top:4px}
+.ho li{list-style:none;padding:1px 0}
+.cap{font-size:13px;margin-top:10px}
+.cap b{font-weight:600}
+.no{margin-top:8px;font-size:12px;color:var(--g4)}
+
+.use{display:grid;grid-template-columns:repeat(3,1fr);gap:0 26px}
+.use > div{border-top:1px solid var(--g2);padding:12px 0}
+.use .t{display:flex;gap:8px;align-items:center;font-size:16px;font-weight:500;margin-bottom:4px}
+.use p{font-size:13px;color:var(--g4)}
+
+.prod{display:grid;grid-template-columns:repeat(6,1fr);align-items:stretch;margin-top:6px}
+.stn{border:1px solid var(--black);border-left:none;padding:10px 12px;position:relative}
+.stn:first-child{border-left:1px solid var(--black)}
+.stn .k{font-size:12px;font-weight:600;color:var(--g4)}
+.stn .v{font-size:15px;font-weight:500;margin:2px 0}
+.stn p{font-size:12px;color:var(--g4)}
+.stn .tag{position:absolute;top:10px;right:10px;display:inline-flex;gap:5px;align-items:center;border:1px solid var(--g2);border-radius:999px;padding:0 8px;font-size:11px;font-weight:600}
+.loop{font-size:12px;color:var(--g4);margin-top:8px;display:flex;gap:10px;align-items:center}
+.cmp{width:100%;border-collapse:collapse;font-size:14px;margin-top:6px}
+.cmp th{text-align:left;font-size:12px;color:var(--g4);font-weight:600;border-bottom:1px solid var(--black);padding:6px 12px 6px 0}
+.cmp td{border-bottom:1px solid var(--g2);padding:8px 12px 8px 0;vertical-align:top}
+</style>
+</head>
+<body><div class="wrap">
+
+<div class="eyebrow">dugong 2.0 · 交付单是怎么来的（示意，数据是编的）</div>
+<h1>交付单由 agent 提交，不是你写的；hub 验过才让卡进「审阅中」。</h1>
+<p class="lead">今天 agent 说完「改好了」就停下，卡就算 review 了。2.0 里，agent 必须调用一个工具交一张单子：改了什么、你的每条要求怎么验的、证据在哪。hub 收到后再自动叫另一个模型审、等 CI。都过了，单子才出现在你面前。</p>
+
+<section>
+    <div class="eyebrow">一张卡从开到交付</div>
+    <h2>前 4 步你不用管；第 5 步是你唯一要做的事</h2>
+    <div class="steps">
+        <div class="step">
+            <div class="num">1</div>
+            <div class="st">你开卡</div>
+            <div class="lane hint">泳道：在干活</div>
+            <div class="mock">
+                <div class="msg">模型列表要跟着各台机器的 CLI 走。离线的机器显示上次的结果。</div>
+                <div class="no" style="margin-top:14px">和今天一样：写需求、选目录和 agent。</div>
+            </div>
+            <div class="cap"><span class="who"><i class="dot red"></i>你</span>　写需求，和今天一样</div>
+        </div>
+        <div class="step">
+            <div class="num">2</div>
+            <div class="st">agent 干活、自己验证</div>
+            <div class="lane hint">泳道：在干活</div>
+            <div class="mock">
+                <div class="ag">改 hub 和网页……</div>
+                <div class="tool">dugong-verify up</div>
+                <div class="tool">goto /settings · screenshot</div>
+                <div class="tool">assert 两台机器各有列表 ✓</div>
+                <div class="ag">开 PR #24</div>
+            </div>
+            <div class="cap"><span class="who"><i class="dot"></i>agent</span>　在隔离的 hub 里点页面、截图、跑测试</div>
+        </div>
+        <div class="step">
+            <div class="num">3</div>
+            <div class="st">agent 提交交付单</div>
+            <div class="lane hint">泳道：还在「在干活」</div>
+            <div class="mock">
+                <div class="tool">submit_handoff</div>
+                <div class="ho"><ul>
+                    <li><b>改动</b>　hub 按机器缓存列表…</li>
+                    <li><b>验收</b>　✓ 各机器各自列出</li>
+                    <li>　　　✓ 离线显示上次结果</li>
+                    <li>　　　<span class="red">?</span> 旧版 CLI 怎么办</li>
+                    <li><b>证据</b>　2 张截图 · 测试输出</li>
+                </ul></div>
+            </div>
+            <div class="cap"><span class="who"><i class="dot"></i>agent</span>　把你的每条要求写成一项，配上证据</div>
+            <div class="no">验收项从你的开卡需求里来。agent 做不到的写「?」交给你定，不许假装做完了。</div>
+        </div>
+        <div class="step">
+            <div class="num">4</div>
+            <div class="st">hub 把关</div>
+            <div class="lane hint">泳道：还在「在干活」</div>
+            <div class="mock">
+                <div class="row"><span class="pill line">自动 · 审阅</span><span class="hint">另一个模型</span></div>
+                <div class="ag">次要 2 条，无重大 ✓</div>
+                <div class="row" style="margin-top:6px"><span class="pill line">自动 · CI</span></div>
+                <div class="ag">PR #24 全绿 ✓</div>
+                <div class="no" style="margin-top:10px">有重大问题或 CI 红了：直接打回 agent，你看不到这张单。连续 5 轮不过才找你。</div>
+            </div>
+            <div class="cap"><span class="who"><i class="dot grey"></i>hub</span>　检查有没有证据、叫别的模型审、等 CI</div>
+        </div>
+        <div class="step">
+            <div class="num r">5</div>
+            <div class="st">你验收</div>
+            <div class="lane"><span class="red">泳道：审阅中</span></div>
+            <div class="mock">
+                <div class="ho" style="margin-top:0"><ul>
+                    <li><b>验收</b>　✓ ✓ <span class="red">?</span></li>
+                    <li><b>证据</b>　▢ ▢ ▢</li>
+                    <li><b>自动审</b>　次要 2 条</li>
+                </ul></div>
+                <div class="row" style="margin-top:8px;flex-wrap:wrap"><span class="btn p">接受</span><span class="btn">打回…</span><span class="btn">合并并部署</span></div>
+                <div class="no">在会话页顶部看到它，聊天记录还在下面。</div>
+            </div>
+            <div class="cap"><span class="who"><i class="dot red"></i>你</span>　看 3 样东西，按一个按钮</div>
+        </div>
+    </div>
+</section>
+
+<section>
+    <div class="eyebrow">你怎么用它</div>
+    <h2>三个按钮，各自之后发生什么</h2>
+    <div class="use">
+        <div><div class="t"><span class="btn p">接受</span></div><p>卡进「已完成」，不碰 PR。适合研究、文档这类卡，或者你想自己合并的时候。</p></div>
+        <div><div class="t"><span class="btn">打回…</span></div><p>写一句哪里不对，比如「旧版 CLI 要隐藏，不要显示上次结果」。这句话发回原会话，卡回到「在干活」。agent 改完会交第 2 版交付单，你只看和上一版的差别。</p></div>
+        <div><div class="t"><span class="btn">合并并部署</span></div><p>hub 合并 PR，再按项目配的部署步骤去部署。今天你要说「我合并了」「部署吧」，2.0 里就是这一个按钮。</p></div>
+    </div>
+    <p class="hint" style="font-size:13px;margin-top:12px">你随时可以不等交付单，直接在会话里插话，和今天一样。agent 停了却没交单子的卡不会进「审阅中」，而是进「需要你」，标「停了没交付」。</p>
+</section>
+
+<section>
+    <div class="eyebrow">这就是软件工厂吗</div>
+    <h2>交付单只是工厂的「出厂检验单」，工厂是整条产线</h2>
+    <div class="prod">
+        <div class="stn"><div class="k">进料</div><div class="v">活从哪来</div><p>你开卡；以后 bug 报告、CI 失败、定时任务也能自动开卡</p></div>
+        <div class="stn"><div class="k">加工</div><div class="v">agent 干活</div><p>每张卡一个 worktree，多张并行</p></div>
+        <div class="stn"><div class="k">质检</div><div class="v">自动验证 + 审</div><p>dugong-verify 取证、换模型审、CI</p></div>
+        <div class="stn me"><span class="tag"><i class="dot red"></i>交付单</span><div class="k">出厂</div><div class="v">你签收</div><p>人只在这里出现</p></div>
+        <div class="stn"><div class="k">发货</div><div class="v">合并、部署</div><p>一个按钮</p></div>
+        <div class="stn"><div class="k">改进产线</div><div class="v">纠正变规则</div><p>你打回的理由沉淀成 lint、规则、skill，下一张卡不再犯</p></div>
+    </div>
+    <div class="loop"><span>↺</span>最后一站接回质检：产线越改越准，你需要打回的次数越来越少。</div>
+
+    <table class="cmp" style="margin-top:22px">
+        <thead><tr><th></th><th>手工作坊（1.0）</th><th>工厂（2.0）</th></tr></thead>
+        <tbody>
+            <tr><td>你在哪</td><td>站在每个工人旁边看着干</td><td>站在出口验货</td></tr>
+            <tr><td>怎么知道好了</td><td>工人说「好了」</td><td>单子上有检验记录</td></tr>
+            <tr><td>出了错</td><td>你当场纠正，下次可能还错</td><td>纠正写进产线规则</td></tr>
+            <tr><td>能做多少</td><td>看你盯得过来几个</td><td>看你验得过来几张单</td></tr>
+        </tbody>
+    </table>
+</section>
+
+</div></body></html>
