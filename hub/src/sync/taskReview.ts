@@ -5,6 +5,7 @@ import {
     findPullByHead,
     getDefaultBranch,
     getPull,
+    getPullDiff,
     isGitHostOwner,
     parseGitRemote,
     resolveGitHostTarget,
@@ -260,15 +261,26 @@ export class TaskReviewService {
     }
 
     private async readPull(url: string, number: number): Promise<TaskReviewResult<TaskPullRequest>> {
+        const target = await this.targetForPull(url)
+        if (target.outcome !== 'ok') return target
+        return await getPull(target.value, number)
+    }
+
+    /** The unified diff of a PR the hub can read (dugong 2.0 automatic review). */
+    async readPullDiff(pull: Pick<TaskPullRequest, 'url' | 'number'>): Promise<TaskReviewResult<string>> {
+        const target = await this.targetForPull(pull.url)
+        if (target.outcome !== 'ok') return target
+        return await getPullDiff(target.value, pull.number)
+    }
+
+    private async targetForPull(url: string): Promise<TaskReviewResult<GitHostTarget>> {
         const parsed = parsePullRequestUrl(url)
         if (!parsed) {
             return { outcome: 'rejected', message: `Could not parse pull request URL: ${url}` }
         }
         // Rebuild a target from the URL: `resolveGitHostTarget` takes a git
         // remote, and an https PR URL parses identically for these purposes.
-        const target = resolveGitHostTarget(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`, await this.deps.readTokens())
-        if (target.outcome !== 'ok') return target
-        return await getPull(target.value, number)
+        return resolveGitHostTarget(`https://${parsed.host}/${parsed.owner}/${parsed.repo}`, await this.deps.readTokens())
     }
 
     /** Drop the cached PR — used when it was opened against the wrong repo, or

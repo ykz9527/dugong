@@ -216,6 +216,39 @@ export const TaskPullRequestSchema = z.object({
 
 export type TaskPullRequest = z.infer<typeof TaskPullRequestSchema>
 
+/**
+ * dugong 2.0 step C1: a second model reads a pilot card's PR once per head
+ * commit. Major findings go back to the card's agent; the rest stay on the card.
+ */
+export const TASK_AUTO_REVIEW_SEVERITIES = ['major', 'minor'] as const
+export const TaskAutoReviewSeveritySchema = z.enum(TASK_AUTO_REVIEW_SEVERITIES)
+export type TaskAutoReviewSeverity = z.infer<typeof TaskAutoReviewSeveritySchema>
+
+export const TaskAutoReviewFindingSchema = z.object({
+    severity: TaskAutoReviewSeveritySchema,
+    file: z.string(),
+    /** First line in the new file, when the model could point at one. */
+    line: z.number().int().positive().nullable(),
+    title: z.string(),
+    detail: z.string()
+})
+export type TaskAutoReviewFinding = z.infer<typeof TaskAutoReviewFindingSchema>
+
+export const TaskAutoReviewSchema = z.object({
+    taskId: z.string(),
+    headSha: z.string(),
+    prNumber: z.number(),
+    /** Model that wrote the review; never the one that wrote the code. */
+    model: z.string(),
+    /** `failed`: the model's answer was unusable twice; this commit is not retried. */
+    outcome: z.enum(['ok', 'failed']),
+    summary: z.string().nullable(),
+    findings: z.array(TaskAutoReviewFindingSchema),
+    error: z.string().nullable(),
+    createdAt: z.number()
+})
+export type TaskAutoReview = z.infer<typeof TaskAutoReviewSchema>
+
 export const TaskSchema = z.object({
     id: z.string(),
     namespace: z.string(),

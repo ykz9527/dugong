@@ -16,7 +16,7 @@ import type { TaskPullRequest } from '@hapi/protocol'
 
 export const CI_REWORK_LIMIT = 5
 
-export type TaskFeedbackKind = 'ci' | 'conflict' | 'review'
+export type TaskFeedbackKind = 'ci' | 'conflict' | 'review' | 'autoreview'
 
 export type TaskFeedbackItem = {
     kind: TaskFeedbackKind

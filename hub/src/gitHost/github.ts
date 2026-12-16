@@ -83,7 +83,8 @@ function messageFrom(body: unknown, fallback: string): string {
 async function call<T>(
     url: string,
     init: RequestInit,
-    target: GitHostTarget
+    target: GitHostTarget,
+    read: (response: Response) => Promise<T> = async (response) => await response.json() as T
 ): Promise<GitHostResult<T>> {
     let response: Response
     try {
@@ -100,7 +101,7 @@ async function call<T>(
     }
 
     if (response.ok) {
-        return { outcome: 'ok', value: await response.json() as T }
+        return { outcome: 'ok', value: await read(response) }
     }
 
     const body = await response.json().catch(() => null)
@@ -355,4 +356,17 @@ export async function getPull(
     if (result.outcome !== 'ok') return result
 
     return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value)) }
+}
+
+/** The PR's unified diff, as `git diff base...head` would print it. */
+export async function getPullDiff(
+    target: GitHostTarget,
+    number: number
+): Promise<GitHostResult<string>> {
+    return await call<string>(
+        repoUrl(target, `/pulls/${number}`),
+        { method: 'GET', headers: { accept: 'application/vnd.github.diff' } },
+        target,
+        async (response) => await response.text()
+    )
 }

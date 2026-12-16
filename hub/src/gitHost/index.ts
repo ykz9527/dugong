@@ -10,7 +10,7 @@ export type {
     GitHostTarget,
     PullSnapshot
 } from './types'
-export { createPull, findPullByHead, getPull, getDefaultBranch, rollUpChecks } from './github'
+export { createPull, findPullByHead, getPull, getPullDiff, getDefaultBranch, rollUpChecks } from './github'
 
 /**
  * The namespace that owns the hub's git host tokens. The tokens are global

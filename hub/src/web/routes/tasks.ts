@@ -795,6 +795,13 @@ export function createTasksRoutes(options: {
         return c.json({ runs })
     })
 
+    /** dugong 2.0 C1: the automatic reviews of the card's PR, newest first. Empty outside the pilot. */
+    app.get('/tasks/:id/auto-reviews', (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+        return c.json({ reviews: store.taskAutoReviews.list(resolved.row.id) })
+    })
+
     app.delete('/tasks/:id', async (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved

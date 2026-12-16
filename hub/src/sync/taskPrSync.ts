@@ -13,6 +13,7 @@ import {
     type TaskFeedbackItem,
     type TaskFeedbackKind
 } from './taskFeedback'
+import type { TaskAutoReviewService } from './taskAutoReview'
 import { readStoredPull, type TaskReviewService } from './taskReview'
 
 /**
@@ -34,6 +35,7 @@ import { readStoredPull, type TaskReviewService } from './taskReview'
  * After each read, B2's feedback (`taskFeedback.ts`) goes back into the card's
  * own session: red CI, a conflict, a change request. Each is sent once per head
  * commit and remembered in the database, so a hub restart does not repeat it.
+ * Then C1's automatic review (`taskAutoReview.ts`) looks at the card.
  *
  * Pilot cards only; the hub is polled from the intranet because no webhook can
  * reach it.
@@ -82,6 +84,8 @@ export type TaskPrSyncDeps = {
     deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
     /** CI stayed red for `CI_REWORK_LIMIT` rounds: a person has to look. Once per streak. */
     escalate: (task: StoredTask, message: string) => void
+    /** C1; absent in tests that are not about it. */
+    autoReview?: Pick<TaskAutoReviewService, 'consider'>
     intervalMs?: number
     now?: () => number
     log?: (message: string) => void
@@ -139,7 +143,7 @@ export class TaskPrSync {
                     this.log(`refresh ${task.id}: ${result.outcome}`)
                     continue
                 }
-                await this.sendFeedback(task, result.value)
+                await this.afterRead(task, result.value)
             }
         } finally {
             this.polling = false
@@ -152,11 +156,18 @@ export class TaskPrSync {
             const result = await this.deps.review.adoptPullRequest(taskId, namespace, url)
             if (result.outcome === 'ok') {
                 const task = this.deps.store.tasks.getByNamespace(taskId, namespace)
-                if (task) await this.sendFeedback(task, result.value)
+                if (task) await this.afterRead(task, result.value)
                 return
             }
             this.log(`claim ${url} for ${taskId}: ${'message' in result ? result.message : result.outcome}`)
         }
+    }
+
+    private async afterRead(task: StoredTask, pull: TaskPullRequest): Promise<void> {
+        await this.sendFeedback(task, pull)
+        // Re-read: feedback that was just delivered sent the card back to work.
+        const current = this.deps.store.tasks.getByNamespace(task.id, task.namespace)
+        if (current) void this.deps.autoReview?.consider(current, pull)
     }
 
     /** Tell the agent what is wrong with its PR, once per problem per commit. */

@@ -888,6 +888,19 @@ describe('GET /api/tasks/:id/runs', () => {
     })
 })
 
+describe('GET /api/tasks/:id/auto-reviews', () => {
+    it('returns the card\'s automatic reviews, newest first', async () => {
+        const task = makeTask()
+        const review = { taskId: task.id, headSha: 'a', prNumber: 1, model: 'opus', outcome: 'ok' as const, summary: 's', findings: [], error: null, createdAt: 1 }
+        store.taskAutoReviews.record(review)
+        store.taskAutoReviews.record({ ...review, headSha: 'b', createdAt: 2 })
+
+        const body = await (await app.request(`/api/tasks/${task.id}/auto-reviews`)).json() as { reviews: Array<{ headSha: string }> }
+        expect(body.reviews.map((entry) => entry.headSha)).toEqual(['b', 'a'])
+        expect((await app.request('/api/tasks/missing/auto-reviews')).status).toBe(404)
+    })
+})
+
 describe('pull request routes', () => {
     it('opens a pull request and caches it on the task', async () => {
         stubFetch([

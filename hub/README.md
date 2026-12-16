@@ -52,6 +52,7 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `VAPID_SUBJECT` - Contact email/URL for Web Push.
 - `DUGONG_HUB_LABEL` - Name this hub gives itself in bug reports, e.g. `37.1` (default: hostname:port).
 - `DUGONG_PILOT_USERS` - Comma-separated workspace user ids or names (owner namespace) who get the dugong 2.0 behaviour (`docs/dugong-2.0/README.md`). Unset: 2.0 is off for everyone.
+- `DUGONG_AUTO_REVIEW_MODEL` - Model for dugong 2.0's automatic PR review of pilot cards (one prompt on the runner on the hub's own host, every tool off). Default: never the author's model: `opus` for cards whose agent is not one of these models (Codex, agy, â€¦), otherwise whichever of `opus` and `sonnet` did not write the code.
 - `DUGONG_BUG_ADMINS` - Comma-separated workspace user ids or names (owner namespace) who see and handle every bug report. Unset: everyone in the owner namespace.
 - `DUGONG_BUG_INTAKE_TOKEN` - Makes this hub the bug report center: other hubs presenting this token may forward reports to it. Unset: intake is off.
 - `DUGONG_BUG_CENTER_URL`, `DUGONG_BUG_CENTER_TOKEN` - Forward this hub's bug reports to the center at that URL with its intake token (both or neither). Reports are kept here too; the center owns their status, and this hub mirrors it every minute and pushes the reporter.
@@ -156,6 +157,7 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `POST /api/tasks/:id/start`, `POST /api/tasks/:id/cancel` - Start a run, stop the running one.
 - `POST /api/tasks/:id/archive`, `POST /api/tasks/:id/unarchive` - Archive (optionally stopping the run) and restore.
 - `GET /api/tasks/:id/runs` - Run history.
+- `GET /api/tasks/:id/auto-reviews` - dugong 2.0 automatic reviews of the card's PR, newest first (pilot cards only).
 - `POST /api/tasks/:id/pr`, `POST /api/tasks/:id/pr/refresh`, `DELETE /api/tasks/:id/pr` - Open, refresh, or forget the task's pull request.
 
 ### Task schedules (`src/web/routes/taskSchedules.ts`)

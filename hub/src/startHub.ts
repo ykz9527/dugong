@@ -1,5 +1,5 @@
 import { createConfiguration, type ConfigSource } from './configuration'
-import { Store, type StoredBugReport } from './store'
+import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { TaskOrchestrator, toTaskUpdatedEvent } from './sync/taskOrchestrator'
 import { TaskScheduler } from './sync/taskScheduler'
@@ -8,6 +8,8 @@ import { AssistantCompaction, readCompactThreshold } from './sync/assistantCompa
 import { NativeNotificationComposer } from './notifications/nativeNotificationComposer'
 import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
+import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
+import type { TaskFeedbackKind } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
@@ -453,34 +455,55 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     // dugong 2.0 B1, pilot cards only: claim PRs agents open themselves and
     // keep every open one current.
+    // B2: feedback goes into the card's own conversation, reopened if the
+    // agent has finished, marked as the hub's so it never counts as a
+    // person's message.
+    const deliverFeedback = async (task: StoredTask, text: string, kind: TaskFeedbackKind): Promise<boolean> => {
+        const engine = syncEngine
+        if (!engine) return false
+        const send = async (sessionId: string) => {
+            await engine.sendMessage(sessionId, { text, sentFrom: 'automation', automation: kind })
+            return true
+        }
+        try {
+            const live = task.currentSessionId ? engine.getSession(task.currentSessionId) : undefined
+            if (live?.active) return await send(live.id)
+            const resumed = await taskOrchestrator?.continueTask(task.id, task.namespace, { origin: 'followup' })
+            return resumed?.outcome === 'started' ? await send(resumed.sessionId) : false
+        } catch (error) {
+            console.error(`[TaskPrSync] deliver to ${task.id} failed:`, error)
+            return false
+        }
+    }
+    const escalateFeedback = (task: StoredTask, message: string): void => {
+        console.log(`[TaskPrSync] ${task.id}: ${message}`)
+        if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
+    }
+    // C1: one prompt on a runner, Claude with every tool off.
+    const autoReview = new TaskAutoReviewService({
+        store,
+        readDiff: (pull) => taskReview.readPullDiff(pull),
+        complete: async (request) => {
+            const engine = syncEngine
+            const machine = engine ? pickHostMachine(engine) : undefined
+            if (!engine || !machine) throw new AutoReviewUnavailableError('no runner online to review with')
+            try {
+                return await engine.oneShotPrompt(machine.id, request)
+            } catch (error) {
+                throw new AutoReviewUnavailableError(error instanceof Error ? error.message : String(error))
+            }
+        },
+        deliver: deliverFeedback,
+        escalate: escalateFeedback,
+        modelOverride: process.env.DUGONG_AUTO_REVIEW_MODEL
+    })
     taskPrSync = new TaskPrSync({
         store,
         pilot,
         review: taskReview,
-        // B2: feedback goes into the card's own conversation, reopened if the
-        // agent has finished, marked as the hub's so it never counts as a
-        // person's message.
-        deliver: async (task, text, kind) => {
-            const engine = syncEngine
-            if (!engine) return false
-            const send = async (sessionId: string) => {
-                await engine.sendMessage(sessionId, { text, sentFrom: 'automation', automation: kind })
-                return true
-            }
-            try {
-                const live = task.currentSessionId ? engine.getSession(task.currentSessionId) : undefined
-                if (live?.active) return await send(live.id)
-                const resumed = await taskOrchestrator?.continueTask(task.id, task.namespace, { origin: 'followup' })
-                return resumed?.outcome === 'started' ? await send(resumed.sessionId) : false
-            } catch (error) {
-                console.error(`[TaskPrSync] deliver to ${task.id} failed:`, error)
-                return false
-            }
-        },
-        escalate: (task, message) => {
-            console.log(`[TaskPrSync] ${task.id}: ${message}`)
-            if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
-        }
+        deliver: deliverFeedback,
+        escalate: escalateFeedback,
+        autoReview
     })
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
     taskPrSync.start()

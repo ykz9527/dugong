@@ -39,7 +39,7 @@ const OPEN: TaskPullRequest = {
     isDraft: false, mergeable: null, checks: null, checkedAt: 1
 }
 
-function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store } = {}) {
+function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store; considered?: Array<{ taskId: string; column: string }> } = {}) {
     const store = options.store ?? new Store(':memory:')
     if (!options.store) store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
     const pilot = createPilot(store.workspaceUsers, ['Kai'])
@@ -62,6 +62,9 @@ function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store 
             return true
         },
         escalate: (task) => { escalated.push(task.id) },
+        autoReview: options.considered
+            ? { consider: async (task) => { options.considered?.push({ taskId: task.id, column: task.column }) } }
+            : undefined,
         log: () => {}
     })
 
@@ -96,6 +99,16 @@ describe('TaskPrSync', () => {
         await Bun.sleep(0)
 
         expect(adopted).toEqual([[mine.id, PR_URL]])
+    })
+
+    it('hands each polled card to the automatic review as it is after feedback', async () => {
+        const considered: Array<{ taskId: string; column: string }> = []
+        const { sync, card, store } = setup({ considered })
+        const task = card('/home/kai/a', { state: 'open' })
+        store.tasks.move(task.id, 'default', 'review')
+
+        await sync.poll()
+        expect(considered).toEqual([{ taskId: task.id, column: 'review' }])
     })
 
     it('polls open PRs on pilot cards only', async () => {
