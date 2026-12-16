@@ -865,9 +865,12 @@ export class MessageService {
             text: string
             localId?: string | null
             attachments?: AttachmentMetadata[]
-            sentFrom?: 'telegram-bot' | 'webapp'
+            /** `automation`: written by the hub itself (dugong 2.0 CI / review feedback), not by a person. */
+            sentFrom?: 'telegram-bot' | 'webapp' | 'automation'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
+            /** With `sentFrom: 'automation'`: what kind of feedback, for the chat to label it. */
+            automation?: string
             /**
              * Task assistant: what the person is looking at, for the CLI to put
              * in front of the prompt. Stored with the message (so it can be
@@ -905,6 +908,7 @@ export class MessageService {
             meta: {
                 sentFrom,
                 deliveryMode,
+                ...(payload.automation ? { automation: payload.automation } : {}),
                 ...(payload.taskContext ? { taskContext: payload.taskContext } : {})
             }
         }

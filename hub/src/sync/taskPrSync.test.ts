@@ -3,6 +3,7 @@ import type { TaskPullRequest } from '@hapi/protocol'
 import { createPilot } from '../pilot'
 import { Store } from '../store'
 import type { SyncEvent } from './syncEngine'
+import { shouldRecordSessionActivity } from './sessionActivity'
 import { TaskPrSync, extractPullRequestUrls } from './taskPrSync'
 import type { TaskReviewResult, TaskReviewService } from './taskReview'
 
@@ -33,18 +34,36 @@ describe('extractPullRequestUrls', () => {
 
 type Review = Pick<TaskReviewService, 'adoptPullRequest' | 'refreshPullRequest'>
 
-function setup(options: { refresh?: Review['refreshPullRequest'] } = {}) {
-    const store = new Store(':memory:')
-    store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+const OPEN: TaskPullRequest = {
+    url: PR_URL, number: 7, state: 'open', title: 't', headBranch: 'b', baseBranch: 'main',
+    isDraft: false, mergeable: null, checks: null, checkedAt: 1
+}
+
+function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store } = {}) {
+    const store = options.store ?? new Store(':memory:')
+    if (!options.store) store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
     const pilot = createPilot(store.workspaceUsers, ['Kai'])
     const adopted: Array<[string, string]> = []
     const refreshed: string[] = []
-    const ok = { outcome: 'ok', value: {} as TaskPullRequest } as const
+    const delivered: Array<{ taskId: string; text: string; kind: string }> = []
+    const escalated: string[] = []
+    const state = { pull: OPEN, deliverable: true }
     const review: Review = {
-        adoptPullRequest: async (taskId, _namespace, url) => { adopted.push([taskId, url]); return ok },
-        refreshPullRequest: options.refresh ?? (async (taskId) => { refreshed.push(taskId); return ok })
+        adoptPullRequest: async (taskId, _namespace, url) => { adopted.push([taskId, url]); return { outcome: 'ok', value: state.pull } },
+        refreshPullRequest: options.refresh ?? (async (taskId) => { refreshed.push(taskId); return { outcome: 'ok', value: state.pull } })
     }
-    const sync = new TaskPrSync({ store, pilot, review, log: () => {} })
+    const sync = new TaskPrSync({
+        store,
+        pilot,
+        review,
+        deliver: async (task, text, kind) => {
+            if (!state.deliverable) return false
+            delivered.push({ taskId: task.id, text, kind })
+            return true
+        },
+        escalate: (task) => { escalated.push(task.id) },
+        log: () => {}
+    })
 
     const card = (workdir: string, pull: Partial<TaskPullRequest> | null, sessionId?: string) => {
         const task = store.tasks.create({ namespace: 'default', title: 't', prompt: 'p', workdir, machineId: 'm', spawn: { flavor: 'claude' } })
@@ -60,7 +79,7 @@ function setup(options: { refresh?: Review['refreshPullRequest'] } = {}) {
         }
         return task
     }
-    return { store, sync, adopted, refreshed, card }
+    return { store, sync, adopted, refreshed, delivered, escalated, state, card }
 }
 
 const message = (sessionId: string, content: unknown) =>
@@ -113,12 +132,90 @@ describe('TaskPrSync', () => {
             review: {
                 adoptPullRequest: async () => { throw new Error('no claim expected') },
                 refreshPullRequest: async (taskId) => { refreshed.push(taskId); return { outcome: 'task-not-found' } }
-            }
+            },
+            deliver: async () => { throw new Error('no feedback expected') },
+            escalate: () => { throw new Error('no escalation expected') }
         })
         sync.start()
         sync.handleEvent(message('sess', claudeToolResult))
         await sync.poll()
         sync.stop()
         expect(refreshed).toEqual([])
+    })
+})
+
+const red = (sha: string): TaskPullRequest => ({
+    ...OPEN, headSha: sha, checks: 'failing', failingChecks: [{ name: 'test', url: 'https://ci/run/1' }]
+})
+
+describe('feedback to the agent (B2)', () => {
+    it('tells the agent about a red build once, and not again after a hub restart', async () => {
+        const { store, sync, delivered, state, card } = setup()
+        const task = card('/home/kai/a', { state: 'open' })
+        state.pull = red('aaaaaaa1')
+
+        await sync.poll()
+        await sync.poll()
+        expect(delivered).toHaveLength(1)
+        expect(delivered[0]).toMatchObject({ taskId: task.id, kind: 'ci' })
+        expect(delivered[0].text).toContain('https://ci/run/1')
+
+        const restarted = setup({ store })
+        restarted.state.pull = red('aaaaaaa1')
+        await restarted.sync.poll()
+        expect(restarted.delivered).toHaveLength(0)
+    })
+
+    it('sends conflict and change requests in the same message as the red build', async () => {
+        const { sync, delivered, state, card } = setup()
+        card('/home/kai/a', { state: 'open' })
+        state.pull = { ...red('aaaaaaa1'), mergeState: 'dirty', reviewDecision: 'changes_requested' }
+
+        await sync.poll()
+        expect(delivered).toHaveLength(1)
+        expect(delivered[0].text).toContain('conflicts with main')
+        expect(delivered[0].text).toContain('gh pr view 7 --comments')
+    })
+
+    it('stops after five red rounds, asks a person once, and starts over after green', async () => {
+        const { sync, delivered, escalated, state, card } = setup()
+        const task = card('/home/kai/a', { state: 'open' })
+
+        for (const sha of ['s1', 's2', 's3', 's4', 's5', 's6', 's7']) {
+            state.pull = red(sha)
+            await sync.poll()
+        }
+        expect(delivered).toHaveLength(5)
+        expect(escalated).toEqual([task.id])
+
+        state.pull = { ...OPEN, headSha: 's8', checks: 'passing' }
+        await sync.poll()
+        state.pull = red('s9')
+        await sync.poll()
+        expect(delivered).toHaveLength(6)
+    })
+
+    it('retries a message it could not deliver, and leaves cards marked done alone', async () => {
+        const { store, sync, delivered, state, card } = setup()
+        const task = card('/home/kai/a', { state: 'open' })
+        state.pull = red('aaaaaaa1')
+        state.deliverable = false
+        await sync.poll()
+        expect(delivered).toHaveLength(0)
+
+        state.deliverable = true
+        await sync.poll()
+        expect(delivered).toHaveLength(1)
+
+        store.tasks.move(task.id, 'default', 'done')
+        state.pull = red('bbbbbbb2')
+        await sync.poll()
+        expect(delivered).toHaveLength(1)
+    })
+
+    it('does not count the hub\'s own message as a person\'s', () => {
+        const automated = { role: 'user', content: { type: 'text', text: 'CI failed' }, meta: { sentFrom: 'automation', automation: 'ci' } }
+        expect(shouldRecordSessionActivity(automated)).toBe(false)
+        expect(shouldRecordSessionActivity({ ...automated, meta: { sentFrom: 'webapp' } })).toBe(true)
     })
 })

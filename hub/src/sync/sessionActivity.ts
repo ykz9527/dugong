@@ -32,5 +32,13 @@ export function shouldRecordSessionActivity(content: unknown): boolean {
         return false
     }
 
+    // The hub's own feedback (dugong 2.0) rides as a user message so the agent
+    // acts on it, but nobody typed it: it must not reopen a card in `done`.
+    if (isAutomationMeta(message.meta)) return false
+
     return message.role === 'user' && hasHumanTextContent(message.content)
+}
+
+function isAutomationMeta(meta: unknown): boolean {
+    return asRecord(meta)?.sentFrom === 'automation'
 }

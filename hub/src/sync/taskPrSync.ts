@@ -1,8 +1,18 @@
-import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol'
+import { unwrapRoleWrappedRecordEnvelope, type TaskPullRequest } from '@hapi/protocol'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import type { Pilot } from '../pilot'
-import type { Store } from '../store'
+import type { Store, StoredTask } from '../store'
 import type { SyncEvent } from './syncEngine'
+import {
+    CI_KEY_PREFIX,
+    CI_LIMIT_KEY,
+    CI_REWORK_LIMIT,
+    CI_ROUND_PREFIX,
+    feedbackFor,
+    feedbackMessage,
+    type TaskFeedbackItem,
+    type TaskFeedbackKind
+} from './taskFeedback'
 import { readStoredPull, type TaskReviewService } from './taskReview'
 
 /**
@@ -20,6 +30,10 @@ import { readStoredPull, type TaskReviewService } from './taskReview'
  *    read on its own, by number, rather than from a list of open PRs, so one
  *    that was merged between two polls is still seen merged. A rate limit
  *    pauses polling until it lifts and leaves every snapshot as it was.
+ *
+ * After each read, B2's feedback (`taskFeedback.ts`) goes back into the card's
+ * own session: red CI, a conflict, a change request. Each is sent once per head
+ * commit and remembered in the database, so a hub restart does not repeat it.
  *
  * Pilot cards only; the hub is polled from the intranet because no webhook can
  * reach it.
@@ -60,6 +74,14 @@ export type TaskPrSyncDeps = {
     store: Store
     pilot: Pilot
     review: Pick<TaskReviewService, 'adoptPullRequest' | 'refreshPullRequest'>
+    /**
+     * Put feedback in front of the card's agent: its live session, or the
+     * last one reopened. False when it could not be delivered; it is then
+     * tried again on the next poll.
+     */
+    deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
+    /** CI stayed red for `CI_REWORK_LIMIT` rounds: a person has to look. Once per streak. */
+    escalate: (task: StoredTask, message: string) => void
     intervalMs?: number
     now?: () => number
     log?: (message: string) => void
@@ -70,6 +92,9 @@ export class TaskPrSync {
     private timer: ReturnType<typeof setInterval> | null = null
     private polling = false
     private pausedUntil = 0
+    /** A claim and a poll can land on the same card at once; only one may talk to its agent. */
+    private readonly feedbackInFlight = new Set<string>()
+    private readonly undeliveredLogged = new Set<string>()
 
     constructor(deps: TaskPrSyncDeps) {
         this.deps = deps
@@ -110,7 +135,11 @@ export class TaskPrSync {
                     this.log(`rate limited until ${new Date(result.retryAt).toISOString()}`)
                     return
                 }
-                if (result.outcome !== 'ok') this.log(`refresh ${task.id}: ${result.outcome}`)
+                if (result.outcome !== 'ok') {
+                    this.log(`refresh ${task.id}: ${result.outcome}`)
+                    continue
+                }
+                await this.sendFeedback(task, result.value)
             }
         } finally {
             this.polling = false
@@ -121,9 +150,56 @@ export class TaskPrSync {
         // `gh pr create` prints exactly one; if several show up, the last is the newest.
         for (const url of urls.reverse()) {
             const result = await this.deps.review.adoptPullRequest(taskId, namespace, url)
-            if (result.outcome === 'ok') return
+            if (result.outcome === 'ok') {
+                const task = this.deps.store.tasks.getByNamespace(taskId, namespace)
+                if (task) await this.sendFeedback(task, result.value)
+                return
+            }
             this.log(`claim ${url} for ${taskId}: ${'message' in result ? result.message : result.outcome}`)
         }
+    }
+
+    /** Tell the agent what is wrong with its PR, once per problem per commit. */
+    private async sendFeedback(task: StoredTask, pull: TaskPullRequest): Promise<void> {
+        if (this.feedbackInFlight.has(task.id)) return
+        this.feedbackInFlight.add(task.id)
+        try {
+            await this.sendFeedbackNow(task, pull)
+        } finally {
+            this.feedbackInFlight.delete(task.id)
+        }
+    }
+
+    private async sendFeedbackNow(task: StoredTask, pull: TaskPullRequest): Promise<void> {
+        const sent = this.deps.store.taskFeedback
+        if (pull.checks === 'passing') sent.clear(task.id, CI_KEY_PREFIX)
+        // Marked done by a person: the open PR is theirs to deal with now.
+        if (task.column === 'done') return
+
+        const items: TaskFeedbackItem[] = []
+        for (const item of feedbackFor(pull)) {
+            if (sent.has(task.id, item.key)) continue
+            if (item.kind === 'ci' && sent.count(task.id, CI_ROUND_PREFIX) >= CI_REWORK_LIMIT) {
+                if (!sent.has(task.id, CI_LIMIT_KEY)) {
+                    sent.record(task.id, CI_LIMIT_KEY)
+                    this.deps.escalate(task, `CI still failing on PR #${pull.number} after ${CI_REWORK_LIMIT} fixes; automatic rework stopped.`)
+                }
+                continue
+            }
+            items.push(item)
+        }
+        if (items.length === 0) return
+
+        const keys = items.map((item) => item.key).join(', ')
+        const delivered = await this.deps.deliver(task, feedbackMessage(items), items[0].kind)
+        if (!delivered) {
+            // Retried every poll; said once.
+            if (!this.undeliveredLogged.has(`${task.id} ${keys}`)) this.log(`could not deliver ${keys} to ${task.id}; will retry`)
+            this.undeliveredLogged.add(`${task.id} ${keys}`)
+            return
+        }
+        this.undeliveredLogged.delete(`${task.id} ${keys}`)
+        for (const item of items) sent.record(task.id, item.key)
     }
 
     private log(message: string): void {

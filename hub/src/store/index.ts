@@ -18,6 +18,7 @@ import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
 import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL } from './bugReportStore'
+import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
 
 export type {
     NativeDevicePlatform,
@@ -70,7 +71,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 38
+export const SCHEMA_VERSION: number = 39
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -93,7 +94,8 @@ const REQUIRED_TABLES = [
     'task_schedules',
     'task_schedule_slots',
     'bug_reports',
-    'bug_report_events'
+    'bug_report_events',
+    'task_feedback'
 ] as const
 
 /**
@@ -337,6 +339,7 @@ export class Store {
     readonly workGraph: WorkGraphStore
     readonly assistant: AssistantStore
     readonly bugReports: BugReportStore
+    readonly taskFeedback: TaskFeedbackStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -396,6 +399,7 @@ export class Store {
         this.workGraph = new WorkGraphStore(this.db)
         this.assistant = new AssistantStore(this.db)
         this.bugReports = new BugReportStore(this.db)
+        this.taskFeedback = new TaskFeedbackStore(this.db)
     }
 
     /**
@@ -630,6 +634,7 @@ export class Store {
             35: () => this.migrateFromV35ToV36(),
             36: () => this.migrateFromV36ToV37(),
             37: () => this.migrateFromV37ToV38(),
+            38: () => this.migrateFromV38ToV39(),
         })
 
         if (currentVersion === 0) {
@@ -905,6 +910,7 @@ export class Store {
         this.db.exec(BUG_REPORT_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
         this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
+        this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1391,6 +1397,11 @@ export class Store {
         this.addColumnIfMissing('bug_reports', 'signature')
         this.addColumnIfMissing('bug_reports', 'duplicate_of')
         this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
+    }
+
+    /** v38->v39: dugong 2.0 remembers the CI / conflict / review feedback it sent. */
+    private migrateFromV38ToV39(): void {
+        this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

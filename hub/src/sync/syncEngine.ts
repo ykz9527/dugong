@@ -1094,9 +1094,11 @@ export class SyncEngine {
                 path: string
                 previewUrl?: string
             }>
-            sentFrom?: 'telegram-bot' | 'webapp'
+            sentFrom?: 'telegram-bot' | 'webapp' | 'automation'
             scheduledAt?: number | null
             deliveryMode?: MessageDeliveryMode
+            /** See `MessageService.sendMessage`. */
+            automation?: string
             /** Task assistant only: see `MessageService.sendMessage`. */
             taskContext?: string
         }

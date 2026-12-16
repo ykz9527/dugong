@@ -446,7 +446,35 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     // dugong 2.0 B1, pilot cards only: claim PRs agents open themselves and
     // keep every open one current.
-    taskPrSync = new TaskPrSync({ store, pilot, review: taskReview })
+    taskPrSync = new TaskPrSync({
+        store,
+        pilot,
+        review: taskReview,
+        // B2: feedback goes into the card's own conversation, reopened if the
+        // agent has finished, marked as the hub's so it never counts as a
+        // person's message.
+        deliver: async (task, text, kind) => {
+            const engine = syncEngine
+            if (!engine) return false
+            const send = async (sessionId: string) => {
+                await engine.sendMessage(sessionId, { text, sentFrom: 'automation', automation: kind })
+                return true
+            }
+            try {
+                const live = task.currentSessionId ? engine.getSession(task.currentSessionId) : undefined
+                if (live?.active) return await send(live.id)
+                const resumed = await taskOrchestrator?.continueTask(task.id, task.namespace, { origin: 'followup' })
+                return resumed?.outcome === 'started' ? await send(resumed.sessionId) : false
+            } catch (error) {
+                console.error(`[TaskPrSync] deliver to ${task.id} failed:`, error)
+                return false
+            }
+        },
+        escalate: (task, message) => {
+            console.log(`[TaskPrSync] ${task.id}: ${message}`)
+            if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
+        }
+    })
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
     taskPrSync.start()
 
