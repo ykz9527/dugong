@@ -48,7 +48,7 @@ export function ReconnectingBanner({
                 onClick={() => openBugReport({
                     prefill: t('bugReport.prefillReconnecting', { reason: reasonLabel ?? '' })
                 })}
-                className="underline underline-offset-2 opacity-60 hover:opacity-100"
+                className="pw-underline opacity-60 transition-opacity duration-300 hover:opacity-100"
             >
                 {t('bugReport.reportLink')}
             </button>

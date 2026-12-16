@@ -17,7 +17,7 @@ export default function SettingsBugReportsPage() {
     return (
         <SettingsPageContent>
             <div>
-                <Button type="button" onClick={() => openBugReport()}>{t('bugReport.title')}</Button>
+                <Button type="button" size="sm" onClick={() => openBugReport()}>{t('bugReport.title')}</Button>
             </div>
 
             <SettingsSection title={t('bugReport.mine')}>

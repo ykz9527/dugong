@@ -2089,7 +2089,7 @@ export function HappyComposer(props: {
                                     sessionId,
                                     prefill: t('bugReport.prefillSendError', { message: sendError.message })
                                 })}
-                                className="shrink-0 text-xs font-medium text-[var(--app-hint)] underline underline-offset-2 hover:text-[var(--app-fg)]"
+                                className="pw-underline shrink-0 text-xs font-medium text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
                             >
                                 {t('bugReport.reportLink')}
                             </button>

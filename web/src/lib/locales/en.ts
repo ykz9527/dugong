@@ -842,6 +842,8 @@ export default {
   'bugReport.anonymous': 'No user',
   'bugReport.context': 'Context',
   'bugReport.statusLabel': 'Status',
+  'bugReport.noteLabel': 'Note',
+  'bugReport.screenshotN': 'Screenshot {n}',
   'bugReport.notePlaceholder': 'Note for the timeline',
   'bugReport.status.received': 'Received',
   'bugReport.status.triaging': 'Triaging',

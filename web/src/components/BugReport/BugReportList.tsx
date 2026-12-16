@@ -1,20 +1,38 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type CSSProperties } from 'react'
 import { BUG_REPORT_STATUSES, type BugReportStatus, type BugReportSummary } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
+import { ImageAttachmentTile } from '@/components/AssistantChat/ImageAttachmentTile'
 import { Button } from '@/components/ui/button'
-import { settingsFieldClass, settingsSelectClass } from '@/components/settings/SettingsPrimitives'
+import { settingsFieldClass, settingsFieldLabelClass, settingsSelectClass } from '@/components/settings/SettingsPrimitives'
 import { useAddBugReportEvent, useBugReport } from '@/hooks/queries/useBugReports'
+import { formatMessageTimestamp } from '@/chat/presentation'
+import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
 
-function formatTime(at: number): string {
-    return new Date(at).toLocaleString(undefined, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-}
+type Tone = { dot: string; text: string }
 
-function isOpenStatus(status: BugReportStatus): boolean {
-    return status !== 'closed' && status !== 'not_ours' && status !== 'duplicate'
+const HOT: Tone = { dot: 'bg-[var(--app-accent)]', text: 'text-[var(--app-accent)]' }
+const LIVE: Tone = { dot: 'bg-[var(--app-fg)] animate-pulse', text: 'text-[var(--app-hint)]' }
+const READY: Tone = { dot: 'bg-[var(--app-fg)]', text: 'text-[var(--app-hint)]' }
+const QUIET: Tone = { dot: 'bg-[var(--p-grey-3)]', text: 'text-[var(--app-hint)]' }
+
+/** The three tones of DESIGN.md §2.3: red wants a human, black is live, grey is over. */
+const STATUS_TONES: Record<BugReportStatus, Tone> = {
+    received: READY,
+    queued: READY,
+    triaging: LIVE,
+    reproducing: LIVE,
+    fixing: LIVE,
+    cannot_reproduce: HOT,
+    awaiting_deploy: HOT,
+    deployed: QUIET,
+    closed: QUIET,
+    not_ours: QUIET,
+    duplicate: QUIET
 }
 
 function Screenshot(props: { api: ApiClient | null; reportId: string; index: number; workspaceUserId: string | null }) {
+    const { t } = useTranslation()
     const [url, setUrl] = useState<string | null>(null)
     useEffect(() => {
         if (!props.api) return
@@ -32,12 +50,9 @@ function Screenshot(props: { api: ApiClient | null; reportId: string; index: num
             if (objectUrl) URL.revokeObjectURL(objectUrl)
         }
     }, [props.api, props.reportId, props.index, props.workspaceUserId])
-    if (!url) return <span className="block h-20 w-20 border border-[var(--app-border)]" />
-    return (
-        <a href={url} target="_blank" rel="noopener noreferrer" className="block h-20 w-20 border border-[var(--app-border)]">
-            <img src={url} alt="" className="h-full w-full object-cover" />
-        </a>
-    )
+    const name = t('bugReport.screenshotN', { n: props.index + 1 })
+    if (!url) return <span className="block h-16 w-24 bg-[var(--app-subtle-bg)]" />
+    return <ImageAttachmentTile previewUrl={url} name={name} galleryId={`bug-report-${props.reportId}`} />
 }
 
 function AdminControls(props: { api: ApiClient | null; reportId: string; status: BugReportStatus; workspaceUserId: string | null }) {
@@ -61,23 +76,27 @@ function AdminControls(props: { api: ApiClient | null; reportId: string; status:
                 }, { onSuccess: () => setNote('') })
             }}
         >
-            <select
-                value={status}
-                onChange={(event) => setStatus(event.target.value as BugReportStatus)}
-                aria-label={t('bugReport.statusLabel')}
-                className={settingsSelectClass}
-            >
-                {BUG_REPORT_STATUSES.map((value) => (
-                    <option key={value} value={value}>{t(`bugReport.status.${value}`)}</option>
-                ))}
-            </select>
-            <input
-                value={note}
-                onChange={(event) => setNote(event.target.value)}
-                placeholder={t('bugReport.notePlaceholder')}
-                aria-label={t('bugReport.notePlaceholder')}
-                className={settingsFieldClass}
-            />
+            <label className="flex flex-col gap-1.5">
+                <span className={settingsFieldLabelClass}>{t('bugReport.statusLabel')}</span>
+                <select
+                    value={status}
+                    onChange={(event) => setStatus(event.target.value as BugReportStatus)}
+                    className={settingsSelectClass}
+                >
+                    {BUG_REPORT_STATUSES.map((value) => (
+                        <option key={value} value={value}>{t(`bugReport.status.${value}`)}</option>
+                    ))}
+                </select>
+            </label>
+            <label className="flex flex-col gap-1.5">
+                <span className={settingsFieldLabelClass}>{t('bugReport.noteLabel')}</span>
+                <input
+                    value={note}
+                    onChange={(event) => setNote(event.target.value)}
+                    placeholder={t('bugReport.notePlaceholder')}
+                    className={settingsFieldClass}
+                />
+            </label>
             {addEvent.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{t('bugReport.updateError')}</div> : null}
             <div>
                 <Button type="submit" size="sm" disabled={!changed || addEvent.isPending}>{t('button.save')}</Button>
@@ -95,7 +114,7 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
     if (isError || !report) return <div className="py-3 text-[13px] text-[var(--app-accent)]">{t('bugReport.loadError')}</div>
 
     return (
-        <div className="flex flex-col gap-4 pb-4 pt-1">
+        <div className="flex flex-col gap-4 pb-4 pl-[1.125rem] pt-1">
             <p className="whitespace-pre-wrap text-[15px] text-[var(--app-fg)]">{report.text}</p>
             {report.screenshotCount > 0 ? (
                 <div className="flex flex-wrap gap-2">
@@ -107,7 +126,7 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
             <ol className="flex flex-col gap-1.5">
                 {report.events.map((event) => (
                     <li key={event.id} className="flex gap-3 text-[13px]">
-                        <span className="w-24 shrink-0 tabular-nums text-[var(--app-hint)]">{formatTime(event.at)}</span>
+                        <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--app-hint)]">{formatMessageTimestamp(new Date(event.at))}</span>
                         <span className="min-w-0 text-[var(--app-fg)]">
                             {event.status ? t(`bugReport.status.${event.status}`) : null}
                             {event.note ? <span className="whitespace-pre-wrap">{event.status ? ' · ' : ''}{event.note}</span> : null}
@@ -124,9 +143,10 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                             type="button"
                             onClick={() => setShowContext((value) => !value)}
                             aria-expanded={showContext}
-                            className="pw-eyebrow text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                            className="pw-eyebrow inline-flex items-center gap-2 text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
                         >
-                            {showContext ? '−' : '+'} {t('bugReport.context')}
+                            <span className="pw-plus" data-open={showContext || undefined} aria-hidden="true" />
+                            {t('bugReport.context')}
                         </button>
                         {showContext ? (
                             <pre className="mt-2 max-h-96 overflow-auto bg-[var(--app-subtle-bg)] p-2 font-mono text-[11px] leading-snug text-[var(--app-fg)]">
@@ -158,32 +178,31 @@ export function BugReportList(props: {
 
     return (
         <ul>
-            {props.reports.map((report) => {
+            {props.reports.map((report, index) => {
                 const open = openId === report.id
+                const tone = STATUS_TONES[report.status]
                 return (
-                    <li key={report.id} className="pw-ledger">
+                    <li key={report.id} className="pw-ledger" style={{ '--i': index } as CSSProperties}>
                         <button
                             type="button"
                             onClick={() => setOpenId(open ? null : report.id)}
                             aria-expanded={open}
-                            className="flex min-h-12 w-full items-center gap-3 py-3 text-left"
+                            className="pw-row-fill flex min-h-12 w-full items-center gap-3 py-3 text-left"
                         >
-                            <span
-                                aria-hidden="true"
-                                className={`h-2 w-2 shrink-0 rounded-full ${isOpenStatus(report.status) ? 'bg-[var(--app-fg)]' : 'border border-[var(--app-hint)]'}`}
-                            />
+                            <span aria-hidden="true" className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`} />
                             <span className="min-w-0 flex-1">
                                 <span className="block truncate text-[15px] text-[var(--app-fg)]">{report.text}</span>
                                 {props.showReporter ? (
-                                    <span className="block truncate text-[12px] text-[var(--app-hint)]">
+                                    <span className="mt-0.5 block truncate text-xs text-[var(--app-hint)]">
                                         {report.reporterName ?? t('bugReport.anonymous')} · {report.sourceHub} · {report.namespace}
                                     </span>
                                 ) : null}
                             </span>
-                            <span className="shrink-0 text-right text-[12px] font-semibold text-[var(--app-hint)]">
-                                <span className="block">{t(`bugReport.status.${report.status}`)}</span>
-                                <span className="block font-normal tabular-nums">{formatTime(report.createdAt)}</span>
+                            <span className="shrink-0 text-right text-xs">
+                                <span className={`block font-semibold ${tone.text}`}>{t(`bugReport.status.${report.status}`)}</span>
+                                <span className="block text-[var(--app-hint)]" title={new Date(report.createdAt).toLocaleString()}>{formatRelativeTime(report.createdAt, t)}</span>
                             </span>
+                            <span className="pw-plus text-[var(--app-fg)]" data-open={open || undefined} aria-hidden="true" />
                         </button>
                         {open ? (
                             <BugReportDetail api={props.api} id={report.id} workspaceUserId={props.workspaceUserId} isAdmin={props.isAdmin} />

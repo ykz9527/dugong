@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
 import {
     BUG_REPORT_MAX_SCREENSHOT_BYTES,
     BUG_REPORT_MAX_SCREENSHOTS,
@@ -10,20 +9,20 @@ import {
 } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
+import { CloseIcon } from '@/components/icons'
 import { AttachmentIcon } from '@/components/AssistantChat/ComposerButtons'
 import { FileDropZone } from '@/components/AssistantChat/DragDropZone'
 import { AttachmentRemoveIcon, ImageAttachmentTile, imageAttachmentRemoveClass } from '@/components/AssistantChat/ImageAttachmentTile'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
-import { settingsSelectClass } from '@/components/settings/SettingsPrimitives'
+import { settingsFieldLabelClass, settingsSelectClass } from '@/components/settings/SettingsPrimitives'
 import { useCreateBugReport } from '@/hooks/queries/useBugReports'
+import { useSession } from '@/hooks/queries/useSession'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { closeBugReport, setStoredReporterId, useBugReportRequest, useStoredReporterId } from '@/lib/bugReportOpener'
 import { buildClientContext } from '@/lib/errorRing'
-import { queryKeys } from '@/lib/query-keys'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
-import type { SessionsResponse } from '@/types/api'
 import { shrinkScreenshot, type ScreenshotType } from './shrinkScreenshot'
 
 type Shot = { blob: Blob; url: string; name: string; mimeType: ScreenshotType }
@@ -61,7 +60,6 @@ function errorKey(error: unknown): string {
 export function BugReportDialog(props: { api: ApiClient | null }) {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const queryClient = useQueryClient()
     const request = useBugReportRequest()
     const activeUserId = useActiveWorkspaceUserId()
     const storedReporterId = useStoredReporterId()
@@ -102,12 +100,11 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
     const reporterId = activeUserId
         ?? (storedReporterId && workspaceUsers.some((user) => user.id === storedReporterId) ? storedReporterId : null)
     const sessionId = request?.sessionId && attachSession ? request.sessionId : undefined
-    const sessionTitle = useMemo(() => {
-        if (!request?.sessionId) return null
-        const session = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions
-            .find((entry) => entry.id === request.sessionId)
-        return session ? getSessionTitle(session) : request.sessionId.slice(0, 8)
-    }, [queryClient, request?.sessionId])
+    // The session page has this cached; from elsewhere it is one fetch.
+    const { session: attachedSession } = useSession(props.api, request?.sessionId ?? null)
+    const sessionTitle = attachedSession
+        ? getSessionTitle(attachedSession)
+        : request?.sessionId?.slice(0, 8) ?? null
 
     const preview = useMemo(
         () => (showDetails ? JSON.stringify(buildClientContext(), null, 2) : ''),
@@ -291,9 +288,9 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                                         type="button"
                                         aria-label={t('bugReport.detachSession')}
                                         onClick={() => setAttachSession(false)}
-                                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
+                                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors duration-300 hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
                                     >
-                                        ×
+                                        <CloseIcon className="h-3 w-3" />
                                     </button>
                                 </span>
                                 <label className="flex cursor-pointer items-start gap-2 text-[13px] text-[var(--app-fg)]">
@@ -301,7 +298,7 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                                         type="checkbox"
                                         checked={includeBodies}
                                         onChange={(event) => setIncludeBodies(event.target.checked)}
-                                        className="mt-0.5 accent-[var(--app-fg)]"
+                                        className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--app-fg)]"
                                     />
                                     <span>{t('bugReport.includeBodies')}</span>
                                 </label>
@@ -309,12 +306,12 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                         ) : null}
 
                         {!activeUserId && workspaceUsers.length > 0 ? (
-                            <label className="flex items-center gap-3 text-[13px] text-[var(--app-fg)]">
-                                <span className="shrink-0">{t('bugReport.reporter')}</span>
+                            <label className="flex flex-col gap-1.5">
+                                <span className={settingsFieldLabelClass}>{t('bugReport.reporter')}</span>
                                 <select
                                     value={reporterId ?? ''}
                                     onChange={(event) => setStoredReporterId(event.target.value || null)}
-                                    className={`${settingsSelectClass} min-w-0 flex-1 text-[13px]`}
+                                    className={`${settingsSelectClass} w-full`}
                                 >
                                     <option value="">{t('bugReport.reporterNone')}</option>
                                     {workspaceUsers.map((user) => (
@@ -328,10 +325,11 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                             <button
                                 type="button"
                                 onClick={() => setShowDetails((value) => !value)}
-                                className="pw-eyebrow text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                                className="pw-eyebrow inline-flex items-center gap-2 text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
                                 aria-expanded={showDetails}
                             >
-                                {showDetails ? '−' : '+'} {t('bugReport.attached')}
+                                <span className="pw-plus" data-open={showDetails || undefined} aria-hidden="true" />
+                                {t('bugReport.attached')}
                             </button>
                             {showDetails ? (
                                 <div className="mt-2 flex flex-col gap-2">
