@@ -39,7 +39,7 @@ import { useActiveSuggestions } from '@/hooks/useActiveSuggestions'
 import { applySuggestion } from '@/utils/applySuggestion'
 import { usePlatform } from '@/hooks/usePlatform'
 import { usePWAInstall } from '@/hooks/usePWAInstall'
-import { supportsEffort, supportsModelChange } from '@hapi/protocol'
+import { joinAgyModelSelection, supportsEffort, supportsModelChange } from '@hapi/protocol'
 import type { ClaudeModelSummary } from '@hapi/protocol/apiTypes'
 import { markSkillUsed } from '@/lib/recent-skills'
 import { useComposerDraft } from '@/hooks/useComposerDraft'
@@ -519,9 +519,12 @@ export function HappyComposer(props: {
     const permissionMode = rawPermissionMode ?? getDefaultPermissionModeForFlavor(agentFlavor)
     const collaborationMode = rawCollaborationMode ?? 'default'
     const copilotAgentMode = rawCopilotAgentMode ?? 'interactive'
-    const model = rawModel ?? null
-    const modelReasoningEffort = rawModelReasoningEffort ?? null
     const effort = rawEffort ?? null
+    // agy lists each model per effort (`gemini-4-carbon-high`) while the
+    // session keeps the two apart; join them so the chosen entry is the one
+    // shown selected (and Cmd+M steps on from it).
+    const model = agentFlavor === 'agy' ? joinAgyModelSelection(rawModel, effort) : rawModel ?? null
+    const modelReasoningEffort = rawModelReasoningEffort ?? null
     const serviceTier = rawServiceTier ?? null
     const displayedServiceTier = getDisplayedCodexServiceTier(serviceTier)
 
@@ -1663,7 +1666,12 @@ export function HappyComposer(props: {
     // Pi turns run for minutes with thread.isDisabled set the whole time, so
     // Pi keeps its model/effort controls live mid-turn (#1442) — the generic
     // disable rule (controlsDisabled) would lock them for the entire turn.
+    // The hub turns down model and effort changes for a stopped session (they
+    // are applied by the running agent). A resumable one still takes messages,
+    // so say why these choices are off instead of letting a pick do nothing.
+    const modelChangeNeedsResume = !active
     const modelEffortControlsDisabled = agentFlavor === 'pi' ? configurationControlsDisabled : controlsDisabled
+    const modelChoicesDisabled = modelEffortControlsDisabled || modelChangeNeedsResume
     // `auto` / `plan` only bind when a new agent process starts, so a switch
     // made mid-turn sits queued until the turn ends. Without saying this, the
     // sheet shows "Auto" while the agent keeps asking for permission.
@@ -1704,7 +1712,9 @@ export function HappyComposer(props: {
                         {showModelSettings ? (
                             <SettingsGroup
                                 title={t('misc.model')}
-                                note={resolvedModelNote ? t('misc.modelResolved', { model: resolvedModelNote }) : null}
+                                note={modelChangeNeedsResume
+                                    ? t('misc.modelChangeNeedsResume')
+                                    : resolvedModelNote ? t('misc.modelResolved', { model: resolvedModelNote }) : null}
                             >
                                 {agentFlavor === 'pi'
                                     ? piModelGroups?.map((group) => (
@@ -1720,7 +1730,7 @@ export function HappyComposer(props: {
                                                             && piSelectedModel.modelId === piModel.modelId
                                                         : model === piModel.modelId
                                                 }))}
-                                                disabled={modelEffortControlsDisabled}
+                                                disabled={modelChoicesDisabled}
                                                 onPick={(piModel) => handleModelChange({ provider: piModel.provider, modelId: piModel.modelId })}
                                             />
                                         </div>
@@ -1746,7 +1756,7 @@ export function HappyComposer(props: {
                                                         ? selectedModelBase === option.value
                                                         : model === option.value
                                                 }))}
-                                                disabled={modelEffortControlsDisabled}
+                                                disabled={modelChoicesDisabled}
                                                 onPick={(value) => {
                                                     if (resolveModelVariantsForBase) {
                                                         handleCursorModelRowClick(value)
@@ -1811,7 +1821,7 @@ export function HappyComposer(props: {
                                         label: option.label,
                                         selected: effort === option.value
                                     }))}
-                                    disabled={modelEffortControlsDisabled}
+                                    disabled={modelChoicesDisabled}
                                     onPick={(value) => handleEffortChange(
                                         agentFlavor === 'pi' && effort === value ? null : value
                                     )}
@@ -1956,6 +1966,8 @@ export function HappyComposer(props: {
         showModelReasoningEffortSettings,
         showEffortSettings,
         modelEffortControlsDisabled,
+        modelChoicesDisabled,
+        modelChangeNeedsResume,
         showFastModeSettings,
         agentFlavor,
         modelOptions,

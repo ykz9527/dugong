@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { AGY_EFFORT_LEVELS, getAgyModelChoices, splitAgyModelSelection } from './agyModels'
+import { AGY_EFFORT_LEVELS, getAgyModelChoices, joinAgyModelSelection, splitAgyModelSelection } from './agyModels'
 
 describe('splitAgyModelSelection', () => {
     test('separates native model variants including newer effort levels', () => {
@@ -19,6 +19,22 @@ describe('splitAgyModelSelection', () => {
         for (const model of [null, undefined, '', '  ', 'auto', 'default']) {
             expect(splitAgyModelSelection(model)).toEqual({ model: null, effort: null })
         }
+    })
+})
+
+describe('joinAgyModelSelection', () => {
+    test('gives back the listed id a session model and effort came from', () => {
+        for (const id of ['gemini-4-carbon-high', 'claude-opus-5-5-low', 'gemini-4-neon-xhigh']) {
+            const { model, effort } = splitAgyModelSelection(id)
+            expect(joinAgyModelSelection(model, effort)).toBe(id)
+        }
+    })
+
+    test('leaves fixed models, full ids and missing models alone', () => {
+        expect(joinAgyModelSelection('gemini-pro-orchestrator-neon', null)).toBe('gemini-pro-orchestrator-neon')
+        expect(joinAgyModelSelection('gpt-oss-120b-medium', 'high')).toBe('gpt-oss-120b-medium')
+        expect(joinAgyModelSelection('gemini-4-carbon', 'turbo')).toBe('gemini-4-carbon')
+        expect(joinAgyModelSelection(null, 'high')).toBeNull()
     })
 })
 

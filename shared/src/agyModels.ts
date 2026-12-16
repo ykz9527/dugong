@@ -24,6 +24,19 @@ export function splitAgyModelSelection(model: string | null | undefined): {
         : { model: value, effort: null }
 }
 
+/**
+ * The agy id a session's model and effort stand for: the inverse of
+ * `splitAgyModelSelection`. agy lists `gemini-4-carbon-high`; the session
+ * keeps `gemini-4-carbon` with effort `high`.
+ */
+export function joinAgyModelSelection(model: string | null | undefined, effort: string | null | undefined): string | null {
+    const base = model?.trim()
+    if (!base) return null
+    const level = effort?.trim()
+    if (!level || !(AGY_EFFORT_LEVELS as readonly string[]).includes(level)) return base
+    return splitAgyModelSelection(base).effort ? base : `${base}-${level}`
+}
+
 export function getAgyModelChoices(catalog: readonly AgyModelSummary[]): AgyModelChoice[] {
     const effortsByModel = new Map<string, Set<AgyEffortLevel>>()
     for (const entry of catalog) {
