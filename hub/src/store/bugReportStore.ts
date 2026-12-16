@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { BugReportStatusSchema, type BugReportEvent, type BugReportStatus } from '@hapi/protocol'
+import { BugReportStatusSchema, type BugReportEvent, type BugReportForwarding, type BugReportStatus } from '@hapi/protocol'
 import { safeJsonParse } from './json'
 
 /**
@@ -13,6 +13,12 @@ import { safeJsonParse } from './json'
  *
  * `context` is the JSON the web app and the hub attached at filing time. It
  * is written once and never updated.
+ *
+ * Forwarding (v37): on a hub that forwards to a center, `forwarding` is
+ * `pending` until the center accepted the report, then `sent` with the
+ * center's id in `center_id`. On the center, a forwarded report carries the
+ * forwarding hub's id in `origin_id`; (source_hub, origin_id) is unique so a
+ * retried delivery cannot file it twice.
  */
 export const BUG_REPORT_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS bug_reports (
@@ -28,7 +34,10 @@ export const BUG_REPORT_SCHEMA_SQL = `
         screenshots TEXT NOT NULL,
         context TEXT,
         created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
+        updated_at INTEGER NOT NULL,
+        origin_id TEXT,
+        center_id TEXT,
+        forwarding TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_bug_reports_reporter
         ON bug_reports(namespace, reporter_id, created_at);
@@ -47,6 +56,14 @@ export const BUG_REPORT_SCHEMA_SQL = `
         ON bug_report_events(report_id, at);
 `
 
+/** Indexes on the v37 columns; run after they exist. */
+export const BUG_REPORT_FORWARDING_INDEX_SQL = `
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_bug_reports_origin
+        ON bug_reports(source_hub, origin_id) WHERE origin_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS idx_bug_reports_forwarding
+        ON bug_reports(forwarding) WHERE forwarding IS NOT NULL;
+`
+
 export type StoredBugReportScreenshot = { mimeType: string; size: number }
 
 export type StoredBugReport = {
@@ -63,6 +80,9 @@ export type StoredBugReport = {
     context: unknown | null
     createdAt: number
     updatedAt: number
+    originId: string | null
+    centerId: string | null
+    forwarding: BugReportForwarding | null
 }
 
 export type NewBugReport = {
@@ -75,6 +95,10 @@ export type NewBugReport = {
     taskId: string | null
     screenshots: StoredBugReportScreenshot[]
     context: unknown
+    /** Center only: the report's id on the hub that forwarded it. */
+    originId?: string | null
+    /** Forwarding hub only: start as `pending`. */
+    forwarding?: BugReportForwarding | null
 }
 
 type DbBugReportRow = {
@@ -91,6 +115,9 @@ type DbBugReportRow = {
     context: string | null
     created_at: number
     updated_at: number
+    origin_id: string | null
+    center_id: string | null
+    forwarding: string | null
 }
 
 type DbBugReportEventRow = {
@@ -133,7 +160,10 @@ function toStoredBugReport(row: DbBugReportRow): StoredBugReport {
         screenshots: toScreenshots(row.screenshots),
         context: row.context === null ? null : safeJsonParse(row.context) ?? null,
         createdAt: row.created_at,
-        updatedAt: row.updated_at
+        updatedAt: row.updated_at,
+        originId: row.origin_id,
+        centerId: row.center_id,
+        forwarding: row.forwarding === 'pending' || row.forwarding === 'sent' ? row.forwarding : null
     }
 }
 
@@ -164,12 +194,13 @@ export class BugReportStore {
             this.db.prepare(`
                 INSERT INTO bug_reports (
                     id, namespace, source_hub, reporter_id, reporter_name, text, status,
-                    session_id, task_id, screenshots, context, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?)
+                    session_id, task_id, screenshots, context, created_at, updated_at,
+                    origin_id, forwarding
+                ) VALUES (?, ?, ?, ?, ?, ?, 'received', ?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 id, input.namespace, input.sourceHub, input.reporterId, input.reporterName, input.text,
                 input.sessionId, input.taskId, JSON.stringify(input.screenshots), JSON.stringify(input.context ?? null),
-                now, now
+                now, now, input.originId ?? null, input.forwarding ?? null
             )
             this.insertEvent(id, now, 'created', 'received', null, input.reporterName)
         })()
@@ -178,15 +209,25 @@ export class BugReportStore {
         return created
     }
 
+    getByOrigin(sourceHub: string, originId: string): StoredBugReport | null {
+        const row = this.db.prepare('SELECT * FROM bug_reports WHERE source_hub = ? AND origin_id = ?')
+            .get(sourceHub, originId) as DbBugReportRow | undefined
+        return row ? toStoredBugReport(row) : null
+    }
+
     get(id: string): StoredBugReport | null {
         const row = this.db.prepare('SELECT * FROM bug_reports WHERE id = ?').get(id) as DbBugReportRow | undefined
         return row ? toStoredBugReport(row) : null
     }
 
-    /** Newest first. `reporterId: null` lists reports filed with nobody selected. */
+    /**
+     * Newest first. `reporterId: null` lists reports filed here with nobody
+     * selected; forwarded ones (no reporter id here either) belong to someone
+     * on the other hub and are left out.
+     */
     listByReporter(namespace: string, reporterId: string | null): StoredBugReport[] {
         const rows = reporterId === null
-            ? this.db.prepare('SELECT * FROM bug_reports WHERE namespace = ? AND reporter_id IS NULL ORDER BY created_at DESC LIMIT ?')
+            ? this.db.prepare('SELECT * FROM bug_reports WHERE namespace = ? AND reporter_id IS NULL AND origin_id IS NULL ORDER BY created_at DESC LIMIT ?')
                 .all(namespace, LIST_LIMIT)
             : this.db.prepare('SELECT * FROM bug_reports WHERE namespace = ? AND reporter_id = ? ORDER BY created_at DESC LIMIT ?')
                 .all(namespace, reporterId, LIST_LIMIT)
@@ -197,6 +238,61 @@ export class BugReportStore {
     listAll(): StoredBugReport[] {
         const rows = this.db.prepare('SELECT * FROM bug_reports ORDER BY created_at DESC LIMIT ?').all(LIST_LIMIT)
         return (rows as DbBugReportRow[]).map(toStoredBugReport)
+    }
+
+    /** Oldest first: what still has to reach the center. */
+    listPendingForward(limit: number = 20): StoredBugReport[] {
+        const rows = this.db.prepare(`SELECT * FROM bug_reports WHERE forwarding = 'pending' ORDER BY created_at ASC LIMIT ?`)
+            .all(limit) as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    /** Forwarded reports whose status may still change on the center. */
+    listForwardedOpen(limit: number = 200): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE forwarding = 'sent' AND center_id IS NOT NULL AND status != 'closed'
+            ORDER BY updated_at DESC LIMIT ?
+        `).all(limit) as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
+    markForwarded(id: string, centerId: string): void {
+        this.db.prepare(`UPDATE bug_reports SET forwarding = 'sent', center_id = ? WHERE id = ?`).run(centerId, id)
+    }
+
+    /** Center only: reports a forwarding hub may ask about. */
+    getForwardedByIds(ids: string[]): Array<StoredBugReport & { events: BugReportEvent[] }> {
+        if (ids.length === 0) return []
+        const placeholders = ids.map(() => '?').join(', ')
+        const rows = this.db.prepare(`SELECT * FROM bug_reports WHERE origin_id IS NOT NULL AND id IN (${placeholders})`)
+            .all(...ids) as DbBugReportRow[]
+        return rows.map((row) => ({ ...toStoredBugReport(row), events: this.listEvents(row.id) }))
+    }
+
+    /**
+     * Forwarding hub: copy the center's timeline in. Events keep the center's
+     * ids, so mirroring the same list again adds nothing. Returns the events
+     * that were new, oldest first.
+     */
+    mirrorCenter(reportId: string, status: BugReportStatus, events: BugReportEvent[], now: number = Date.now()): BugReportEvent[] {
+        return this.db.transaction(() => {
+            const current = this.get(reportId)
+            if (!current) return []
+            const added: BugReportEvent[] = []
+            for (const event of events) {
+                if (event.kind === 'created') continue
+                const result = this.db.prepare(`
+                    INSERT OR IGNORE INTO bug_report_events (id, report_id, at, kind, status, note, actor_name)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                `).run(event.id, reportId, event.at, event.kind, event.status, event.note, event.actorName)
+                if (result.changes > 0) added.push(event)
+            }
+            if (status !== current.status || added.length > 0) {
+                this.db.prepare('UPDATE bug_reports SET status = ?, updated_at = ? WHERE id = ?').run(status, now, reportId)
+            }
+            return added
+        })()
     }
 
     countSince(namespace: string, since: number): number {

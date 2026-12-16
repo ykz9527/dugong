@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react'
+import { useEffect, useRef, useState, type CSSProperties } from 'react'
 import { BUG_REPORT_STATUSES, type BugReportStatus, type BugReportSummary } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { ImageAttachmentTile } from '@/components/AssistantChat/ImageAttachmentTile'
@@ -135,9 +135,12 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                     </li>
                 ))}
             </ol>
+            {props.isAdmin && report.forwarding !== null ? (
+                <p className="text-[13px] text-[var(--app-hint)]">{t('bugReport.handledOnCenter')}</p>
+            ) : null}
             {props.isAdmin ? (
                 <>
-                    <AdminControls api={props.api} reportId={report.id} status={report.status} workspaceUserId={props.workspaceUserId} />
+                    {report.forwarding === null ? <AdminControls api={props.api} reportId={report.id} status={report.status} workspaceUserId={props.workspaceUserId} /> : null}
                     <div>
                         <button
                             type="button"
@@ -167,10 +170,19 @@ export function BugReportList(props: {
     isAdmin: boolean
     /** Admin view: show who filed it and on which hub. */
     showReporter?: boolean
+    /** Open this report and scroll to it (from a push). */
+    openId?: string
     emptyText: string
 }) {
     const { t } = useTranslation()
-    const [openId, setOpenId] = useState<string | null>(null)
+    const [openId, setOpenId] = useState<string | null>(props.openId ?? null)
+    const openRowRef = useRef<HTMLLIElement>(null)
+    const present = props.reports.some((report) => report.id === props.openId)
+    useEffect(() => {
+        if (!props.openId || !present) return
+        setOpenId(props.openId)
+        requestAnimationFrame(() => openRowRef.current?.scrollIntoView({ block: 'start' }))
+    }, [props.openId, present])
 
     if (props.reports.length === 0) {
         return <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{props.emptyText}</div>
@@ -182,7 +194,7 @@ export function BugReportList(props: {
                 const open = openId === report.id
                 const tone = STATUS_TONES[report.status]
                 return (
-                    <li key={report.id} className="pw-ledger" style={{ '--i': index } as CSSProperties}>
+                    <li key={report.id} ref={open ? openRowRef : undefined} className="pw-ledger scroll-mt-4" style={{ '--i': index } as CSSProperties}>
                         <button
                             type="button"
                             onClick={() => setOpenId(open ? null : report.id)}
@@ -199,7 +211,11 @@ export function BugReportList(props: {
                                 ) : null}
                             </span>
                             <span className="shrink-0 text-right text-xs">
-                                <span className={`block font-semibold ${tone.text}`}>{t(`bugReport.status.${report.status}`)}</span>
+                                <span className={`block font-semibold ${tone.text}`}>
+                                    {report.forwarding === 'pending' && report.status === 'received'
+                                        ? t('bugReport.waitingForward')
+                                        : t(`bugReport.status.${report.status}`)}
+                                </span>
                                 <span className="block text-[var(--app-hint)]" title={new Date(report.createdAt).toLocaleString()}>{formatRelativeTime(report.createdAt, t)}</span>
                             </span>
                             <span className="pw-plus text-[var(--app-fg)]" data-open={open || undefined} aria-hidden="true" />

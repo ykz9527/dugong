@@ -9,7 +9,8 @@ export type PushPayload = {
     tag?: string
     data?: {
         type: string
-        sessionId: string
+        /** Session pushes; absent for pushes about something else (a bug report). */
+        sessionId?: string
         url: string
         /** First pending permission request id (permission-request pushes only). */
         requestId?: string
@@ -62,6 +63,19 @@ export class PushService {
         await Promise.all(subscriptions.map((subscription) => {
             return this.sendToSubscription(namespace, subscription, body)
         }))
+    }
+
+    /**
+     * Only browsers that declared this workspace user. Stricter than
+     * `sendToNamespace`'s scoping, where an unfiltered browser hears about
+     * everyone: news about one person's own report goes to that person.
+     */
+    async sendToWorkspaceUser(namespace: string, workspaceUserId: string, payload: PushPayload): Promise<number> {
+        const subscriptions = this.store.push.getPushSubscriptionsByNamespace(namespace)
+            .filter((subscription) => subscription.workspaceUserId === workspaceUserId)
+        const body = JSON.stringify(payload)
+        await Promise.all(subscriptions.map((subscription) => this.sendToSubscription(namespace, subscription, body)))
+        return subscriptions.length
     }
 
     /**

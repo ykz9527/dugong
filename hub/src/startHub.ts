@@ -22,6 +22,8 @@ import { SSEManager } from './sse/sseManager'
 import { getOrCreateVapidKeys } from './config/vapidKeys'
 import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
+import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
+import { notifyReporter } from './bugReports/notify'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
 import { resolveFcmConfig } from './fcm/fcmConfig'
@@ -507,6 +509,19 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         suppressReady: (sessionId) => assistantCompaction.consumeQuietReady(sessionId)
     })
 
+    // Bug reports (design §1.4, §5): push the reporter when their report
+    // moves; forward to a center hub if one is configured.
+    const bugCenter = readBugCenterConfig()
+    const bugForwarder = bugCenter
+        ? new BugReportForwarder({
+            store,
+            dataDir: config.dataDir,
+            center: bugCenter,
+            onCenterUpdate: (report, update) => void notifyReporter(pushService, report, update)
+        })
+        : null
+    const bugIntakeToken = process.env.DUGONG_BUG_INTAKE_TOKEN?.trim() || null
+
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
         getSyncEngine: () => syncEngine,
@@ -523,8 +538,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         socketEngine: socketServer.engine,
         corsOrigins,
         relayMode: relayFlag.enabled,
-        officialWebUrl
+        officialWebUrl,
+        bugReports: {
+            forwarding: bugForwarder !== null,
+            intakeToken: bugIntakeToken,
+            onFiled: () => void bugForwarder?.kick(),
+            onUpdated: (report, update) => void notifyReporter(pushService, report, update)
+        }
     })
+    bugForwarder?.start()
+    if (bugCenter) console.log(`[Hub] Bug reports: forwarded to ${bugCenter.url}`)
+    if (bugIntakeToken) console.log('[Hub] Bug reports: accepting forwarded reports')
 
     // Start the bot if configured
     if (happyBot) {
@@ -605,6 +629,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await tunnelManager?.stop()
             await happyBot?.stop()
             notificationHub?.stop()
+            bugForwarder?.stop()
             taskScheduler?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()

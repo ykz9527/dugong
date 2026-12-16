@@ -45,7 +45,7 @@ import { createWorkGraphRoutes } from './routes/workGraph'
 import { createTasksRoutes } from './routes/tasks'
 import { createTaskScheduleRoutes } from './routes/taskSchedules'
 import { createWorkspaceUserRoutes } from './routes/workspaceUsers'
-import { createBugReportRoutes } from './routes/bugReports'
+import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoutesOptions } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
@@ -276,6 +276,12 @@ function missingAsset(c: Context): Response {
 }
 
 /** Exported for tests. */
+/** Bug report wiring that lives outside the web layer (push, forwarding). */
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated'> & {
+    /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
+    intakeToken: string | null
+}
+
 export function createWebApp(options: {
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
@@ -292,6 +298,7 @@ export function createWebApp(options: {
     embeddedAssetMap: Map<string, EmbeddedWebAsset> | null
     relayMode?: boolean
     officialWebUrl?: string
+    bugReports?: WebBugReportOptions
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -354,6 +361,12 @@ export function createWebApp(options: {
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
 
+    // Hub-to-hub, own token: before the user auth middleware.
+    app.route('/api', createBugReportIntakeRoutes({
+        store: options.store,
+        dataDir: configuration.dataDir,
+        token: options.bugReports?.intakeToken ?? null
+    }))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
     app.route('/api', createSessionsRoutes(options.getSyncEngine, options.store, options.getTaskOrchestrator))
@@ -413,7 +426,10 @@ export function createWebApp(options: {
         store: options.store,
         getSyncEngine: options.getSyncEngine,
         dataDir: configuration.dataDir,
-        hubLabel: process.env.DUGONG_HUB_LABEL?.trim() || `${hostname()}:${configuration.listenPort}`
+        hubLabel: process.env.DUGONG_HUB_LABEL?.trim() || `${hostname()}:${configuration.listenPort}`,
+        forwarding: options.bugReports?.forwarding,
+        onFiled: options.bugReports?.onFiled,
+        onUpdated: options.bugReports?.onUpdated
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,
@@ -571,6 +587,7 @@ export async function startWebServer(options: {
     corsOrigins?: string[]
     relayMode?: boolean
     officialWebUrl?: string
+    bugReports?: WebBugReportOptions
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
@@ -589,7 +606,8 @@ export async function startWebServer(options: {
         corsOrigins: options.corsOrigins,
         embeddedAssetMap,
         relayMode: options.relayMode,
-        officialWebUrl: options.officialWebUrl
+        officialWebUrl: options.officialWebUrl,
+        bugReports: options.bugReports
     })
 
     const configuration = getConfiguration()

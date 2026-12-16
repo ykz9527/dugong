@@ -197,7 +197,7 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                 {filed ? (
                     <div className="mt-4 flex flex-col gap-4">
                         <p className="whitespace-pre-wrap text-[15px] text-[var(--app-fg)]">{filed.text}</p>
-                        <p className="text-[13px] text-[var(--app-hint)]">{t('bugReport.receivedHint')}</p>
+                        <p className="text-[13px] text-[var(--app-hint)]">{filed.reporterId ? t('bugReport.receivedHintPush') : t('bugReport.receivedHint')}</p>
                         <div className="flex items-center justify-between gap-2">
                             <Button type="button" variant="outline" onClick={closeBugReport}>{t('button.close')}</Button>
                             <Button

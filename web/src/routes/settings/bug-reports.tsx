@@ -1,3 +1,4 @@
+import { useSearch } from '@tanstack/react-router'
 import { BugReportList } from '@/components/BugReport/BugReportList'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
@@ -13,6 +14,7 @@ export default function SettingsBugReportsPage() {
     const mine = useBugReportList(api, reporterId, 'mine')
     const isAdmin = mine.data?.isAdmin === true
     const all = useBugReportList(isAdmin ? api : null, reporterId, 'all')
+    const { report: openReportId } = useSearch({ from: '/settings/bug-reports' })
 
     return (
         <SettingsPageContent>
@@ -29,6 +31,7 @@ export default function SettingsBugReportsPage() {
                         reports={mine.data.reports}
                         workspaceUserId={reporterId}
                         isAdmin={isAdmin}
+                        openId={openReportId}
                         emptyText={t('bugReport.emptyMine')}
                     />
                 ) : (
@@ -45,6 +48,7 @@ export default function SettingsBugReportsPage() {
                             workspaceUserId={reporterId}
                             isAdmin
                             showReporter
+                            openId={mine.data?.reports.some((report) => report.id === openReportId) ? undefined : openReportId}
                             emptyText={t('bugReport.emptyAll')}
                         />
                     ) : (

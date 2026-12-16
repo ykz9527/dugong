@@ -29,6 +29,7 @@ export const BUG_REPORT_MAX_TEXT = 4000
 export const BUG_REPORT_MAX_SCREENSHOTS = 3
 export const BUG_REPORT_MAX_SCREENSHOT_BYTES = 5 * 1024 * 1024
 export const BUG_REPORT_SCREENSHOT_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'] as const
+export type BugReportScreenshotType = typeof BUG_REPORT_SCREENSHOT_TYPES[number]
 export const BUG_REPORT_MAX_CLIENT_ERRORS = 50
 
 /** One entry of the web app's error ring buffer. */
@@ -87,10 +88,19 @@ export type BugReportEvent = {
     actorName: string | null
 }
 
+/**
+ * A hub with `DUGONG_BUG_CENTER_URL` set keeps each report and hands a copy to
+ * the center hub, where triage and fixes happen. `pending`: not delivered yet
+ * (retried every minute); `sent`: the center has it and owns its status.
+ * `null`: this hub handles the report itself.
+ */
+export type BugReportForwarding = 'pending' | 'sent'
+
 export type BugReportSummary = {
     id: string
     namespace: string
     sourceHub: string
+    forwarding: BugReportForwarding | null
     reporterId: string | null
     reporterName: string | null
     text: string
@@ -115,4 +125,33 @@ export type BugReportListResponse = {
 
 export type BugReportResponse = {
     report: BugReport
+}
+
+/**
+ * Hub to hub: a forwarding hub delivers a report to the center. Authenticated
+ * by `DUGONG_BUG_INTAKE_TOKEN`, not by a user. `originId` is the report's id on
+ * the forwarding hub; delivering the same one twice is a no-op.
+ */
+export const BugReportIntakeRequestSchema = z.object({
+    originId: z.string().min(1).max(100),
+    sourceHub: z.string().min(1).max(200),
+    reporterName: z.string().max(200).nullable(),
+    text: z.string().trim().min(1).max(BUG_REPORT_MAX_TEXT),
+    sessionId: z.string().max(100).nullable(),
+    createdAt: z.number(),
+    context: z.unknown(),
+    screenshots: z.array(CreateBugReportScreenshotSchema).max(BUG_REPORT_MAX_SCREENSHOTS)
+})
+export type BugReportIntakeRequest = z.infer<typeof BugReportIntakeRequestSchema>
+
+export type BugReportIntakeResponse = { id: string }
+
+/** The forwarding hub asking where its reports stand (center ids). */
+export const BugReportIntakeStatusRequestSchema = z.object({
+    ids: z.array(z.string().min(1).max(100)).max(200)
+})
+export type BugReportIntakeStatusRequest = z.infer<typeof BugReportIntakeStatusRequestSchema>
+
+export type BugReportIntakeStatusResponse = {
+    reports: Array<{ id: string; status: BugReportStatus; events: BugReportEvent[] }>
 }

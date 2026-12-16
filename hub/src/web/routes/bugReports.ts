@@ -1,10 +1,13 @@
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { timingSafeEqual } from 'node:crypto'
 import {
     AddBugReportEventRequestSchema,
     BUG_REPORT_MAX_SCREENSHOT_BYTES,
+    BugReportIntakeRequestSchema,
+    BugReportIntakeStatusRequestSchema,
     CreateBugReportRequestSchema,
     type BugReport,
+    type BugReportIntakeResponse,
+    type BugReportIntakeStatusResponse,
     type BugReportListResponse,
     type BugReportResponse,
     type BugReportSummary
@@ -12,6 +15,8 @@ import {
 import { Hono, type Context } from 'hono'
 import { buildBugReportContext } from '../../bugReports/context'
 import { hubLogRing, type LogRing } from '../../bugReports/logRing'
+import type { BugReportUpdate } from '../../bugReports/notify'
+import { readScreenshot, writeScreenshots } from '../../bugReports/screenshots'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
@@ -30,6 +35,10 @@ import type { WebAppEnv } from '../middleware/auth'
  * Admins are workspace users of the owner namespace. `DUGONG_BUG_ADMINS`
  * (comma-separated ids or names) narrows that down; unset, everyone in the
  * owner namespace is one.
+ *
+ * A hub that forwards to a center (step 2) still files and lists reports
+ * here, but the center owns their status: admins here can read them, not
+ * move them.
  */
 
 const HOURLY_LIMIT = 30
@@ -48,11 +57,10 @@ export type BugReportRoutesOptions = {
     hubLabel: string
     admins?: string[] | null
     ring?: LogRing
-}
-
-function screenshotDir(dataDir: string, reportId: string): string {
-    // `reportId` is a UUID the store generated; never a client value.
-    return join(dataDir, 'bug-reports', reportId)
+    /** A center is configured: new reports start out waiting to be forwarded. */
+    forwarding?: boolean
+    onFiled?: (report: StoredBugReport) => void
+    onUpdated?: (report: StoredBugReport, update: BugReportUpdate) => void
 }
 
 function toSummary(row: StoredBugReport): BugReportSummary {
@@ -60,6 +68,7 @@ function toSummary(row: StoredBugReport): BugReportSummary {
         id: row.id,
         namespace: row.namespace,
         sourceHub: row.sourceHub,
+        forwarding: row.forwarding,
         reporterId: row.reporterId,
         reporterName: row.reporterName,
         text: row.text,
@@ -90,7 +99,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
     }
 
     const canSee = (viewer: ReturnType<typeof resolveViewer>, row: StoredBugReport) =>
-        viewer.isAdmin || (row.namespace === viewer.namespace && row.reporterId === (viewer.user?.id ?? null))
+        viewer.isAdmin || (row.namespace === viewer.namespace && row.originId === null && row.reporterId === (viewer.user?.id ?? null))
 
     const toReport = (row: StoredBugReport, withContext: boolean): BugReport => ({
         ...toSummary(row),
@@ -145,23 +154,20 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             sessionId: context.session ? input.sessionId ?? null : null,
             taskId,
             screenshots: screenshots.map((shot) => ({ mimeType: shot.mimeType, size: shot.bytes.length })),
-            context
+            context,
+            forwarding: options.forwarding ? 'pending' : null
         }, now)
 
-        if (screenshots.length > 0) {
-            const dir = screenshotDir(options.dataDir, row.id)
-            try {
-                await mkdir(dir, { recursive: true, mode: 0o700 })
-                await Promise.all(screenshots.map((shot, index) => writeFile(join(dir, String(index)), shot.bytes, { mode: 0o600 })))
-            } catch (error) {
-                store.bugReports.delete(row.id)
-                await rm(dir, { recursive: true, force: true }).catch(() => {})
-                console.error('[bugReports] Failed to store screenshots:', error)
-                return c.json({ error: 'Could not store screenshots' }, 500)
-            }
+        try {
+            await writeScreenshots(options.dataDir, row.id, screenshots.map((shot) => shot.bytes))
+        } catch (error) {
+            store.bugReports.delete(row.id)
+            console.error('[bugReports] Failed to store screenshots:', error)
+            return c.json({ error: 'Could not store screenshots' }, 500)
         }
 
         console.log(`[bugReports] Report ${row.id} filed in ${row.namespace}`)
+        options.onFiled?.(row)
         const response: BugReportResponse = { report: toReport(row, viewer.isAdmin) }
         return c.json(response, 201)
     })
@@ -194,7 +200,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             return c.json({ error: 'Screenshot not found' }, 404)
         }
         try {
-            const bytes = await readFile(join(screenshotDir(options.dataDir, row.id), String(index)))
+            const bytes = await readScreenshot(options.dataDir, row.id, index)
             return new Response(bytes, {
                 headers: {
                     'content-type': shot.mimeType,
@@ -217,7 +223,14 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         if (!viewer.isAdmin) {
             return c.json({ error: 'Only admins can update bug reports' }, 403)
         }
-        const row = store.bugReports.addEvent(c.req.param('id'), {
+        const before = store.bugReports.get(c.req.param('id'))
+        if (!before) {
+            return c.json({ error: 'Bug report not found' }, 404)
+        }
+        if (before.forwarding !== null) {
+            return c.json({ error: 'This report is handled on the center hub' }, 409)
+        }
+        const row = store.bugReports.addEvent(before.id, {
             status: parsed.data.status,
             note: parsed.data.note,
             actorName: viewer.user?.name ?? null
@@ -225,7 +238,114 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         if (!row) {
             return c.json({ error: 'Bug report not found' }, 404)
         }
+        options.onUpdated?.(row, {
+            status: row.status !== before.status ? row.status : undefined,
+            note: parsed.data.note ?? null
+        })
         const response: BugReportResponse = { report: toReport(row, true) }
+        return c.json(response)
+    })
+
+    return app
+}
+
+export type BugReportIntakeRoutesOptions = {
+    store: Store
+    dataDir: string
+    /** `DUGONG_BUG_INTAKE_TOKEN`; null: this hub is not a center. */
+    token: string | null
+}
+
+function tokenMatches(header: string | undefined, token: string): boolean {
+    const presented = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : ''
+    const a = Buffer.from(presented)
+    const b = Buffer.from(token)
+    return a.length === b.length && timingSafeEqual(a, b)
+}
+
+/**
+ * The center's side of forwarding (design §1.4). Mounted before the user auth
+ * middleware: a forwarding hub presents the intake token, which opens these
+ * two routes and nothing else. Forwarded reports land in the owner namespace
+ * with the reporter's name but no reporter id (that user lives on the other
+ * hub, which tells them about progress itself).
+ */
+export function createBugReportIntakeRoutes(options: BugReportIntakeRoutesOptions): Hono<WebAppEnv> {
+    const app = new Hono<WebAppEnv>()
+    const { store, token } = options
+
+    /** A response when the caller may not use intake, null when it may. */
+    const refuse = (c: Context<WebAppEnv>) => {
+        if (!token) return c.json({ error: 'Not found' }, 404)
+        if (!tokenMatches(c.req.header('authorization'), token)) return c.json({ error: 'Invalid intake token' }, 401)
+        return null
+    }
+
+    app.post('/bug-reports/intake', async (c) => {
+        const refused = refuse(c)
+        if (refused) return refused
+        const body = await c.req.json().catch(() => null)
+        const parsed = BugReportIntakeRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const input = parsed.data
+        const existing = store.bugReports.getByOrigin(input.sourceHub, input.originId)
+        if (existing) {
+            const response: BugReportIntakeResponse = { id: existing.id }
+            return c.json(response)
+        }
+        const now = Date.now()
+        if (store.bugReports.countSince(GIT_HOST_OWNER_NAMESPACE, now - 60 * 60_000) >= HOURLY_LIMIT) {
+            return c.json({ error: 'Too many reports in the last hour' }, 429)
+        }
+        const shots: Array<{ mimeType: string; bytes: Buffer }> = []
+        for (const shot of input.screenshots) {
+            const bytes = Buffer.from(shot.content, 'base64')
+            if (bytes.length === 0 || bytes.length > BUG_REPORT_MAX_SCREENSHOT_BYTES) {
+                return c.json({ error: 'Screenshot is empty or too large' }, 413)
+            }
+            shots.push({ mimeType: shot.mimeType, bytes })
+        }
+        const row = store.bugReports.create({
+            namespace: GIT_HOST_OWNER_NAMESPACE,
+            sourceHub: input.sourceHub,
+            reporterId: null,
+            reporterName: input.reporterName,
+            text: input.text,
+            sessionId: input.sessionId,
+            taskId: null,
+            screenshots: shots.map((shot) => ({ mimeType: shot.mimeType, size: shot.bytes.length })),
+            context: input.context ?? null,
+            originId: input.originId
+        }, input.createdAt)
+        try {
+            await writeScreenshots(options.dataDir, row.id, shots.map((shot) => shot.bytes))
+        } catch (error) {
+            store.bugReports.delete(row.id)
+            console.error('[bugReports] Failed to store forwarded screenshots:', error)
+            return c.json({ error: 'Could not store screenshots' }, 500)
+        }
+        console.log(`[bugReports] Report ${row.id} forwarded from ${row.sourceHub}`)
+        const response: BugReportIntakeResponse = { id: row.id }
+        return c.json(response, 201)
+    })
+
+    app.post('/bug-reports/intake/status', async (c) => {
+        const refused = refuse(c)
+        if (refused) return refused
+        const body = await c.req.json().catch(() => null)
+        const parsed = BugReportIntakeStatusRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const response: BugReportIntakeStatusResponse = {
+            reports: store.bugReports.getForwardedByIds(parsed.data.ids).map((row) => ({
+                id: row.id,
+                status: row.status,
+                events: row.events
+            }))
+        }
         return c.json(response)
     })
 

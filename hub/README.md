@@ -52,6 +52,8 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
 - `VAPID_SUBJECT` - Contact email/URL for Web Push.
 - `DUGONG_HUB_LABEL` - Name this hub gives itself in bug reports, e.g. `37.1` (default: hostname:port).
 - `DUGONG_BUG_ADMINS` - Comma-separated workspace user ids or names (owner namespace) who see and handle every bug report. Unset: everyone in the owner namespace.
+- `DUGONG_BUG_INTAKE_TOKEN` - Makes this hub the bug report center: other hubs presenting this token may forward reports to it. Unset: intake is off.
+- `DUGONG_BUG_CENTER_URL`, `DUGONG_BUG_CENTER_TOKEN` - Forward this hub's bug reports to the center at that URL with its intake token (both or neither). Reports are kept here too; the center owns their status, and this hub mirrors it every minute and pushes the reporter.
 
 ## Running
 
@@ -153,7 +155,9 @@ everything not running under them. Anyone in the namespace can read and edit the
 - `POST /api/bug-reports` - File a report: text, up to 3 base64 screenshots (5 MB each), the browser's context, optionally a session. The hub adds its version, the session, machine and task, the shape of the last 20 messages (text only when `includeMessageBodies`), and its own redacted log lines from the last 5 minutes.
 - `GET /api/bug-reports?workspaceUser=` - The selected workspace user's reports; `&scope=all` lists every report for admins. The response says whether the caller is an admin.
 - `GET /api/bug-reports/:id`, `GET /api/bug-reports/:id/screenshots/:index` - A report with its timeline (context for admins only), and its screenshots.
-- `POST /api/bug-reports/:id/events` - Admins: change the status and/or add a note to the timeline.
+- `POST /api/bug-reports/:id/events` - Admins: change the status and/or add a note to the timeline. The reporter's devices (those that picked that workspace user) get a Web Push. 409 for a report forwarded to the center.
+- `POST /api/bug-reports/intake` - Center only, `Authorization: Bearer <DUGONG_BUG_INTAKE_TOKEN>` (not a user JWT): take a report from a forwarding hub. Idempotent per (source hub, origin id).
+- `POST /api/bug-reports/intake/status` - Center only, same token: status and timeline of forwarded reports by center id.
 
 ### Settings, git hosts, storage
 

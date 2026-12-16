@@ -17,7 +17,7 @@ import { WorkspaceUserStore } from './workspaceUserStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { AssistantStore } from './assistantStore'
-import { BugReportStore, BUG_REPORT_SCHEMA_SQL } from './bugReportStore'
+import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL } from './bugReportStore'
 
 export type {
     NativeDevicePlatform,
@@ -70,7 +70,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 36
+export const SCHEMA_VERSION: number = 37
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -628,6 +628,7 @@ export class Store {
             33: () => this.migrateFromV33ToV34(),
             34: () => this.migrateFromV34ToV35(),
             35: () => this.migrateFromV35ToV36(),
+            36: () => this.migrateFromV36ToV37(),
         })
 
         if (currentVersion === 0) {
@@ -901,6 +902,7 @@ export class Store {
         this.db.exec(ASSISTANT_QUESTIONS_SCHEMA_SQL)
         this.db.exec(TASK_SCHEDULE_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_SCHEMA_SQL)
+        this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1371,6 +1373,14 @@ export class Store {
     /** v35->v36: bug reports filed from the web app. */
     private migrateFromV35ToV36(): void {
         this.db.exec(BUG_REPORT_SCHEMA_SQL)
+    }
+
+    /** v36->v37: bug reports travel from a forwarding hub to the center. */
+    private migrateFromV36ToV37(): void {
+        this.addColumnIfMissing('bug_reports', 'origin_id')
+        this.addColumnIfMissing('bug_reports', 'center_id')
+        this.addColumnIfMissing('bug_reports', 'forwarding')
+        this.db.exec(BUG_REPORT_FORWARDING_INDEX_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

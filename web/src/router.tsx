@@ -1333,6 +1333,9 @@ const settingsUsageRoute = createRoute({
 const settingsBugReportsRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'bug-reports',
+    // `report`: open this one (a push about it was tapped).
+    validateSearch: (search: Record<string, unknown>): { report?: string } =>
+        typeof search.report === 'string' && search.report ? { report: search.report } : {},
     component: SettingsBugReportsPage,
 })
 
