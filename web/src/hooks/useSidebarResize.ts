@@ -14,7 +14,7 @@ export type SidebarResizeOptions = {
 const LEFT_SIDEBAR: SidebarResizeOptions = {
     storageKey: 'hapi-sidebar-width',
     side: 'left',
-    // Room for the header on one line: mark, title, count and four actions.
+    // Room for the header on one line: mark, title, count and the actions.
     minWidth: 300,
     maxWidth: 600,
     defaultWidth: 420
