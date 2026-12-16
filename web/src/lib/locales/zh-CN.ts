@@ -846,6 +846,8 @@ export default {
   'bugReport.anonymous': '未选用户',
   'bugReport.context': '上下文',
   'bugReport.statusLabel': '状态',
+  'bugReport.noteLabel': '备注',
+  'bugReport.screenshotN': '截图 {n}',
   'bugReport.notePlaceholder': '写进时间线的说明',
   'bugReport.status.received': '已收到',
   'bugReport.status.triaging': '分诊中',
