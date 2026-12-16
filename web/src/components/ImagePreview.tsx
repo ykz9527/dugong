@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type MouseEvent, type PointerEvent, type ReactNode, type SyntheticEvent, type WheelEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { CloseIcon } from '@/components/icons'
 
 const MIN_IMAGE_SCALE = 0.25
@@ -225,6 +226,8 @@ export function ImagePreview(props: {
 
         const handleKeyDown = (event: KeyboardEvent) => {
             if (event.key === 'Escape') {
+                // The viewer sits above everything; Escape closes it, not a dialog underneath.
+                event.stopPropagation()
                 closeViewer()
             }
             if (event.key === '0') {
@@ -244,8 +247,8 @@ export function ImagePreview(props: {
             }
         }
 
-        window.addEventListener('keydown', handleKeyDown)
-        return () => window.removeEventListener('keydown', handleKeyDown)
+        window.addEventListener('keydown', handleKeyDown, true)
+        return () => window.removeEventListener('keydown', handleKeyDown, true)
     }, [closeViewer, previewImages.length, previewIndex, resetView, showPreview, viewerOpen, zoomBy])
 
     const activePreview = previewImages[previewIndex] ?? {
@@ -281,9 +284,10 @@ export function ImagePreview(props: {
                 <span className="sr-only">{props.fileName}</span>
             </button>
 
-            {viewerOpen ? (
+            {/* Portaled: an animated ancestor (e.g. a dialog) would otherwise trap `fixed` inside its box. */}
+            {viewerOpen ? createPortal(
                 <div
-                    className="fixed inset-0 z-50 flex flex-col bg-black text-white"
+                    className="pointer-events-auto fixed inset-0 z-50 flex flex-col bg-black text-white"
                     role="dialog"
                     aria-modal="true"
                     aria-label={activePreview.label}
@@ -372,7 +376,8 @@ export function ImagePreview(props: {
                             }}
                         />
                     </div>
-                </div>
+                </div>,
+                document.body
             ) : null}
         </>
     )

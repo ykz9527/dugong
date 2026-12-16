@@ -3,14 +3,22 @@ import { useAui } from '@assistant-ui/react'
 import { useDragOver } from '@/hooks/useDragOver'
 import { useTranslation } from '@/lib/use-translation'
 
-export function DragDropZone({
+/**
+ * Drop files onto `children`: a dashed frame and "drop to attach" while files
+ * are dragged over the window, `onFiles` on drop. The chat composer and the
+ * problem report form both attach this way.
+ */
+export function FileDropZone({
     children,
     disabled,
+    onFiles,
+    className = 'relative flex min-h-0 flex-1 flex-col',
 }: {
     children: React.ReactNode
     disabled?: boolean
+    onFiles: (files: File[]) => void | Promise<void>
+    className?: string
 }) {
-    const api = useAui()
     const isDragging = useDragOver()
     const { t } = useTranslation()
 
@@ -30,23 +38,13 @@ export function DragDropZone({
             if (disabled) return
             const files = Array.from(e.dataTransfer.files)
             if (files.length === 0) return
-            try {
-                for (const file of files) {
-                    await api.composer().addAttachment(file)
-                }
-            } catch (error) {
-                console.error('Error adding dragged file:', error)
-            }
+            await onFiles(files)
         },
-        [api, disabled]
+        [disabled, onFiles]
     )
 
     return (
-        <div
-            className="relative flex min-h-0 flex-1 flex-col"
-            onDragOver={onDragOver}
-            onDrop={onDrop}
-        >
+        <div className={className} onDragOver={onDragOver} onDrop={onDrop}>
             {children}
             {isDragging && !disabled && (
                 <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center rounded-lg border-2 border-dashed border-[var(--app-link)] bg-[var(--app-link)]/10">
@@ -57,4 +55,26 @@ export function DragDropZone({
             )}
         </div>
     )
+}
+
+export function DragDropZone({
+    children,
+    disabled,
+}: {
+    children: React.ReactNode
+    disabled?: boolean
+}) {
+    const api = useAui()
+
+    const onFiles = useCallback(async (files: File[]) => {
+        try {
+            for (const file of files) {
+                await api.composer().addAttachment(file)
+            }
+        } catch (error) {
+            console.error('Error adding dragged file:', error)
+        }
+    }, [api])
+
+    return <FileDropZone disabled={disabled} onFiles={onFiles}>{children}</FileDropZone>
 }

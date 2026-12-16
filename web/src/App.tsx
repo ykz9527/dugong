@@ -30,7 +30,7 @@ import { OfflineBanner } from '@/components/OfflineBanner'
 import { PwaUpdateBanner, PwaUpdateBannerWithStatusOffset } from '@/components/PwaUpdateBanner'
 import { SyncingBanner } from '@/components/SyncingBanner'
 import { ReconnectingBanner } from '@/components/ReconnectingBanner'
-import { BugReportDialog } from '@/components/BugReport/BugReportDialog'
+import { BugReportHost } from '@/components/BugReport/BugReportHost'
 import { VoiceErrorBanner } from '@/components/VoiceErrorBanner'
 import { RunnerVersionSkewBanner } from '@/components/RunnerVersionSkewBanner'
 import { LoadingState } from '@/components/LoadingState'
@@ -514,7 +514,7 @@ function AppInner() {
                 </div>
                 <ToastContainer />
                 <InstallPrompt />
-                <BugReportDialog api={api} />
+                <BugReportHost api={api} />
             </VoiceProvider>
         </AppContextProvider>
     )
