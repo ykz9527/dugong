@@ -67,7 +67,9 @@ h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
 .row em.r{color:var(--red);font-weight:600}
 
 .gantt{position:relative}
-.ghead,.grow{display:grid;grid-template-columns:200px repeat(6,1fr);align-items:center}
+.ghead,.grow{display:grid;grid-template-columns:200px repeat(14,1fr);align-items:center}
+.ghead{align-items:stretch}
+.ghead div:not(:first-child){grid-column:span 2}
 .ghead div{font-size:12px;font-weight:600;color:var(--g4);padding:6px 0;border-bottom:1px solid var(--black)}
 .grow{min-height:46px;border-bottom:1px solid var(--g2)}
 .grow .who{font-size:14px;padding-right:12px}
@@ -103,7 +105,7 @@ h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
     h1{font-size:28px}
     .ways,.take,.life,.decs{grid-template-columns:1fr}
     .pits{grid-template-columns:1fr 1fr}
-    .ghead,.grow{grid-template-columns:96px repeat(6,1fr)}
+    .ghead,.grow{grid-template-columns:96px repeat(14,1fr)}
     .bar{font-size:10px;padding:0 4px}
     .acc td:first-child{white-space:normal}
 }
@@ -116,7 +118,7 @@ h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
 <section class="hero">
     <div class="eyebrow">dugong 2.0 · 借鉴计划 · 2026-12-16 · 接上次的调研</div>
     <h1>三个仓库，三种拿法：<br>学结构、搬逻辑、改 prompt 加直接用。</h1>
-    <p class="lead">做成三块通用件，大约 6 周、6 个 PR。bug 自动修复那张卡（已定稿）在第 4 步和第二期直接用，不再各做一份。</p>
+    <p class="lead">做成三块通用件，先做第 0 步试点开关，再做框子、最后接集成，大约 6 周半、7 个 PR。改动只在试点范围内生效，别的用户看不到。bug 自动修复那张卡（已定稿）在第 4 步和第二期直接用，不再各做一份。</p>
     <div class="ways">
         <div class="way"><span class="tag">A</span>
             <div class="how">学结构</div>
@@ -307,25 +309,27 @@ h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
 <!-- GANTT -->
 <section>
     <div class="sechead">
-        <div><div class="eyebrow">04 · 排期</div><h2>两张卡并行，约 6 周，6 个 PR，不叠 PR</h2></div>
+        <div><div class="eyebrow">04 · 排期</div><h2>两张卡并行，约 6 周半，7 个 PR，不叠 PR</h2></div>
         <div class="legend"><span><span class="bar" style="width:28px;height:12px;margin:0"></span>开发</span><span><span class="bar use" style="width:28px;height:12px;margin:0"></span>bug 修复卡接着用</span></div>
     </div>
     <div class="gantt">
-        <div class="ghead"><div></div><div>第 1 周</div><div>第 2 周</div><div>第 3 周</div><div>第 4 周</div><div>第 5 周</div><div>第 6 周</div></div>
+        <div class="ghead"><div></div><div>第 1 周</div><div>第 2 周</div><div>第 3 周</div><div>第 4 周</div><div>第 5 周</div><div>第 6 周</div><div>第 7 周</div></div>
+        <div class="grow"><div class="who">卡 2 · 第 0 步<small>试点开关 + 数据骨架</small></div>
+            <div class="bar" style="grid-column:2/3">PR 0</div></div>
         <div class="grow"><div class="who">卡 1 · 验证 <span class="tag" style="width:16px;height:16px;font-size:9px">A</span><small>学 poteto 的结构</small></div>
-            <div class="bar" style="grid-column:2/4">PR A1 · dugong-verify 底座</div>
-            <div class="bar" style="grid-column:4/5">PR A2 · 功能地图</div></div>
+            <div class="bar" style="grid-column:2/6">PR A1 · dugong-verify 底座</div>
+            <div class="bar" style="grid-column:6/8">PR A2 · 功能地图</div></div>
         <div class="grow"><div class="who">卡 2 · 闭环 <span class="tag" style="width:16px;height:16px;font-size:9px">B</span><small>搬 AO 的逻辑</small></div>
-            <div class="bar" style="grid-column:2/3">PR B1 · 认领 + 轮询</div>
-            <div class="bar" style="grid-column:3/5">PR B2 · 反馈回路 + 泳道</div></div>
+            <div class="bar" style="grid-column:3/5">PR B1 · 认领轮询</div>
+            <div class="bar" style="grid-column:5/9">PR B2 · 反馈回路 + 泳道</div></div>
         <div class="grow"><div class="who">卡 2 · 自动审 <span class="tag" style="width:16px;height:16px;font-size:9px">C</span><small>pr-agent prompt + reviewdog</small></div>
-            <div class="bar" style="grid-column:5/7">PR C1 · 审阅会话 + 打回</div>
-            <div class="bar" style="grid-column:7/8">PR C2 · 行评论</div></div>
+            <div class="bar" style="grid-column:9/13">PR C1 · 审阅会话 + 打回</div>
+            <div class="bar" style="grid-column:13/15">PR C2 · 行评论</div></div>
         <div class="grow"><div class="who">bug 自动修复卡<small>另一张卡，已定稿</small></div>
-            <div class="bar use" style="grid-column:4/6">第 4 步修复卡：用 A 复现、取证</div>
-            <div class="bar use" style="grid-column:6/8">第二期自动审：直接用 C1</div></div>
+            <div class="bar use" style="grid-column:6/10">第 4 步修复卡：用 A 复现、取证</div>
+            <div class="bar use" style="grid-column:13/16">第二期自动审：直接用 C1</div></div>
     </div>
-    <p class="hint" style="font-size:13px;margin-top:12px">按惯例一步一个 PR，上一个合并了再开下一个。如果只开一张卡顺序做，大约要 9 周。</p>
+    <p class="hint" style="font-size:13px;margin-top:12px">按惯例一步一个 PR，上一个合并了再开下一个。如果只开一张卡顺序做，大约要 9 周半。A 是本地开发工具，不进 hub，不需要试点开关。</p>
 </section>
 
 <!-- ACCEPTANCE -->
@@ -336,6 +340,8 @@ h3{font-size:17px;font-weight:500;letter-spacing:-0.02em}
     <table class="acc">
         <thead><tr><th>PR</th><th>内容</th><th>验收</th></tr></thead>
         <tbody>
+            <tr><td>PR 0</td><td>试点范围：环境变量列出工作区用户（同 <span class="mono" style="display:inline">DUGONG_BUG_ADMINS</span> 的做法）；新表只加不改（PR 快照、审阅记录、自动消息标记）</td>
+                <td><ul><li>范围外的用户、卡、Everyone 视图，接口返回和页面都和现在一样（有测试）</li><li>迁移只新增表和列，回滚旧二进制也能读</li><li>开关为空时等于整个 2.0 关闭</li></ul></td></tr>
             <tr><td><span class="tag">A</span> A1</td><td><span class="mono" style="display:inline">dugong-verify up / down / doctor / seed / goto / click / screenshot / assert / network-log / evidence</span></td>
                 <td><ul><li>一条命令一分钟内起好隔离的 hub 和网页（临时目录、空闲端口），不碰线上 3006 / 3008</li><li><span class="mono" style="display:inline">doctor</span> 能发现「连到了线上」「构建比源码旧」</li><li>截图、断言、网络日志汇总成 <span class="mono" style="display:inline">evidence.json</span>；<span class="mono" style="display:inline">down</span> 后不留进程</li></ul></td></tr>
             <tr><td><span class="tag">A</span> A2</td><td>功能地图：首批 17 个功能文件、5 条跨页面旅程，加 CI 提醒</td>
@@ -389,7 +395,7 @@ const decs = [
     ['审阅用哪个模型？', ['交叉：主力 agent 写的由 Codex 审，反过来也一样', '固定一个审阅模型'], 0, '不同的模型盲点不同，也和 bug 修复卡的「换模型审」一致'],
     ['CI 自动返工最多几轮？', ['3 轮', '5 轮', '不限（AO 的做法）'], 1, '没人盯着的时候，不限次数会一直烧 token'],
     ['和 bug 自动修复卡怎么分工？', ['这三块做成通用件，修复卡直接用', '修复卡自己各做一份'], 0, '修复卡第二期的「自动审」改为调用 C1，避免两张卡都去改 taskReview'],
-    ['开几张卡？', ['两张并行，约 6 周', '一张顺序做，约 9 周'], 0, 'A 和 B 不碰同一批文件，可以并行；C 依赖 B 的 PR 快照，排在 B 后面'],
+    ['开几张卡？', ['两张并行，约 6 周半', '一张顺序做，约 9 周半'], 0, 'A 和 B 不碰同一批文件，可以并行；C 依赖 B 的 PR 快照，排在 B 后面'],
 ]
 const el = document.getElementById('decs')
 decs.forEach(([q, opts, pick, why], i) => {
