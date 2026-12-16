@@ -1,26 +1,23 @@
-import { useState } from 'react'
-import { BugReportDialog } from '@/components/BugReport/BugReportDialog'
 import { BugReportList } from '@/components/BugReport/BugReportList'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
 import { useBugReportList } from '@/hooks/queries/useBugReports'
-import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { useAppContext } from '@/lib/app-context'
+import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
 import { useTranslation } from '@/lib/use-translation'
 
 export default function SettingsBugReportsPage() {
     const { t } = useTranslation()
     const { api } = useAppContext()
-    const workspaceUserId = useActiveWorkspaceUserId()
-    const [dialogOpen, setDialogOpen] = useState(false)
-    const mine = useBugReportList(api, workspaceUserId, 'mine')
+    const reporterId = useBugReporterId()
+    const mine = useBugReportList(api, reporterId, 'mine')
     const isAdmin = mine.data?.isAdmin === true
-    const all = useBugReportList(isAdmin ? api : null, workspaceUserId, 'all')
+    const all = useBugReportList(isAdmin ? api : null, reporterId, 'all')
 
     return (
         <SettingsPageContent>
             <div>
-                <Button type="button" onClick={() => setDialogOpen(true)}>{t('bugReport.title')}</Button>
+                <Button type="button" onClick={() => openBugReport()}>{t('bugReport.title')}</Button>
             </div>
 
             <SettingsSection title={t('bugReport.mine')}>
@@ -30,7 +27,7 @@ export default function SettingsBugReportsPage() {
                     <BugReportList
                         api={api}
                         reports={mine.data.reports}
-                        workspaceUserId={workspaceUserId}
+                        workspaceUserId={reporterId}
                         isAdmin={isAdmin}
                         emptyText={t('bugReport.emptyMine')}
                     />
@@ -45,7 +42,7 @@ export default function SettingsBugReportsPage() {
                         <BugReportList
                             api={api}
                             reports={all.data.reports}
-                            workspaceUserId={workspaceUserId}
+                            workspaceUserId={reporterId}
                             isAdmin
                             showReporter
                             emptyText={t('bugReport.emptyAll')}
@@ -55,8 +52,6 @@ export default function SettingsBugReportsPage() {
                     )}
                 </SettingsSection>
             ) : null}
-
-            <BugReportDialog isOpen={dialogOpen} onClose={() => setDialogOpen(false)} api={api} />
         </SettingsPageContent>
     )
 }

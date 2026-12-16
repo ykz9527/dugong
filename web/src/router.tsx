@@ -23,7 +23,7 @@ import { GitHubStarButton, GitHubStarIcon, STAR_INVITE_AFTER_MS, StarInvite, fir
 import { useFue } from '@/lib/use-fue'
 import { FueDot } from '@/components/Fue'
 import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
-import { BugReportDialog } from '@/components/BugReport/BugReportDialog'
+import { openBugReport } from '@/lib/bugReportOpener'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useNewTaskDialog } from '@/components/Tasks/useNewTaskDialog'
 import { LoadingState } from '@/components/LoadingState'
@@ -238,7 +238,6 @@ function SessionsPage() {
     // Always in the header, not only in the ⋯ menu: a problem is easiest to
     // report the moment it shows. The dot goes once the form has been opened.
     const bugReportFue = useFue('bug-report')
-    const [bugReportOpen, setBugReportOpen] = useState(false)
     const sidebarActions = (
         <div className="pw-sidebar-actions flex shrink-0 items-center gap-1">
             {canBrowse && (
@@ -264,7 +263,7 @@ function SessionsPage() {
                 type="button"
                 onClick={() => {
                     bugReportFue.dismiss()
-                    setBugReportOpen(true)
+                    openBugReport({ sessionId: selectedSessionId })
                 }}
                 className="relative p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors"
                 title={t('bugReport.title')}
@@ -337,12 +336,6 @@ function SessionsPage() {
             {/* Outside the sidebar column, which is hidden on a phone once a
                 session is open — a dialog inside it would vanish with it. */}
             {newTask.dialog}
-            <BugReportDialog
-                isOpen={bugReportOpen}
-                onClose={() => setBugReportOpen(false)}
-                api={api}
-                sessionId={selectedSessionId ?? undefined}
-            />
         </>
     )
 }

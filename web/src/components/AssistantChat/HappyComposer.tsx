@@ -55,6 +55,7 @@ import { AttachmentItem } from '@/components/AssistantChat/AttachmentItem'
 import { ComposerParkingContext } from '@/components/AssistantChat/composerParkingContext'
 import type { ScratchlistParkResult } from '@/lib/scratchlistAttachmentFlow'
 import { useTranslation } from '@/lib/use-translation'
+import { openBugReport } from '@/lib/bugReportOpener'
 import { getModelOptionsForFlavor, getNextModelForFlavor } from './modelOptions'
 import { getClaudeComposerEffortOptions } from './claudeEffortOptions'
 import { getCodexComposerReasoningEffortOptions } from './codexReasoningEffortOptions'
@@ -2081,6 +2082,17 @@ export function HappyComposer(props: {
                                     {sendError.action.label}
                                 </button>
                             ) : null}
+                            <button
+                                type="button"
+                                data-testid="composer-send-error-report"
+                                onClick={() => openBugReport({
+                                    sessionId,
+                                    prefill: t('bugReport.prefillSendError', { message: sendError.message })
+                                })}
+                                className="shrink-0 text-xs font-medium text-[var(--app-hint)] underline underline-offset-2 hover:text-[var(--app-fg)]"
+                            >
+                                {t('bugReport.reportLink')}
+                            </button>
                         </div>
                     ) : null}
 

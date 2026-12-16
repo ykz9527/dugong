@@ -1,5 +1,6 @@
 import { Spinner } from '@/components/Spinner'
 import { useTranslation } from '@/lib/use-translation'
+import { openBugReport } from '@/lib/bugReportOpener'
 
 function getReasonLabel(reason: string, t: (key: string) => string): string {
     if (reason === 'heartbeat-timeout') {
@@ -42,6 +43,15 @@ export function ReconnectingBanner({
             <Spinner size="sm" label={null} className="text-[var(--app-banner-text)]" />
             {t('reconnecting.message')}
             {reasonLabel ? <span className="opacity-60">({reasonLabel})</span> : null}
+            <button
+                type="button"
+                onClick={() => openBugReport({
+                    prefill: t('bugReport.prefillReconnecting', { reason: reasonLabel ?? '' })
+                })}
+                className="underline underline-offset-2 opacity-60 hover:opacity-100"
+            >
+                {t('bugReport.reportLink')}
+            </button>
         </div>
     )
 }

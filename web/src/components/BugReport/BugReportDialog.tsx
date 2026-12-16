@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
 import { useNavigate } from '@tanstack/react-router'
+import { useQueryClient } from '@tanstack/react-query'
 import {
     BUG_REPORT_MAX_SCREENSHOT_BYTES,
     BUG_REPORT_MAX_SCREENSHOTS,
@@ -7,53 +8,75 @@ import {
     BUG_REPORT_SCREENSHOT_TYPES,
     type BugReport
 } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { settingsSelectClass } from '@/components/settings/SettingsPrimitives'
 import { useCreateBugReport } from '@/hooks/queries/useBugReports'
+import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { closeBugReport, setStoredReporterId, useBugReportRequest, useStoredReporterId } from '@/lib/bugReportOpener'
 import { buildClientContext } from '@/lib/errorRing'
+import { queryKeys } from '@/lib/query-keys'
+import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
+import type { SessionsResponse } from '@/types/api'
+import { shrinkScreenshot, type ScreenshotType } from './shrinkScreenshot'
 
-type ScreenshotType = typeof BUG_REPORT_SCREENSHOT_TYPES[number]
-
-type Shot = { file: File; url: string; mimeType: ScreenshotType }
+type Shot = { blob: Blob; url: string; mimeType: ScreenshotType }
 
 function isScreenshotType(type: string): type is ScreenshotType {
     return (BUG_REPORT_SCREENSHOT_TYPES as readonly string[]).includes(type)
 }
 
-async function toBase64(file: File): Promise<string> {
+async function toBase64(blob: Blob): Promise<string> {
     const dataUrl = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader()
         reader.onload = () => resolve(String(reader.result))
         reader.onerror = () => reject(reader.error ?? new Error('read failed'))
-        reader.readAsDataURL(file)
+        reader.readAsDataURL(blob)
     })
     return dataUrl.slice(dataUrl.indexOf(',') + 1)
 }
 
-export function BugReportDialog(props: {
-    isOpen: boolean
-    onClose: () => void
-    api: ApiClient | null
-    /** The session the report is about; attaches its state and recent messages. */
-    sessionId?: string
-}) {
+function errorKey(error: unknown): string {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return 'bugReport.errorOffline'
+    if (error instanceof ApiError) {
+        if (error.status === 429) return 'bugReport.errorTooMany'
+        if (error.status === 413) return 'bugReport.screenshotTooLarge'
+        return 'bugReport.error'
+    }
+    // fetch() itself threw: no answer from the hub.
+    return error instanceof TypeError ? 'bugReport.errorOffline' : 'bugReport.error'
+}
+
+/**
+ * The report form. Mounted once at the app root and opened with
+ * `openBugReport()`. What the person wrote survives closing it by accident:
+ * the draft is only cleared once a report has been sent.
+ */
+export function BugReportDialog(props: { api: ApiClient | null }) {
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const workspaceUserId = useActiveWorkspaceUserId()
+    const queryClient = useQueryClient()
+    const request = useBugReportRequest()
+    const activeUserId = useActiveWorkspaceUserId()
+    const storedReporterId = useStoredReporterId()
+    const { workspaceUsers } = useWorkspaceUsers(request && !activeUserId ? props.api : null)
     const create = useCreateBugReport(props.api)
     const [text, setText] = useState('')
     const [shots, setShots] = useState<Shot[]>([])
+    const [attachSession, setAttachSession] = useState(true)
     const [includeBodies, setIncludeBodies] = useState(false)
     const [showDetails, setShowDetails] = useState(false)
+    const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [filed, setFiled] = useState<BugReport | null>(null)
     const fileInputRef = useRef<HTMLInputElement>(null)
+    const textRef = useRef(text)
+    textRef.current = text
 
-    // Object URLs of the previews, revoked when a shot is removed, the dialog
-    // reopens, or the component goes away.
+    // Object URLs of the previews: revoked on removal, after sending, and on unmount.
     const urlsRef = useRef<Set<string>>(new Set())
     const revokeAll = () => {
         for (const url of urlsRef.current) URL.revokeObjectURL(url)
@@ -61,70 +84,108 @@ export function BugReportDialog(props: {
     }
     useEffect(() => revokeAll, [])
 
+    // A new request: attach its session again, show the form, and start from
+    // the error it carries unless there is a draft already.
     useEffect(() => {
-        if (!props.isOpen) return
-        revokeAll()
-        setText('')
-        setShots([])
+        if (!request) return
+        setAttachSession(true)
         setIncludeBodies(false)
         setShowDetails(false)
         setError(null)
         setFiled(null)
-    }, [props.isOpen])
+        if (request.prefill && textRef.current.trim().length === 0) setText(request.prefill)
+    }, [request?.nonce])
+
+    const reporterId = activeUserId
+        ?? (storedReporterId && workspaceUsers.some((user) => user.id === storedReporterId) ? storedReporterId : null)
+    const sessionId = request?.sessionId && attachSession ? request.sessionId : undefined
+    const sessionTitle = useMemo(() => {
+        if (!request?.sessionId) return null
+        const session = queryClient.getQueryData<SessionsResponse>(queryKeys.sessions)?.sessions
+            .find((entry) => entry.id === request.sessionId)
+        return session ? getSessionTitle(session) : request.sessionId.slice(0, 8)
+    }, [queryClient, request?.sessionId])
 
     const preview = useMemo(
         () => (showDetails ? JSON.stringify(buildClientContext(), null, 2) : ''),
         [showDetails]
     )
 
-    const addFiles = (files: readonly File[]) => {
+    const addFiles = async (files: readonly File[]) => {
+        setError(null)
+        const room = BUG_REPORT_MAX_SCREENSHOTS - shots.length
         const next: Shot[] = []
-        for (const file of files) {
-            if (shots.length + next.length >= BUG_REPORT_MAX_SCREENSHOTS) break
-            if (!isScreenshotType(file.type)) continue
-            if (file.size > BUG_REPORT_MAX_SCREENSHOT_BYTES) {
+        for (const file of files.filter((entry) => entry.type.startsWith('image/')).slice(0, room)) {
+            const shrunk = await shrinkScreenshot(file)
+            if (!shrunk || !isScreenshotType(shrunk.mimeType) || shrunk.blob.size > BUG_REPORT_MAX_SCREENSHOT_BYTES) {
                 setError(t('bugReport.screenshotTooLarge'))
                 continue
             }
-            const url = URL.createObjectURL(file)
+            const url = URL.createObjectURL(shrunk.blob)
             urlsRef.current.add(url)
-            next.push({ file, url, mimeType: file.type })
+            next.push({ blob: shrunk.blob, url, mimeType: shrunk.mimeType })
         }
-        if (next.length > 0) setShots((current) => [...current, ...next])
+        if (next.length > 0) setShots((current) => [...current, ...next].slice(0, BUG_REPORT_MAX_SCREENSHOTS))
     }
 
     const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
         const files = Array.from(event.clipboardData.files)
         if (files.length === 0) return
         event.preventDefault()
-        addFiles(files)
+        void addFiles(files)
     }
 
-    const handleSubmit = async (event: FormEvent) => {
-        event.preventDefault()
-        if (!text.trim() || create.isPending) return
+    const submit = async () => {
+        if (!text.trim() || busy) return
+        setBusy(true)
         setError(null)
         try {
             const screenshots = await Promise.all(shots.map(async (shot) => ({
                 mimeType: shot.mimeType,
-                content: await toBase64(shot.file)
+                content: await toBase64(shot.blob)
             })))
             const report = await create.mutateAsync({
                 text: text.trim(),
-                workspaceUserId,
-                sessionId: props.sessionId,
-                includeMessageBodies: props.sessionId ? includeBodies : undefined,
+                workspaceUserId: reporterId,
+                sessionId,
+                includeMessageBodies: sessionId ? includeBodies : undefined,
                 client: buildClientContext(),
                 screenshots
             })
             setFiled(report)
-        } catch {
-            setError(t('bugReport.error'))
+            setText('')
+            setShots([])
+            revokeAll()
+        } catch (caught) {
+            setError(t(errorKey(caught)))
+        } finally {
+            setBusy(false)
         }
     }
 
+    const handleSubmit = (event: FormEvent) => {
+        event.preventDefault()
+        void submit()
+    }
+
+    const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            void submit()
+        }
+    }
+
+    const removeShot = (index: number) => {
+        const shot = shots[index]
+        if (shot) {
+            URL.revokeObjectURL(shot.url)
+            urlsRef.current.delete(shot.url)
+        }
+        setShots((current) => current.filter((_, i) => i !== index))
+    }
+
     return (
-        <Dialog open={props.isOpen} onOpenChange={(open) => !open && props.onClose()}>
+        <Dialog open={request !== null} onOpenChange={(open) => !open && closeBugReport()}>
             <DialogContent className="max-w-md">
                 <DialogHeader className="pr-0">
                     <DialogTitle className="min-h-6 px-10 text-center leading-6">
@@ -133,14 +194,14 @@ export function BugReportDialog(props: {
                 </DialogHeader>
                 {filed ? (
                     <div className="mt-4 flex flex-col gap-4">
-                        <p className="text-[15px] text-[var(--app-fg)]">{filed.text}</p>
+                        <p className="whitespace-pre-wrap text-[15px] text-[var(--app-fg)]">{filed.text}</p>
                         <p className="text-[13px] text-[var(--app-hint)]">{t('bugReport.receivedHint')}</p>
                         <div className="flex items-center justify-between gap-2">
-                            <Button type="button" variant="outline" onClick={props.onClose}>{t('button.close')}</Button>
+                            <Button type="button" variant="outline" onClick={closeBugReport}>{t('button.close')}</Button>
                             <Button
                                 type="button"
                                 onClick={() => {
-                                    props.onClose()
+                                    closeBugReport()
                                     void navigate({ to: '/settings/bug-reports' })
                                 }}
                             >
@@ -149,13 +210,14 @@ export function BugReportDialog(props: {
                         </div>
                     </div>
                 ) : (
-                    <form onSubmit={(event) => void handleSubmit(event)} className="mt-4 flex flex-col gap-4">
+                    <form onSubmit={handleSubmit} className="mt-4 flex flex-col gap-4">
                         <textarea
                             value={text}
                             onChange={(event) => setText(event.target.value)}
                             onPaste={handlePaste}
+                            onKeyDown={handleKeyDown}
                             placeholder={t('bugReport.placeholder')}
-                            aria-label={t('bugReport.title')}
+                            aria-label={t('bugReport.textLabel')}
                             maxLength={BUG_REPORT_MAX_TEXT}
                             rows={3}
                             autoFocus
@@ -169,11 +231,7 @@ export function BugReportDialog(props: {
                                     <button
                                         type="button"
                                         aria-label={t('bugReport.removeScreenshot')}
-                                        onClick={() => {
-                                            URL.revokeObjectURL(shot.url)
-                                            urlsRef.current.delete(shot.url)
-                                            setShots((current) => current.filter((_, i) => i !== index))
-                                        }}
+                                        onClick={() => removeShot(index)}
                                         className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[var(--app-fg)] text-[11px] text-[var(--app-bg)]"
                                     >
                                         ×
@@ -188,31 +246,56 @@ export function BugReportDialog(props: {
                             <input
                                 ref={fileInputRef}
                                 type="file"
-                                accept={BUG_REPORT_SCREENSHOT_TYPES.join(',')}
+                                accept="image/*"
                                 multiple
                                 className="hidden"
                                 onChange={(event) => {
-                                    addFiles(Array.from(event.target.files ?? []))
+                                    void addFiles(Array.from(event.target.files ?? []))
                                     event.target.value = ''
                                 }}
                             />
                         </div>
 
-                        {props.sessionId ? (
-                            <label className="flex cursor-pointer items-start gap-2 text-[13px] text-[var(--app-fg)]">
-                                <input
-                                    type="checkbox"
-                                    checked={includeBodies}
-                                    onChange={(event) => setIncludeBodies(event.target.checked)}
-                                    className="mt-0.5 accent-[var(--app-fg)]"
-                                />
-                                <span>{t('bugReport.includeBodies')}</span>
-                            </label>
+                        {request?.sessionId && attachSession ? (
+                            <div className="flex flex-col gap-2">
+                                <span className="inline-flex max-w-full items-center gap-2 self-start rounded-full border border-[var(--app-border)] py-1 pl-3 pr-1 text-[13px] text-[var(--app-fg)]">
+                                    <span className="truncate">{t('bugReport.sessionAttached', { title: sessionTitle ?? '' })}</span>
+                                    <button
+                                        type="button"
+                                        aria-label={t('bugReport.detachSession')}
+                                        onClick={() => setAttachSession(false)}
+                                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]"
+                                    >
+                                        ×
+                                    </button>
+                                </span>
+                                <label className="flex cursor-pointer items-start gap-2 text-[13px] text-[var(--app-fg)]">
+                                    <input
+                                        type="checkbox"
+                                        checked={includeBodies}
+                                        onChange={(event) => setIncludeBodies(event.target.checked)}
+                                        className="mt-0.5 accent-[var(--app-fg)]"
+                                    />
+                                    <span>{t('bugReport.includeBodies')}</span>
+                                </label>
+                            </div>
                         ) : null}
 
-                        {workspaceUserId ? null : (
-                            <p className="text-[13px] text-[var(--app-badge-warning-text)]">{t('bugReport.noUser')}</p>
-                        )}
+                        {!activeUserId && workspaceUsers.length > 0 ? (
+                            <label className="flex items-center gap-3 text-[13px] text-[var(--app-fg)]">
+                                <span className="shrink-0">{t('bugReport.reporter')}</span>
+                                <select
+                                    value={reporterId ?? ''}
+                                    onChange={(event) => setStoredReporterId(event.target.value || null)}
+                                    className={`${settingsSelectClass} min-w-0 flex-1 text-[13px]`}
+                                >
+                                    <option value="">{t('bugReport.reporterNone')}</option>
+                                    {workspaceUsers.map((user) => (
+                                        <option key={user.id} value={user.id}>{user.name}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        ) : null}
 
                         <div>
                             <button
@@ -226,7 +309,7 @@ export function BugReportDialog(props: {
                             {showDetails ? (
                                 <div className="mt-2 flex flex-col gap-2">
                                     <p className="text-[13px] text-[var(--app-hint)]">
-                                        {props.sessionId ? t('bugReport.attachedHubSession') : t('bugReport.attachedHub')}
+                                        {sessionId ? t('bugReport.attachedHubSession') : t('bugReport.attachedHub')}
                                     </p>
                                     <pre className="max-h-48 overflow-auto bg-[var(--app-subtle-bg)] p-2 font-mono text-[11px] leading-snug text-[var(--app-fg)]">
                                         {preview}
@@ -240,11 +323,11 @@ export function BugReportDialog(props: {
                         ) : null}
 
                         <div className="flex items-center justify-between gap-2">
-                            <Button type="button" variant="outline" onClick={props.onClose} disabled={create.isPending}>
+                            <Button type="button" variant="outline" onClick={closeBugReport} disabled={busy}>
                                 {t('button.cancel')}
                             </Button>
-                            <Button type="submit" disabled={create.isPending || !text.trim()}>
-                                {create.isPending ? t('bugReport.sending') : t('bugReport.send')}
+                            <Button type="submit" disabled={busy || !text.trim()} title={t('bugReport.sendShortcut')}>
+                                {busy ? t('bugReport.sending') : t('bugReport.send')}
                             </Button>
                         </div>
                     </form>
