@@ -1,3 +1,4 @@
+import { recordFetchFailure } from '@/lib/errorRing'
 import type {
     AttachmentMetadata,
     AbortChunkedUploadResponse,
@@ -80,7 +81,11 @@ import type {
     WorkspaceUserResponse
 } from '@hapi/protocol/apiTypes'
 import type {
+    AddBugReportEventRequest,
     AgentFlavor,
+    BugReportListResponse,
+    BugReportResponse,
+    CreateBugReportRequest,
     MessageDeliveryMode,
     Task,
     TaskColumn,
@@ -303,10 +308,22 @@ export class ApiClient {
             headers.set('content-type', 'application/json')
         }
 
-        const res = await fetch(this.buildUrl(path), {
-            ...init,
-            headers
-        })
+        const url = this.buildUrl(path)
+        const method = init?.method ?? 'GET'
+        const startedAt = performance.now()
+        let res: Response
+        try {
+            res = await fetch(url, {
+                ...init,
+                headers
+            })
+        } catch (error) {
+            recordFetchFailure(method, url, null, performance.now() - startedAt, error instanceof Error ? error.message : String(error))
+            throw error
+        }
+        if (!res.ok) {
+            recordFetchFailure(method, url, res.status, performance.now() - startedAt)
+        }
 
         if (res.status === 401) {
             if (attempt === 0 && this.onUnauthorized) {
@@ -1790,5 +1807,49 @@ export class ApiClient {
 
     async deleteGitHostToken(host: string): Promise<{ tokens: Array<{ host: string; hint: string }> }> {
         return await this.request(`/api/git-host/tokens/${encodeURIComponent(host)}`, { method: 'DELETE' })
+    }
+
+    async createBugReport(payload: CreateBugReportRequest): Promise<BugReportResponse> {
+        return await this.request<BugReportResponse>('/api/bug-reports', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async getBugReports(options: { workspaceUserId: string | null; all?: boolean }): Promise<BugReportListResponse> {
+        const params = new URLSearchParams()
+        if (options.workspaceUserId) params.set('workspaceUser', options.workspaceUserId)
+        if (options.all) params.set('scope', 'all')
+        const query = params.toString()
+        return await this.request<BugReportListResponse>(`/api/bug-reports${query ? `?${query}` : ''}`)
+    }
+
+    async getBugReport(id: string, workspaceUserId: string | null): Promise<BugReportResponse> {
+        const query = workspaceUserId ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}` : ''
+        return await this.request<BugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}${query}`)
+    }
+
+    async addBugReportEvent(id: string, payload: AddBugReportEventRequest): Promise<BugReportResponse> {
+        return await this.request<BugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}/events`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async fetchBugReportScreenshot(id: string, index: number, workspaceUserId: string | null): Promise<Blob> {
+        const headers = new Headers()
+        const authToken = (this.getToken ? this.getToken() : null) ?? this.token
+        if (authToken) {
+            headers.set('authorization', `Bearer ${authToken}`)
+        }
+        const query = workspaceUserId ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}` : ''
+        const response = await fetch(
+            this.buildUrl(`/api/bug-reports/${encodeURIComponent(id)}/screenshots/${index}${query}`),
+            { headers }
+        )
+        if (!response.ok) {
+            throw new ApiError(`Failed to fetch screenshot (${response.status})`, response.status)
+        }
+        return await response.blob()
     }
 }

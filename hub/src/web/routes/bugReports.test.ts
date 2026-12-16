@@ -1,0 +1,149 @@
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Hono } from 'hono'
+import { SignJWT } from 'jose'
+import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest } from '@hapi/protocol'
+import { LogRing } from '../../bugReports/logRing'
+import { Store } from '../../store'
+import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
+import { createBugReportRoutes } from './bugReports'
+
+const JWT_SECRET = new TextEncoder().encode('test-secret')
+const dirs: string[] = []
+
+afterEach(() => {
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+async function headers(namespace: string) {
+    const token = await new SignJWT({ uid: 1, ns: namespace })
+        .setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt()
+        .setExpirationTime('1h')
+        .sign(JWT_SECRET)
+    return { authorization: `Bearer ${token}`, 'content-type': 'application/json' }
+}
+
+function setup(admins: string[] | null) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'hapi-bug-reports-'))
+    dirs.push(dataDir)
+    const store = new Store(':memory:')
+    const ring = new LogRing()
+    const app = new Hono<WebAppEnv>()
+    app.use('*', createAuthMiddleware(JWT_SECRET))
+    app.route('/api', createBugReportRoutes({ store, getSyncEngine: () => null, dataDir, hubLabel: '37.1', admins, ring }))
+    return { app, store, ring }
+}
+
+function report(overrides: Partial<CreateBugReportRequest> = {}): CreateBugReportRequest {
+    return {
+        text: '发消息一直显示发送中',
+        client: {
+            route: '/sessions/s-1',
+            webVersion: '0.30.0',
+            userAgent: 'test',
+            language: 'zh-CN',
+            viewport: { width: 390, height: 844 },
+            standalone: true,
+            online: true,
+            events: [{ at: 1, kind: 'fetch', message: 'POST /api/sessions/s-1/messages timed out' }]
+        },
+        ...overrides
+    }
+}
+
+describe('bug report routes', () => {
+    it('files a report with a screenshot and shows it to its reporter without the context', async () => {
+        const { app, store, ring } = setup(['Kai'])
+        const lee = store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
+        ring.push('error', 'send queue stuck')
+        const h = await headers('default')
+
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64')
+        const created = await app.request('/api/bug-reports', {
+            method: 'POST',
+            headers: h,
+            body: JSON.stringify(report({ workspaceUserId: lee.id, screenshots: [{ mimeType: 'image/png', content: png }] }))
+        })
+        expect(created.status).toBe(201)
+        const { report: filed } = await created.json() as BugReportResponse
+        expect(filed.reporterName).toBe('lee')
+        expect(filed.sourceHub).toBe('37.1')
+        expect(filed.status).toBe('received')
+        expect(filed.context).toBeNull()
+
+        const stored = store.bugReports.get(filed.id)
+        const context = stored?.context as { client: { route: string }; logs: Array<{ text: string }>; hub: { label: string } }
+        expect(context.client.route).toBe('/sessions/s-1')
+        expect(context.hub.label).toBe('37.1')
+        expect(context.logs.map((line) => line.text)).toContain('send queue stuck')
+
+        const mine = await app.request(`/api/bug-reports?workspaceUser=${lee.id}`, { headers: h })
+        const list = await mine.json() as BugReportListResponse
+        expect(list.isAdmin).toBe(false)
+        expect(list.reports.map((entry) => entry.id)).toEqual([filed.id])
+
+        const shot = await app.request(`/api/bug-reports/${filed.id}/screenshots/0?workspaceUser=${lee.id}`, { headers: h })
+        expect(shot.status).toBe(200)
+        expect(shot.headers.get('content-type')).toBe('image/png')
+
+        // Nobody selected: not lee's report.
+        expect((await app.request(`/api/bug-reports/${filed.id}`, { headers: h })).status).toBe(404)
+    })
+
+    it('lets only admins list everything, read the context and move reports along', async () => {
+        const { app, store } = setup(['Kai'])
+        const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const lr = store.workspaceUsers.create({ namespace: 'team', name: 'lr', paths: ['/home/lr'] })
+        const owner = await headers('default')
+        const team = await headers('team')
+
+        const created = await app.request('/api/bug-reports', {
+            method: 'POST', headers: team, body: JSON.stringify(report({ workspaceUserId: lr.id }))
+        })
+        const { report: filed } = await created.json() as BugReportResponse
+
+        const all = await app.request(`/api/bug-reports?scope=all&workspaceUser=${kai.id}`, { headers: owner })
+        const list = await all.json() as BugReportListResponse
+        expect(list.isAdmin).toBe(true)
+        expect(list.reports.map((entry) => entry.id)).toEqual([filed.id])
+
+        const detail = await app.request(`/api/bug-reports/${filed.id}?workspaceUser=${kai.id}`, { headers: owner })
+        expect(((await detail.json()) as BugReportResponse).report.context).not.toBeNull()
+
+        const denied = await app.request(`/api/bug-reports/${filed.id}/events`, {
+            method: 'POST', headers: team, body: JSON.stringify({ workspaceUserId: lr.id, status: 'closed' })
+        })
+        expect(denied.status).toBe(403)
+
+        const moved = await app.request(`/api/bug-reports/${filed.id}/events`, {
+            method: 'POST', headers: owner, body: JSON.stringify({ workspaceUserId: kai.id, status: 'fixing', note: '已定位' })
+        })
+        const updated = (await moved.json() as BugReportResponse).report
+        expect(updated.status).toBe('fixing')
+        expect(updated.events.map((event) => [event.kind, event.actorName])).toEqual([
+            ['created', 'lr'], ['status', 'Kai'], ['note', 'Kai']
+        ])
+
+        // A non-admin asking for everything gets their own list.
+        const notAll = await app.request(`/api/bug-reports?scope=all&workspaceUser=${lr.id}`, { headers: team })
+        expect(((await notAll.json()) as BugReportListResponse).isAdmin).toBe(false)
+    })
+
+    it('rejects an unknown reporter and oversized screenshots', async () => {
+        const { app } = setup(null)
+        const h = await headers('default')
+        const unknown = await app.request('/api/bug-reports', {
+            method: 'POST', headers: h, body: JSON.stringify(report({ workspaceUserId: 'ghost' }))
+        })
+        expect(unknown.status).toBe(404)
+
+        const big = Buffer.alloc(5 * 1024 * 1024 + 1).toString('base64')
+        const tooBig = await app.request('/api/bug-reports', {
+            method: 'POST', headers: h, body: JSON.stringify(report({ screenshots: [{ mimeType: 'image/png', content: big }] }))
+        })
+        expect(tooBig.status).toBe(413)
+    })
+})

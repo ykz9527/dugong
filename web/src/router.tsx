@@ -105,6 +105,7 @@ const SettingsAboutPage = lazyRouteComponent(() => import('@/routes/settings/abo
 const SettingsGitHostPage = lazyRouteComponent(() => import('@/routes/settings/git-host'))
 const SettingsStoragePage = lazyRouteComponent(() => import('@/routes/settings/storage'))
 const SettingsUsagePage = lazyRouteComponent(() => import('@/routes/settings/usage'))
+const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/settings/bug-reports'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
 
 function BackIcon(props: { className?: string }) {
@@ -1310,6 +1311,12 @@ const settingsUsageRoute = createRoute({
     component: SettingsUsagePage,
 })
 
+const settingsBugReportsRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'bug-reports',
+    component: SettingsBugReportsPage,
+})
+
 // Web Share Target landing route. Service worker (`web/src/sw.ts`)
 // intercepts the manifest's `POST /share` and 303-redirects here with an
 // IDB transfer id. `error=ingest` is set when the SW failed to write IDB.
@@ -1346,6 +1353,7 @@ export const routeTree = rootRoute.addChildren([
         settingsGitHostRoute,
         settingsStorageRoute,
         settingsUsageRoute,
+        settingsBugReportsRoute,
         settingsAboutRoute,
     ]),
     shareRoute,

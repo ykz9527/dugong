@@ -7,6 +7,7 @@ import { isTelegramApp } from '@/hooks/useTelegram'
 import { sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
+import { BugReportDialog } from '@/components/BugReport/BugReportDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { useScratchlistCount } from '@/lib/use-scratchlist-count'
@@ -253,6 +254,7 @@ export function SessionHeader(props: {
     const menuAnchorRef = useRef<HTMLButtonElement | null>(null)
     const [renameOpen, setRenameOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
+    const [bugReportOpen, setBugReportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
     const [deleteOpen, setDeleteOpen] = useState(false)
     const [isSyncingCodex, setIsSyncingCodex] = useState(false)
@@ -594,6 +596,7 @@ export function SessionHeader(props: {
                 onMarkUnread={() => markSessionUnread(session.id, session.updatedAt)}
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
                 onExport={() => setExportOpen(true)}
+                onReportBug={api ? () => setBugReportOpen(true) : undefined}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
                 onSyncPi={api && piSessionId && !session.active ? handleSyncPi : undefined}
                 onArchive={() => setArchiveOpen(true)}
@@ -627,6 +630,13 @@ export function SessionHeader(props: {
                 onSuggestTitle={api && props.titleSuggestionAvailable ? suggestSessionTitle : undefined}
                 onUpdateSummary={api && props.titleSuggestionAvailable ? updateSessionSummary : undefined}
                 isPending={isPending}
+            />
+
+            <BugReportDialog
+                isOpen={bugReportOpen}
+                onClose={() => setBugReportOpen(false)}
+                api={api}
+                sessionId={session.id}
             />
 
             <SessionExportDialog
