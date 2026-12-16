@@ -6,10 +6,12 @@ import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
+import { groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneNote } from './lanes'
 import { StatusDot, taskColumnTone } from './StatusDot'
 import { TaskColumnSelect } from './TaskColumnSelect'
 import { useTaskLifecycle } from './useTaskLifecycle'
@@ -106,7 +108,28 @@ export function TaskSwitcher(props: {
         [sessions]
     )
     const scheduleByTask = useTaskSchedules(props.api)
-    const groups = useMemo(() => groupTasksForSwitcher(tasks), [tasks])
+    // dugong 2.0 pilot: lanes by what each card needs, instead of columns.
+    const { activeUser } = useActiveWorkspaceUser(props.api)
+    const lanes = activeUser?.pilot === true
+    const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane?: TaskLane }> => {
+        if (!lanes) {
+            return groupTasksForSwitcher(tasks).map((group) => ({
+                key: group.column,
+                label: t(`board.column.${group.column}`),
+                textClass: taskColumnTone(group.column).text,
+                tasks: group.tasks
+            }))
+        }
+        const pendingFor = (task: TaskSummary) =>
+            task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0
+        return groupTasksIntoLanes(tasks, pendingFor).map((group) => ({
+            key: group.lane,
+            label: t(`lanes.${group.lane}`),
+            textClass: group.lane === 'needs-you' ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]',
+            tasks: group.tasks,
+            lane: group.lane
+        }))
+    }, [lanes, tasks, pendingBySession, t])
     const archived = useMemo(() => collectArchivedTasks(tasks), [tasks])
     const lifecycle = useTaskLifecycle(props.api)
     const { actions } = lifecycle
@@ -126,11 +149,12 @@ export function TaskSwitcher(props: {
     }, [props.selectedSessionId])
     const selectedSessionId = clickedSessionId ?? props.selectedSessionId
 
-    const renderRow = (task: TaskSummary, index: number) => (
+    const renderRow = (task: TaskSummary, index: number, lane?: TaskLane) => (
         <TaskSwitcherRow
             key={task.id}
             index={index}
             task={task}
+            note={lane ? noteForTask(task, lane) : null}
             selected={
                 task.currentSessionId !== null
                 && task.currentSessionId === selectedSessionId
@@ -209,14 +233,14 @@ export function TaskSwitcher(props: {
                     ) : null}
 
                     {groups.map((group) => (
-                        <section key={group.column} className="flex flex-col">
+                        <section key={group.key} className="flex flex-col">
                             {/* Grouped lists are skimmed by heading, so the
                                 heading carries the column's tone. */}
-                            <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${taskColumnTone(group.column).text}`}>
-                                <span>{t(`board.column.${group.column}`)}</span>
+                            <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
+                                <span>{group.label}</span>
                                 <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
                             </h3>
-                            {group.tasks.map(renderRow)}
+                            {group.tasks.map((task, index) => renderRow(task, index, group.lane))}
                         </section>
                     ))}
 
@@ -226,7 +250,7 @@ export function TaskSwitcher(props: {
                                 <span>{t('board.detail.archived')}</span>
                                 <span className="tabular-nums">{archived.length}</span>
                             </h3>
-                            {archived.map(renderRow)}
+                            {archived.map((task, index) => renderRow(task, index))}
                         </section>
                     ) : null}
                 </div>
@@ -253,6 +277,8 @@ export function TaskSwitcher(props: {
 function TaskSwitcherRow(props: {
     index: number
     task: TaskSummary
+    /** Pilot lanes only: what the card is doing about its PR. */
+    note?: TaskLaneNote | null
     selected: boolean
     pendingCount: number
     schedule?: TaskSchedule
@@ -297,6 +323,14 @@ function TaskSwitcherRow(props: {
                     className={`shrink-0 ${props.schedule.enabled ? 'opacity-70' : 'opacity-30'}`}
                 >
                     <ScheduleClockIcon className="h-3.5 w-3.5" />
+                </span>
+            ) : null}
+            {props.note ? (
+                // Gives way to the row controls on hover, like the title's end.
+                <span className={`shrink-0 text-xs font-semibold ${
+                    props.selected ? 'opacity-70' : props.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'
+                } ${props.selected ? '' : '[@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'}`}>
+                    {t(props.note.key)}
                 </span>
             ) : null}
             {props.pendingCount > 0 ? (

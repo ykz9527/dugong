@@ -40,6 +40,8 @@ export type HappyChatMessageMetadata = {
     attachments?: AttachmentMetadata[]
     invokedAt?: number | null
     steered?: boolean
+    /** Sent by the hub itself (dugong 2.0 feedback): `ci`, `conflict`, `review`. */
+    automation?: string
     durationMs?: number
     usage?: UsageData
     model?: string | null
@@ -524,7 +526,8 @@ function toThreadMessageLike(
                     originalText: block.originalText,
                     attachments: block.attachments,
                     invokedAt: block.invokedAt,
-                    steered: block.steered
+                    steered: block.steered,
+                    automation: automationKind(block.meta)
                 } satisfies HappyChatMessageMetadata
             }
         }
@@ -1003,4 +1006,12 @@ export function useHappyRuntime(props: {
     // to pendingSchedule do not need to invalidate the adapter or re-run onNew.
 
     return useExternalStoreRuntime(adapter)
+}
+
+/** `meta.automation` of a message the hub sent with `sentFrom: 'automation'`. */
+function automationKind(meta: unknown): string | undefined {
+    if (!meta || typeof meta !== 'object') return undefined
+    const record = meta as { sentFrom?: unknown; automation?: unknown }
+    if (record.sentFrom !== 'automation') return undefined
+    return typeof record.automation === 'string' ? record.automation : 'feedback'
 }

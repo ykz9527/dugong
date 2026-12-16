@@ -42,6 +42,9 @@ export function HappyUserMessage() {
     const steered = useAuiState(({ message }) => (
         message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
     )?.steered === true)
+    const automation = useAuiState(({ message }) => (
+        message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
+    )?.automation)
     const cliText = useAuiState((s) => {
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
         if (custom?.kind !== 'cli-output') return ''
@@ -110,6 +113,27 @@ export function HappyUserMessage() {
     const hasText = text.length > 0
     const hasAttachments = attachments && attachments.length > 0
 
+    // The hub's own feedback (CI, conflicts, reviews): addressed to the agent,
+    // so it sits on the agent's side in a frame, not in the person's grey block.
+    if (automation) {
+        return (
+            <MessagePrimitive.Root
+                id={elementId}
+                data-hapi-message-role="user"
+                data-hapi-automation={automation}
+                className="happy-message flex flex-col items-start scroll-mt-4"
+            >
+                <div className="happy-chat-text w-full max-w-[92%] border border-[var(--app-rule)] px-4 py-2.5">
+                    <span className="mb-1.5 inline-flex rounded-full border border-[var(--app-rule)] px-2 text-xs font-semibold">
+                        {t(automationLabelKey(automation))}
+                    </span>
+                    <UserBubbleContent text={text} />
+                </div>
+                <MessageActions align="start" copyText={text} messageElementId={elementId} />
+            </MessagePrimitive.Root>
+        )
+    }
+
     return (
         <MessagePrimitive.Root
             id={elementId}
@@ -155,4 +179,10 @@ export function HappyUserMessage() {
             />
         </MessagePrimitive.Root>
     )
+}
+
+function automationLabelKey(kind: string): string {
+    return kind === 'ci' || kind === 'conflict' || kind === 'review'
+        ? `chat.automation.${kind}`
+        : 'chat.automation.feedback'
 }

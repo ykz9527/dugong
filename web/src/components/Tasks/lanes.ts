@@ -1,0 +1,80 @@
+import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
+
+/**
+ * dugong 2.0 lanes (B2): the sidebar for a pilot user, grouped by what the
+ * card needs instead of by column.
+ *
+ * Today `review` holds every card whose agent went quiet, so it is long and
+ * says little. With the hub reading each card's PR and sending CI feedback back
+ * to the agent (B1, B2), the PR says more than the column does:
+ *
+ *  - needs-you: blocked, a permission request, or a PR problem (red CI, a
+ *    conflict, a change request) that the agent is not working on, either
+ *    because the feedback could not reach it or because it gave up after
+ *    five rounds;
+ *  - working: running, or queued to run;
+ *  - mergeable: open PR, CI green, nothing standing in the way;
+ *  - in-review: the rest of `review`;
+ *  - done.
+ *
+ * Only shown for a workspace user in the pilot (`WorkspaceUser.pilot`);
+ * everyone else keeps the column groups.
+ */
+
+export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'done'] as const
+export type TaskLane = typeof TASK_LANES[number]
+
+export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
+
+/** A short status after the title: what the card is doing about its PR. */
+export type TaskLaneNote = { key: string; red: boolean }
+
+function openPull(task: TaskSummary): TaskPullRequest | null {
+    return task.pullRequest?.state === 'open' ? task.pullRequest : null
+}
+
+function pullProblem(pull: TaskPullRequest): 'ci' | 'conflict' | 'review' | null {
+    if (pull.checks === 'failing') return 'ci'
+    if (pull.mergeState === 'dirty') return 'conflict'
+    if (pull.reviewDecision === 'changes_requested') return 'review'
+    return null
+}
+
+function isMergeable(pull: TaskPullRequest): boolean {
+    if (pull.isDraft || pull.reviewDecision === 'changes_requested') return false
+    if (pull.checks !== 'passing' && pull.checks !== 'none') return false
+    return pull.mergeState === 'clean'
+}
+
+export function laneForTask(task: TaskSummary, pendingRequests: number): TaskLane {
+    if (task.column === 'done') return 'done'
+    if (task.column === 'blocked' || pendingRequests > 0) return 'needs-you'
+    const working = task.column === 'running' || task.column === 'ready' || task.column === 'backlog'
+    const pull = openPull(task)
+    if (pull && !working && pullProblem(pull)) return 'needs-you'
+    if (working) return 'working'
+    return pull && isMergeable(pull) ? 'mergeable' : 'in-review'
+}
+
+export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | null {
+    const pull = openPull(task)
+    const problem = pull ? pullProblem(pull) : null
+    if (task.column === 'ready' || task.column === 'backlog') return { key: 'lanes.note.queued', red: false }
+    if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
+    if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
+    if (lane === 'mergeable') return { key: 'lanes.note.mergeable', red: false }
+    if (lane === 'in-review' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
+    return null
+}
+
+/** Lanes in `TASK_LANES` order, newest first inside each, empty lanes and archived cards left out. */
+export function groupTasksIntoLanes(tasks: TaskSummary[], pendingFor: (task: TaskSummary) => number): TaskLaneGroup[] {
+    const byLane = new Map<TaskLane, TaskSummary[]>(TASK_LANES.map((lane) => [lane, []]))
+    for (const task of tasks) {
+        if (task.archivedAt !== null) continue
+        byLane.get(laneForTask(task, pendingFor(task)))?.push(task)
+    }
+    return TASK_LANES
+        .map((lane) => ({ lane, tasks: (byLane.get(lane) ?? []).sort((a, b) => b.updatedAt - a.updatedAt) }))
+        .filter((group) => group.tasks.length > 0)
+}

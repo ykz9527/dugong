@@ -5,6 +5,7 @@ import type { Task } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
+import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { TaskSwitcher, collectArchivedTasks, countAttentionTasks, groupTasksForSwitcher } from './TaskSwitcher'
 
 // Rows are links; a full router is more machinery than these assertions need.
@@ -94,6 +95,34 @@ function renderSwitcher(api: ApiClient, selectedSessionId: string | null = null,
 async function findRow(title: string): Promise<HTMLElement> {
     return (await screen.findByText(title)).closest('[data-task-id]') as HTMLElement
 }
+
+describe('dugong 2.0 lanes', () => {
+    const users = (pilot: boolean) => [{ id: 'u1', namespace: 'default', name: 'Kai', paths: ['/srv'], pilot, createdAt: 1, updatedAt: 1 }]
+    const tasks = [makeTask({ id: 'r', column: 'review', title: 'Waiting' }), makeTask({ id: 'b', column: 'blocked', title: 'Stuck' })]
+
+    afterEach(() => setActiveWorkspaceUserId(null))
+    const headings = () => screen.getAllByRole('heading', { level: 3 }).map((heading) => heading.textContent)
+
+    it('groups a pilot user\'s cards into lanes', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi(tasks)
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        renderSwitcher(api)
+
+        await screen.findByText('Needs you')
+        expect(headings()).toEqual(['Needs you1', 'In review1'])
+    })
+
+    it('leaves everyone else on the column groups', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi(tasks)
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(false) })
+        renderSwitcher(api)
+
+        await screen.findByText('Stuck')
+        expect(headings()).toEqual(['Blocked1', 'Review1'])
+    })
+})
 
 describe('groupTasksForSwitcher', () => {
     it('leads with the columns that wait on a human', () => {

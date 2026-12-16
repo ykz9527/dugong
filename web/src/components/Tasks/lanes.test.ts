@@ -1,0 +1,57 @@
+import { describe, expect, it } from 'vitest'
+import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
+import { groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
+
+function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
+    return {
+        id: 't', namespace: 'default', title: 't', column: 'review', machineId: 'm', workdir: '/srv',
+        isolation: 'worktree', worktreeName: null, baseRef: null, branch: null, worktreePath: null,
+        spawn: { flavor: 'codex' }, currentSessionId: null, lastRunId: null, lastRunStatus: null,
+        lastError: null, pullRequest: null, archivedAt: null, createdAt: 1, updatedAt: 1, seq: 0,
+        ...overrides
+    }
+}
+
+const pull = (overrides: Partial<TaskPullRequest> = {}): TaskPullRequest => ({
+    url: 'https://github.com/a/b/pull/1', number: 1, state: 'open', title: 'x', headBranch: 'h', baseBranch: 'main',
+    isDraft: false, mergeable: true, checks: 'passing', checkedAt: 1, mergeState: 'clean', ...overrides
+})
+
+describe('lanes', () => {
+    it('puts a PR problem the agent is not working on in front of the person', () => {
+        const red = task({ pullRequest: pull({ checks: 'failing', mergeState: 'unstable' }) })
+        expect(laneForTask(red, 0)).toBe('needs-you')
+        expect(noteForTask(red, 'needs-you')).toEqual({ key: 'lanes.note.problem.ci', red: true })
+
+        // Once the feedback reaches the agent the card is running again: its work, not yours.
+        const fixing = { ...red, column: 'running' as const }
+        expect(laneForTask(fixing, 0)).toBe('working')
+        expect(noteForTask(fixing, 'working')).toEqual({ key: 'lanes.note.fixing.ci', red: false })
+    })
+
+    it('tells a mergeable PR apart from a plain review card', () => {
+        expect(laneForTask(task({ pullRequest: pull() }), 0)).toBe('mergeable')
+        expect(laneForTask(task({ pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }) }), 0)).toBe('in-review')
+        expect(laneForTask(task({ pullRequest: pull({ reviewDecision: 'changes_requested', mergeState: 'blocked' }) }), 0)).toBe('needs-you')
+        expect(laneForTask(task({ pullRequest: pull({ state: 'merged' }) }), 0)).toBe('in-review')
+        expect(laneForTask(task(), 0)).toBe('in-review')
+    })
+
+    it('keeps blocked cards and permission requests at the top, queued cards with the working ones', () => {
+        expect(laneForTask(task({ column: 'blocked' }), 0)).toBe('needs-you')
+        expect(laneForTask(task({ column: 'running' }), 2)).toBe('needs-you')
+        expect(laneForTask(task({ column: 'ready' }), 0)).toBe('working')
+        expect(noteForTask(task({ column: 'ready' }), 'working')).toEqual({ key: 'lanes.note.queued', red: false })
+
+        const groups = groupTasksIntoLanes([
+            task({ id: 'done', column: 'done' }),
+            task({ id: 'run', column: 'running' }),
+            task({ id: 'merge', pullRequest: pull() }),
+            task({ id: 'block', column: 'blocked' }),
+            task({ id: 'gone', archivedAt: 5 })
+        ], () => 0)
+        expect(groups.map((group) => [group.lane, group.tasks.map((t) => t.id)])).toEqual([
+            ['needs-you', ['block']], ['working', ['run']], ['mergeable', ['merge']], ['done', ['done']]
+        ])
+    })
+})
