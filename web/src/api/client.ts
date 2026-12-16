@@ -92,6 +92,7 @@ import type {
     ReplyBugReportRequest,
     UpdateBugReportTriageRequest,
     Task,
+    TaskAutoReview,
     TaskColumn,
     TaskPullRequest,
     TaskRun,
@@ -1703,6 +1704,11 @@ export class ApiClient {
 
     async unarchiveTask(taskId: string): Promise<{ task: Task }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' })
+    }
+
+    /** dugong 2.0: the automatic reviews of a card's PR, newest first (empty outside the pilot). */
+    async getTaskAutoReviews(taskId: string): Promise<{ reviews: TaskAutoReview[] }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/auto-reviews`)
     }
 
     async getTaskRuns(taskId: string, limit?: number): Promise<{ runs: TaskRun[] }> {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
     getDefaultPermissionModeForFlavor,
@@ -8,6 +8,7 @@ import {
     TASK_COLUMNS,
     type PermissionMode,
     type Task,
+    type TaskAutoReview,
     type TaskColumn,
     type TaskPullRequest,
     type TaskRun
@@ -536,6 +537,8 @@ export function TaskDetail(props: {
                                 </section>
                             ) : null}
 
+                            {task.pullRequest ? <AutoReviewSection api={props.api} task={task} /> : null}
+
                             {props.runs.length > 0 ? (
                                 <section className="mb-8">
                                     <SectionHeading>{t('board.detail.runs')}</SectionHeading>
@@ -768,6 +771,72 @@ function PullRequestStatus(props: { pullRequest: TaskPullRequest }) {
                 <span className="text-[var(--app-accent)]">{t('board.pr.conflicts')}</span>
             ) : null}
         </div>
+    )
+}
+
+/**
+ * dugong 2.0: what the second model said about the PR (decision Q1: on the
+ * card, not on GitHub). The latest review in full; major findings were also
+ * sent back to the agent. Nothing for cards outside the pilot.
+ */
+function AutoReviewSection(props: { api: ApiClient | null; task: Task }) {
+    const { t } = useTranslation()
+    const { api, task } = props
+    const open = task.pullRequest?.state === 'open'
+    const query = useQuery({
+        queryKey: queryKeys.taskAutoReviews(task.id),
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getTaskAutoReviews(task.id)
+        },
+        enabled: Boolean(api),
+        // A review lands minutes after the card enters review, without the card changing.
+        refetchInterval: open ? 30_000 : false
+    })
+    const reviews: TaskAutoReview[] = query.data?.reviews ?? []
+    const latest = reviews[0]
+    if (!latest) return null
+
+    const majors = latest.findings.filter((finding) => finding.severity === 'major').length
+    const minors = latest.findings.length - majors
+
+    return (
+        <section className="mb-8">
+            <SectionHeading hot={majors > 0}>{t('board.detail.autoReview')}</SectionHeading>
+            <div className="border-b border-[var(--app-border)]">
+                <LedgerRow label={latest.model} index={0}>
+                    <div className="pw-eyebrow flex flex-wrap gap-x-3 text-[var(--app-hint)]">
+                        <span>{t('board.detail.autoReview.commit', { sha: latest.headSha.slice(0, 7) })}</span>
+                        {latest.outcome === 'ok' ? (
+                            <span className={majors > 0 ? 'text-[var(--app-accent)]' : undefined}>
+                                {majors > 0 ? t('board.detail.autoReview.majors', { n: majors }) : t('board.detail.autoReview.clean')}
+                            </span>
+                        ) : null}
+                        {latest.outcome === 'ok' && minors > 0 ? <span>{t('board.detail.autoReview.minors', { n: minors })}</span> : null}
+                        {reviews.length > 1 ? <span>{t('board.detail.autoReview.older', { n: reviews.length - 1 })}</span> : null}
+                    </div>
+                    {latest.outcome === 'failed' ? (
+                        <p className="mt-1.5 text-[var(--app-hint)]">{t('board.detail.autoReview.failed')}</p>
+                    ) : latest.summary ? (
+                        <p className="mt-1.5 break-words">{latest.summary}</p>
+                    ) : null}
+                </LedgerRow>
+                {latest.findings.map((finding, index) => (
+                    <LedgerRow
+                        key={`${finding.file}:${finding.line ?? ''}:${index}`}
+                        label={t(`board.detail.autoReview.${finding.severity}`)}
+                        labelClassName={finding.severity === 'major' ? 'text-[var(--app-accent)]' : undefined}
+                        index={index + 1}
+                    >
+                        <div className="break-words font-medium">{finding.title}</div>
+                        <div className="mt-0.5 break-all font-mono text-xs text-[var(--app-hint)]">
+                            {finding.line ? `${finding.file}:${finding.line}` : finding.file}
+                        </div>
+                        <p className="mt-1 break-words text-[var(--app-fg)]">{finding.detail}</p>
+                    </LedgerRow>
+                ))}
+            </div>
+        </section>
     )
 }
 

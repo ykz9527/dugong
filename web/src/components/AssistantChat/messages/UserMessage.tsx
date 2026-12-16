@@ -182,7 +182,7 @@ export function HappyUserMessage() {
 }
 
 function automationLabelKey(kind: string): string {
-    return kind === 'ci' || kind === 'conflict' || kind === 'review'
+    return kind === 'ci' || kind === 'conflict' || kind === 'review' || kind === 'autoreview'
         ? `chat.automation.${kind}`
         : 'chat.automation.feedback'
 }

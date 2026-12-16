@@ -130,6 +130,45 @@ describe('describeToolRequest', () => {
 })
 
 describe('TaskDetail', () => {
+    it('shows the latest automatic review of the PR, major findings first in red', async () => {
+        const pullRequest = {
+            url: 'https://github.com/acme/widget/pull/7', number: 7, state: 'open' as const, title: 'Fix the parser', headBranch: 'b',
+            baseBranch: 'main', isDraft: false, mergeable: true, checks: 'passing' as const, checkedAt: 1, headSha: 'abcdef1234'
+        }
+        const review = {
+            taskId: 'task-1', headSha: 'abcdef1234', prNumber: 7, model: 'sonnet', outcome: 'ok' as const, summary: 'Parser fixed.',
+            findings: [
+                { severity: 'major' as const, file: 'src/parse.ts', line: 12, title: 'Empty input crashes', detail: 'An empty file throws.' },
+                { severity: 'minor' as const, file: 'src/parse.ts', line: null, title: 'No test for tabs', detail: 'Tabs are untested.' }
+            ],
+            error: null, createdAt: 2
+        }
+        renderPanel(makeApi(makeTask({ pullRequest }), {
+            getTaskAutoReviews: vi.fn(async () => ({ reviews: [review, { ...review, headSha: 'older', createdAt: 1 }] }))
+        }))
+        const panel = await openDetail()
+
+        expect(await within(panel).findByText('Empty input crashes')).toBeTruthy()
+        expect(within(panel).getByText('src/parse.ts:12')).toBeTruthy()
+        expect(within(panel).getByText('Parser fixed.')).toBeTruthy()
+        expect(within(panel).getByText('commit abcdef1')).toBeTruthy()
+        expect(within(panel).getByText('1 major').className).toContain('app-accent')
+        expect(within(panel).getByText('1 minor')).toBeTruthy()
+        expect(within(panel).getByText('1 earlier')).toBeTruthy()
+    })
+
+    it('shows nothing for a card without automatic reviews', async () => {
+        const pullRequest = {
+            url: 'https://github.com/acme/widget/pull/7', number: 7, state: 'open' as const, title: 'Fix the parser', headBranch: 'b',
+            baseBranch: 'main', isDraft: false, mergeable: true, checks: 'passing' as const, checkedAt: 1
+        }
+        const getTaskAutoReviews = vi.fn(async () => ({ reviews: [] }))
+        renderPanel(makeApi(makeTask({ pullRequest }), { getTaskAutoReviews }))
+        const panel = await openDetail()
+        await waitFor(() => expect(getTaskAutoReviews).toHaveBeenCalled())
+        expect(within(panel).queryByText('Automatic review')).toBeNull()
+    })
+
     it('shows the task in full', async () => {
         renderPanel(makeApi(makeTask()))
         const panel = await openDetail()

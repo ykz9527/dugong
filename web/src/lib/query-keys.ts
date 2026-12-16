@@ -60,6 +60,7 @@ export const queryKeys = {
     taskLists: ['tasks', 'list'] as const,
     taskList: (filter: string) => ['tasks', 'list', filter] as const,
     task: (taskId: string) => ['tasks', 'detail', taskId] as const,
+    taskAutoReviews: (taskId: string) => ['tasks', 'detail', taskId, 'auto-reviews'] as const,
     // Under the 'tasks' root on purpose: a run starting or ending moves a
     // schedule's history and cursor, and the board's task invalidation then
     // refreshes these too.
