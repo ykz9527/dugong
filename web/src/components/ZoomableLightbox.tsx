@@ -411,6 +411,7 @@ export function ZoomableLightbox(props: ZoomableLightboxProps) {
             <DialogPrimitive.Portal>
                 <DialogPrimitive.Content
                     className="pointer-events-auto fixed inset-0 z-50 h-[100dvh] w-full bg-black text-white"
+                    aria-modal="true"
                     aria-label={ariaLabel}
                 >
                     <div

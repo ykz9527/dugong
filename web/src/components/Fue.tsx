@@ -82,6 +82,39 @@ export function computeFueCalloutPlacement(params: {
     return { top, left, placement }
 }
 
+/** A modal (dialog, task detail, image viewer: all mark themselves `aria-modal`) the anchor is not inside. */
+function modalOverAnchor(anchor: HTMLElement | null): boolean {
+    if (typeof document === 'undefined') return false
+    return Array.from(document.querySelectorAll('[aria-modal="true"]')).some((modal) => !anchor || !modal.contains(anchor))
+}
+
+/**
+ * True while a modal covers the anchor. A callout sits above everything (z-60), so
+ * without this it would cover the dialog, and the Escape meant for the
+ * dialog would also retire the tip unread.
+ */
+function useModalOver(anchorRef: RefObject<HTMLElement | null>): boolean {
+    const [open, setOpen] = useState(() => modalOverAnchor(anchorRef.current))
+    useEffect(() => {
+        let frame = 0
+        const check = () => {
+            if (frame) return
+            frame = requestAnimationFrame(() => {
+                frame = 0
+                setOpen(modalOverAnchor(anchorRef.current))
+            })
+        }
+        const observer = new MutationObserver(check)
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal'] })
+        check()
+        return () => {
+            observer.disconnect()
+            if (frame) cancelAnimationFrame(frame)
+        }
+    }, [anchorRef])
+    return open
+}
+
 /**
  * FueCallout — small popover that explains a feature on first reveal.
  *
@@ -95,7 +128,7 @@ export function computeFueCalloutPlacement(params: {
  * `acknowledged` or the user hits the dismiss button. The 5-second
  * auto-acknowledge timer lives in useFue, so this component just renders.
  */
-export function FueCallout(props: {
+type FueCalloutProps = {
     title: string
     body: ReactNode
     /** Called when the user clicks "Got it" or the X. The callout requires
@@ -110,7 +143,16 @@ export function FueCallout(props: {
     /** Override the default panel width. */
     width?: number
     style?: CSSProperties
-}) {
+}
+
+/** Steps aside while a modal is open and comes back, unread, once it closes. */
+export function FueCallout(props: FueCalloutProps) {
+    const modalOver = useModalOver(props.anchorRef)
+    if (modalOver) return null
+    return <FueCalloutPanel {...props} />
+}
+
+function FueCalloutPanel(props: FueCalloutProps) {
     const panelWidth = props.width ?? 256
     const panelRef = useRef<HTMLDivElement>(null)
     const [pos, setPos] = useState<{

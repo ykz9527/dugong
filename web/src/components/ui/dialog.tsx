@@ -22,6 +22,7 @@ export const DialogContent = React.forwardRef<
             {/* Centred by inset + auto margins: pw-pop animates `translate`, which would cancel translate-based centring. */}
             <DialogPrimitive.Content
                 ref={ref}
+                aria-modal="true"
                 className={cn(
                     'pw-pop fixed inset-0 z-50 m-auto h-fit max-h-[calc(100dvh-24px)] w-[calc(100vw-24px)] max-w-lg overflow-y-auto border border-[var(--app-rule)] bg-[var(--app-dialog-bg)] p-5 text-[var(--app-fg)]',
                     className
