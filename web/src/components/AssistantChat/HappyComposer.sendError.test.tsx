@@ -6,6 +6,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
 import { HappyComposer, type ComposerSendError } from './HappyComposer'
+import { closeBugReport, useBugReportRequest, type BugReportRequest } from '@/lib/bugReportOpener'
 
 /**
  * HappyComposer owns the recovery guard, while assistant-ui owns the live
@@ -596,5 +597,33 @@ describe('HappyComposer send intent gestures', () => {
         fireEvent.keyDown(input(), { key: 'Enter', altKey: true })
         expect(runtime.sentIntents).toEqual([])
         expect(runtime.pendingSendIntentRef?.current).toBe('default')
+    })
+})
+
+describe('HappyComposer send error report link', () => {
+    afterEach(() => {
+        cleanup()
+        runtime.setSnapshot = null
+        closeBugReport()
+    })
+
+    it('opens the bug report form for this session with the error filled in', async () => {
+        const opened: Array<BugReportRequest | null> = []
+        function Probe() {
+            opened.push(useBugReportRequest())
+            return null
+        }
+        const controls = renderComposer()
+        render(<Probe />)
+        send()
+        acceptAndClearSchedule(controls)
+        setError(controls, fail(1))
+        await waitFor(() => expect(screen.getByTestId('composer-send-error')).toBeTruthy())
+
+        fireEvent.click(screen.getByTestId('composer-send-error-report'))
+
+        const request = opened[opened.length - 1]
+        expect(request?.sessionId).toBe('composer-a')
+        expect(request?.prefill).toContain('failed-1')
     })
 })
