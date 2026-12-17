@@ -51,6 +51,7 @@ import { createWorkspaceUserRoutes } from './routes/workspaceUsers'
 import { createPilot, type Pilot } from '../pilot'
 import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoutesOptions } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
+import { createCorrectionRoutes } from './routes/corrections'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -470,6 +471,13 @@ export function createWebApp(options: {
         store: options.store,
         publish: (event) => options.getSseManager()?.broadcast(event),
         getAssistantService: options.getAssistantService ?? (() => null)
+    }))
+    app.route('/api', createCorrectionRoutes({
+        store: options.store,
+        pilot: activePilot,
+        getSyncEngine: options.getSyncEngine,
+        isReviewing: options.isTaskAutoReviewing,
+        publish: (event) => options.getSseManager()?.broadcast(event)
     }))
     app.route('/api', createGitHostRoutes(configuration.dataDir))
 

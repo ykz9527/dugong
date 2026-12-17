@@ -1,0 +1,330 @@
+import { Hono, type Context } from 'hono'
+import {
+    ApplyCorrectionRequestSchema,
+    ASSISTANT_MEMORY_NAME_MAX_LENGTH,
+    CREATABLE_AGENT_FLAVORS,
+    SuggestCorrectionRequestSchema,
+    TaskSpawnConfigSchema,
+    assistantRepoKey,
+    type AgentFlavor,
+    type ApplyCorrectionResponse,
+    type AssistantMemory,
+    type SuggestCorrectionResponse,
+    type TaskSpawnConfig
+} from '@hapi/protocol'
+import { pickHostMachine } from '../../bugReports/triage'
+import {
+    buildCorrectionTaskPrompt,
+    suggestCorrection,
+    type CorrectionCompleteFn,
+    type CorrectionContextMessage
+} from '../../corrections/suggest'
+import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
+import type { Pilot } from '../../pilot'
+import {
+    AssistantMemoryNameTakenError,
+    type Store,
+    type StoredMessage,
+    type StoredSession,
+    type StoredTask,
+    type StoredWorkspaceUser
+} from '../../store'
+import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
+import type { WebAppEnv } from '../middleware/auth'
+import { toTask } from './tasks'
+
+/**
+ * dugong 2.0 "mark as correction" routes (`docs/dugong-2.0/frontend-changes.html` §5):
+ *
+ * - `POST /api/corrections/suggest`: runs a fast tool-less one-shot classifier
+ *   (falling back cleanly to deterministic defaults if unavailable/slow) to
+ *   recommend which layer (`lint`, `rule`, `skill`, `memory`) fits best.
+ * - `POST /api/corrections/apply`: persists `memory` directly into
+ *   `assistant_memories` (`type: 'feedback'`), or opens a `backlog` learning
+ *   card in `tasks` for `lint` / `rule` / `skill`.
+ *
+ * Strictly pilot-scoped (`pilot.includesUser(workspaceUser)`).
+ */
+
+type SessionMetaLike = {
+    path?: unknown
+    machineId?: unknown
+    flavor?: unknown
+    worktree?: { basePath?: unknown } | null
+}
+
+function readSessionMeta(session: StoredSession): SessionMetaLike {
+    return (session.metadata && typeof session.metadata === 'object' ? session.metadata : {}) as SessionMetaLike
+}
+
+function resolveWorkdir(
+    task: StoredTask | null,
+    session: StoredSession,
+    user: StoredWorkspaceUser
+): string | null {
+    if (task?.workdir) return task.workdir
+    const meta = readSessionMeta(session)
+    if (typeof meta.worktree?.basePath === 'string' && meta.worktree.basePath.trim()) {
+        return meta.worktree.basePath.trim()
+    }
+    if (typeof meta.path === 'string' && meta.path.trim()) {
+        return meta.path.trim()
+    }
+    return user.paths[0] ?? null
+}
+
+function resolveTaskSpawn(task: StoredTask | null, session: StoredSession): TaskSpawnConfig {
+    if (task) {
+        const parsed = TaskSpawnConfigSchema.safeParse(task.spawn)
+        if (parsed.success) {
+            const { adoptedSessionId: _a, adoptedNativeSessionId: _b, sandbox: _c, ...clean } = parsed.data
+            if ((CREATABLE_AGENT_FLAVORS as readonly string[]).includes(clean.flavor)) {
+                return clean
+            }
+            return { ...clean, flavor: 'claude' }
+        }
+    }
+    const meta = readSessionMeta(session)
+    if (typeof meta.flavor === 'string' && (CREATABLE_AGENT_FLAVORS as readonly string[]).includes(meta.flavor)) {
+        return { flavor: meta.flavor as AgentFlavor }
+    }
+    return { flavor: 'claude' }
+}
+
+function extractMessageText(message: StoredMessage): CorrectionContextMessage | null {
+    const content = message.content as {
+        role?: unknown
+        content?: { type?: unknown; text?: unknown; data?: { type?: unknown; message?: unknown; text?: unknown } }
+    } | null
+    if (!content || typeof content !== 'object') return null
+    if (content.role === 'user') {
+        const text = typeof content.content?.text === 'string' ? content.content.text.trim() : ''
+        return text ? { role: 'user', text } : null
+    }
+    if (content.role === 'agent') {
+        const inner = content.content
+        if (inner?.type === 'text' && typeof inner.text === 'string' && inner.text.trim()) {
+            return { role: 'agent', text: inner.text.trim() }
+        }
+        if (inner?.data && typeof inner.data === 'object') {
+            const text = typeof inner.data.message === 'string'
+                ? inner.data.message.trim()
+                : typeof inner.data.text === 'string'
+                    ? inner.data.text.trim()
+                    : ''
+            return text ? { role: 'agent', text } : null
+        }
+    }
+    return null
+}
+
+function loadContextMessages(
+    store: Store,
+    sessionId: string,
+    messageSeq?: number | null
+): CorrectionContextMessage[] {
+    const recent = store.messages.getMessages(sessionId, 30).reverse()
+    const filtered = typeof messageSeq === 'number'
+        ? recent.filter((msg) => msg.seq < messageSeq)
+        : recent
+    const extracted: CorrectionContextMessage[] = []
+    for (const msg of filtered) {
+        const parsed = extractMessageText(msg)
+        if (parsed) extracted.push(parsed)
+    }
+    return extracted.slice(-3)
+}
+
+function createUniqueFeedbackMemory(
+    store: Store,
+    input: {
+        namespace: string
+        workspaceUserId: string
+        scope: 'repo' | 'user'
+        scopeRef: string
+        name: string
+        description: string
+        body: string
+        source: { sessionId: string; messageSeq: number | null }
+    }
+): AssistantMemory {
+    const baseName = input.name.trim().slice(0, ASSISTANT_MEMORY_NAME_MAX_LENGTH)
+    for (let attempt = 0; attempt <= 20; attempt += 1) {
+        const suffix = attempt === 0 ? '' : ` (${attempt + 1})`
+        const candidate = `${baseName.slice(0, Math.max(1, ASSISTANT_MEMORY_NAME_MAX_LENGTH - suffix.length)).trimEnd()}${suffix}`
+        try {
+            return store.assistant.createMemory({
+                namespace: input.namespace,
+                workspaceUserId: input.workspaceUserId,
+                scope: input.scope,
+                scopeRef: input.scopeRef,
+                name: candidate,
+                description: input.description,
+                type: 'feedback',
+                body: input.body,
+                author: 'human',
+                source: input.source
+            })
+        } catch (error) {
+            if (!(error instanceof AssistantMemoryNameTakenError)) throw error
+        }
+    }
+    const fallbackSuffix = ` (${Date.now().toString(36)})`
+    const fallbackName = `${baseName.slice(0, Math.max(1, ASSISTANT_MEMORY_NAME_MAX_LENGTH - fallbackSuffix.length)).trimEnd()}${fallbackSuffix}`
+    return store.assistant.createMemory({
+        namespace: input.namespace,
+        workspaceUserId: input.workspaceUserId,
+        scope: input.scope,
+        scopeRef: input.scopeRef,
+        name: fallbackName,
+        description: input.description,
+        type: 'feedback',
+        body: input.body,
+        author: 'human',
+        source: input.source
+    })
+}
+
+export function createCorrectionRoutes(options: {
+    store: Store
+    pilot: Pilot
+    getSyncEngine: () => SyncEngine | null
+    isReviewing?: (taskId: string) => boolean
+    publish: (event: SyncEvent) => void
+    complete?: CorrectionCompleteFn | null
+}): Hono<WebAppEnv> {
+    const { store, pilot, getSyncEngine, isReviewing, publish } = options
+    const app = new Hono<WebAppEnv>()
+
+    const resolvePilotContext = (
+        c: Context<WebAppEnv>,
+        workspaceUserId: string,
+        sessionId: string
+    ): { namespace: string; user: StoredWorkspaceUser; session: StoredSession; task: StoredTask | null } | Response => {
+        const namespace = c.get('namespace')
+        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        if (!user) return c.json({ error: 'Workspace user not found' }, 404)
+        if (!pilot.includesUser(user)) {
+            return c.json({ error: 'Corrections are only enabled for pilot users' }, 403)
+        }
+        const session = store.sessions.getSession(sessionId)
+        if (!session || session.namespace !== namespace) {
+            return c.json({ error: 'Session not found' }, 404)
+        }
+        const rawTask = store.tasks.getBySession(sessionId)
+        const task = rawTask && rawTask.namespace === namespace ? rawTask : null
+        return { namespace, user, session, task }
+    }
+
+    const defaultComplete: CorrectionCompleteFn = async (request) => {
+        const engine = getSyncEngine()
+        const machine = engine ? pickHostMachine(engine) : undefined
+        if (!engine || !machine) throw new Error('No runner online')
+        return await engine.oneShotPrompt(machine.id, {
+            system: request.system,
+            prompt: request.prompt,
+            ...(request.flavor !== 'claude' ? { flavor: request.flavor } : {}),
+            model: request.model
+        })
+    }
+
+    app.post('/corrections/suggest', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = SuggestCorrectionRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const ctx = resolvePilotContext(c, parsed.data.workspaceUserId, parsed.data.sessionId)
+        if (ctx instanceof Response) return ctx
+
+        const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
+        const context = loadContextMessages(store, ctx.session.id, parsed.data.messageSeq)
+        const complete = options.complete === undefined ? defaultComplete : options.complete
+
+        const suggestion = await suggestCorrection({
+            messageText: parsed.data.messageText,
+            context,
+            workdir,
+            taskTitle: ctx.task?.title ?? null,
+            complete
+        })
+
+        const response: SuggestCorrectionResponse = { suggestion, workdir }
+        return c.json(response)
+    })
+
+    app.post('/corrections/apply', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = ApplyCorrectionRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const input = parsed.data
+        const ctx = resolvePilotContext(c, input.workspaceUserId, input.sessionId)
+        if (ctx instanceof Response) return ctx
+
+        const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
+
+        if (input.target === 'memory') {
+            const useRepoScope = input.memoryScope !== 'user' && Boolean(workdir)
+            const memory = createUniqueFeedbackMemory(store, {
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                scope: useRepoScope ? 'repo' : 'user',
+                scopeRef: useRepoScope && workdir ? assistantRepoKey(workdir) : ctx.user.id,
+                name: input.title,
+                description: input.description,
+                body: input.content,
+                source: { sessionId: ctx.session.id, messageSeq: input.messageSeq ?? null }
+            })
+            publish({
+                type: 'assistant-memory-updated',
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                memoryId: memory.id
+            })
+            const response: ApplyCorrectionResponse = { target: 'memory', memory }
+            return c.json(response, 201)
+        }
+
+        if (!workdir) {
+            return c.json({ error: 'No repository directory available to create a learning task' }, 400)
+        }
+
+        const engine = getSyncEngine()
+        const meta = readSessionMeta(ctx.session)
+        const sessionMachineId = typeof meta.machineId === 'string' && meta.machineId.trim()
+            ? meta.machineId.trim()
+            : null
+        const machineId = ctx.task?.machineId ?? sessionMachineId ?? (engine ? pickHostMachine(engine)?.id ?? null : null)
+        const spawn = resolveTaskSpawn(ctx.task, ctx.session)
+        const prompt = buildCorrectionTaskPrompt({
+            target: input.target,
+            title: input.title,
+            description: input.description,
+            content: input.content,
+            originalMessage: input.originalMessage,
+            sessionId: ctx.session.id
+        })
+
+        const created = store.tasks.create({
+            namespace: ctx.namespace,
+            title: input.title,
+            prompt,
+            workdir,
+            machineId,
+            column: 'backlog',
+            isolation: 'worktree',
+            spawn
+        })
+        const task = toTask(created)
+        if (!task) {
+            return c.json({ error: 'Created task could not be serialized' }, 500)
+        }
+        publish(buildHydratedTaskUpdatedEvent(store, created, isReviewing))
+        const response: ApplyCorrectionResponse = { target: input.target, task }
+        return c.json(response, 201)
+    })
+
+    return app
+}
