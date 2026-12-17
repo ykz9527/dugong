@@ -79,6 +79,8 @@ export type SpawnExtra = {
     sandbox?: 'bugfix'
     /** dugong 2.0 pilot task session: enable lightweight `submit_handoff` system hint. */
     pilotHandoff?: boolean
+    /** dugong 2.0 F8: compact repo/task memory index for pilot task sessions. */
+    taskMemoryIndex?: string
 }
 
 /**
@@ -89,6 +91,9 @@ export type SandboxPolicy = (spawn: { directory: string; existingSessionId?: str
 
 /** Decides whether a resumed/reopened session belongs to a dugong 2.0 pilot task. */
 export type PilotHandoffPolicy = (spawn: { existingSessionId?: string }) => boolean
+
+/** Resolves a fresh repo/task memory index when a pilot task session is resumed/reopened. */
+export type TaskMemoryPolicy = (spawn: { existingSessionId?: string }) => string | null
 
 export class RpcTargetMissingError extends Error {
     readonly code: 'handler-not-registered' | 'socket-disconnected'
@@ -175,6 +180,8 @@ export class RpcGateway {
     sandboxPolicy: SandboxPolicy | null = null
     /** Set by the hub when dugong 2.0 pilot is enabled; see {@link PilotHandoffPolicy}. */
     pilotHandoffPolicy: PilotHandoffPolicy | null = null
+    /** Set by the hub when dugong 2.0 pilot is enabled; see {@link TaskMemoryPolicy}. */
+    taskMemoryPolicy: TaskMemoryPolicy | null = null
 
     constructor(
         private readonly io: Server,
@@ -297,6 +304,9 @@ export class RpcGateway {
         const pilotHandoff = !extra?.assistant && !sandbox && (
             extra?.pilotHandoff === true || this.pilotHandoffPolicy?.({ existingSessionId }) === true
         )
+        const taskMemoryIndex = !extra?.assistant && !sandbox
+            ? (extra?.taskMemoryIndex?.trim() || this.taskMemoryPolicy?.({ existingSessionId })?.trim() || undefined)
+            : undefined
         try {
             const result = await this.machineRpc(
                 machineId,
@@ -323,7 +333,8 @@ export class RpcGateway {
                     forkSession: forkSession === true,
                     ...(extra?.assistant ? { assistant: extra.assistant } : {}),
                     ...(sandbox ? { sandbox } : {}),
-                    ...(pilotHandoff ? { pilotHandoff: true } : {})
+                    ...(pilotHandoff ? { pilotHandoff: true } : {}),
+                    ...(taskMemoryIndex ? { taskMemoryIndex } : {})
                 }
             )
             if (result && typeof result === 'object') {

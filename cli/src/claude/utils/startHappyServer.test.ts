@@ -121,7 +121,8 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'list_peers',
             'await_background_task',
-            'submit_handoff'
+            'submit_handoff',
+            'memory_read'
         ])
     })
 
@@ -201,7 +202,7 @@ describe('startHappyServer skill_lookup', () => {
         await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
         const tools = await mcp.listTools()
 
-        expect(server.toolNames).toEqual(['display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'await_background_task', 'submit_handoff'])
+        expect(server.toolNames).toEqual(['display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'await_background_task', 'submit_handoff', 'memory_read'])
         expect(tools.tools.map((tool) => tool.name)).toEqual([
             'display_image',
             'display_video',
@@ -210,7 +211,8 @@ describe('startHappyServer skill_lookup', () => {
             'inspect_peer',
             'list_peers',
             'await_background_task',
-            'submit_handoff'
+            'submit_handoff',
+            'memory_read'
         ])
     })
 

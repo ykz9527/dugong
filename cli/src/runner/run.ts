@@ -1758,13 +1758,14 @@ export function buildCliArgs(
 
 /**
  * Build child process env for a runner-spawned session.
- * Strips ambient `DUGONG_PILOT_HANDOFF` so non-pilot sessions never inherit it,
- * and sets it strictly for regular pilot task sessions.
+ * Strips ambient pilot vars (`DUGONG_PILOT_HANDOFF`, `DUGONG_TASK_MEMORY_INDEX`)
+ * so non-pilot sessions never inherit them, and sets them strictly for regular
+ * pilot task sessions.
  */
 export function buildSpawnChildEnv(
   baseEnv: NodeJS.ProcessEnv,
   extraEnv: Record<string, string> | undefined,
-  options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'assistant' | 'sandbox'>
+  options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'taskMemoryIndex' | 'assistant' | 'sandbox'>
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     // Make JSC collect earlier so idle wrappers keep a lower heap
@@ -1777,6 +1778,12 @@ export function buildSpawnChildEnv(
     env.DUGONG_PILOT_HANDOFF = '1';
   } else {
     delete env.DUGONG_PILOT_HANDOFF;
+  }
+  const memoryIndex = options.taskMemoryIndex?.trim();
+  if (memoryIndex && !options.assistant && !options.sandbox) {
+    env.DUGONG_TASK_MEMORY_INDEX = memoryIndex.slice(0, 4000);
+  } else {
+    delete env.DUGONG_TASK_MEMORY_INDEX;
   }
   return env;
 }

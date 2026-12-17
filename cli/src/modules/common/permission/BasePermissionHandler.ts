@@ -44,7 +44,13 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_submit_handoff',
     'happy__submit_handoff',
     'mcp__hapi__submit_handoff',
-    'submit task handoff'
+    'submit task handoff',
+    // Read-only memory lookup scoped server-side to the session's own pilot task or assistant.
+    'memory_read',
+    'hapi_memory_read',
+    'happy__memory_read',
+    'mcp__hapi__memory_read',
+    'read memory'
 ]);
 // ping_peer / inspect_peer intentionally omitted from always-approve: they can
 // resume+inject into another session or read peer histories, so permission

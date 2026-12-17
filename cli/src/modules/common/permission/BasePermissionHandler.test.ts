@@ -130,6 +130,22 @@ describe('resolveToolAutoApprovalDecision submit_handoff', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision memory_read', () => {
+    it.each([
+        'memory_read',
+        'hapi_memory_read',
+        'happy__memory_read',
+        'mcp__hapi__memory_read',
+        'Read Memory'
+    ])('auto-approves the exact read-only memory tool name %s', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
+    })
+
+    it('does not approve memory_write or unrelated suffixes', () => {
+        expect(resolveToolAutoApprovalDecision('default', 'memory_read_and_write', 'call-1')).toBeNull()
+    })
+})
+
 type TestResponse = { id: string; answers?: Record<string, string[]> }
 
 class GatedPermissionHandler extends BasePermissionHandler<TestResponse, { ok: true }> {

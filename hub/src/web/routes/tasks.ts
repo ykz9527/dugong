@@ -27,6 +27,8 @@ import { z } from 'zod'
 import type { DeployService } from '../../deploy/service'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
 import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
+import type { Pilot } from '../../pilot'
+import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../tasks/taskMemories'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
@@ -270,6 +272,7 @@ export function createTasksRoutes(options: {
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
     dataDir?: string
+    pilot?: Pilot
     isReviewing?: (taskId: string) => boolean
     getDeployer?: () => DeployService | null
     publish?: (event: SyncEvent) => void
@@ -282,6 +285,7 @@ export function createTasksRoutes(options: {
         getTaskReview,
         getTaskWorktree,
         dataDir,
+        pilot,
         isReviewing,
         getDeployer,
         publish
@@ -827,6 +831,15 @@ export function createTasksRoutes(options: {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
         return c.json({ reviews: store.taskAutoReviews.list(resolved.row.id) })
+    })
+
+    /** dugong 2.0 F8: repo and task memories delivered to this pilot card's sessions. Empty outside the pilot. */
+    app.get('/tasks/:id/memories', (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+        if (!pilot) return c.json({ memories: [] })
+        const memories = listTaskDeliveredMemories(store, pilot, resolved.row).map(toPublicTaskDeliveredMemory)
+        return c.json({ memories })
     })
 
     /** dugong 2.0 handoff cards for this task, newest version first. */

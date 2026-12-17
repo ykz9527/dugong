@@ -36,6 +36,7 @@ import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
 import { createCliAssistantRoutes } from './routes/cliAssistant'
 import { createCliHandoffRoutes } from './routes/cliHandoff'
+import { createCliTaskMemoryRoutes } from './routes/cliTaskMemories'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createPiSessionRoutes } from './routes/piSessions'
 import { createClaudeSessionRoutes } from './routes/claudeSessions'
@@ -383,6 +384,10 @@ export function createWebApp(options: {
         isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
+    app.route('/cli', createCliTaskMemoryRoutes({
+        store: options.store,
+        pilot: activePilot
+    }))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -446,6 +451,7 @@ export function createWebApp(options: {
         getTaskReview: options.getTaskReview,
         getTaskWorktree: options.getTaskWorktree,
         dataDir: configuration.dataDir,
+        pilot: activePilot,
         isReviewing: options.isTaskAutoReviewing,
         getDeployer: options.bugReports?.getDeployer,
         publish: (event) => options.getSseManager()?.broadcast(event)

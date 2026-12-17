@@ -15,6 +15,7 @@ import {
 } from '@/modules/common/displayImagePrompt';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withPilotHandoffInstruction } from '@/modules/common/handoffInstruction';
+import { withTaskMemoryInstruction } from '@/modules/common/taskMemoryInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 
 /**
@@ -32,7 +33,11 @@ export const TITLE_INSTRUCTION = trimIdent(`
 
 export function getTitleInstruction(env: NodeJS.ProcessEnv = process.env): string {
     return withSessionSummaryInstruction(
-        withPilotHandoffInstruction(TITLE_INSTRUCTION, 'hapi_submit_handoff', env),
+        withTaskMemoryInstruction(
+            withPilotHandoffInstruction(TITLE_INSTRUCTION, 'hapi_submit_handoff', env),
+            'hapi_memory_read',
+            env
+        ),
         env
     )
 }
@@ -55,7 +60,11 @@ export const OPENCODE_NATIVE_TOOL_INSTRUCTION = trimIdent(`
 
 export function getOpencodeNativeToolInstruction(env: NodeJS.ProcessEnv = process.env): string {
     return withSessionSummaryInstruction(
-        withPilotHandoffInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION, 'hapi_submit_handoff', env),
+        withTaskMemoryInstruction(
+            withPilotHandoffInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION, 'hapi_submit_handoff', env),
+            'hapi_memory_read',
+            env
+        ),
         env
     )
 }

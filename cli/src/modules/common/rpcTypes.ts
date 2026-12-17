@@ -39,6 +39,8 @@ export interface SpawnSessionOptions {
     sandbox?: 'bugfix'
     /** dugong 2.0 pilot task session: inject lightweight `submit_handoff` system hint. */
     pilotHandoff?: boolean
+    /** dugong 2.0 F8: compact repo/task memory index for pilot task sessions. */
+    taskMemoryIndex?: string
 }
 
 export type SpawnSessionResult =

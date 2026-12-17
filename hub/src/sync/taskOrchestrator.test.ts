@@ -1605,8 +1605,8 @@ describe('one name for a card and its session', () => {
     })
 })
 
-describe('pilotHandoff spawn flag', () => {
-    it('passes pilotHandoff only for non-sandbox pilot tasks', async () => {
+describe('pilotHandoff and taskMemoryIndex spawn flags', () => {
+    it('passes pilotHandoff and taskMemoryIndex only for non-sandbox pilot tasks', async () => {
         const seen: SpawnTaskSessionInput[] = []
         const pilotOrchestrator = new TaskOrchestrator({
             store,
@@ -1620,6 +1620,7 @@ describe('pilotHandoff spawn flag', () => {
             sendMessage: async () => {},
             subscribe: () => () => {},
             isPilotTask: (task) => task.workdir.startsWith('/home/kzz'),
+            getTaskMemoryIndex: () => '- [repo] no-rgba — Use design tokens',
             reattachWindowMs: 0
         })
 
@@ -1632,7 +1633,10 @@ describe('pilotHandoff spawn flag', () => {
         await pilotOrchestrator.startTask(bugfixCard.id, 'default')
 
         expect(seen[0].pilotHandoff).toBe(true)
+        expect(seen[0].taskMemoryIndex).toBe('- [repo] no-rgba — Use design tokens')
         expect(seen[1].pilotHandoff).toBeUndefined()
+        expect(seen[1].taskMemoryIndex).toBeUndefined()
         expect(seen[2].pilotHandoff).toBeUndefined()
+        expect(seen[2].taskMemoryIndex).toBeUndefined()
     })
 })

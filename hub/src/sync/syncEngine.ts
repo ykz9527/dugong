@@ -247,6 +247,10 @@ export class SyncEngine {
         this.rpcGateway.pilotHandoffPolicy = policy
     }
 
+    setTaskMemoryPolicy(policy: ((spawn: { existingSessionId?: string }) => string | null) | null): void {
+        this.rpcGateway.taskMemoryPolicy = policy
+    }
+
     stop(): void {
         if (this.inactivityTimer) {
             clearInterval(this.inactivityTimer)

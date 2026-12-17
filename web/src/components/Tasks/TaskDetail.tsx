@@ -539,6 +539,8 @@ export function TaskDetail(props: {
 
                             {task.pullRequest ? <AutoReviewSection api={props.api} task={task} /> : null}
 
+                            <TaskMemoriesSection api={props.api} task={task} />
+
                             {props.runs.length > 0 ? (
                                 <section className="mb-8">
                                     <SectionHeading>{t('board.detail.runs')}</SectionHeading>
@@ -833,6 +835,43 @@ function AutoReviewSection(props: { api: ApiClient | null; task: Task }) {
                             {finding.line ? `${finding.file}:${finding.line}` : finding.file}
                         </div>
                         <p className="mt-1 break-words text-[var(--app-fg)]">{finding.detail}</p>
+                    </LedgerRow>
+                ))}
+            </div>
+        </section>
+    )
+}
+
+/**
+ * dugong 2.0 F8: repository and task memories delivered into this pilot card's
+ * sessions. Renders nothing when empty or outside the pilot.
+ */
+function TaskMemoriesSection(props: { api: ApiClient | null; task: Task }) {
+    const { t } = useTranslation()
+    const { api, task } = props
+    const query = useQuery({
+        queryKey: queryKeys.taskMemories(task.id),
+        queryFn: async () => {
+            if (!api) throw new Error('API unavailable')
+            return await api.getTaskMemories(task.id)
+        },
+        enabled: Boolean(api && typeof api.getTaskMemories === 'function')
+    })
+    const memories = query.data?.memories ?? []
+    if (memories.length === 0) return null
+
+    return (
+        <section className="mb-8" data-testid="task-delivered-memories">
+            <SectionHeading>{t('board.detail.memories')}</SectionHeading>
+            <div className="border-b border-[var(--app-border)]">
+                {memories.map((memory, index) => (
+                    <LedgerRow
+                        key={memory.id}
+                        label={t(`board.detail.memories.scope.${memory.scope}`)}
+                        index={index}
+                    >
+                        <div className="break-words font-medium text-[var(--app-fg)]">{memory.name}</div>
+                        <p className="mt-0.5 break-words text-[13px] text-[var(--app-hint)]">{memory.description}</p>
                     </LedgerRow>
                 ))}
             </div>

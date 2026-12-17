@@ -33,24 +33,37 @@ describe('buildCliArgs', () => {
         ]))
     })
 
-    it('sets DUGONG_PILOT_HANDOFF strictly for pilot task spawns and strips ambient values otherwise', () => {
-        const pilotEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, { pilotHandoff: true })
+    it('sets DUGONG_PILOT_HANDOFF and DUGONG_TASK_MEMORY_INDEX strictly for regular pilot spawns and strips ambient values otherwise', () => {
+        const pilotEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, {
+            pilotHandoff: true,
+            taskMemoryIndex: '- [repo] no-rgba — Use design tokens'
+        })
         expect(pilotEnv.DUGONG_PILOT_HANDOFF).toBe('1')
+        expect(pilotEnv.DUGONG_TASK_MEMORY_INDEX).toBe('- [repo] no-rgba — Use design tokens')
 
-        const regularEnv = buildSpawnChildEnv({ PATH: '/bin', DUGONG_PILOT_HANDOFF: '1' }, undefined, {})
+        const regularEnv = buildSpawnChildEnv(
+            { PATH: '/bin', DUGONG_PILOT_HANDOFF: '1', DUGONG_TASK_MEMORY_INDEX: 'stale' },
+            undefined,
+            {}
+        )
         expect(regularEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+        expect(regularEnv.DUGONG_TASK_MEMORY_INDEX).toBeUndefined()
 
         const assistantEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, {
             pilotHandoff: true,
+            taskMemoryIndex: '- [repo] no-rgba — Use design tokens',
             assistant: { workspaceUserId: 'wu-1', addDirs: [] }
         })
         expect(assistantEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+        expect(assistantEnv.DUGONG_TASK_MEMORY_INDEX).toBeUndefined()
 
         const sandboxEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, {
             pilotHandoff: true,
+            taskMemoryIndex: '- [repo] no-rgba — Use design tokens',
             sandbox: 'bugfix'
         })
         expect(sandboxEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+        expect(sandboxEnv.DUGONG_TASK_MEMORY_INDEX).toBeUndefined()
     })
 
     it('adds --permission-mode for valid permission mode', () => {

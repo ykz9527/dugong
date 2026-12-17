@@ -83,6 +83,7 @@ export type SpawnTaskSessionInput = {
     resumeSessionId?: string
     sandbox?: 'bugfix'
     pilotHandoff?: boolean
+    taskMemoryIndex?: string
 }
 
 export type SpawnTaskSessionResult =
@@ -144,6 +145,8 @@ export type TaskOrchestratorDeps = {
     onTaskChanged?: (task: StoredTask) => void
     /** True when `task` is inside the dugong 2.0 pilot scope. */
     isPilotTask?: (task: StoredTask) => boolean
+    /** Compact repo/task memory index for a pilot task spawn (F8). */
+    getTaskMemoryIndex?: (task: StoredTask) => string | null
     /** Override `REATTACH_WINDOW_MS`. Tests pass 0 to sweep synchronously; the
      *  hub leaves it unset. */
     reattachWindowMs?: number
@@ -1451,6 +1454,8 @@ export class TaskOrchestrator {
     }
 
     private toSpawnInput(task: StoredTask, spawn: TaskSpawnConfig): SpawnTaskSessionInput {
+        const isPilotRegular = Boolean(this.deps.isPilotTask?.(task) && !spawn.sandbox)
+        const taskMemoryIndex = isPilotRegular ? this.deps.getTaskMemoryIndex?.(task) ?? undefined : undefined
         return {
             machineId: task.machineId as string,
             directory: task.workdir,
@@ -1468,7 +1473,8 @@ export class TaskOrchestrator {
             worktreeBaseRef: task.baseRef ?? undefined,
             resumeSessionId: spawn.adoptedNativeSessionId,
             sandbox: spawn.sandbox,
-            ...(this.deps.isPilotTask?.(task) && !spawn.sandbox ? { pilotHandoff: true } : {})
+            ...(isPilotRegular ? { pilotHandoff: true } : {}),
+            ...(taskMemoryIndex ? { taskMemoryIndex } : {})
         }
     }
 
