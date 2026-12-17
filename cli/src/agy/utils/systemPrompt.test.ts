@@ -33,4 +33,12 @@ describe('getAgySystemPromptAppend', () => {
     it('marks submit_handoff as a safe HAPI MCP tool', () => {
         expect(AGY_SAFE_HAPI_MCP_TOOLS).toContain('submit_handoff');
     });
+
+    it('appends lightweight submit_handoff guidance only when DUGONG_PILOT_HANDOFF=1 on regular sessions', () => {
+        expect(getAgySystemPromptAppend({})).not.toContain('mcp_hapi_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_hapi_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' }, { bugfix: true })).not.toContain('mcp_hapi_submit_handoff');
+        setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).not.toContain('mcp_hapi_submit_handoff');
+    });
 });

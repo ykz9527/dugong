@@ -37,6 +37,8 @@ export interface SpawnSessionOptions {
     assistant?: { workspaceUserId: string; addDirs: string[] }
     /** Bug fix card: Claude or agy in a fresh worktree, run inside the bugfix sandbox. */
     sandbox?: 'bugfix'
+    /** dugong 2.0 pilot task session: inject lightweight `submit_handoff` system hint. */
+    pilotHandoff?: boolean
 }
 
 export type SpawnSessionResult =

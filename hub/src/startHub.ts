@@ -259,6 +259,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
 
+    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
+    if (pilot.enabled) {
+        console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
+        syncEngine.setPilotHandoffPolicy(({ existingSessionId }) => {
+            if (!existingSessionId) return false
+            const task = store.tasks.getBySession(existingSessionId)
+            return Boolean(task && pilot.includesTask(task))
+        })
+    }
+
     // Board orchestration: translates session signals into kanban column moves.
     // Started here, before any client can connect, because `start()` also
     // sweeps runs that a previous hub process left marked `running` - a card
@@ -302,7 +312,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 input.collaborationMode as CodexCollaborationMode | undefined,
                 input.copilotAgentMode as CopilotAgentMode | undefined,
                 undefined,
-                { worktreeBaseRef: input.worktreeBaseRef, sandbox: input.sandbox }
+                { worktreeBaseRef: input.worktreeBaseRef, sandbox: input.sandbox, pilotHandoff: input.pilotHandoff }
             )
         },
         sendMessage: async (sessionId, text) => {
@@ -334,6 +344,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isSessionAttached: (sessionId) =>
             (socketServer.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0,
         subscribe: (listener) => syncEngine?.subscribe(listener) ?? (() => {}),
+        isPilotTask: (task) => pilot.includesTask(task),
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
 
@@ -435,9 +446,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
     taskScheduler.start()
-
-    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
-    if (pilot.enabled) console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
 
     // Review loop: pushes a task branch through the machine's session and opens
     // the pull request against its forge. Tokens are read per call so adding

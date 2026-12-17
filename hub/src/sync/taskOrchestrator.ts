@@ -82,6 +82,7 @@ export type SpawnTaskSessionInput = {
      *  `claude --resume <id>` in the runner's argv. */
     resumeSessionId?: string
     sandbox?: 'bugfix'
+    pilotHandoff?: boolean
 }
 
 export type SpawnTaskSessionResult =
@@ -141,6 +142,8 @@ export type TaskOrchestratorDeps = {
     /** Called for every task row this layer changes (the hub republishes it
      *  over SSE). */
     onTaskChanged?: (task: StoredTask) => void
+    /** True when `task` is inside the dugong 2.0 pilot scope. */
+    isPilotTask?: (task: StoredTask) => boolean
     /** Override `REATTACH_WINDOW_MS`. Tests pass 0 to sweep synchronously; the
      *  hub leaves it unset. */
     reattachWindowMs?: number
@@ -1464,7 +1467,8 @@ export class TaskOrchestrator {
             worktreeName: task.worktreeName ?? undefined,
             worktreeBaseRef: task.baseRef ?? undefined,
             resumeSessionId: spawn.adoptedNativeSessionId,
-            sandbox: spawn.sandbox
+            sandbox: spawn.sandbox,
+            ...(this.deps.isPilotTask?.(task) && !spawn.sandbox ? { pilotHandoff: true } : {})
         }
     }
 
