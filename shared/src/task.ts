@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AssistantMemoryTypeSchema } from './assistant'
 import { AgentFlavorSchema } from './modes'
 import {
     CodexCollaborationModeSchema,
@@ -474,3 +475,23 @@ export function taskNeedsAttention(task: Pick<Task, 'column' | 'archivedAt'>): b
 export function isTaskRunning(task: Pick<Task, 'column' | 'lastRunStatus'>): boolean {
     return task.column === 'running' && task.lastRunStatus === 'running'
 }
+
+/**
+ * dugong 2.0 F8: repository- and task-scoped memories delivered to a pilot
+ * task's agent session (index in system prompt, full body on demand via
+ * read-only `memory_read`).
+ */
+export const TaskDeliveredMemorySchema = z.object({
+    id: z.string(),
+    scope: z.enum(['repo', 'task']),
+    name: z.string(),
+    description: z.string(),
+    type: AssistantMemoryTypeSchema,
+    updatedAt: z.number()
+})
+export type TaskDeliveredMemory = z.infer<typeof TaskDeliveredMemorySchema>
+
+export const TaskDeliveredMemoriesResponseSchema = z.object({
+    memories: z.array(TaskDeliveredMemorySchema)
+})
+export type TaskDeliveredMemoriesResponse = z.infer<typeof TaskDeliveredMemoriesResponseSchema>

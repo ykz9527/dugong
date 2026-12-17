@@ -3,6 +3,7 @@ import { buildSessionCitationSteerInstruction } from "@hapi/protocol/sessionCita
 import { shouldIncludeCoAuthoredBy } from "./claudeSettings";
 import { DISPLAY_IMAGE_PROMPT_CLAUDE, DISPLAY_MEDIA_PROMPT_CLAUDE, DISPLAY_VIDEO_PROMPT_CLAUDE } from "@/modules/common/displayImagePrompt";
 import { withPilotHandoffInstruction } from "@/modules/common/handoffInstruction";
+import { withTaskMemoryInstruction } from "@/modules/common/taskMemoryInstruction";
 import { withSessionSummaryInstruction } from "@/modules/common/sessionSummaryInstruction";
 import { AWAIT_BACKGROUND_TASK_PROMPT_CLAUDE } from "@/modules/common/awaitBackgroundTaskPrompt";
 import { ASSISTANT_SYSTEM_PROMPT, getAssistantRole } from "../assistantRole";
@@ -46,6 +47,10 @@ export function getSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
         : BASE_SYSTEM_PROMPT;
     const withRole = getAssistantRole()
         ? base + '\n\n' + ASSISTANT_SYSTEM_PROMPT
-        : withPilotHandoffInstruction(base, 'mcp__hapi__submit_handoff', env);
+        : withTaskMemoryInstruction(
+            withPilotHandoffInstruction(base, 'mcp__hapi__submit_handoff', env),
+            'mcp__hapi__memory_read',
+            env
+        );
     return withSessionSummaryInstruction(withRole, env);
 }

@@ -52,6 +52,7 @@ import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relay
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
 import { createPilot, readPilotUsers } from './pilot'
+import { buildTaskMemoryIndex } from './tasks/taskMemories'
 import QRCode from 'qrcode'
 import type { Server as BunServer } from 'bun'
 import type { WebSocketData } from '@socket.io/bun-engine'
@@ -267,6 +268,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const task = store.tasks.getBySession(existingSessionId)
             return Boolean(task && pilot.includesTask(task))
         })
+        syncEngine.setTaskMemoryPolicy(({ existingSessionId }) => {
+            if (!existingSessionId) return null
+            const task = store.tasks.getBySession(existingSessionId)
+            if (!task) return null
+            return buildTaskMemoryIndex(store, pilot, task)
+        })
     }
 
     // Board orchestration: translates session signals into kanban column moves.
@@ -312,7 +319,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 input.collaborationMode as CodexCollaborationMode | undefined,
                 input.copilotAgentMode as CopilotAgentMode | undefined,
                 undefined,
-                { worktreeBaseRef: input.worktreeBaseRef, sandbox: input.sandbox, pilotHandoff: input.pilotHandoff }
+                {
+                    worktreeBaseRef: input.worktreeBaseRef,
+                    sandbox: input.sandbox,
+                    pilotHandoff: input.pilotHandoff,
+                    taskMemoryIndex: input.taskMemoryIndex
+                }
             )
         },
         sendMessage: async (sessionId, text) => {
@@ -345,6 +357,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             (socketServer.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0,
         subscribe: (listener) => syncEngine?.subscribe(listener) ?? (() => {}),
         isPilotTask: (task) => pilot.includesTask(task),
+        getTaskMemoryIndex: (task) => buildTaskMemoryIndex(store, pilot, task),
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
 

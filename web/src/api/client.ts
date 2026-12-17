@@ -98,6 +98,7 @@ import type {
     Task,
     TaskAutoReview,
     TaskColumn,
+    TaskDeliveredMemoriesResponse,
     TaskHandoff,
     TaskHandoffListResponse,
     TaskPullRequest,
@@ -1717,6 +1718,11 @@ export class ApiClient {
     /** dugong 2.0: the automatic reviews of a card's PR, newest first (empty outside the pilot). */
     async getTaskAutoReviews(taskId: string): Promise<{ reviews: TaskAutoReview[] }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/auto-reviews`)
+    }
+
+    /** dugong 2.0 F8: repo and task memories delivered to this pilot card's sessions (empty outside the pilot). */
+    async getTaskMemories(taskId: string): Promise<TaskDeliveredMemoriesResponse> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/memories`)
     }
 
     /** dugong 2.0: versioned handoff cards for a task, newest first. */

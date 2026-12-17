@@ -378,4 +378,29 @@ describe('TaskDetail', () => {
         expect(within(step).getByText('Running')).toBeTruthy()
         expect(within(step).getByText('Blocked')).toBeTruthy()
     })
+
+    it('renders delivered repo and task memories when present and hides the section when empty', async () => {
+        const api = makeApi(makeTask(), {
+            getTaskMemories: vi.fn(async () => ({
+                memories: [
+                    {
+                        id: 'm1',
+                        scope: 'repo',
+                        name: 'no-rgba',
+                        description: 'Use --app-* tokens from web/DESIGN.md',
+                        type: 'feedback',
+                        updatedAt: 100
+                    }
+                ]
+            }))
+        })
+        renderPanel(api)
+        const panel = await openDetail()
+
+        const section = await within(panel).findByTestId('task-delivered-memories')
+        expect(within(section).getByText('Memories in context')).toBeTruthy()
+        expect(within(section).getByText('Repo')).toBeTruthy()
+        expect(within(section).getByText('no-rgba')).toBeTruthy()
+        expect(within(section).getByText('Use --app-* tokens from web/DESIGN.md')).toBeTruthy()
+    })
 })

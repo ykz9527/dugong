@@ -1,6 +1,7 @@
 import { buildSessionCitationSteerInstruction } from '@hapi/protocol/sessionCitation';
 import { getAssistantRole } from '@/claude/assistantRole';
 import { withPilotHandoffInstruction } from '@/modules/common/handoffInstruction';
+import { withTaskMemoryInstruction } from '@/modules/common/taskMemoryInstruction';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 import { trimIdent } from '@/utils/trimIdent';
@@ -16,7 +17,8 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
     'list_peers',
     'display_image',
     'bug_report_progress',
-    'submit_handoff'
+    'submit_handoff',
+    'memory_read'
 ];
 
 const AGY_BUGFIX_TOOLS_INSTRUCTION = trimIdent(`
@@ -51,6 +53,10 @@ export function getAgySystemPromptAppend(
     }
     const base = getAssistantRole()
         ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
-        : withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_hapi_submit_handoff', env);
+        : withTaskMemoryInstruction(
+            withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_hapi_submit_handoff', env),
+            'mcp_hapi_memory_read',
+            env
+        );
     return withSessionSummaryInstruction(base, env);
 }

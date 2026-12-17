@@ -27,7 +27,7 @@ import { BUGFIX_TOOL_NAMES, registerBugfixTools, type BugfixToolRegistrar } from
 import { HANDOFF_TOOL_NAMES, registerHandoffTools, type HandoffToolRegistrar } from '@/claude/utils/handoffTools';
 import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
 
-const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'submit_handoff'];
+const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'submit_handoff', 'memory_read'];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
   let url: string | null = null;

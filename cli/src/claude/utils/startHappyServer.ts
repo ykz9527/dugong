@@ -8,6 +8,7 @@ import { ASSISTANT_CONFIRM_TOOLS } from "@hapi/protocol";
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools } from "./assistantTools";
 import { BUGFIX_TOOL_NAMES, registerBugfixTools } from "./bugfixTools";
 import { HANDOFF_TOOL_NAMES, registerHandoffTools } from "./handoffTools";
+import { TASK_MEMORY_TOOL_NAMES, registerTaskMemoryTools } from "./taskMemoryTools";
 import { createServer, type IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AddressInfo } from "node:net";
@@ -581,6 +582,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
             registerHandoffTools({
                 registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
             }, client.sessionId);
+            registerTaskMemoryTools({
+                registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
+            }, client.sessionId);
         }
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
@@ -649,7 +653,7 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
         toolNames.push(...ASSISTANT_TOOL_NAMES);
     }
     if (!options.bugfix && !options.assistant) {
-        toolNames.push(...HANDOFF_TOOL_NAMES);
+        toolNames.push(...HANDOFF_TOOL_NAMES, ...TASK_MEMORY_TOOL_NAMES);
     }
 
     return {
