@@ -321,7 +321,7 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         baseBranch: 'main',
         isDraft: false,
         mergeable: true,
-        checks: 'pending',
+        checks: 'passing',
         checkedAt: now,
         headSha: reviewSha,
         mergeState: 'blocked',

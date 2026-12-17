@@ -12,9 +12,10 @@ import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
  *    conflict, a change request) that the agent is not working on, either
  *    because the feedback could not reach it or because it gave up after
  *    five rounds;
- *  - working: running, or queued to run;
+ *  - working: running, queued to run, or waiting on CI checks / cross-model
+ *    automatic review (nothing for a person to do yet);
  *  - mergeable: open PR, CI green, nothing standing in the way;
- *  - in-review: the rest of `review`;
+ *  - in-review: settled `review` cards waiting on a person to review or accept;
  *  - done.
  *
  * Only shown for a workspace user in the pilot (`WorkspaceUser.pilot`);
@@ -56,6 +57,7 @@ export function laneForTask(task: TaskSummary, pendingRequests: number): TaskLan
     const pull = openPull(task)
     if (pull && !working && pullProblem(pull)) return 'needs-you'
     if (working) return 'working'
+    if (task.autoReviewSummary?.pending || pull?.checks === 'pending') return 'working'
     return pull && isMergeable(pull) ? 'mergeable' : 'in-review'
 }
 
@@ -66,11 +68,11 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
     if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
+    if (lane === 'working' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
     if (lane === 'mergeable') {
         const reviewedClean = task.autoReviewSummary?.outcome === 'ok' && task.autoReviewSummary.majors === 0
         return { key: reviewedClean ? 'lanes.note.mergeableReviewed' : 'lanes.note.mergeable', red: false }
     }
-    if (lane === 'in-review' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
     if (lane === 'in-review' && task.handoffSummary && task.handoffSummary.decision === null) {
         return { key: 'lanes.note.awaitingAccept', red: false }
     }
