@@ -50,7 +50,13 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'hapi_memory_read',
     'happy__memory_read',
     'mcp__hapi__memory_read',
-    'read memory'
+    'read memory',
+    // Self-reported semantic task progress scoped server-side to the session's own pilot task.
+    'report_progress',
+    'hapi_report_progress',
+    'happy__report_progress',
+    'mcp__hapi__report_progress',
+    'report task progress'
 ]);
 // ping_peer / inspect_peer intentionally omitted from always-approve: they can
 // resume+inject into another session or read peer histories, so permission

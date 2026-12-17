@@ -24,6 +24,7 @@ import {
     moveTask,
     reassignTaskSession,
     reconcileOrphanedTaskRuns,
+    setTaskProgress,
     setTaskPullRequest,
     setTaskRunWorktree,
     startTaskRun,
@@ -96,6 +97,11 @@ export class TaskStore {
     /** Write the cached forge pull request; pass null to forget it. */
     setPullRequest(id: string, namespace: string, pullRequest: unknown | null): StoredTask | null {
         return setTaskPullRequest(this.db, id, namespace, pullRequest)
+    }
+
+    /** Write the self-reported semantic progress; pass null to clear it. */
+    setProgress(id: string, namespace: string, progress: unknown | null): StoredTask | null {
+        return setTaskProgress(this.db, id, namespace, progress)
     }
 
     /** Follow a session merged into another id — see `reassignTaskSession`.

@@ -218,6 +218,25 @@ export const TaskPullRequestSchema = z.object({
 export type TaskPullRequest = z.infer<typeof TaskPullRequestSchema>
 
 /**
+ * dugong 2.0 F3: semantic task-level progress self-reported by the agent
+ * via `report_progress`. Stored on the task row so the sidebar `Working`
+ * lane and task detail drawer show what phase the agent is in.
+ */
+export const TaskProgressSchema = z.object({
+    text: z.string().trim().min(1).max(120),
+    percent: z.number().int().min(0).max(100).nullable().optional(),
+    updatedAt: z.number()
+})
+export type TaskProgress = z.infer<typeof TaskProgressSchema>
+
+export const ReportTaskProgressRequestSchema = z.object({
+    sessionId: z.string().min(1),
+    text: z.string().trim().min(1).max(120),
+    percent: z.number().int().min(0).max(100).nullable().optional()
+})
+export type ReportTaskProgressRequest = z.infer<typeof ReportTaskProgressRequestSchema>
+
+/**
  * dugong 2.0 step C1: a second model reads a pilot card's PR once per head
  * commit. Major findings go back to the card's agent; the rest stay on the card.
  */
@@ -357,6 +376,8 @@ export const TaskSchema = z.object({
     /** Set once a PR has been opened for this task. Survives the run that
      *  produced it — the task stays reviewable after the agent is gone. */
     pullRequest: TaskPullRequestSchema.nullable(),
+    /** Self-reported semantic progress for dugong 2.0 pilot cards (`report_progress`). */
+    progress: TaskProgressSchema.nullable().optional(),
     /** Derived summaries for dugong 2.0 pilot cards (computed on read, not stored on `tasks`). */
     autoReviewSummary: TaskAutoReviewSummarySchema.nullable().optional(),
     handoffSummary: TaskHandoffSummarySchema.nullable().optional(),

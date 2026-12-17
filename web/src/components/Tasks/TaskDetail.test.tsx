@@ -403,4 +403,15 @@ describe('TaskDetail', () => {
         expect(within(section).getByText('no-rgba')).toBeTruthy()
         expect(within(section).getByText('Use --app-* tokens from web/DESIGN.md')).toBeTruthy()
     })
+
+    it('renders the self-reported progress metadata row when present', async () => {
+        renderPanel(makeApi(makeTask({
+            column: 'running',
+            progress: { text: 'Writing unit tests', percent: 60, updatedAt: 1_700_000_000_000 }
+        })))
+        const panel = await openDetail()
+
+        expect(within(panel).getByText('Progress')).toBeTruthy()
+        expect(within(panel).getByText('Writing unit tests · 60%')).toBeTruthy()
+    })
 })

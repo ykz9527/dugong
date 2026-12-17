@@ -37,6 +37,7 @@ import { createCliRoutes } from './routes/cli'
 import { createCliAssistantRoutes } from './routes/cliAssistant'
 import { createCliHandoffRoutes } from './routes/cliHandoff'
 import { createCliTaskMemoryRoutes } from './routes/cliTaskMemories'
+import { createCliTaskProgressRoutes } from './routes/cliTaskProgress'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createPiSessionRoutes } from './routes/piSessions'
 import { createClaudeSessionRoutes } from './routes/claudeSessions'
@@ -387,6 +388,12 @@ export function createWebApp(options: {
     app.route('/cli', createCliTaskMemoryRoutes({
         store: options.store,
         pilot: activePilot
+    }))
+    app.route('/cli', createCliTaskProgressRoutes({
+        store: options.store,
+        pilot: activePilot,
+        isReviewing: options.isTaskAutoReviewing,
+        publish: (event) => options.getSseManager()?.broadcast(event)
     }))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))

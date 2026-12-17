@@ -180,6 +180,8 @@ export type StoredTask = {
     lastError: string | null
     /** Parsed `TaskPullRequest` JSON, or null before a PR exists. */
     pullRequest: unknown | null
+    /** Parsed `TaskProgress` JSON, or null when no progress is reported. */
+    progress?: unknown | null
     archivedAt: number | null
     createdAt: number
     updatedAt: number

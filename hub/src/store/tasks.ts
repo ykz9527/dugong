@@ -44,6 +44,7 @@ type DbTaskRow = {
     last_run_status: string | null
     last_error: string | null
     pull_request: string | null
+    progress: string | null
     archived_at: number | null
     created_at: number
     updated_at: number
@@ -85,6 +86,7 @@ function toStoredTask(row: DbTaskRow): StoredTask {
         lastRunStatus: row.last_run_status,
         lastError: row.last_error,
         pullRequest: safeJsonParse(row.pull_request),
+        progress: safeJsonParse(row.progress),
         archivedAt: row.archived_at,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -138,13 +140,13 @@ export function createTask(db: Database, input: CreateTaskInput): StoredTask {
             isolation, worktree_name, base_ref, branch, worktree_path,
             spawn_config, current_session_id,
             last_run_id, last_run_status, last_error,
-            pull_request, archived_at, created_at, updated_at, seq
+            pull_request, progress, archived_at, created_at, updated_at, seq
         ) VALUES (
             @id, @namespace, @title, @prompt, @column_id, @machine_id, @workdir,
             @isolation, @worktree_name, @base_ref, NULL, NULL,
             @spawn_config, NULL,
             NULL, NULL, NULL,
-            NULL, NULL, @created_at, @updated_at, 0
+            NULL, NULL, NULL, @created_at, @updated_at, 0
         )
     `).run({
         id,
@@ -321,6 +323,10 @@ export function updateTask(
         params.spawn_config = JSON.stringify(patch.spawn)
     }
 
+    if (patch.column === 'done') {
+        setClauses.push('progress = NULL')
+    }
+
     if (setClauses.length === 0) {
         return getTaskByNamespace(db, id, namespace)
     }
@@ -493,6 +499,32 @@ export function setTaskPullRequest(
     return result.changes === 1 ? getTaskByNamespace(db, id, namespace) : null
 }
 
+/**
+ * Store (or clear) the self-reported semantic progress for a task (`report_progress`).
+ * Kept out of `TaskPatch` so client PATCH calls cannot overwrite agent progress.
+ */
+export function setTaskProgress(
+    db: Database,
+    id: string,
+    namespace: string,
+    progress: unknown | null
+): StoredTask | null {
+    const result = db.prepare(`
+        UPDATE tasks
+        SET progress = @progress,
+            updated_at = @updated_at,
+            seq = seq + 1
+        WHERE id = @id AND namespace = @namespace
+    `).run({
+        id,
+        namespace,
+        progress: progress === null ? null : JSON.stringify(progress),
+        updated_at: Date.now()
+    })
+
+    return result.changes === 1 ? getTaskByNamespace(db, id, namespace) : null
+}
+
 // --- Runs -------------------------------------------------------------
 
 export type StartTaskRunInput = {
@@ -567,6 +599,7 @@ export function startTaskRun(db: Database, input: StartTaskRunInput): StartTaskR
                 last_run_id = @last_run_id,
                 last_run_status = 'running',
                 last_error = NULL,
+                progress = NULL,
                 current_session_id = COALESCE(@session_id, current_session_id),
                 branch = COALESCE(@branch, branch),
                 worktree_path = COALESCE(@worktree_path, worktree_path),

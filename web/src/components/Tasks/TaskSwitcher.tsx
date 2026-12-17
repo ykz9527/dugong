@@ -337,14 +337,20 @@ function TaskSwitcherRow(props: {
                     {t(props.badge.key, props.badge.params)}
                 </span>
             ) : null}
-            {props.note ? (
-                // Gives way to the row controls on hover, like the title's end.
-                <span className={`shrink-0 text-xs font-semibold ${
-                    props.selected ? 'opacity-70' : props.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'
-                } ${props.selected ? '' : '[@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'}`}>
-                    {t(props.note.key)}
-                </span>
-            ) : null}
+            {props.note ? (() => {
+                const label = 'text' in props.note ? props.note.text : t(props.note.key)
+                return (
+                    // Gives way to the row controls on hover, like the title's end.
+                    <span
+                        title={label}
+                        className={`max-w-[11rem] shrink-0 truncate text-xs font-semibold tabular-nums ${
+                            props.selected ? 'opacity-70' : props.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'
+                        } ${props.selected ? '' : '[@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'}`}
+                    >
+                        {label}
+                    </span>
+                )
+            })() : null}
             {props.pendingCount > 0 ? (
                 <span
                     className="shrink-0 text-xs font-semibold tabular-nums text-[var(--app-accent)]"

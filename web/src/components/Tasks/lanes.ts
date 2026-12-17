@@ -1,4 +1,4 @@
-import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
+import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
 
 /**
  * dugong 2.0 lanes (B2): the sidebar for a pilot user, grouped by what the
@@ -27,8 +27,16 @@ export type TaskLane = typeof TASK_LANES[number]
 
 export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
 
-/** A short status after the title: what the card is doing about its PR. */
-export type TaskLaneNote = { key: string; red: boolean }
+/** A short status after the title: what the card is doing about its PR or its self-reported progress. */
+export type TaskLaneNote =
+    | { key: string; red: boolean }
+    | { text: string; red: false }
+
+export function formatTaskProgress(progress: TaskProgress): string {
+    return progress.percent != null
+        ? `${progress.text} · ${progress.percent}%`
+        : progress.text
+}
 
 /** A compact evidence pill shown beside pilot cards in review/mergeable lanes. */
 export type TaskLaneBadge = { key: string; params?: Record<string, number> }
@@ -68,6 +76,9 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
     if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
+    if (lane === 'working' && task.column === 'running' && task.progress?.text) {
+        return { text: formatTaskProgress(task.progress), red: false }
+    }
     if (lane === 'working' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
     if (lane === 'mergeable') {
         const reviewedClean = task.autoReviewSummary?.outcome === 'ok' && task.autoReviewSummary.majors === 0

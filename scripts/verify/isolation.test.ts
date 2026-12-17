@@ -264,7 +264,7 @@ describe('isolation helpers', () => {
             reset: true
         })
         expect(pilot.workspaceUsers.map((u) => u.name)).toEqual(['verify-pilot', 'verify-user'])
-        expect(pilot.tasks.length).toBe(6)
+        expect(pilot.tasks.length).toBe(7)
         expect(pilot.sessions.length).toBe(2)
 
         const reports = runSeedDatabase({

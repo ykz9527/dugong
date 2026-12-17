@@ -146,6 +146,22 @@ describe('resolveToolAutoApprovalDecision memory_read', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision report_progress', () => {
+    it.each([
+        'report_progress',
+        'hapi_report_progress',
+        'happy__report_progress',
+        'mcp__hapi__report_progress',
+        'Report Task Progress'
+    ])('auto-approves the exact task progress tool name %s', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
+    })
+
+    it('does not approve another tool whose name only contains report_progress', () => {
+        expect(resolveToolAutoApprovalDecision('default', 'report_progress_and_exec', 'call-1')).toBeNull()
+    })
+})
+
 type TestResponse = { id: string; answers?: Record<string, string[]> }
 
 class GatedPermissionHandler extends BasePermissionHandler<TestResponse, { ok: true }> {

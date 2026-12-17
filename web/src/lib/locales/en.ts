@@ -1541,6 +1541,7 @@ export default {
   'board.detail.prompt': 'Prompt',
   'board.detail.adoptedOpening': 'How the conversation started',
   'board.detail.adoptedOpeningHint': 'Kept as the task description. Starting the task resumes the conversation; this text is not sent.',
+  'board.detail.progress': 'Progress',
   'board.detail.workdir': 'Directory',
   'board.detail.branch': 'Branch',
   'board.detail.worktree': 'Worktree',

@@ -22,6 +22,7 @@ describe('pilot handoff instruction', () => {
         expect(enabled).toContain('Base prompt')
         expect(enabled).toContain(buildPilotHandoffInstruction('mcp__hapi__submit_handoff'))
         expect(enabled).toContain('mcp__hapi__submit_handoff')
+        expect(enabled).toContain('mcp__hapi__report_progress')
         expect(enabled).toContain('Skip it for plain Q&A turns')
     })
 })
