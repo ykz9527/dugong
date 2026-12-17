@@ -64,7 +64,7 @@ const OpenPullRequestBodySchema = z.object({
  * out of band or written by a newer hub - either way, guessing a substitute
  * would show a task that misrepresents itself.
  */
-function toTask(row: StoredTask): Task | null {
+export function toTask(row: StoredTask): Task | null {
     const spawn = TaskSpawnConfigSchema.safeParse(row.spawn)
     if (!spawn.success) return null
     if (!isTaskColumn(row.column)) return null
