@@ -24,9 +24,10 @@ import {
 } from '@hapi/protocol/sessionCitation';
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools, type AssistantToolRegistrar } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES, registerBugfixTools, type BugfixToolRegistrar } from '@/claude/utils/bugfixTools';
+import { HANDOFF_TOOL_NAMES, registerHandoffTools, type HandoffToolRegistrar } from '@/claude/utils/handoffTools';
 import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
 
-const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer'];
+const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'submit_handoff'];
 
 function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string> } {
   let url: string | null = null;
@@ -375,6 +376,27 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         },
       };
       registerBugfixTools(forwarding, '');
+    }
+
+    const handoffToolNames = new Set<string>(HANDOFF_TOOL_NAMES.filter((name) => toolNames.has(name)));
+    if (handoffToolNames.size > 0) {
+      const forwarding: HandoffToolRegistrar = {
+        registerTool: (name, config) => {
+          if (!handoffToolNames.has(name)) return;
+          server.registerTool<any, any>(name, config, async (args: Record<string, unknown>) => {
+            try {
+              const client = await ensureHttpClient();
+              return await client.callTool({ name, arguments: args }) as any;
+            } catch (error) {
+              return {
+                content: [{ type: 'text' as const, text: `Failed: ${error instanceof Error ? error.message : String(error)}` }],
+                isError: true,
+              };
+            }
+          });
+        },
+      };
+      registerHandoffTools(forwarding, '');
     }
 
     // Start STDIO transport

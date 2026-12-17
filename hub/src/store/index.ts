@@ -21,6 +21,7 @@ import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL,
 import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
 import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoReviewStore'
+import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
 
 export type {
     NativeDevicePlatform,
@@ -73,7 +74,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 42
+export const SCHEMA_VERSION: number = 43
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -99,7 +100,8 @@ const REQUIRED_TABLES = [
     'bug_report_events',
     'task_feedback',
     'deploy_runs',
-    'task_auto_reviews'
+    'task_auto_reviews',
+    'task_handoffs'
 ] as const
 
 /**
@@ -346,6 +348,7 @@ export class Store {
     readonly taskFeedback: TaskFeedbackStore
     readonly deployRuns: DeployRunStore
     readonly taskAutoReviews: TaskAutoReviewStore
+    readonly taskHandoffs: TaskHandoffStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -408,6 +411,7 @@ export class Store {
         this.taskFeedback = new TaskFeedbackStore(this.db)
         this.deployRuns = new DeployRunStore(this.db)
         this.taskAutoReviews = new TaskAutoReviewStore(this.db)
+        this.taskHandoffs = new TaskHandoffStore(this.db)
     }
 
     /**
@@ -646,6 +650,7 @@ export class Store {
             39: () => this.migrateFromV39ToV40(),
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
+            42: () => this.migrateFromV42ToV43(),
         })
 
         if (currentVersion === 0) {
@@ -923,6 +928,7 @@ export class Store {
         this.db.exec(BUG_REPORT_TRIAGE_INDEX_SQL)
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
         this.db.exec(TASK_AUTO_REVIEW_SCHEMA_SQL)
+        this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1433,6 +1439,11 @@ export class Store {
     /** v41->v42: dugong 2.0 automatic PR reviews. */
     private migrateFromV41ToV42(): void {
         this.db.exec(TASK_AUTO_REVIEW_SCHEMA_SQL)
+    }
+
+    /** v42->v43: dugong 2.0 handoff cards. */
+    private migrateFromV42ToV43(): void {
+        this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

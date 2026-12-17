@@ -71,6 +71,8 @@ export type TaskAutoReviewDeps = {
     escalate: (task: StoredTask, message: string) => void
     /** `DUGONG_AUTO_REVIEW_MODEL`. */
     modelOverride?: string
+    /** Called when a card's review starts or settles so SSE listeners refresh sidebar state. */
+    onChanged?: (taskId: string) => void
     now?: () => number
     log?: (message: string) => void
 }
@@ -85,6 +87,11 @@ export class TaskAutoReviewService {
         this.deps = deps
     }
 
+    /** True while an automatic review is currently running for `taskId`. */
+    isReviewing(taskId: string): boolean {
+        return this.inFlight.has(taskId)
+    }
+
     /**
      * Called after every poll of a pilot card's PR. Returns at once; the
      * review runs in the background (a model can take minutes). The promise
@@ -95,9 +102,13 @@ export class TaskAutoReviewService {
         if (task.column !== 'review' || pull.state !== 'open' || pull.isDraft || !sha) return Promise.resolve()
         if (this.inFlight.has(task.id)) return Promise.resolve()
         this.inFlight.add(task.id)
+        this.deps.onChanged?.(task.id)
         return this.run(task, { ...pull, headSha: sha })
             .catch((error) => this.log(`review of ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`))
-            .finally(() => this.inFlight.delete(task.id))
+            .finally(() => {
+                this.inFlight.delete(task.id)
+                this.deps.onChanged?.(task.id)
+            })
     }
 
     private async run(task: StoredTask, pull: TaskPullRequest & { headSha: string }): Promise<void> {

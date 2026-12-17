@@ -2,7 +2,9 @@ import {
     AdoptTaskRequestSchema,
     ArchiveTaskRequestSchema,
     CreateTaskRequestSchema,
+    MergeTaskPullRequestSchema,
     MoveTaskRequestSchema,
+    RejectTaskHandoffRequestSchema,
     TaskPullRequestSchema,
     TaskSpawnConfigSchema,
     TASK_RUN_ORIGINS,
@@ -15,14 +17,18 @@ import {
     toTaskSummary,
     type Task,
     type TaskDetailResponse,
+    type TaskHandoffListResponse,
     type TaskListResponse,
     type TaskRun,
     type TaskRunOrigin
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
+import type { DeployService } from '../../deploy/service'
+import { readHandoffAsset } from '../../handoff/evidenceAssets'
+import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
-import type { SyncEngine } from '../../sync/syncEngine'
+import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskReviewFailure, TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
@@ -263,9 +269,23 @@ export function createTasksRoutes(options: {
     getTaskOrchestrator: () => TaskOrchestrator | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
+    dataDir?: string
+    isReviewing?: (taskId: string) => boolean
+    getDeployer?: () => DeployService | null
+    publish?: (event: SyncEvent) => void
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
-    const { store, getSyncEngine, getTaskOrchestrator, getTaskReview, getTaskWorktree } = options
+    const {
+        store,
+        getSyncEngine,
+        getTaskOrchestrator,
+        getTaskReview,
+        getTaskWorktree,
+        dataDir,
+        isReviewing,
+        getDeployer,
+        publish
+    } = options
 
     const requireReview = (c: Context<WebAppEnv>): TaskReviewService | Response => {
         const review = getTaskReview()
@@ -315,7 +335,11 @@ export function createTasksRoutes(options: {
 
         // Unreadable rows are dropped rather than failing the whole list -
         // one bad task should not blank the view.
-        const tasks = limited.map(toTask).filter((task): task is Task => task !== null).map(toTaskSummary)
+        const tasks = hydrateTasksWithSummaries(
+            store,
+            limited.map(toTask).filter((task): task is Task => task !== null).map(toTaskSummary),
+            isReviewing
+        )
         const response: TaskListResponse = { tasks, counts: countColumns(store, namespace, scope) }
         return c.json(response)
     })
@@ -436,7 +460,10 @@ export function createTasksRoutes(options: {
             .map(toTaskRun)
             .filter((run): run is TaskRun => run !== null)
 
-        const response: TaskDetailResponse = { task: resolved.task, runs }
+        const response: TaskDetailResponse = {
+            task: hydrateSingleTask(store, resolved.task, isReviewing),
+            runs
+        }
         return c.json(response)
     })
 
@@ -800,6 +827,193 @@ export function createTasksRoutes(options: {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
         return c.json({ reviews: store.taskAutoReviews.list(resolved.row.id) })
+    })
+
+    /** dugong 2.0 handoff cards for this task, newest version first. */
+    app.get('/tasks/:id/handoffs', (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+        const deployer = getDeployer?.() ?? null
+        const deployAvailable = Boolean(
+            deployer
+            && resolved.task.pullRequest?.url
+            && deployer.matchesPullUrl(resolved.task.pullRequest.url)
+        )
+        const response: TaskHandoffListResponse = {
+            handoffs: store.taskHandoffs.list(resolved.row.id),
+            deployAvailable
+        }
+        return c.json(response)
+    })
+
+    /** Serve a stored screenshot asset attached to a task handoff. */
+    app.get('/tasks/:id/handoffs/:handoffId/assets/:assetId', async (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+        if (!dataDir) return c.json({ error: 'Handoff assets unavailable' }, 503)
+
+        const handoffId = c.req.param('handoffId') ?? ''
+        const assetId = c.req.param('assetId') ?? ''
+        const handoff = store.taskHandoffs.get(handoffId)
+        if (!handoff || handoff.taskId !== resolved.row.id) {
+            return c.json({ error: 'Handoff not found' }, 404)
+        }
+        const evidenceItem = handoff.evidence.find((item) => item.assetId === assetId)
+        if (!evidenceItem) {
+            return c.json({ error: 'Asset not found' }, 404)
+        }
+        try {
+            const bytes = await readHandoffAsset(dataDir, handoff.id, assetId)
+            return new Response(new Uint8Array(bytes), {
+                status: 200,
+                headers: {
+                    'Content-Type': evidenceItem.mimeType || 'image/png',
+                    'Cache-Control': 'private, max-age=3600',
+                    'X-Content-Type-Options': 'nosniff'
+                }
+            })
+        } catch {
+            return c.json({ error: 'Asset not found' }, 404)
+        }
+    })
+
+    /** Accept the task's handoff: mark latest handoff accepted and move the card to Done without touching the PR. */
+    app.post('/tasks/:id/handoff/accept', (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+
+        const namespace = c.get('namespace')
+        const latest = store.taskHandoffs.latest(resolved.row.id)
+        const handoff = latest && latest.decision === null
+            ? store.taskHandoffs.decide(latest.id, 'accepted')
+            : latest
+
+        const moved = store.tasks.move(resolved.row.id, namespace, 'done')
+        if (!moved) {
+            return c.json({ error: 'Task not found' }, 404)
+        }
+        publish?.(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
+        const task = toTask(moved)
+        return task
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
+            : c.json({ error: 'Task row is not readable' }, 500)
+    })
+
+    /** Reject the task's handoff with a reason: send the feedback back to the task's session and resume work. */
+    app.post('/tasks/:id/handoff/reject', async (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+
+        const json = await c.req.json().catch(() => null)
+        const parsed = RejectTaskHandoffRequestSchema.safeParse(json)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        const latest = store.taskHandoffs.latest(resolved.row.id)
+        const label = latest ? `交付单 v${latest.version}` : '当前改动'
+        const message = `验收打回（${label}）：\n${parsed.data.reason}\n\n请根据上述意见修改并验证，完成后提交新版交付单。`
+
+        const engine = getSyncEngine()
+        const orchestrator = getTaskOrchestrator()
+        const live = resolved.row.currentSessionId ? engine?.getSession(resolved.row.currentSessionId) : undefined
+        if (live?.active && engine) {
+            try {
+                await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp' })
+            } catch (error) {
+                return c.json({
+                    error: `Failed to deliver rejection to session: ${error instanceof Error ? error.message : String(error)}`
+                }, 502)
+            }
+        } else if (orchestrator) {
+            const resumed = await orchestrator.continueTask(resolved.row.id, namespace, {
+                origin: 'followup',
+                prompt: message
+            })
+            if (resumed.outcome !== 'started') {
+                return c.json({
+                    error: 'message' in resumed ? resumed.message : `Could not resume task (${resumed.outcome})`,
+                    code: resumed.outcome
+                }, 409)
+            }
+        } else {
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        const handoff = latest
+            ? store.taskHandoffs.decide(latest.id, 'rejected', parsed.data.reason)
+            : null
+
+        let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
+        if (current.column !== 'running') {
+            current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
+        }
+        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        const task = toTask(current)
+        return task
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
+            : c.json({ error: 'Task row is not readable' }, 500)
+    })
+
+    /** Merge the task's PR on the forge, mark handoff merged, and optionally kick off the deploy check pipeline. */
+    app.post('/tasks/:id/handoff/merge', async (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+
+        const review = requireReview(c)
+        if (review instanceof Response) return review
+
+        const parsed = MergeTaskPullRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        const merged = await review.mergePullRequest(resolved.row.id, namespace, {
+            method: parsed.data.method
+        })
+        if (merged.outcome !== 'ok') return reviewFailureResponse(c, merged)
+
+        const latest = store.taskHandoffs.latest(resolved.row.id)
+        const handoff = latest && latest.decision !== 'merged'
+            ? store.taskHandoffs.decide(latest.id, 'merged')
+            : latest
+
+        let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
+        if (current.column !== 'running' && current.column !== 'done') {
+            current = store.tasks.move(resolved.row.id, namespace, 'done') ?? current
+        }
+
+        let deploy: { started: boolean; runId?: string; error?: string } | null = null
+        if (parsed.data.deploy) {
+            const deployer = getDeployer?.() ?? null
+            if (!deployer) {
+                deploy = { started: false, error: '当前 hub 未配置自动部署' }
+            } else if (!merged.value.mergeCommitSha) {
+                deploy = { started: false, error: 'PR 已合并，但未获取到合并提交号' }
+            } else {
+                const outcome = await deployer.startCheckForPull({
+                    url: merged.value.url,
+                    number: merged.value.number,
+                    mergeCommit: merged.value.mergeCommitSha
+                })
+                deploy = outcome.ok
+                    ? { started: true, runId: outcome.run.id }
+                    : { started: false, error: outcome.error }
+            }
+        }
+
+        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        const task = toTask(current)
+        return task
+            ? c.json({
+                task: hydrateSingleTask(store, task, isReviewing),
+                pullRequest: merged.value,
+                handoff,
+                deploy
+            })
+            : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     app.delete('/tasks/:id', async (c) => {

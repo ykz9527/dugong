@@ -10,8 +10,8 @@ import {
     SessionSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
-import { TaskColumnSchema, TaskIsolationSchema, TaskSpawnConfigSchema } from './task'
-import type { Task, TaskRun, TaskSummary } from './task'
+import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskSpawnConfigSchema } from './task'
+import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
 import type { WorkspaceUser } from './workspaceUser'
 import type {
@@ -1488,6 +1488,44 @@ export type TaskListResponse = {
 export type TaskDetailResponse = {
     task: Task
     runs: TaskRun[]
+}
+
+export const HANDOFF_MAX_ASSET_BYTES = 5 * 1024 * 1024
+export const HANDOFF_ALLOWED_IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp'] as const
+
+export const SubmitTaskHandoffAssetSchema = z.object({
+    label: z.string().trim().min(1).max(200),
+    summary: z.string().trim().max(600).optional(),
+    mimeType: z.enum(HANDOFF_ALLOWED_IMAGE_MIMES),
+    /** Base64-encoded image bytes (<= 5 MiB decoded). */
+    content: z.string().min(1)
+})
+export type SubmitTaskHandoffAsset = z.infer<typeof SubmitTaskHandoffAssetSchema>
+
+export const SubmitTaskHandoffRequestSchema = z.object({
+    sessionId: z.string().trim().min(1),
+    headSha: z.string().trim().min(7).max(40).optional(),
+    changes: z.array(z.string().trim().min(1).max(300)).min(1).max(20),
+    checks: z.array(TaskHandoffCheckSchema).max(30).default([]),
+    evidence: z.array(TaskHandoffEvidenceSchema).max(20).default([]),
+    screenshots: z.array(SubmitTaskHandoffAssetSchema).max(8).optional()
+})
+export type SubmitTaskHandoffRequest = z.infer<typeof SubmitTaskHandoffRequestSchema>
+
+export const RejectTaskHandoffRequestSchema = z.object({
+    reason: z.string().trim().min(1).max(4000)
+})
+export type RejectTaskHandoffRequest = z.infer<typeof RejectTaskHandoffRequestSchema>
+
+export const MergeTaskPullRequestSchema = z.object({
+    method: z.enum(['squash', 'merge', 'rebase']).optional(),
+    deploy: z.boolean().optional()
+})
+export type MergeTaskPullRequest = z.infer<typeof MergeTaskPullRequestSchema>
+
+export type TaskHandoffListResponse = {
+    handoffs: TaskHandoff[]
+    deployAvailable: boolean
 }
 
 // --- Workspace users --------------------------------------------------

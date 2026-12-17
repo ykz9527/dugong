@@ -1,5 +1,6 @@
 import { DEPLOY_RUN_ACTIVE, type DeployPull, type DeployRunListResponse, type DeployScope, type TaskPullRequest } from '@hapi/protocol'
 import type { BugReportUpdate } from '../bugReports/notify'
+import { parseGitRemote } from '../gitHost'
 import type { PushPayload } from '../push/pushService'
 import type { Store, StoredBugReport } from '../store'
 import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
@@ -15,6 +16,23 @@ import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
 
 export const DEPLOY_ACTOR = '自动部署'
 
+/** Resolve `<host>/<owner>/<repo>` from `repoDir`'s `origin` remote, or null if unreadable. */
+export function resolveDeployRepoSlug(repoDir: string): string | null {
+    try {
+        const result = Bun.spawnSync(['git', '-C', repoDir, 'remote', 'get-url', 'origin'], {
+            stdin: 'ignore',
+            stdout: 'pipe',
+            stderr: 'ignore'
+        })
+        if (result.exitCode !== 0) return null
+        const url = new TextDecoder().decode(result.stdout).trim()
+        const parsed = parseGitRemote(url)
+        return parsed ? `${parsed.host.toLowerCase()}/${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}` : null
+    } catch {
+        return null
+    }
+}
+
 const DISCOVER_MS = 5 * 60_000
 const SYNC_MS = 15_000
 /** A run that has not written anything for this long, with its unit gone, died. */
@@ -25,6 +43,8 @@ export type LaunchResult = { ok: true } | { ok: false; message: string }
 
 export type DeployServiceDeps = {
     store: Store
+    /** Normalized `<host>/<owner>/<repo>` deployed by this hub, e.g. `github.com/ykz9527/dugong`. */
+    repoSlug?: string | null
     /** Re-read a fix card's pull request from the forge. */
     refreshPull: (taskId: string) => Promise<TaskPullRequest | null>
     launch: (runId: string, phase: DeployPhase) => Promise<LaunchResult>
@@ -98,6 +118,41 @@ export class DeployService {
 
     list(): DeployRunListResponse {
         return { configured: true, paused: this.paused(), runs: this.deps.store.deployRuns.listRecent(10).map(toDeployRun) }
+    }
+
+    /** True when `pullUrl` points at the exact repository this deploy config builds and swaps. */
+    matchesPullUrl(pullUrl: string | null | undefined): boolean {
+        const expected = this.deps.repoSlug?.trim().toLowerCase()
+        if (!expected || !pullUrl) return false
+        try {
+            const parsed = new URL(pullUrl)
+            const segments = parsed.pathname.split('/').filter(Boolean)
+            const pullIndex = segments.indexOf('pull')
+            if (pullIndex < 2) return false
+            const owner = segments.slice(0, pullIndex - 1).join('/')
+            const repo = segments[pullIndex - 1]
+            return `${parsed.hostname.toLowerCase()}/${owner.toLowerCase()}/${repo.toLowerCase()}` === expected
+        } catch {
+            return false
+        }
+    }
+
+    /** Start a deploy check run for a merged pilot-card PR (same build/test/dry-run gates, admin confirms swap). */
+    async startCheckForPull(pull: DeployPull): Promise<DeployActionResult> {
+        if (!this.matchesPullUrl(pull.url)) {
+            return { ok: false, status: 409, error: '该 PR 不属于当前部署配置对应的仓库' }
+        }
+        const { store } = this.deps
+        const busy = this.busy()
+        if (busy) return { ok: false, status: 409, error: `已有一次部署在进行（${busy.status}）` }
+        const run = store.deployRuns.create({ reportIds: [], pulls: [pull] }, this.now())
+        console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)} (handoff merge)`)
+        const launched = await this.deps.launch(run.id, 'check')
+        if (!launched.ok) {
+            store.deployRuns.transition(run.id, ['checking'], 'failed', `没能启动部署进程：${launched.message}`, this.now())
+        }
+        void this.sync()
+        return { ok: true, run: store.deployRuns.get(run.id) ?? run }
     }
 
     private busy(): StoredDeployRun | null {

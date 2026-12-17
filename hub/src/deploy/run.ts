@@ -293,11 +293,15 @@ async function checkPhase(ctx: Context): Promise<void> {
             const diff = await exec(['git', 'status', '--porcelain', '--', 'shared/fixtures'], { cwd: buildDir })
             if (diff.stdout.trim()) throw new StepFailure(`重新生成后 fixtures 变了：\n${tail(diff.stdout)}`)
         })
-        await record.step('reproduce', '复现测试：没修时失败，修了以后通过', async () => {
-            const lines: string[] = []
-            for (const pull of run.pulls) lines.push(await reproduceGate(pull.number, pull.mergeCommit, buildDir, env))
-            return lines.join('\n')
-        })
+        if (run.reportIds.length === 0) {
+            record.skip('reproduce', '复现测试', '非 bug 修复卡，跳过复现门禁')
+        } else {
+            await record.step('reproduce', '复现测试：没修时失败，修了以后通过', async () => {
+                const lines: string[] = []
+                for (const pull of run.pulls) lines.push(await reproduceGate(pull.number, pull.mergeCommit, buildDir, env))
+                return lines.join('\n')
+            })
+        }
     } finally {
         rmSync(testTmp, { recursive: true, force: true })
     }

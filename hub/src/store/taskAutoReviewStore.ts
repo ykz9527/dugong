@@ -75,6 +75,23 @@ export class TaskAutoReviewStore {
         return rows.map(fromRow)
     }
 
+    /** Latest review per task id in a single query for task-list summary hydration. */
+    latestByTaskIds(taskIds: readonly string[]): Map<string, TaskAutoReview> {
+        const latest = new Map<string, TaskAutoReview>()
+        if (taskIds.length === 0) return latest
+        const placeholders = taskIds.map(() => '?').join(', ')
+        const rows = this.db.prepare(`
+            SELECT r.*
+            FROM task_auto_reviews r
+            WHERE r.task_id IN (${placeholders})
+            ORDER BY r.created_at DESC
+        `).all(...taskIds) as Row[]
+        for (const row of rows) {
+            if (!latest.has(row.task_id)) latest.set(row.task_id, fromRow(row))
+        }
+        return latest
+    }
+
     /** First write wins: a review that raced another for the same commit is dropped. */
     record(review: TaskAutoReview): void {
         this.db.prepare(`

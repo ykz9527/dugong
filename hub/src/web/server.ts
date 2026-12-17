@@ -35,6 +35,7 @@ import { createGithubStarsRoutes } from './routes/githubStars'
 import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
 import { createCliAssistantRoutes } from './routes/cliAssistant'
+import { createCliHandoffRoutes } from './routes/cliHandoff'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createPiSessionRoutes } from './routes/piSessions'
 import { createClaudeSessionRoutes } from './routes/claudeSessions'
@@ -306,6 +307,8 @@ export function createWebApp(options: {
     bugReports?: WebBugReportOptions
     /** dugong 2.0 pilot scope; absent means off. */
     pilot?: Pilot
+    /** True while an automatic review is in flight for `taskId`. */
+    isTaskAutoReviewing?: (taskId: string) => boolean
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -366,9 +369,17 @@ export function createWebApp(options: {
         getTaskOrchestrator: options.getTaskOrchestrator,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
+    const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
     app.route('/cli', createCliBugfixRoutes({
         getSyncEngine: options.getSyncEngine,
         getFixer: () => options.bugReports?.getFixer?.() ?? null
+    }))
+    app.route('/cli', createCliHandoffRoutes({
+        store: options.store,
+        dataDir: configuration.dataDir,
+        pilot: activePilot,
+        isReviewing: options.isTaskAutoReviewing,
+        publish: (event) => options.getSseManager()?.broadcast(event)
     }))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
@@ -431,13 +442,17 @@ export function createWebApp(options: {
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
         getTaskReview: options.getTaskReview,
-        getTaskWorktree: options.getTaskWorktree
+        getTaskWorktree: options.getTaskWorktree,
+        dataDir: configuration.dataDir,
+        isReviewing: options.isTaskAutoReviewing,
+        getDeployer: options.bugReports?.getDeployer,
+        publish: (event) => options.getSseManager()?.broadcast(event)
     }))
     app.route('/api', createTaskScheduleRoutes({
         store: options.store,
         getTaskScheduler: options.getTaskScheduler ?? (() => null)
     }))
-    app.route('/api', createWorkspaceUserRoutes(options.store, options.pilot ?? createPilot(options.store.workspaceUsers, [])))
+    app.route('/api', createWorkspaceUserRoutes(options.store, activePilot))
     app.route('/api', createBugReportRoutes({
         store: options.store,
         getSyncEngine: options.getSyncEngine,
@@ -610,6 +625,7 @@ export async function startWebServer(options: {
     bugReports?: WebBugReportOptions
     /** dugong 2.0 pilot scope; absent means off. */
     pilot?: Pilot
+    isTaskAutoReviewing?: (taskId: string) => boolean
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
@@ -630,7 +646,8 @@ export async function startWebServer(options: {
         relayMode: options.relayMode,
         officialWebUrl: options.officialWebUrl,
         bugReports: options.bugReports,
-        pilot: options.pilot
+        pilot: options.pilot,
+        isTaskAutoReviewing: options.isTaskAutoReviewing
     })
 
     const configuration = getConfiguration()

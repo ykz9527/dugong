@@ -380,3 +380,47 @@ export async function getPullDiff(
         async (response) => await response.text()
     )
 }
+
+export type MergePullMethod = 'squash' | 'merge' | 'rebase'
+
+export type MergePullResult = {
+    merged: boolean
+    sha: string | null
+    message: string
+}
+
+/**
+ * Merge a pull request on GitHub (`PUT /repos/{owner}/{repo}/pulls/{number}/merge`).
+ * Passing `sha` prevents racing a fresh push that arrived after the person reviewed.
+ */
+export async function mergePull(
+    target: GitHostTarget,
+    number: number,
+    options?: { method?: MergePullMethod; sha?: string }
+): Promise<GitHostResult<MergePullResult>> {
+    const body: Record<string, string> = {
+        merge_method: options?.method ?? 'squash'
+    }
+    if (options?.sha) body.sha = options.sha
+    const result = await call<{ merged?: boolean; sha?: string | null; message?: string }>(
+        repoUrl(target, `/pulls/${number}/merge`),
+        {
+            method: 'PUT',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+        },
+        target
+    )
+    if (result.outcome !== 'ok') return result
+    if (result.value.merged === false) {
+        return { outcome: 'rejected', message: result.value.message || 'Pull request was not merged' }
+    }
+    return {
+        outcome: 'ok',
+        value: {
+            merged: true,
+            sha: result.value.sha ?? null,
+            message: result.value.message ?? 'Pull request merged'
+        }
+    }
+}

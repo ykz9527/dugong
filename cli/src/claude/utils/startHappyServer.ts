@@ -7,6 +7,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ASSISTANT_CONFIRM_TOOLS } from "@hapi/protocol";
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools } from "./assistantTools";
 import { BUGFIX_TOOL_NAMES, registerBugfixTools } from "./bugfixTools";
+import { HANDOFF_TOOL_NAMES, registerHandoffTools } from "./handoffTools";
 import { createServer, type IncomingMessage } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { AddressInfo } from "node:net";
@@ -576,6 +577,11 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
             }, client.sessionId);
         }
+        if (!options.bugfix && !options.assistant) {
+            registerHandoffTools({
+                registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
+            }, client.sessionId);
+        }
         const transport = new StreamableHTTPServerTransport({
             sessionIdGenerator: () => randomUUID(),
             onsessioninitialized: (sessionId) => {
@@ -641,6 +647,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     }
     if (options.assistant) {
         toolNames.push(...ASSISTANT_TOOL_NAMES);
+    }
+    if (!options.bugfix && !options.assistant) {
+        toolNames.push(...HANDOFF_TOOL_NAMES);
     }
 
     return {

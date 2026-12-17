@@ -249,6 +249,75 @@ export const TaskAutoReviewSchema = z.object({
 })
 export type TaskAutoReview = z.infer<typeof TaskAutoReviewSchema>
 
+/** Compact auto-review status attached to task lists so the sidebar can show
+ *  "reviewing with another model" or finding counts without fetching full reviews. */
+export const TaskAutoReviewSummarySchema = z.object({
+    headSha: z.string().nullable(),
+    outcome: z.enum(['ok', 'failed']).nullable(),
+    majors: z.number().int().nonnegative(),
+    minors: z.number().int().nonnegative(),
+    pending: z.boolean()
+})
+export type TaskAutoReviewSummary = z.infer<typeof TaskAutoReviewSummarySchema>
+
+/**
+ * dugong 2.0 handoff card: submitted by the agent (or via `dugong handoff submit`)
+ * with changes, acceptance checks, and verification evidence (e.g. from `dugong-verify`).
+ */
+export const TASK_HANDOFF_CHECK_STATUSES = ['pass', 'question', 'fail'] as const
+export type TaskHandoffCheckStatus = typeof TASK_HANDOFF_CHECK_STATUSES[number]
+export const TaskHandoffCheckStatusSchema = z.enum(TASK_HANDOFF_CHECK_STATUSES)
+
+export const TaskHandoffCheckSchema = z.object({
+    text: z.string().trim().min(1).max(300),
+    status: TaskHandoffCheckStatusSchema,
+    detail: z.string().trim().max(500).nullable().optional()
+})
+export type TaskHandoffCheck = z.infer<typeof TaskHandoffCheckSchema>
+
+export const TASK_HANDOFF_EVIDENCE_KINDS = ['screenshot', 'test', 'log', 'link'] as const
+export type TaskHandoffEvidenceKind = typeof TASK_HANDOFF_EVIDENCE_KINDS[number]
+export const TaskHandoffEvidenceKindSchema = z.enum(TASK_HANDOFF_EVIDENCE_KINDS)
+
+export const TaskHandoffEvidenceSchema = z.object({
+    kind: TaskHandoffEvidenceKindSchema,
+    label: z.string().trim().min(1).max(200),
+    summary: z.string().trim().max(600).nullable().optional(),
+    /** Server-assigned asset id for stored screenshots, served via task handoff asset route. */
+    assetId: z.string().trim().min(1).max(64).nullable().optional(),
+    mimeType: z.string().trim().max(64).nullable().optional(),
+    url: z.string().trim().max(500).nullable().optional(),
+    passed: z.boolean().nullable().optional()
+})
+export type TaskHandoffEvidence = z.infer<typeof TaskHandoffEvidenceSchema>
+
+export const TASK_HANDOFF_DECISIONS = ['accepted', 'rejected', 'merged'] as const
+export type TaskHandoffDecision = typeof TASK_HANDOFF_DECISIONS[number]
+export const TaskHandoffDecisionSchema = z.enum(TASK_HANDOFF_DECISIONS)
+
+export const TaskHandoffSchema = z.object({
+    id: z.string(),
+    taskId: z.string(),
+    version: z.number().int().positive(),
+    headSha: z.string().nullable(),
+    changes: z.array(z.string()),
+    checks: z.array(TaskHandoffCheckSchema),
+    evidence: z.array(TaskHandoffEvidenceSchema),
+    decision: TaskHandoffDecisionSchema.nullable(),
+    decisionNote: z.string().nullable(),
+    decidedAt: z.number().nullable(),
+    createdAt: z.number()
+})
+export type TaskHandoff = z.infer<typeof TaskHandoffSchema>
+
+export const TaskHandoffSummarySchema = z.object({
+    version: z.number().int().positive(),
+    evidenceCount: z.number().int().nonnegative(),
+    questionCount: z.number().int().nonnegative(),
+    decision: TaskHandoffDecisionSchema.nullable()
+})
+export type TaskHandoffSummary = z.infer<typeof TaskHandoffSummarySchema>
+
 export const TaskSchema = z.object({
     id: z.string(),
     namespace: z.string(),
@@ -287,6 +356,9 @@ export const TaskSchema = z.object({
     /** Set once a PR has been opened for this task. Survives the run that
      *  produced it — the task stays reviewable after the agent is gone. */
     pullRequest: TaskPullRequestSchema.nullable(),
+    /** Derived summaries for dugong 2.0 pilot cards (computed on read, not stored on `tasks`). */
+    autoReviewSummary: TaskAutoReviewSummarySchema.nullable().optional(),
+    handoffSummary: TaskHandoffSummarySchema.nullable().optional(),
     archivedAt: z.number().nullable(),
     createdAt: z.number(),
     updatedAt: z.number(),

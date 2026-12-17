@@ -1,7 +1,7 @@
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
-import { TaskOrchestrator, toTaskUpdatedEvent } from './sync/taskOrchestrator'
+import { TaskOrchestrator } from './sync/taskOrchestrator'
 import { TaskScheduler } from './sync/taskScheduler'
 import { AssistantService, ASSISTANT_DEFAULT_MODEL } from './sync/assistantService'
 import { AssistantCompaction, readCompactThreshold } from './sync/assistantCompaction'
@@ -32,7 +32,8 @@ import { BugTriageService, createTriageBackend, pickHostMachine } from './bugRep
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
 import { readDeployConfig } from './deploy/config'
 import { cleanupBuild } from './deploy/run'
-import { DeployService } from './deploy/service'
+import { DeployService, resolveDeployRepoSlug } from './deploy/service'
+import { buildHydratedTaskUpdatedEvent } from './handoff/taskSummaries'
 import { isDeployRunActive, launchDeployRun, notifyBugAdmins } from './deploy/launch'
 import { readBugAdmins } from './web/routes/bugReports'
 import { GIT_HOST_OWNER_NAMESPACE } from './gitHost'
@@ -153,6 +154,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let taskPrSync: TaskPrSync | null = null
     let taskWorktree: TaskWorktreeService | null = null
     let taskScheduler: TaskScheduler | null = null
+    let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
     let webServer: BunServer<WebSocketData> | null = null
     let sseManager: SSEManager | null = null
@@ -331,7 +333,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isSessionAttached: (sessionId) =>
             (socketServer.io.of('/cli').adapter.rooms.get(`session:${sessionId}`)?.size ?? 0) > 0,
         subscribe: (listener) => syncEngine?.subscribe(listener) ?? (() => {}),
-        onTaskChanged: (task) => sseManager?.broadcast(toTaskUpdatedEvent(task))
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
 
     // One permanent assistant per workspace user.
@@ -429,7 +431,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         removeRunWorktree: (task, worktree) =>
             worktreeService.teardown({ ...task, ...worktree }, { keepUnmerged: true }),
         notify: (sessionId, summary) => notificationHub?.notifyTaskSummary(sessionId, { summary, status: 'timed_out' }),
-        onTaskChanged: (task) => sseManager?.broadcast(toTaskUpdatedEvent(task))
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
     taskScheduler.start()
 
@@ -451,7 +453,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const settings = await readSettingsOrThrow(getSettingsFile(config.dataDir))
             return settings.gitHostTokens
         },
-        onTaskChanged: (task) => sseManager?.broadcast(toTaskUpdatedEvent(task))
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
 
     // dugong 2.0 B1, pilot cards only: claim PRs agents open themselves and
@@ -481,7 +483,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
     }
     // C1 + C2: one-shot runner review plus deterministic ast-grep rule checks on added lines.
-    const autoReview = new TaskAutoReviewService({
+    taskAutoReview = new TaskAutoReviewService({
         store,
         readDiff: (pull) => taskReview.readPullDiff(pull),
         complete: async (request) => {
@@ -497,7 +499,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         checkRules: createAstGrepRuleChecker(),
         deliver: deliverFeedback,
         escalate: escalateFeedback,
-        modelOverride: process.env.DUGONG_AUTO_REVIEW_MODEL
+        modelOverride: process.env.DUGONG_AUTO_REVIEW_MODEL,
+        onChanged: (taskId) => {
+            const row = store.tasks.get(taskId)
+            if (row) {
+                sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, row, (id) => taskAutoReview?.isReviewing(id) === true))
+            }
+        }
     })
     taskPrSync = new TaskPrSync({
         store,
@@ -505,7 +513,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         review: taskReview,
         deliver: deliverFeedback,
         escalate: escalateFeedback,
-        autoReview
+        autoReview: taskAutoReview
     })
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
     taskPrSync.start()
@@ -645,6 +653,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const deploySetup = bugFixer ? readDeployConfig() : null
     const deployer = deploySetup ? new DeployService({
         store,
+        repoSlug: resolveDeployRepoSlug(deploySetup.config.repo),
         refreshPull: async (taskId) => {
             if (!taskReview) return null
             const result = await taskReview.refreshPullRequest(taskId, ownerNamespace)
@@ -697,7 +706,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             getFixer: () => bugFixer,
             getDeployer: () => deployer
         },
-        pilot
+        pilot,
+        isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true
     })
     bugForwarder?.start()
     bugTriage?.start()

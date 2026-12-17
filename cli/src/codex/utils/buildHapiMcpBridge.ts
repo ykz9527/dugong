@@ -12,6 +12,7 @@ import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
 import { ASSISTANT_TOOL_NAMES } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES } from '@/claude/utils/bugfixTools';
+import { HANDOFF_TOOL_NAMES } from '@/claude/utils/handoffTools';
 import type { ConfirmToolGate } from '@/claude/utils/startHappyServer';
 
 /**
@@ -145,6 +146,11 @@ export async function buildHapiMcpBridge(
         const confirm = new Set<string>(ASSISTANT_CONFIRM_TOOLS);
         for (const name of [...ASSISTANT_TOOL_NAMES, 'inspect_peer', 'ping_peer']) {
             tools[name] = { approval_mode: confirm.has(name) ? 'prompt' : 'approve' };
+        }
+    }
+    if (!options.bugfix && !options.assistant) {
+        for (const name of HANDOFF_TOOL_NAMES) {
+            tools[name] = { approval_mode: 'approve' };
         }
     }
 

@@ -8,10 +8,12 @@ import {
     getPull,
     getPullDiff,
     isGitHostOwner,
+    mergePull,
     parseGitRemote,
     resolveGitHostTarget,
     type GitHostFailure,
-    type GitHostTarget
+    type GitHostTarget,
+    type MergePullMethod
 } from '../gitHost'
 
 /**
@@ -276,6 +278,59 @@ export class TaskReviewService {
         const target = await this.targetForPull(pull.url)
         if (target.outcome !== 'ok') return target
         return await getPullDiff(target.value, pull.number)
+    }
+
+    /**
+     * Merge the task's stored pull request on the forge (dugong 2.0 handoff action).
+     * Passes the stored `headSha` so a push that landed after review cannot slip in.
+     */
+    async mergePullRequest(
+        taskId: string,
+        namespace: string,
+        options?: { method?: MergePullMethod }
+    ): Promise<TaskReviewResult<TaskPullRequest>> {
+        if (!isGitHostOwner(namespace)) return { outcome: 'owner-only' }
+        const store = this.deps.store
+        const task = store.tasks.getByNamespace(taskId, namespace)
+        if (!task) return { outcome: 'task-not-found' }
+
+        const stored = readStoredPull(task)
+        if (!stored) {
+            return { outcome: 'no-pull-request', message: 'This task has no pull request yet' }
+        }
+        if (stored.state === 'merged') {
+            return { outcome: 'ok', value: stored }
+        }
+        if (stored.state !== 'open') {
+            return { outcome: 'rejected', message: `Pull request #${stored.number} is ${stored.state}` }
+        }
+        if (stored.isDraft) {
+            return { outcome: 'rejected', message: `Pull request #${stored.number} is still a draft` }
+        }
+
+        const target = await this.targetForPull(stored.url)
+        if (target.outcome !== 'ok') return target
+
+        const merged = await mergePull(target.value, stored.number, {
+            method: options?.method ?? 'squash',
+            sha: stored.headSha
+        })
+        if (merged.outcome !== 'ok') return merged
+
+        const refreshed = await getPull(target.value, stored.number)
+        const nextPull: TaskPullRequest = refreshed.outcome === 'ok'
+            ? {
+                ...refreshed.value,
+                state: 'merged',
+                mergeCommitSha: refreshed.value.mergeCommitSha ?? merged.value.sha
+            }
+            : {
+                ...stored,
+                state: 'merged',
+                mergeCommitSha: merged.value.sha,
+                checkedAt: Date.now()
+            }
+        return { outcome: 'ok', value: this.persist(task, namespace, nextPull) }
     }
 
     private async targetForPull(url: string): Promise<TaskReviewResult<GitHostTarget>> {
