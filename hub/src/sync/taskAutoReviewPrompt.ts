@@ -27,7 +27,13 @@
  * SOFTWARE.
  */
 import { z } from 'zod'
-import { TaskAutoReviewSeveritySchema, type TaskAutoReviewFinding, type TaskSpawnConfig } from '@hapi/protocol'
+import {
+    ONE_SHOT_PROMPT_FLAVORS,
+    TaskAutoReviewSeveritySchema,
+    type OneShotPromptFlavor,
+    type TaskAutoReviewFinding,
+    type TaskSpawnConfig
+} from '@hapi/protocol'
 
 export const MAX_FINDINGS = 6
 const MAX_DIFF_CHARS = 60_000
@@ -197,17 +203,153 @@ export function parseAutoReview(text: string): AutoReviewAnswer | null {
     return { summary: parsed.summary?.trim() || null, findings }
 }
 
-/**
- * Who reviews: never the model that wrote the code (decision Q2). Claude is
- * what the runners can answer one-shot prompts with, so a Codex, Gemini or
- * other card gets Opus, and a Claude card gets whichever of Opus and Sonnet
- * did not write it. `DUGONG_AUTO_REVIEW_MODEL` overrides.
- */
-export function reviewModelFor(spawn: Pick<TaskSpawnConfig, 'flavor' | 'model'>, override?: string): string {
-    if (override?.trim()) return override.trim()
-    if (spawn.flavor !== 'claude') return 'opus'
-    const author = (spawn.model ?? '').toLowerCase()
+export const DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR: Record<OneShotPromptFlavor, string> = {
+    claude: 'opus',
+    agy: 'gemini-4-neon-medium'
+}
+
+export const FALLBACK_AGY_REVIEW_MODEL = 'gemini-4-carbon-low'
+
+export type AutoReviewTarget = {
+    flavor: OneShotPromptFlavor
+    model: string
+}
+
+export type AutoReviewOverrides = {
+    flavor?: OneShotPromptFlavor
+    model?: string
+}
+
+export type AutoReviewConfig = {
+    machineId: string | null
+    flavorOverride?: OneShotPromptFlavor
+    modelOverride?: string
+}
+
+function isClaudeModelName(model: string | undefined): boolean {
+    const trimmed = (model ?? '').trim()
+    return /^(?:claude\b|(?:opus|sonnet|haiku|fable)(?:\[1m\])?$)/i.test(trimmed)
+}
+
+function isGeminiModelName(model: string | undefined): boolean {
+    const trimmed = (model ?? '').trim()
+    return /^gemini\b/i.test(trimmed)
+}
+
+function claudeCrossTierModel(authorModel: string | undefined): string {
+    const author = (authorModel ?? '').toLowerCase()
     return author.includes('sonnet') || author.includes('haiku') ? 'opus' : 'sonnet'
+}
+
+function agyCrossTierModel(authorModel: string | undefined): string {
+    const author = (authorModel ?? '').toLowerCase()
+    return author.includes('carbon') || author.includes('flash') || author.includes('hydrogen')
+        ? DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.agy
+        : FALLBACK_AGY_REVIEW_MODEL
+}
+
+function isClaudeAuthor(spawn: Pick<TaskSpawnConfig, 'flavor' | 'model'>): boolean {
+    return spawn.flavor === 'claude' || isClaudeModelName(spawn.model)
+}
+
+function isGeminiAuthor(spawn: Pick<TaskSpawnConfig, 'flavor' | 'model'>): boolean {
+    if (isClaudeAuthor(spawn)) return false
+    return spawn.flavor === 'agy' || spawn.flavor === 'gemini' || isGeminiModelName(spawn.model)
+}
+
+export function readAutoReviewConfig(
+    env: NodeJS.ProcessEnv = process.env,
+    warn: (message: string) => void = console.warn
+): AutoReviewConfig {
+    const rawFlavor = env.DUGONG_AUTO_REVIEW_FLAVOR?.trim()
+    let flavorOverride: OneShotPromptFlavor | undefined
+    if (rawFlavor) {
+        if ((ONE_SHOT_PROMPT_FLAVORS as readonly string[]).includes(rawFlavor)) {
+            flavorOverride = rawFlavor as OneShotPromptFlavor
+        } else {
+            warn(`[TaskAutoReview] Unsupported DUGONG_AUTO_REVIEW_FLAVOR "${rawFlavor}"; ignoring`)
+        }
+    }
+
+    let modelOverride = env.DUGONG_AUTO_REVIEW_MODEL?.trim() || undefined
+    if (flavorOverride === 'agy' && modelOverride && isClaudeModelName(modelOverride)) {
+        warn(`[TaskAutoReview] Refusing model "${modelOverride}" for agy review; using ${DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.agy}`)
+        modelOverride = undefined
+    } else if (flavorOverride === 'claude' && modelOverride && isGeminiModelName(modelOverride)) {
+        warn(`[TaskAutoReview] Refusing model "${modelOverride}" for claude review; using cross-tier default`)
+        modelOverride = undefined
+    }
+
+    return {
+        machineId: env.DUGONG_AUTO_REVIEW_MACHINE?.trim() || null,
+        flavorOverride,
+        modelOverride
+    }
+}
+
+/**
+ * Who reviews (decision Q2): prefer a different model family from the author's,
+ * with a non-identical fallback when the primary runner/flavor is unavailable.
+ *
+ * - Claude-authored cards (including Claude models run via agy/cursor):
+ *   primary `agy` (`gemini-4-neon-medium`), fallback `claude` cross-tier (`sonnet`/`opus`).
+ * - Gemini-authored cards (`agy` default/Gemini, `gemini`):
+ *   primary `claude` (`opus`), fallback `agy` cross-tier (`gemini-4-carbon-low`/`gemini-4-neon-medium`).
+ * - Other cards (`codex`, etc.):
+ *   primary `claude` (`opus`), fallback `agy` (`gemini-4-neon-medium`).
+ *
+ * Explicit `DUGONG_AUTO_REVIEW_FLAVOR` / `DUGONG_AUTO_REVIEW_MODEL` pins a
+ * single reviewer target without silent vendor fallback.
+ */
+export function reviewTargetsFor(
+    spawn: Pick<TaskSpawnConfig, 'flavor' | 'model'>,
+    overrides?: AutoReviewOverrides | string
+): AutoReviewTarget[] {
+    const normalized: AutoReviewOverrides = typeof overrides === 'string'
+        ? { model: overrides }
+        : (overrides ?? {})
+    const overrideFlavor = normalized.flavor
+    const overrideModel = normalized.model?.trim() || undefined
+
+    if (overrideFlavor || overrideModel) {
+        const flavor: OneShotPromptFlavor = overrideFlavor
+            ?? (isGeminiModelName(overrideModel) ? 'agy' : 'claude')
+        if (flavor === 'agy') {
+            const safeModel = overrideModel && !isClaudeModelName(overrideModel)
+                ? overrideModel
+                : (isGeminiAuthor(spawn) ? agyCrossTierModel(spawn.model) : DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.agy)
+            return [{ flavor: 'agy', model: safeModel }]
+        }
+        const safeModel = overrideModel && !isGeminiModelName(overrideModel)
+            ? overrideModel
+            : (isClaudeAuthor(spawn) ? claudeCrossTierModel(spawn.model) : DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.claude)
+        return [{ flavor: 'claude', model: safeModel }]
+    }
+
+    if (isClaudeAuthor(spawn)) {
+        return [
+            { flavor: 'agy', model: DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.agy },
+            { flavor: 'claude', model: claudeCrossTierModel(spawn.model) }
+        ]
+    }
+    if (isGeminiAuthor(spawn)) {
+        return [
+            { flavor: 'claude', model: DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.claude },
+            { flavor: 'agy', model: agyCrossTierModel(spawn.model) }
+        ]
+    }
+    return [
+        { flavor: 'claude', model: DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.claude },
+        { flavor: 'agy', model: DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR.agy }
+    ]
+}
+
+/** Primary review model name for `spawn` (first candidate from `reviewTargetsFor`). */
+export function reviewModelFor(
+    spawn: Pick<TaskSpawnConfig, 'flavor' | 'model'>,
+    override?: AutoReviewOverrides | string
+): string {
+    return reviewTargetsFor(spawn, override)[0].model
 }
 
 /** What the card's agent gets: only the major findings, with where and why. */
