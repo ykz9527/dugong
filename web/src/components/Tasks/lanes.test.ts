@@ -29,9 +29,12 @@ describe('lanes', () => {
         expect(noteForTask(fixing, 'working')).toEqual({ key: 'lanes.note.fixing.ci', red: false })
     })
 
-    it('tells a mergeable PR apart from a plain review card', () => {
+    it('tells a mergeable PR apart from working checks and settled review cards', () => {
         expect(laneForTask(task({ pullRequest: pull() }), 0)).toBe('mergeable')
-        expect(laneForTask(task({ pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }) }), 0)).toBe('in-review')
+        const pendingCi = task({ pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }) })
+        expect(laneForTask(pendingCi, 0)).toBe('working')
+        expect(noteForTask(pendingCi, 'working')).toEqual({ key: 'lanes.note.ciRunning', red: false })
+        expect(laneForTask(task({ pullRequest: pull({ checks: 'passing', mergeState: 'blocked' }) }), 0)).toBe('in-review')
         expect(laneForTask(task({ pullRequest: pull({ reviewDecision: 'changes_requested', mergeState: 'blocked' }) }), 0)).toBe('needs-you')
         expect(laneForTask(task({ pullRequest: pull({ state: 'merged' }) }), 0)).toBe('in-review')
         expect(laneForTask(task(), 0)).toBe('in-review')
@@ -59,7 +62,15 @@ describe('lanes', () => {
         const reviewing = task({
             autoReviewSummary: { headSha: null, outcome: null, majors: 0, minors: 0, pending: true }
         })
-        expect(noteForTask(reviewing, 'in-review')).toEqual({ key: 'lanes.note.autoReviewing', red: false })
+        expect(laneForTask(reviewing, 0)).toBe('working')
+        expect(noteForTask(reviewing, 'working')).toEqual({ key: 'lanes.note.autoReviewing', red: false })
+
+        // A PR problem still escalates to needs-you even while an auto-review is pending.
+        const redAndReviewing = task({
+            pullRequest: pull({ checks: 'failing', mergeState: 'unstable' }),
+            autoReviewSummary: { headSha: null, outcome: null, majors: 0, minors: 0, pending: true }
+        })
+        expect(laneForTask(redAndReviewing, 0)).toBe('needs-you')
 
         const withHandoff = task({
             handoffSummary: { version: 2, evidenceCount: 3, questionCount: 1, decision: null }
