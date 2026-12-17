@@ -78,7 +78,7 @@ export const TaskSpawnConfigSchema = z.object({
      * open a new HAPI session resuming this native id.
      */
     adoptedNativeSessionId: z.string().min(1).optional(),
-    /** Bug fix card: the agent runs in the bugfix sandbox (Claude only). */
+    /** Bug fix card: the agent runs in the bugfix sandbox (Claude or agy). */
     sandbox: z.literal('bugfix').optional()
 })
 

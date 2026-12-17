@@ -13,6 +13,7 @@ import {
     type ToolCallScope
 } from './toolCallLifetimes';
 import { defaultToolCallLifetimeStore, type ToolCallLifetimeStore } from './toolCallLifetimeStore';
+import type { SpawnWrapper } from '@/sandbox/bugfix';
 import { createHash, randomUUID } from 'node:crypto';
 
 /** Why the backend is bumping/clearing hub thinking — launchers filter chatter here (#1553). */
@@ -279,6 +280,8 @@ export class AcpSdkBackend implements AgentBackend {
          * session; `null` disables persistence.
          */
         toolCallLifetimeStore?: ToolCallLifetimeStore | null;
+        /** Rewrites the ACP child spawn, e.g. to run it inside the bugfix sandbox. */
+        wrapSpawn?: SpawnWrapper;
     }) {
         this.toolCallLifetimeStore = options.toolCallLifetimeStore === undefined
             ? defaultToolCallLifetimeStore()
@@ -310,7 +313,8 @@ export class AcpSdkBackend implements AgentBackend {
             command: this.options.command,
             args: this.options.args,
             env: this.options.env,
-            cwd: this.options.spawnCwd
+            cwd: this.options.spawnCwd,
+            ...(this.options.wrapSpawn ? { wrapSpawn: this.options.wrapSpawn } : {})
         });
         const transport = await this.transportOpening;
 

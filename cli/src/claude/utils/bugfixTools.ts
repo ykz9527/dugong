@@ -14,7 +14,7 @@ export const BUGFIX_TOOL_NAMES = ['bug_report_progress'] as const
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError: boolean }
 
-type Registrar = {
+export type BugfixToolRegistrar = {
     registerTool: (
         name: string,
         config: { title: string; description: string; inputSchema: Record<string, z.ZodTypeAny> },
@@ -22,7 +22,7 @@ type Registrar = {
     ) => void
 }
 
-export function registerBugfixTools(mcp: Registrar, sessionId: string): void {
+export function registerBugfixTools(mcp: BugfixToolRegistrar, sessionId: string): void {
     mcp.registerTool('bug_report_progress', {
         title: 'Report Bug Fix Progress',
         description: [

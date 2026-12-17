@@ -70,6 +70,7 @@ import { probeAgySignIn } from '@/modules/common/agyModels';
 import { createAgyAcpBackend } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
+import { prepareBugfixSandbox, type BugfixSandbox } from '@/sandbox/bugfix';
 import { getAssistantRole } from '@/claude/assistantRole';
 import { hasAssistantGrant } from '@/claude/utils/assistantTools';
 import { getHapiBlobsDir } from '@/constants/uploadPaths';
@@ -360,16 +361,19 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly session: AgySession;
     private readonly createBackend: () => AcpSdkBackend;
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
+    private readonly prepareSandbox: typeof prepareBugfixSandbox;
     private readonly hasGrant: (sessionId: string, toolId: string) => Promise<boolean>;
     private readonly steerCancelGraceMs: number;
     // The swarm's title once agy set it (it titles a swarm before adding workers).
     private swarmTeam: string | null = null;
     private readonly cancelHardStopMs: number;
     private readonly killSettleMs: number;
-    private readonly brainDir: string;
+    private readonly explicitBrainDir: boolean;
+    private brainDir: string;
     private readonly reactivePollMs: number;
     private readonly reactiveTimings: AgyReactiveTimingConfig;
     private happyServer: HapiMcpBridge['server'] | null = null;
+    private sandbox: BugfixSandbox | null = null;
     private acpMcpServers: McpServerStdio[] = [];
     private turnSettled: Promise<void> | null = null;
     // Option labels each question card showed, by agy tool call id.
@@ -444,6 +448,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     constructor(session: AgySession, opts: {
         createBackend?: () => AcpSdkBackend;
         buildMcpBridge?: typeof buildHapiMcpBridge;
+        prepareSandbox?: typeof prepareBugfixSandbox;
         hasGrant?: (sessionId: string, toolId: string) => Promise<boolean>;
         steerCancelGraceMs?: number;
         cancelHardStopMs?: number;
@@ -459,13 +464,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.session = session;
         // The task assistant may reach the person's directories and the upload folder.
         const role = getAssistantRole();
-        this.createBackend = opts.createBackend
-            ?? (() => createAgyAcpBackend(role ? { addDirs: [...role.addDirs, getHapiBlobsDir()] } : {}));
+        this.createBackend = opts.createBackend ?? (() => {
+            if (this.session.sandbox === 'bugfix') {
+                if (!this.sandbox) {
+                    throw new Error('Bugfix sandbox is not prepared');
+                }
+                return createAgyAcpBackend({ wrapSpawn: this.sandbox.wrap, disableTelemetry: true });
+            }
+            return createAgyAcpBackend(role ? { addDirs: [...role.addDirs, getHapiBlobsDir()] } : {});
+        });
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
+        this.prepareSandbox = opts.prepareSandbox ?? prepareBugfixSandbox;
         this.hasGrant = opts.hasGrant ?? hasAssistantGrant;
         this.steerCancelGraceMs = opts.steerCancelGraceMs ?? STEER_CANCEL_GRACE_MS;
         this.cancelHardStopMs = opts.cancelHardStopMs ?? CANCEL_HARD_STOP_MS;
         this.killSettleMs = opts.killSettleMs ?? KILL_SETTLE_MS;
+        this.explicitBrainDir = opts.brainDir !== undefined;
         this.brainDir = opts.brainDir ?? defaultAgyBrainDir();
         this.reactivePollMs = opts.reactivePollMs ?? REACTIVE_POLL_MS;
         this.reactiveTimings = {
@@ -509,16 +523,39 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         );
         // agy names the session itself (synced from its conversation title), so
         // no change_title. As a task assistant the hub tools include its own,
-        // and the confirm-first ones ask in the MCP server.
+        // and the confirm-first ones ask in the MCP server. In bugfix mode,
+        // drop host tools and skill_lookup and expose only bug_report_progress.
+        const bugfix = session.sandbox === 'bugfix';
         const assistant = getAssistantRole() !== null;
-        const { server: happyServer, mcpServers } = await this.buildMcpBridge(session.client, {
-            enableChangeTitle: false,
-            skillLookup: { workingDirectory: session.path, flavor: 'agy' },
-            ...(assistant ? { assistant: true, confirmTool: this.createToolGate() } : {})
-        });
+        if (bugfix && assistant) {
+            throw new Error('The bugfix sandbox cannot run with the assistant role');
+        }
+        const { server: happyServer, mcpServers } = await this.buildMcpBridge(session.client, bugfix
+            ? { enableChangeTitle: false, bugfix: true }
+            : {
+                enableChangeTitle: false,
+                skillLookup: { workingDirectory: session.path, flavor: 'agy' },
+                ...(assistant ? { assistant: true, confirmTool: this.createToolGate() } : {})
+            });
         this.happyServer = happyServer;
         this.acpMcpServers = toAcpMcpServers(mcpServers);
         if (this.shouldExit) return;
+        if (bugfix) {
+            // Fails closed: no sandbox, no backend.
+            const mcpPort = Number(new URL(happyServer.url).port);
+            if (!Number.isInteger(mcpPort) || mcpPort <= 0) {
+                throw new Error(`Invalid MCP bridge URL for bugfix sandbox: ${happyServer.url}`);
+            }
+            this.sandbox = await this.prepareSandbox({
+                cwd: session.path,
+                loopbackPorts: [mcpPort],
+                flavor: 'agy'
+            });
+            if (!this.explicitBrainDir && this.sandbox.agyBrainDir) {
+                this.brainDir = this.sandbox.agyBrainDir;
+            }
+            if (this.shouldExit) return;
+        }
         // Registered before the start: a session that waits for the agy sign-in
         // must still answer Stop.
         this.setupAbortHandlers(session.client.rpcHandlerManager, {
@@ -826,7 +863,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         return {
             antigravity: {
                 systemPrompt: {
-                    append: getAgySystemPromptAppend()
+                    append: getAgySystemPromptAppend(process.env, { bugfix: this.session.sandbox === 'bugfix' })
                 }
             }
         };
@@ -1277,7 +1314,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             this.syncTranscriptCursor();
             session.onSessionFound(acpSessionId);
             session.client.emitSessionReady();
-            if (resumeSessionId === acpSessionId) {
+            if (resumeSessionId === acpSessionId && session.sandbox !== 'bugfix') {
                 const existingTitle = await readAgyConversationTitle(acpSessionId);
                 if (this.shouldExit || signal.aborted) {
                     throw new Error('ACP start aborted');
@@ -1337,6 +1374,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
      * attempt already is that start.
      */
     private async checkStartSignIn(error: unknown, signal: AbortSignal, freshRetry: boolean): Promise<void> {
+        if (this.session.sandbox === 'bugfix') return;
         if (this.shouldExit || signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
         const status = await probeAgySignIn(signal);
         if (this.shouldExit || signal.aborted) return;
@@ -2704,6 +2742,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         const happyServer = this.happyServer;
         this.happyServer = null;
         happyServer?.stop();
+        const sandbox = this.sandbox;
+        this.sandbox = null;
+        sandbox?.close();
         logger.debug('[agy-acp] cleanup done');
     }
 }

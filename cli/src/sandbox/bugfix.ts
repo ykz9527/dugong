@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { resolveExecutable } from '@/agent/agentLaunchCommand'
 import { encodeProjectDirName } from '@/claude/utils/path'
+import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import { startSandboxBridge, type SandboxBridge } from './bridge'
@@ -18,8 +20,10 @@ import { startSandboxBridge, type SandboxBridge } from './bridge'
  * the hub's `git push` with the machine's credentials once the fix is in.
  */
 
-/** Model API and npm registry. `DUGONG_BUGFIX_ALLOWED_DOMAINS` replaces the list. */
-export const DEFAULT_ALLOWED_DOMAINS = [
+export type BugfixSandboxFlavor = 'claude' | 'agy'
+
+/** Model API and npm registry for Claude fix cards. `DUGONG_BUGFIX_ALLOWED_DOMAINS` replaces the list. */
+export const DEFAULT_CLAUDE_ALLOWED_DOMAINS = [
     'api.anthropic.com',
     '*.anthropic.com',
     'claude.ai',
@@ -29,8 +33,27 @@ export const DEFAULT_ALLOWED_DOMAINS = [
     'registry.npmjs.org'
 ]
 
+/** Backwards-compatible alias for the Claude default allowlist. */
+export const DEFAULT_ALLOWED_DOMAINS = DEFAULT_CLAUDE_ALLOWED_DOMAINS
+
+/**
+ * Narrow model API, OAuth, and npm allowlist for agy (Gemini) fix cards.
+ * Intentionally omits generic GCS (`storage.googleapis.com`), telemetry
+ * (`play.googleapis.com`), and auto-updater (`*.run.app`) endpoints.
+ */
+export const DEFAULT_AGY_ALLOWED_DOMAINS = [
+    'daily-cloudcode-pa.googleapis.com',
+    'cloudcode-pa.googleapis.com',
+    'aicode.googleapis.com',
+    'oauth2.googleapis.com',
+    'www.googleapis.com',
+    'generativelanguage.googleapis.com',
+    'registry.npmjs.org'
+]
+
 /** Read-only toolchain under $HOME. `DUGONG_BUGFIX_SANDBOX_RO` (colon-separated) adds more. */
-const HOME_TOOLCHAIN = ['.nvm', '.bun', '.local/bin', '.local/share/claude', '.cache/ms-playwright']
+const HOME_TOOLCHAIN = ['.nvm', '.bun', '.local/bin', '.cache/ms-playwright']
+const CLAUDE_HOME_TOOLCHAIN = ['.local/share/claude']
 
 /** Top-level directories hidden behind an empty tmpfs. */
 const HIDDEN_ROOTS = ['/home', '/tmp', '/run', '/var', '/root', '/mnt', '/media', '/srv', '/data', '/project', '/cdrom']
@@ -46,7 +69,19 @@ const CLAUDE_JSON_KEYS = ['oauthAccount', 'userID', 'hasCompletedOnboarding', 'l
 const INNER_PROXY_PORT = 3128
 
 const SECRET_ENV = /TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|PRIVATE_KEY|CREDENTIAL/i
-const DROPPED_ENV = new Set(['SSH_AUTH_SOCK', 'SSH_AGENT_PID', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_RUNTIME_DIR', 'DISPLAY', 'WAYLAND_DISPLAY', 'GPG_AGENT_INFO', 'DUGONG_API_URL'])
+const DROPPED_ENV = new Set([
+    'SSH_AUTH_SOCK',
+    'SSH_AGENT_PID',
+    'SSH_CLIENT',
+    'SSH_CONNECTION',
+    'SSH_TTY',
+    'DBUS_SESSION_BUS_ADDRESS',
+    'XDG_RUNTIME_DIR',
+    'DISPLAY',
+    'WAYLAND_DISPLAY',
+    'GPG_AGENT_INFO',
+    'DUGONG_API_URL'
+])
 
 export function sandboxEnv(env: NodeJS.ProcessEnv, home: string, proxyPort: number = INNER_PROXY_PORT): Record<string, string> {
     const out: Record<string, string> = {}
@@ -80,6 +115,8 @@ export type BwrapPlan = {
     gitDir: string | null
     readOnly: string[]
     claudeDir: string | null
+    agyStateDir?: string | null
+    agySettingsFile?: string | null
     blankFile: string
     loopbackPorts: readonly number[]
     files: readonly string[]
@@ -114,6 +151,17 @@ export function buildBwrapArgs(plan: BwrapPlan): string[] {
         // This worktree's own transcripts, so the session can be resumed.
         const project = join(plan.claudeDir, 'projects', encodeProjectDirName(plan.cwd))
         if (exists(project)) args.push('--bind', project, project)
+    }
+
+    if (plan.agyStateDir && exists(plan.agyStateDir)) {
+        // Isolated per-worktree agy app-data-dir (holds only a copy of the OAuth
+        // token and this worktree's own conversations/brain). The real
+        // ~/.gemini/antigravity-cli and ~/.gemini/config stay hidden behind /home tmpfs.
+        const agyHomeDir = join(plan.home, '.gemini', 'antigravity-cli')
+        args.push('--bind', plan.agyStateDir, agyHomeDir)
+        if (plan.agySettingsFile && exists(plan.agySettingsFile)) {
+            args.push('--ro-bind', plan.agySettingsFile, join(agyHomeDir, 'settings.json'))
+        }
     }
 
     args.push('--bind', plan.cwd, plan.cwd)
@@ -174,11 +222,13 @@ export function addDirArgs(args: readonly string[]): string[] {
     return dirs
 }
 
-function realCommand(command: string): string {
+function realCommand(command: string, pathValue?: string): string | null {
+    const located = command.includes('/') ? command : resolveExecutable(command, { pathValue })
+    if (!located) return null
     try {
-        return realpathSync(command)
+        return realpathSync(located)
     } catch {
-        return resolve(command)
+        return resolve(located)
     }
 }
 
@@ -211,9 +261,12 @@ function findBwrap(): string {
 }
 
 export type SpawnSpec = { command: string; args: string[]; env: NodeJS.ProcessEnv }
+export type SpawnWrapper = (spec: SpawnSpec) => SpawnSpec
 
 export type BugfixSandbox = {
-    wrap: (spec: SpawnSpec) => SpawnSpec
+    wrap: SpawnWrapper
+    /** Isolated agy brain directory when flavor === 'agy', for reactive wakeup tracking. */
+    agyBrainDir?: string
     close: () => void
 }
 
@@ -225,11 +278,17 @@ export type BugfixSandbox = {
 export async function prepareBugfixSandbox(opts: {
     cwd: string
     loopbackPorts: readonly number[]
+    flavor?: BugfixSandboxFlavor
     env?: NodeJS.ProcessEnv
+    /** Override for tests; defaults to `os.homedir()`. */
+    homeDir?: string
+    /** Override for tests; defaults to a per-worktree dir under dugong's home. */
+    agyStateDir?: string
 }): Promise<BugfixSandbox> {
+    const flavor = opts.flavor ?? 'claude'
     const env = opts.env ?? process.env
     const bwrap = findBwrap()
-    const home = homedir()
+    const home = opts.homeDir ?? homedir()
     const cwd = resolve(opts.cwd)
     const root = mkdtempSync(join(tmpdir(), 'dugong-sbx-'))
     const scratchHome = join(root, 'home')
@@ -243,27 +302,66 @@ export async function prepareBugfixSandbox(opts: {
     const email = env.DUGONG_BUGFIX_GIT_EMAIL?.trim() || hostGitIdentity('user.email') || 'bugfix@dugong.invalid'
     writeFileSync(join(scratchHome, '.gitconfig'), `[user]\n\tname = ${name}\n\temail = ${email}\n[safe]\n\tdirectory = *\n`)
 
-    const claudeDir = env.CLAUDE_CONFIG_DIR || join(home, '.claude')
-    try {
-        const source = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as Record<string, unknown>
-        const picked: Record<string, unknown> = {}
-        for (const key of CLAUDE_JSON_KEYS) if (key in source) picked[key] = source[key]
-        picked.projects = { [cwd]: { hasTrustDialogAccepted: true } }
-        writeFileSync(join(scratchHome, '.claude.json'), JSON.stringify(picked))
-    } catch {
-        // Not signed in through ~/.claude.json: the agent reports it.
+    let claudeDir: string | null = null
+    let agyStateDir: string | null = null
+    let agySettingsFile: string | null = null
+    let agyBrainDir: string | undefined
+
+    if (flavor === 'claude') {
+        claudeDir = env.CLAUDE_CONFIG_DIR || join(home, '.claude')
+        try {
+            const source = JSON.parse(readFileSync(join(home, '.claude.json'), 'utf8')) as Record<string, unknown>
+            const picked: Record<string, unknown> = {}
+            for (const key of CLAUDE_JSON_KEYS) if (key in source) picked[key] = source[key]
+            picked.projects = { [cwd]: { hasTrustDialogAccepted: true } }
+            writeFileSync(join(scratchHome, '.claude.json'), JSON.stringify(picked))
+        } catch {
+            // Not signed in through ~/.claude.json: the agent reports it.
+        }
+        mkdirSync(join(claudeDir, 'projects', encodeProjectDirName(cwd)), { recursive: true })
+    } else if (flavor === 'agy') {
+        const tokenSource = join(home, '.gemini', 'antigravity-cli', 'antigravity-oauth-token')
+        let tokenData: Buffer
+        try {
+            tokenData = readFileSync(tokenSource)
+        } catch {
+            rmSync(root, { recursive: true, force: true })
+            throw new Error(`The agy bugfix sandbox requires an Antigravity OAuth token at ${tokenSource}. Run \`agy\` in a terminal to sign in.`)
+        }
+        agyStateDir = opts.agyStateDir ?? join(configuration.happyHomeDir, 'bugfix-agy', encodeProjectDirName(cwd))
+        mkdirSync(agyStateDir, { recursive: true, mode: 0o700 })
+        const tokenCopy = join(agyStateDir, 'antigravity-oauth-token')
+        // Unlink first and create exclusively so a symlink planted by a prior
+        // sandboxed run cannot redirect a host write outside agyStateDir.
+        rmSync(tokenCopy, { force: true })
+        writeFileSync(tokenCopy, tokenData, { flag: 'wx', mode: 0o600 })
+        chmodSync(tokenCopy, 0o600)
+
+        const settingsJson = JSON.stringify({ trustedWorkspaces: [cwd] })
+        agySettingsFile = join(root, 'agy-settings.json')
+        writeFileSync(agySettingsFile, settingsJson, { mode: 0o600 })
+        const agyStateSettings = join(agyStateDir, 'settings.json')
+        rmSync(agyStateSettings, { force: true })
+        writeFileSync(agyStateSettings, settingsJson, { flag: 'wx', mode: 0o600 })
+
+        mkdirSync(join(scratchHome, '.gemini', 'antigravity-cli'), { recursive: true, mode: 0o700 })
+        agyBrainDir = join(agyStateDir, 'brain')
+        mkdirSync(agyBrainDir, { recursive: true, mode: 0o700 })
     }
-    mkdirSync(join(claudeDir, 'projects', encodeProjectDirName(cwd)), { recursive: true })
 
     const cli = getHappyCliCommand([])
-    const readOnly = [
-        ...HOME_TOOLCHAIN.map((path) => join(home, path)),
+    const cliReal = realCommand(cli.command, env.PATH)
+    const toolchain = flavor === 'claude' ? [...HOME_TOOLCHAIN, ...CLAUDE_HOME_TOOLCHAIN] : HOME_TOOLCHAIN
+    const readOnly = Array.from(new Set([
+        ...toolchain.map((path) => join(home, path)),
         ...(env.DUGONG_BUGFIX_SANDBOX_RO ?? '').split(':').filter((path) => path.startsWith('/')),
         cli.command,
+        ...(cliReal ? [cliReal] : []),
         // Development runs: the CLI's source tree and its workspace node_modules.
         ...(cli.args[0] === '--cwd' && cli.args[1] ? [dirname(resolve(cli.args[1]))] : [])
-    ]
-    const allowedDomains = env.DUGONG_BUGFIX_ALLOWED_DOMAINS?.split(',').map((d) => d.trim()).filter(Boolean) ?? DEFAULT_ALLOWED_DOMAINS
+    ]))
+    const defaultDomains = flavor === 'agy' ? DEFAULT_AGY_ALLOWED_DOMAINS : DEFAULT_CLAUDE_ALLOWED_DOMAINS
+    const allowedDomains = env.DUGONG_BUGFIX_ALLOWED_DOMAINS?.split(',').map((d) => d.trim()).filter(Boolean) ?? defaultDomains
 
     let bridge: SandboxBridge | null = null
     try {
@@ -274,14 +372,16 @@ export async function prepareBugfixSandbox(opts: {
     }
     const gitCommonDir = gitPath(cwd, '--git-common-dir')
     const gitDir = gitPath(cwd, '--git-dir')
-    logger.debug(`[sandbox] bugfix sandbox for ${cwd} (scratch ${root}, ports ${opts.loopbackPorts.join(',')})`)
+    logger.debug(`[sandbox] bugfix sandbox (${flavor}) for ${cwd} (scratch ${root}, ports ${opts.loopbackPorts.join(',')})`)
 
     return {
         wrap: (spec) => {
+            const resolvedCmd = realCommand(spec.command, spec.env.PATH ?? env.PATH)
             const plan: BwrapPlan = {
-                home, scratchHome, bridgeDir, cwd, gitCommonDir, gitDir, readOnly, claudeDir, blankFile,
+                home, scratchHome, bridgeDir, cwd, gitCommonDir, gitDir, readOnly, claudeDir,
+                agyStateDir, agySettingsFile, blankFile,
                 loopbackPorts: opts.loopbackPorts,
-                files: [...fileArgs(spec.args), ...outside(realCommand(spec.command), readOnly)],
+                files: [...fileArgs(spec.args), ...(resolvedCmd ? outside(resolvedCmd, readOnly) : [])],
                 emptyDirs: addDirArgs(spec.args).filter((dir) => !dir.startsWith(`${cwd}/`) && dir !== cwd)
             }
             const relay = getHappyCliCommand([
@@ -295,6 +395,7 @@ export async function prepareBugfixSandbox(opts: {
                 env: sandboxEnv(spec.env, home)
             }
         },
+        ...(agyBrainDir ? { agyBrainDir } : {}),
         close: () => {
             bridge?.close()
             rmSync(root, { recursive: true, force: true })

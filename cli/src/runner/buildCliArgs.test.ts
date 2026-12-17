@@ -18,6 +18,21 @@ describe('buildCliArgs', () => {
         expect(buildCliArgs('cursor', options)).not.toContain('--dugong-role')
     })
 
+    it('forwards --dugong-sandbox bugfix for both claude and agy', () => {
+        expect(buildCliArgs('claude', { directory: '/tmp/wt', sandbox: 'bugfix' })).toEqual(
+            expect.arrayContaining(['--dugong-sandbox', 'bugfix'])
+        )
+        const agyArgs = buildCliArgs('agy', {
+            directory: '/tmp/wt',
+            sandbox: 'bugfix',
+            permissionMode: 'always-proceed',
+            model: 'gemini-4-neon-high'
+        })
+        expect(agyArgs).toEqual(expect.arrayContaining([
+            'agy', '--permission-mode', 'always-proceed', '--model', 'gemini-4-neon-high', '--dugong-sandbox', 'bugfix'
+        ]))
+    })
+
     it('adds --permission-mode for valid permission mode', () => {
         const args = buildCliArgs('claude', {
             directory: '/tmp',

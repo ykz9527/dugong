@@ -244,4 +244,26 @@ describe('runAgy model and effort config', () => {
         })
         await runAgy({ model: 'gemini-4-argon-medium', workingDirectory: '/tmp' })
     })
+
+    it('records bugfix sandbox metadata, forwards sandbox to agyLoop, and rejects assistant+sandbox', async () => {
+        await runAgy({
+            sandbox: 'bugfix',
+            permissionMode: 'always-proceed',
+            model: 'gemini-4-argon-high',
+            workingDirectory: '/tmp'
+        })
+        expect(mocks.bootstrap).toHaveBeenCalledWith(expect.objectContaining({
+            metadataOverrides: { sandbox: 'bugfix' }
+        }))
+        expect(mocks.loop).toHaveBeenCalledWith(expect.objectContaining({
+            sandbox: 'bugfix',
+            permissionMode: 'always-proceed'
+        }))
+
+        await expect(runAgy({
+            sandbox: 'bugfix',
+            assistant: { workspaceUserId: 'u1', addDirs: [] },
+            workingDirectory: '/tmp'
+        })).rejects.toThrow(/cannot run with the assistant role/)
+    })
 })

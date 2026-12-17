@@ -9,13 +9,16 @@ const harness = vi.hoisted(() => ({
 }))
 
 vi.mock('@/claude/utils/startHappyServer', () => ({
-    startHappyServer: vi.fn(async (_client: unknown, options: { skillLookup?: unknown }) => {
+    startHappyServer: vi.fn(async (_client: unknown, options: { skillLookup?: unknown; bugfix?: boolean }) => {
         harness.startOptions = options
+        const toolNames = options.bugfix
+            ? ['await_background_task', 'bug_report_progress']
+            : options.skillLookup
+                ? ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'skill_lookup']
+                : ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer']
         return {
             url: 'http://127.0.0.1:43006/',
-            toolNames: options.skillLookup
-                ? ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'skill_lookup']
-                : ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer'],
+            toolNames,
             stop: vi.fn()
         }
     })
@@ -114,5 +117,21 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             'Failed to materialize dugong session lazy-session-fail before MCP bridge start'
         )
         expect(process.env[DUGONG_SESSION_ID_ENV]).toBeUndefined()
+    })
+
+    it('exposes only bug_report_progress and omits host display/peer tools in bugfix mode', async () => {
+        const bridge = await buildHapiMcpBridge(createClient(), { enableChangeTitle: false, bugfix: true })
+
+        expect(harness.startOptions).toMatchObject({ enableChangeTitle: false, bugfix: true })
+        expect(harness.cliArgs).toEqual([
+            'mcp',
+            '--url',
+            'http://127.0.0.1:43006/',
+            '--tools',
+            'await_background_task,bug_report_progress'
+        ])
+        expect(bridge.mcpServers.hapi.tools).toEqual({
+            bug_report_progress: { approval_mode: 'approve' }
+        })
     })
 })

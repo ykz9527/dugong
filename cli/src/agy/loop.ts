@@ -19,6 +19,7 @@ interface AgyLoopOptions {
     model?: SessionModel;
     effort?: SessionEffort;
     resumeSessionId?: string;
+    sandbox?: 'bugfix';
     onSessionReady?: (session: AgySession) => void;
 }
 
@@ -41,6 +42,7 @@ export async function agyLoop(opts: AgyLoopOptions): Promise<void> {
         permissionMode: opts.permissionMode,
         model: opts.model,
         effort: opts.effort,
+        sandbox: opts.sandbox ?? null,
     });
 
     // On resume, persist the conversation id into metadata right away so

@@ -17,6 +17,7 @@ type LocalLaunchFailure = {
  */
 export class AgySession extends AgentSessionBase<AgyMode> {
     readonly startedBy: 'runner' | 'terminal';
+    readonly sandbox: 'bugfix' | null;
     localLaunchFailure: LocalLaunchFailure | null = null;
 
     constructor(opts: {
@@ -32,6 +33,7 @@ export class AgySession extends AgentSessionBase<AgyMode> {
         permissionMode?: PermissionMode;
         model?: SessionModel;
         effort?: SessionEffort;
+        sandbox?: 'bugfix' | null;
     }) {
         super({
             api: opts.api,
@@ -57,6 +59,7 @@ export class AgySession extends AgentSessionBase<AgyMode> {
         });
 
         this.startedBy = opts.startedBy;
+        this.sandbox = opts.sandbox ?? null;
         this.permissionMode = opts.permissionMode;
         this.model = opts.model;
         this.effort = opts.effort;
