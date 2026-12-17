@@ -297,6 +297,11 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         codexMessageEnvelope('Implemented evidence manifest builder and opened PR #102.', 'pilot-rev-a1'),
         'pilot-rev-a1'
     )
+    store.messages.addMessage(
+        reviewSession.id,
+        userMessageEnvelope('Also guard malformed trailing lines in the JSONL aggregator.'),
+        'pilot-rev-u2'
+    )
     const reviewTask = store.tasks.create({
         namespace,
         title: 'Pilot: Auto Reviewed Card',
@@ -342,7 +347,7 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         error: null,
         createdAt: now - 60_000
     })
-    store.taskHandoffs.create({
+    const handoffV1 = store.taskHandoffs.create({
         taskId: reviewTask.id,
         headSha: 'bbb0000111122223333444455556666777788880',
         changes: [
@@ -357,6 +362,7 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         ],
         createdAt: now - 120_000
     })
+    store.taskHandoffs.decide(handoffV1.id, 'rejected', 'Attach desktop screenshot evidence.', now - 90_000)
     const handoffV2Id = randomUUID()
     const shotAssetId = randomUUID()
     const shotDir = join(dirname(dbPath), 'handoff-evidence', handoffV2Id)
@@ -470,6 +476,31 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         isolation: 'worktree',
         spawn: { flavor: 'codex', model: 'gpt-5.4' }
     })
+    store.tasks.setPullRequest(doneTask.id, namespace, {
+        url: 'https://github.com/example/dugong/pull/100',
+        number: 100,
+        state: 'merged',
+        title: 'feat: initial pilot toggle',
+        headBranch: 'feat/pilot-toggle',
+        baseBranch: 'main',
+        isDraft: false,
+        mergeable: true,
+        checks: 'passing',
+        checkedAt: now - 3_600_000,
+        headSha: 'eee1111222233334444555566667777888899990',
+        mergeState: 'clean',
+        reviewDecision: 'approved',
+        openedAt: now - 7_200_000
+    })
+    const doneHandoff = store.taskHandoffs.create({
+        taskId: doneTask.id,
+        headSha: 'eee1111222233334444555566667777888899990',
+        changes: ['Added DUGONG_PILOT_USERS scope guard'],
+        checks: [{ text: 'Pilot tests pass', status: 'pass' }],
+        evidence: [{ kind: 'test', label: 'pilot.test.ts (4/4)', passed: true }],
+        createdAt: now - 4_000_000
+    })
+    store.taskHandoffs.decide(doneHandoff.id, 'merged', null, now - 3_600_000)
 
     // 6. Regular (non-pilot) user task to verify column mode stays unchanged
     const regularTask = store.tasks.create({
