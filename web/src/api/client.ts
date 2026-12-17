@@ -83,6 +83,8 @@ import type {
 import type {
     AddBugReportEventRequest,
     AgentFlavor,
+    ApplyCorrectionRequest,
+    ApplyCorrectionResponse,
     BugReportListResponse,
     BugReportResponse,
     DeployRunListResponse,
@@ -90,6 +92,8 @@ import type {
     CreateBugReportRequest,
     MessageDeliveryMode,
     ReplyBugReportRequest,
+    SuggestCorrectionRequest,
+    SuggestCorrectionResponse,
     UpdateBugReportTriageRequest,
     Task,
     TaskAutoReview,
@@ -1757,6 +1761,20 @@ export class ApiClient {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/merge`, {
             method: 'POST',
             body: JSON.stringify(options ?? {})
+        })
+    }
+
+    async suggestCorrection(payload: SuggestCorrectionRequest): Promise<SuggestCorrectionResponse> {
+        return await this.request<SuggestCorrectionResponse>('/api/corrections/suggest', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async applyCorrection(payload: ApplyCorrectionRequest): Promise<ApplyCorrectionResponse> {
+        return await this.request<ApplyCorrectionResponse>('/api/corrections/apply', {
+            method: 'POST',
+            body: JSON.stringify(payload)
         })
     }
 

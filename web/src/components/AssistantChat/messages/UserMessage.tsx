@@ -176,6 +176,10 @@ export function HappyUserMessage() {
                 onRewind={showRewind && localId
                     ? () => ctx.onRewindConversation!(localId)
                     : undefined}
+                onMarkCorrection={hasText && ctx.onMarkCorrection
+                    ? () => ctx.onMarkCorrection!({ text })
+                    : undefined}
+                showCorrectionFueDot={ctx.correctionFueStatus === 'unseen'}
             />
         </MessagePrimitive.Root>
     )

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { createContext, useContext } from 'react'
 import type { ApiClient } from '@/api/client'
 import type { TerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
+import type { FueStatus } from '@/lib/use-fue'
 import type { PermissionMode } from '@hapi/protocol'
 import type { SessionMetadataSummary } from '@/types/api'
 
@@ -41,6 +42,9 @@ export type HappyChatContextValue = {
     loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
     /** Type a command at the session's shell prompt; absent when there is no live shell. */
     onRunInTerminal?: (command: string) => void
+    /** Pilot-only "mark as correction" handler for regular user messages. */
+    onMarkCorrection?: (payload: { text: string }) => void
+    correctionFueStatus?: FueStatus
 }
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)
