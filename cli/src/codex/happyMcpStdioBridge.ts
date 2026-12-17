@@ -23,6 +23,7 @@ import {
   SESSION_ID_PREFIX_PARAM_DESCRIPTION,
 } from '@hapi/protocol/sessionCitation';
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools, type AssistantToolRegistrar } from '@/claude/utils/assistantTools';
+import { BUGFIX_TOOL_NAMES, registerBugfixTools, type BugfixToolRegistrar } from '@/claude/utils/bugfixTools';
 import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
 
 const DEFAULT_TOOL_NAMES = ['change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer'];
@@ -350,6 +351,30 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
         },
       };
       registerAssistantTools(forwarding, '');
+    }
+
+    // Bugfix progress tool: same pattern, with a timeout above the HTTP
+    // server's 180 s PR-opening call so `fixed` never hits the 60 s SDK default.
+    const bugfixToolNames = new Set<string>(BUGFIX_TOOL_NAMES.filter((name) => toolNames.has(name)));
+    if (bugfixToolNames.size > 0) {
+      const bugfixCallOptions = { timeout: 190_000 };
+      const forwarding: BugfixToolRegistrar = {
+        registerTool: (name, config) => {
+          if (!bugfixToolNames.has(name)) return;
+          server.registerTool<any, any>(name, config, async (args: Record<string, unknown>) => {
+            try {
+              const client = await ensureHttpClient();
+              return await client.callTool({ name, arguments: args }, undefined, bugfixCallOptions) as any;
+            } catch (error) {
+              return {
+                content: [{ type: 'text' as const, text: `Failed: ${error instanceof Error ? error.message : String(error)}` }],
+                isError: true,
+              };
+            }
+          });
+        },
+      };
+      registerBugfixTools(forwarding, '');
     }
 
     // Start STDIO transport

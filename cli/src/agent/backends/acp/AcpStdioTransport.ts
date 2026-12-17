@@ -6,6 +6,7 @@ import {
 import { resolveHapiHomeDir } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
+import type { SpawnWrapper } from '@/sandbox/bugfix';
 import { GEMINI_MODEL_PRESETS } from '@hapi/protocol';
 import {
     describeAgentAcpGuardState,
@@ -114,17 +115,29 @@ export class AcpStdioTransport {
         args?: string[];
         env?: Record<string, string>;
         cwd?: string;
+        wrapSpawn?: SpawnWrapper;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
+        const wrapped = options.wrapSpawn
+            ? options.wrapSpawn({
+                command: options.command,
+                args: options.args ?? [],
+                env: options.env ?? {}
+            })
+            : null;
+        const spawnCommand = wrapped ? wrapped.command : options.command;
+        const spawnArgs = wrapped ? wrapped.args : (options.args ?? []);
+        const spawnEnv = wrapped ? (wrapped.env as Record<string, string>) : options.env;
+
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {
                 registerActiveAcpTransport();
                 try {
                     const process = spawn(
-                        options.command,
-                        options.args ?? [],
-                        buildAcpStdioSpawnOptions(options.env, options.cwd)
+                        spawnCommand,
+                        spawnArgs,
+                        buildAcpStdioSpawnOptions(spawnEnv, options.cwd)
                     ) as ChildProcessWithoutNullStreams;
                     return new AcpStdioTransport(process, true, options.command);
                 } catch (error) {
@@ -137,9 +150,9 @@ export class AcpStdioTransport {
         }
 
         const process = spawn(
-            options.command,
-            options.args ?? [],
-            buildAcpStdioSpawnOptions(options.env, options.cwd)
+            spawnCommand,
+            spawnArgs,
+            buildAcpStdioSpawnOptions(spawnEnv, options.cwd)
         ) as ChildProcessWithoutNullStreams;
         return new AcpStdioTransport(process, false, options.command);
     }

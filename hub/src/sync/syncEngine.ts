@@ -229,7 +229,10 @@ export class SyncEngine {
             return sandboxed.some((session) =>
                 session.id === existingSessionId
                 || session.metadata?.path === directory
-                || (resumeSessionId !== undefined && session.metadata?.claudeSessionId === resumeSessionId)
+                || (resumeSessionId !== undefined && (
+                    session.metadata?.claudeSessionId === resumeSessionId
+                    || session.metadata?.agySessionId === resumeSessionId
+                ))
             ) ? 'bugfix' : undefined
         }
         this.reloadAll()

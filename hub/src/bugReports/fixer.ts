@@ -1,4 +1,4 @@
-import type { BugfixProgressRequest, BugReportSeverity, BugReportStatus } from '@hapi/protocol'
+import type { BugfixProgressRequest, BugReportSeverity, BugReportStatus, PermissionMode } from '@hapi/protocol'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import type { Store, StoredBugReport } from '../store'
 import type { StoredBugFix } from '../store/bugReportStore'
@@ -8,17 +8,22 @@ import type { BugReportUpdate } from './notify'
 
 /**
  * Fix cards (design §3): a queued dugong bug gets a task card in the dugong
- * repository, run by Claude inside the bugfix sandbox. The card reports back
- * through `bug_report_progress`; on `fixed` the hub pushes its branch and
- * opens the pull request. One card at a time, a few a day.
+ * repository, run by a configured agent (`claude` or `agy`) inside the bugfix
+ * sandbox. The card reports back through `bug_report_progress`; on `fixed` the
+ * hub pushes its branch and opens the pull request. One card at a time, a few
+ * a day.
  */
 
 export const FIX_ACTOR = '自动修复'
 
 const TICK_MS = 5 * 60_000
 const ACTIVE: readonly BugReportStatus[] = ['reproducing', 'fixing']
+const SEVERITIES: readonly BugReportSeverity[] = ['S1', 'S2', 'S3']
 
-export type BugfixProfile = { model?: string; effort?: string }
+export const BUGFIX_FLAVORS = ['claude', 'agy'] as const
+export type BugfixFlavor = typeof BUGFIX_FLAVORS[number]
+
+export type BugfixProfile = { flavor?: BugfixFlavor; model?: string; effort?: string }
 
 export type BugfixConfig = {
     /** The dugong checkout fix cards branch from (on the fixing machine). */
@@ -29,13 +34,42 @@ export type BugfixConfig = {
     dailyLimit: number
     perReporterDaily: number
     timeoutMs: number
+    /** Default agent flavor when a severity profile does not override it. */
+    flavor: BugfixFlavor
     profiles: Record<BugReportSeverity, BugfixProfile>
 }
 
-const DEFAULT_PROFILES: Record<BugReportSeverity, BugfixProfile> = {
-    S1: { model: 'opus', effort: 'high' },
-    S2: { model: 'opus' },
-    S3: { model: 'sonnet' }
+export const DEFAULT_PROFILES_BY_FLAVOR: Record<BugfixFlavor, Record<BugReportSeverity, BugfixProfile>> = {
+    claude: {
+        S1: { model: 'opus', effort: 'high' },
+        S2: { model: 'opus' },
+        S3: { model: 'sonnet' }
+    },
+    agy: {
+        S1: { model: 'gemini-4-neon-xhigh' },
+        S2: { model: 'gemini-4-neon-high' },
+        S3: { model: 'gemini-4-carbon-high' }
+    }
+}
+
+export function isBugfixFlavor(value: string | undefined | null): value is BugfixFlavor {
+    return typeof value === 'string' && (BUGFIX_FLAVORS as readonly string[]).includes(value)
+}
+
+/** Auto-approve permission mode for an unattended sandboxed bugfix card. */
+export function bugfixPermissionModeForFlavor(flavor: BugfixFlavor): PermissionMode {
+    switch (flavor) {
+        case 'agy':
+            return 'always-proceed'
+        case 'claude':
+            return 'bypassPermissions'
+    }
+}
+
+/** Reject Claude model names on agy so agy stays strictly on Gemini models. */
+export function isClaudeModelName(model: string): boolean {
+    const trimmed = model.trim()
+    return /^(?:claude\b|(?:opus|sonnet|haiku|fable)(?:\[1m\])?$)/i.test(trimmed)
 }
 
 function positive(value: string | undefined, fallback: number): number {
@@ -43,14 +77,74 @@ function positive(value: string | undefined, fallback: number): number {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback
 }
 
+function parseBugfixFlavor(raw: string | undefined): BugfixFlavor {
+    const trimmed = raw?.trim()
+    if (!trimmed) return 'claude'
+    if (isBugfixFlavor(trimmed)) return trimmed
+    console.warn(`[bugReports] Unsupported DUGONG_BUGFIX_FLAVOR "${trimmed}"; falling back to claude`)
+    return 'claude'
+}
+
+function resolveSeverityProfile(
+    severity: BugReportSeverity,
+    defaultFlavor: BugfixFlavor,
+    override: unknown
+): BugfixProfile {
+    if (!override || typeof override !== 'object' || Array.isArray(override)) {
+        return { ...DEFAULT_PROFILES_BY_FLAVOR[defaultFlavor][severity] }
+    }
+    const raw = override as { flavor?: unknown; model?: unknown; effort?: unknown }
+    let overrideFlavor: BugfixFlavor | undefined
+    if (typeof raw.flavor === 'string' && raw.flavor.trim()) {
+        const candidate = raw.flavor.trim()
+        if (isBugfixFlavor(candidate)) {
+            overrideFlavor = candidate
+        } else {
+            console.warn(`[bugReports] Unsupported flavor "${candidate}" in DUGONG_BUGFIX_PROFILES.${severity}; ignoring`)
+        }
+    }
+    const effectiveFlavor = overrideFlavor ?? defaultFlavor
+    const rawModel = typeof raw.model === 'string' && raw.model.trim() ? raw.model.trim() : undefined
+    const rawEffort = typeof raw.effort === 'string' && raw.effort.trim() ? raw.effort.trim() : undefined
+
+    let model = rawModel
+    let effort = rawEffort
+    if (effectiveFlavor === 'agy' && model && isClaudeModelName(model)) {
+        console.warn(`[bugReports] Refusing Claude model "${model}" for agy in DUGONG_BUGFIX_PROFILES.${severity}; using Gemini default`)
+        model = DEFAULT_PROFILES_BY_FLAVOR.agy[severity].model
+        effort = undefined
+    } else if (!model && overrideFlavor) {
+        model = DEFAULT_PROFILES_BY_FLAVOR[effectiveFlavor][severity].model
+    }
+
+    return {
+        ...(overrideFlavor ? { flavor: overrideFlavor } : {}),
+        ...(model ? { model } : {}),
+        ...(effort ? { effort } : {})
+    }
+}
+
 /** Null when `DUGONG_BUGFIX_REPO` is not set: reports stop at `queued`. */
 export function readBugfixConfig(env: NodeJS.ProcessEnv = process.env): BugfixConfig | null {
     const repo = env.DUGONG_BUGFIX_REPO?.trim()
     if (!repo) return null
-    let profiles = DEFAULT_PROFILES
+    const flavor = parseBugfixFlavor(env.DUGONG_BUGFIX_FLAVOR)
+    const defaults = DEFAULT_PROFILES_BY_FLAVOR[flavor]
+    let profiles: Record<BugReportSeverity, BugfixProfile> = {
+        S1: { ...defaults.S1 },
+        S2: { ...defaults.S2 },
+        S3: { ...defaults.S3 }
+    }
     if (env.DUGONG_BUGFIX_PROFILES?.trim()) {
         try {
-            profiles = { ...DEFAULT_PROFILES, ...(JSON.parse(env.DUGONG_BUGFIX_PROFILES) as Partial<Record<BugReportSeverity, BugfixProfile>>) }
+            const parsed = JSON.parse(env.DUGONG_BUGFIX_PROFILES) as Record<string, unknown>
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                for (const severity of SEVERITIES) {
+                    if (Object.prototype.hasOwnProperty.call(parsed, severity)) {
+                        profiles[severity] = resolveSeverityProfile(severity, flavor, parsed[severity])
+                    }
+                }
+            }
         } catch {
             console.warn('[bugReports] DUGONG_BUGFIX_PROFILES is not valid JSON; using the defaults')
         }
@@ -62,6 +156,7 @@ export function readBugfixConfig(env: NodeJS.ProcessEnv = process.env): BugfixCo
         dailyLimit: positive(env.DUGONG_BUGFIX_DAILY_LIMIT, 3),
         perReporterDaily: positive(env.DUGONG_BUGFIX_PER_REPORTER_DAILY, 2),
         timeoutMs: positive(env.DUGONG_BUGFIX_TIMEOUT_MINUTES, 90) * 60_000,
+        flavor,
         profiles
     }
 }
@@ -194,17 +289,18 @@ export class BugFixService {
             .map((event) => event.note as string)
         const short = report.id.slice(0, 8)
         const profile = config.profiles[severity] ?? {}
+        const flavor = profile.flavor ?? config.flavor
         const task = store.tasks.create({
             namespace: GIT_HOST_OWNER_NAMESPACE,
             title: `bug ${short}：${report.triage?.summary ?? report.text.slice(0, 60)}`,
             prompt: buildFixPrompt(report, replies),
             workdir: config.repo,
             spawn: {
-                flavor: 'claude',
+                flavor,
                 ...(profile.model ? { model: profile.model } : {}),
                 ...(profile.effort ? { effort: profile.effort } : {}),
                 // No one is there to approve: the sandbox is the boundary.
-                permissionMode: 'bypassPermissions',
+                permissionMode: bugfixPermissionModeForFlavor(flavor),
                 sandbox: 'bugfix'
             },
             machineId,
@@ -214,7 +310,7 @@ export class BugFixService {
         })
         store.bugReports.setFix(report.id, { taskId: task.id, startedAt: this.now(), cannotReproduce: 0, pullRequestUrl: null })
         const reproducing = this.move(report, 'reproducing', null)
-        console.log(`[bugReports] Fix card ${task.id} started for ${report.id} (${severity})`)
+        console.log(`[bugReports] Fix card ${task.id} started for ${report.id} (${severity}, ${flavor}${profile.model ? `/${profile.model}` : ''})`)
         const result = await this.deps.startTask(task.id)
         if (!result.ok) {
             console.warn(`[bugReports] Fix card ${task.id} did not start: ${result.message}`)

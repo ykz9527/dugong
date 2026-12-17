@@ -35,7 +35,7 @@ export interface SpawnSessionOptions {
      * passes only those `addDirs` that sit inside its workspace roots.
      */
     assistant?: { workspaceUserId: string; addDirs: string[] }
-    /** Bug fix card: Claude in a fresh worktree, run inside the bugfix sandbox. */
+    /** Bug fix card: Claude or agy in a fresh worktree, run inside the bugfix sandbox. */
     sandbox?: 'bugfix'
 }
 

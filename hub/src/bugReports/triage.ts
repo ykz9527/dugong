@@ -3,13 +3,16 @@ import { z } from 'zod'
 import {
     BugReportClassificationSchema,
     BugReportSeveritySchema,
+    ONE_SHOT_PROMPT_FLAVORS,
     type BugReportStatus,
-    type BugReportTriage
+    type BugReportTriage,
+    type OneShotPromptFlavor
 } from '@hapi/protocol'
 import type { Store, StoredBugReport } from '../store'
 import type { SyncEngine } from '../sync/syncEngine'
 import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
+import { isClaudeModelName } from './fixer'
 import { KNOWN_ISSUES } from './knownIssues'
 import type { BugReportUpdate } from './notify'
 import { computeBugSignature } from './signature'
@@ -28,9 +31,11 @@ import { computeBugSignature } from './signature'
  *    leaves a note the reporter is pushed.
  *
  * The model is an OpenAI-compatible endpoint if `DUGONG_TITLE_PROVIDER_*` is
- * set, otherwise Claude Code on a runner with every tool off
+ * set, otherwise a coding agent on a runner with every tool off
  * (`DUGONG_BUG_TRIAGE_MACHINE`, default: this host's runner;
- * `DUGONG_BUG_TRIAGE_MODEL`, default haiku). Bad output is retried once, then
+ * `DUGONG_BUG_TRIAGE_FLAVOR`, default `claude`, also supports `agy`;
+ * `DUGONG_BUG_TRIAGE_MODEL`, default `haiku` for `claude` or
+ * `gemini-4-carbon-low` for `agy`). Bad output is retried once, then
  * the report waits for an admin. No backend reachable: the report stays
  * `received` and is tried again later.
  */
@@ -186,21 +191,61 @@ export function pickHostMachine(engine: SyncEngine): { id: string } | undefined 
     return online.find((candidate) => candidate.metadata?.host === hostname()) ?? online[0]
 }
 
-/** Claude Code on a runner, tools off. */
+export const DEFAULT_TRIAGE_MODEL_BY_FLAVOR: Record<OneShotPromptFlavor, string> = {
+    claude: 'haiku',
+    agy: 'gemini-4-carbon-low'
+}
+
+export type TriageMachineConfig = {
+    machineId: string | null
+    flavor: OneShotPromptFlavor
+    model: string
+}
+
+export function readTriageMachineConfig(env: NodeJS.ProcessEnv = process.env): TriageMachineConfig {
+    const rawFlavor = env.DUGONG_BUG_TRIAGE_FLAVOR?.trim()
+    let flavor: OneShotPromptFlavor = 'claude'
+    if (rawFlavor) {
+        if ((ONE_SHOT_PROMPT_FLAVORS as readonly string[]).includes(rawFlavor)) {
+            flavor = rawFlavor as OneShotPromptFlavor
+        } else {
+            console.warn(`[bugReports] Unsupported DUGONG_BUG_TRIAGE_FLAVOR "${rawFlavor}"; falling back to claude`)
+        }
+    }
+
+    const rawModel = env.DUGONG_BUG_TRIAGE_MODEL?.trim()
+    let model = rawModel || DEFAULT_TRIAGE_MODEL_BY_FLAVOR[flavor]
+    if (flavor === 'agy' && isClaudeModelName(model)) {
+        console.warn(`[bugReports] Refusing Claude model "${model}" for agy triage; using ${DEFAULT_TRIAGE_MODEL_BY_FLAVOR.agy}`)
+        model = DEFAULT_TRIAGE_MODEL_BY_FLAVOR.agy
+    }
+
+    return {
+        machineId: env.DUGONG_BUG_TRIAGE_MACHINE?.trim() || null,
+        flavor,
+        model
+    }
+}
+
+/** Coding agent (`claude` or `agy`) on a runner, tools off. */
 function machineBackend(getSyncEngine: () => SyncEngine | null, env: NodeJS.ProcessEnv): TriageBackend {
-    const pinned = env.DUGONG_BUG_TRIAGE_MACHINE?.trim() || null
-    const model = env.DUGONG_BUG_TRIAGE_MODEL?.trim() || 'haiku'
+    const config = readTriageMachineConfig(env)
     return {
         name: 'runner',
         complete: async (system, prompt) => {
             const engine = getSyncEngine()
             if (!engine) throw new TriageUnavailableError('hub is starting')
-            const machine = pinned
-                ? engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).find((candidate) => candidate.active && candidate.id === pinned)
+            const machine = config.machineId
+                ? engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).find((candidate) => candidate.active && candidate.id === config.machineId)
                 : pickHostMachine(engine)
             if (!machine) throw new TriageUnavailableError('no runner online to triage with')
             try {
-                return await engine.oneShotPrompt(machine.id, { system, prompt, model })
+                return await engine.oneShotPrompt(machine.id, {
+                    system,
+                    prompt,
+                    ...(config.flavor !== 'claude' ? { flavor: config.flavor } : {}),
+                    model: config.model
+                })
             } catch (error) {
                 throw new TriageUnavailableError(error instanceof Error ? error.message : String(error))
             }

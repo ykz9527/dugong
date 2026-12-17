@@ -34,7 +34,12 @@ export async function runAgy(opts: {
     workingDirectory?: string;
     /** Run as a workspace user's task assistant. */
     assistant?: AssistantRole;
+    /** Bug fix card: run agy inside the bugfix sandbox. */
+    sandbox?: 'bugfix';
 } = {}): Promise<void> {
+    if (opts.sandbox && opts.assistant) {
+        throw new Error('The bugfix sandbox cannot run with the assistant role');
+    }
     setAssistantRole(opts.assistant ?? null);
     const workingDirectory = opts.workingDirectory ?? getInvokedCwd();
     const startedBy = opts.startedBy ?? 'terminal';
@@ -51,9 +56,13 @@ export async function runAgy(opts: {
 
     const initialModel = opts.model ?? null;
     // In the metadata the session is created with: the hub turns a session
-    // into a task card on its first message unless it is marked assistant.
-    const metadataOverrides = opts.assistant
-        ? { role: 'assistant' as const, workspaceUserId: opts.assistant.workspaceUserId }
+    // into a task card on its first message unless it is marked assistant, and
+    // marks sandboxed bugfix sessions so every resume stays sandboxed.
+    const metadataOverrides = opts.assistant || opts.sandbox
+        ? {
+            ...(opts.assistant ? { role: 'assistant' as const, workspaceUserId: opts.assistant.workspaceUserId } : {}),
+            ...(opts.sandbox ? { sandbox: opts.sandbox } : {})
+        }
         : undefined;
 
     const bootstrap = opts.existingSessionId
@@ -200,6 +209,7 @@ export async function runAgy(opts: {
             model: sessionModel ?? undefined,
             effort: sessionEffort,
             resumeSessionId: opts.resumeSessionId,
+            ...(opts.sandbox ? { sandbox: opts.sandbox } : {}),
             onModeChange: createModeChangeHandler(session),
             onSessionReady: (instance) => {
                 sessionWrapperRef.current = instance;

@@ -1,7 +1,8 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { OneShotPromptRpcResult } from '@hapi/protocol/apiTypes'
+import type { OneShotPromptRequest, OneShotPromptRpcResult } from '@hapi/protocol/apiTypes'
+import { runAgyOneShot } from '@/agy/oneShot'
 import { query } from './sdk/query'
 import type { SDKUserMessage } from './sdk/types'
 import { logger } from '@/ui/logger'
@@ -54,9 +55,12 @@ export async function runClaudeOneShot(opts: { system: string; prompt: string; m
     }
 }
 
-export async function answerOneShotRpc(opts: { system: string; prompt: string; model?: string }): Promise<OneShotPromptRpcResult> {
+export async function answerOneShotRpc(opts: OneShotPromptRequest): Promise<OneShotPromptRpcResult> {
     try {
-        return { text: await runClaudeOneShot(opts) }
+        const text = opts.flavor === 'agy'
+            ? await runAgyOneShot(opts)
+            : await runClaudeOneShot(opts)
+        return { text }
     } catch (error) {
         logger.debug('[oneShot] failed', error)
         return { error: error instanceof Error ? error.message : String(error) }

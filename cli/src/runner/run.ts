@@ -564,14 +564,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
       const { directory, sessionId, machineId, approvedNewDirectoryCreation = true } = options;
       const agent = options.agent ?? 'claude';
-      // The sandbox wraps Claude Code only, and only in a worktree of its own:
+      // The sandbox wraps Claude Code or agy only, and only in a worktree of its own:
       // a new one, or (resume, reopen) the card's existing linked worktree.
       if (options.sandbox && (
-        agent !== 'claude'
+        (agent !== 'claude' && agent !== 'agy')
         || options.assistant
         || (options.sessionType !== 'worktree' && !isLinkedGitWorktree(options.directory))
       )) {
-        return { type: 'error', errorMessage: 'The bugfix sandbox needs a Claude session in a worktree of its own' };
+        return { type: 'error', errorMessage: 'The bugfix sandbox needs a Claude or agy session in a worktree of its own' };
       }
       if (agent === 'gemini') {
         throw new Error('Gemini CLI is no longer supported and cannot be launched (Google sunset the consumer Gemini CLI on 2026-06-18). Existing Gemini sessions remain viewable in the web UI.');

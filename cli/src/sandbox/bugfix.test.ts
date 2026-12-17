@@ -1,9 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { isAllowedHost, parseConnectTarget } from './bridge'
-import { addDirArgs, buildBwrapArgs, DEFAULT_ALLOWED_DOMAINS, fileArgs, sandboxEnv, type BwrapPlan } from './bugfix'
+import {
+    addDirArgs,
+    buildBwrapArgs,
+    DEFAULT_AGY_ALLOWED_DOMAINS,
+    DEFAULT_ALLOWED_DOMAINS,
+    fileArgs,
+    prepareBugfixSandbox,
+    sandboxEnv,
+    type BwrapPlan
+} from './bugfix'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -39,6 +48,19 @@ describe('bugfix sandbox network', () => {
         expect(parseConnectTarget('CONNECT api.anthropic.com:443 HTTP/1.1\r\nHost: x\r\n\r\n')).toEqual({ host: 'api.anthropic.com', port: 443 })
         expect(parseConnectTarget('CONNECT api.anthropic.com:22 HTTP/1.1\r\n\r\n')).toBeNull()
         expect(parseConnectTarget('GET http://api.anthropic.com/ HTTP/1.1\r\n\r\n')).toBeNull()
+    })
+
+    it('uses a narrow Google/npm allowlist for agy without GCS or telemetry hosts', () => {
+        expect(isAllowedHost('daily-cloudcode-pa.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(true)
+        expect(isAllowedHost('aicode.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(true)
+        expect(isAllowedHost('oauth2.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(true)
+        expect(isAllowedHost('www.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(true)
+        expect(isAllowedHost('registry.npmjs.org', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(true)
+        expect(isAllowedHost('storage.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(false)
+        expect(isAllowedHost('play.googleapis.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(false)
+        expect(isAllowedHost('api.anthropic.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(false)
+        expect(isAllowedHost('github.com', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(false)
+        expect(isAllowedHost('10.176.37.1', DEFAULT_AGY_ALLOWED_DOMAINS)).toBe(false)
     })
 })
 
@@ -113,5 +135,105 @@ describe('bugfix sandbox mounts', () => {
         at('--tmpfs /run')
         at('--dir /tmp/hapi-blobs')
         expect(args.at(-2)).toBe('--chdir')
+    })
+
+    it('isolates agy state per worktree, keeps settings read-only, and hides ~/.claude', () => {
+        const root = mkdtempSync(join(tmpdir(), 'sbx-agy-test-'))
+        dirs.push(root)
+        const home = join(root, 'home')
+        const worktree = join(root, 'worktree')
+        const agyStateDir = join(root, 'agy-state')
+        const agySettingsFile = join(root, 'agy-settings.json')
+        mkdirSync(worktree, { recursive: true })
+        mkdirSync(agyStateDir, { recursive: true })
+        writeFileSync(agySettingsFile, JSON.stringify({ trustedWorkspaces: [worktree] }))
+
+        const plan: BwrapPlan = {
+            home,
+            scratchHome: join(root, 'scratch'),
+            bridgeDir: join(root, 'net'),
+            cwd: worktree,
+            gitCommonDir: null,
+            gitDir: null,
+            readOnly: [],
+            claudeDir: null,
+            agyStateDir,
+            agySettingsFile,
+            blankFile: join(root, 'blank'),
+            loopbackPorts: [4000],
+            files: [],
+            emptyDirs: []
+        }
+        const args = buildBwrapArgs(plan)
+        const list = mounts(args)
+        const agyHomeDir = join(home, '.gemini', 'antigravity-cli')
+        expect(list.indexOf('--tmpfs /home')).toBeLessThan(list.indexOf(`--bind ${home}`))
+        expect(list.indexOf(`--bind ${home}`)).toBeLessThan(list.indexOf(`--bind ${agyHomeDir}`))
+        expect(list.indexOf(`--bind ${agyHomeDir}`)).toBeLessThan(list.indexOf(`--ro-bind ${join(agyHomeDir, 'settings.json')}`))
+        expect(list.some((entry) => entry.includes('.claude'))).toBe(false)
+    })
+
+    it('fails closed for agy when OAuth token is missing and isolates state when present', async () => {
+        const hasBwrap = ['/usr/bin/bwrap', '/usr/local/bin/bwrap', '/bin/bwrap'].some((p) => existsSync(p))
+        if (!hasBwrap) return
+
+        const root = mkdtempSync(join(tmpdir(), 'sbx-agy-prep-'))
+        dirs.push(root)
+        const fakeHome = join(root, 'home')
+        const worktree = join(root, 'worktree')
+        const agyStateDir = join(root, 'agy-state')
+        mkdirSync(fakeHome, { recursive: true })
+        mkdirSync(worktree, { recursive: true })
+
+        await expect(prepareBugfixSandbox({
+            cwd: worktree,
+            loopbackPorts: [43001],
+            flavor: 'agy',
+            homeDir: fakeHome,
+            agyStateDir
+        })).rejects.toThrow(/Antigravity OAuth token/)
+
+        const hostAgyDir = join(fakeHome, '.gemini', 'antigravity-cli')
+        mkdirSync(hostAgyDir, { recursive: true })
+        writeFileSync(join(hostAgyDir, 'antigravity-oauth-token'), 'dummy-token', { mode: 0o600 })
+        writeFileSync(join(hostAgyDir, 'history.jsonl'), 'other-user-secret')
+
+        const sandbox = await prepareBugfixSandbox({
+            cwd: worktree,
+            loopbackPorts: [43001],
+            flavor: 'agy',
+            homeDir: fakeHome,
+            agyStateDir
+        })
+        try {
+            expect(sandbox.agyBrainDir).toBe(join(agyStateDir, 'brain'))
+            expect(readFileSync(join(agyStateDir, 'antigravity-oauth-token'), 'utf8')).toBe('dummy-token')
+            expect(statSync(join(agyStateDir, 'antigravity-oauth-token')).mode & 0o777).toBe(0o600)
+            expect(existsSync(join(agyStateDir, 'history.jsonl'))).toBe(false)
+            expect(JSON.parse(readFileSync(join(agyStateDir, 'settings.json'), 'utf8'))).toEqual({
+                trustedWorkspaces: [worktree]
+            })
+
+            const wrapped = sandbox.wrap({
+                command: 'agy',
+                args: ['acp', '--disable-telemetry'],
+                env: {
+                    PATH: '/usr/bin',
+                    GEMINI_FORCE_FILE_STORAGE: 'true',
+                    CLI_API_TOKEN: 'secret',
+                    DUGONG_API_URL: 'http://127.0.0.1:3008',
+                    SSH_CLIENT: '1.2.3.4'
+                }
+            })
+            expect(wrapped.command).toMatch(/bwrap$/)
+            expect(wrapped.env.GEMINI_FORCE_FILE_STORAGE).toBe('true')
+            expect(wrapped.env.CLI_API_TOKEN).toBeUndefined()
+            expect(wrapped.env.DUGONG_API_URL).toBeUndefined()
+            expect(wrapped.env.SSH_CLIENT).toBeUndefined()
+            expect(wrapped.args).toContain('--run')
+            expect(wrapped.args.slice(-3)).toEqual(['agy', 'acp', '--disable-telemetry'])
+        } finally {
+            sandbox.close()
+        }
     })
 })

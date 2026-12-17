@@ -27,4 +27,15 @@ describe('parseAgyCommandOptions', () => {
         expect(options.startedBy).toBe('runner')
         expect(parseAgyCommandOptions([]).assistant).toBeUndefined()
     })
+
+    it('parses --dugong-sandbox bugfix and rejects unknown sandbox modes', () => {
+        const options = parseAgyCommandOptions([
+            '--hapi-starting-mode', 'remote', '--started-by', 'runner',
+            '--permission-mode', 'always-proceed',
+            '--dugong-sandbox', 'bugfix'
+        ])
+        expect(options.sandbox).toBe('bugfix')
+        expect(options.permissionMode).toBe('always-proceed')
+        expect(() => parseAgyCommandOptions(['--dugong-sandbox', 'other'])).toThrow()
+    })
 })

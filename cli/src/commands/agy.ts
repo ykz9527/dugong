@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { z } from 'zod'
 import { authAndSetupMachineIfNeeded } from '@/ui/auth'
 import { initializeToken } from '@/ui/tokenInit'
 import { maybeAutoStartServer } from '@/utils/autoStartServer'
@@ -8,11 +9,16 @@ import { createAssistantArgParser, parseRemoteAgentCommandOptions } from './agen
 
 export function parseAgyCommandOptions(commandArgs: string[]) {
     const assistantArgs = createAssistantArgParser()
+    let sandbox: 'bugfix' | undefined
     const rest: string[] = []
     for (let i = 0; i < commandArgs.length; i++) {
         const end = assistantArgs.consume(commandArgs, i)
         if (end !== null) {
             i = end
+            continue
+        }
+        if (commandArgs[i] === '--dugong-sandbox') {
+            sandbox = z.literal('bugfix').parse(commandArgs[++i])
             continue
         }
         rest.push(commandArgs[i])
@@ -26,7 +32,8 @@ export function parseAgyCommandOptions(commandArgs: string[]) {
     return {
         ...options,
         startingMode: options.startingMode ?? 'remote' as const,
-        ...(assistant ? { assistant } : {})
+        ...(assistant ? { assistant } : {}),
+        ...(sandbox ? { sandbox } : {})
     }
 }
 

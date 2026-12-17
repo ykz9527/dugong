@@ -65,4 +65,13 @@ describe('createAgyAcpBackend text chunk assembly', () => {
     it('sets the delta text chunk mode explicitly', () => {
         expect(configuredMode()).toBe('delta')
     })
+
+    it('forwards wrapSpawn and --disable-telemetry for sandboxed bugfix sessions', () => {
+        const wrapSpawn = vi.fn((spec) => spec)
+        createAgyAcpBackend({ wrapSpawn, disableTelemetry: true })
+        expect(constructorCalls[0]).toMatchObject({
+            args: ['acp', '--disable-telemetry'],
+            wrapSpawn
+        })
+    })
 })

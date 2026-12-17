@@ -196,4 +196,63 @@ describe('bug fix cards', () => {
         expect(readBugfixConfig({})).toBeNull()
         expect(readBugfixConfig({ DUGONG_BUGFIX_REPO: '/r', DUGONG_BUGFIX_PROFILES: '{"S3":{"model":"haiku"}}' })?.profiles.S3).toEqual({ model: 'haiku' })
     })
+
+    it('uses Gemini defaults and always-proceed when DUGONG_BUGFIX_FLAVOR=agy', async () => {
+        const config = readBugfixConfig({ DUGONG_BUGFIX_REPO: '/srv/dugong', DUGONG_BUGFIX_FLAVOR: 'agy' })
+        expect(config).toMatchObject({
+            flavor: 'agy',
+            profiles: {
+                S1: { model: 'gemini-4-neon-xhigh' },
+                S2: { model: 'gemini-4-neon-high' },
+                S3: { model: 'gemini-4-carbon-high' }
+            }
+        })
+
+        const { store, fixer } = setup({}, { DUGONG_BUGFIX_FLAVOR: 'agy' })
+        const report = queued(store, '界面错位', 'S1', 'lr', 1)
+        await fixer.kick()
+        const task = store.tasks.get(store.bugReports.get(report.id)?.fix?.taskId as string)
+        expect(task?.spawn).toEqual({
+            flavor: 'agy',
+            model: 'gemini-4-neon-xhigh',
+            permissionMode: 'always-proceed',
+            sandbox: 'bugfix'
+        })
+    })
+
+    it('supports per-severity flavor overrides and blocks Claude models on agy', async () => {
+        const config = readBugfixConfig({
+            DUGONG_BUGFIX_REPO: '/srv/dugong',
+            DUGONG_BUGFIX_FLAVOR: 'claude',
+            DUGONG_BUGFIX_PROFILES: JSON.stringify({
+                S2: { flavor: 'agy', model: 'opus' },
+                S3: { flavor: 'agy' }
+            })
+        })
+        expect(config?.flavor).toBe('claude')
+        expect(config?.profiles.S1).toEqual({ model: 'opus', effort: 'high' })
+        // Refuses Claude model on agy and falls back to Gemini S2 default.
+        expect(config?.profiles.S2).toEqual({ flavor: 'agy', model: 'gemini-4-neon-high' })
+        // Inherits Gemini S3 default instead of Claude's sonnet.
+        expect(config?.profiles.S3).toEqual({ flavor: 'agy', model: 'gemini-4-carbon-high' })
+
+        const { store, fixer } = setup({}, {
+            DUGONG_BUGFIX_PROFILES: JSON.stringify({ S3: { flavor: 'agy', model: 'gemini-4-carbon-medium' } })
+        })
+        const report = queued(store, '文案拼写错误', 'S3', 'lr', 1)
+        await fixer.kick()
+        const task = store.tasks.get(store.bugReports.get(report.id)?.fix?.taskId as string)
+        expect(task?.spawn).toEqual({
+            flavor: 'agy',
+            model: 'gemini-4-carbon-medium',
+            permissionMode: 'always-proceed',
+            sandbox: 'bugfix'
+        })
+    })
+
+    it('falls back to claude on unsupported DUGONG_BUGFIX_FLAVOR', () => {
+        const config = readBugfixConfig({ DUGONG_BUGFIX_REPO: '/srv/dugong', DUGONG_BUGFIX_FLAVOR: 'unknown-agent' })
+        expect(config?.flavor).toBe('claude')
+        expect(config?.profiles.S1).toEqual({ model: 'opus', effort: 'high' })
+    })
 })

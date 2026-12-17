@@ -1,5 +1,6 @@
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
+import type { SpawnWrapper } from '@/sandbox/bugfix';
 
 /**
  * GEMINI_FORCE_FILE_STORAGE reads the saved OAuth token instead of a flaky
@@ -19,16 +20,25 @@ export function buildAgyAcpEnv(source: NodeJS.ProcessEnv = process.env): Record<
 }
 
 /** `addDirs` lets agy reach directories outside the session's (the task assistant's). */
-export function createAgyAcpBackend(opts: { addDirs?: string[] } = {}): AcpSdkBackend {
+export function createAgyAcpBackend(opts: {
+    addDirs?: string[];
+    wrapSpawn?: SpawnWrapper;
+    disableTelemetry?: boolean;
+} = {}): AcpSdkBackend {
     return new AcpSdkBackend({
         command: getAgentLaunchCommand('agy'),
-        args: ['acp', ...(opts.addDirs ?? []).flatMap((dir) => ['--add-dir', dir])],
+        args: [
+            'acp',
+            ...(opts.disableTelemetry ? ['--disable-telemetry'] : []),
+            ...(opts.addDirs ?? []).flatMap((dir) => ['--add-dir', dir])
+        ],
         env: buildAgyAcpEnv(),
         flavor: 'agy',
         // agy streams agent_message_chunk as pure deltas; overlap-dedupe would eat
         // a repeated character at a chunk boundary (73-8 + 800 -> 73-800).
         textChunkMode: 'delta',
         // agy then asks its ask_question questions as form elicitations.
-        elicitationForm: true
+        elicitationForm: true,
+        ...(opts.wrapSpawn ? { wrapSpawn: opts.wrapSpawn } : {})
     });
 }

@@ -11,6 +11,7 @@ import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
 import { ASSISTANT_TOOL_NAMES } from '@/claude/utils/assistantTools';
+import { BUGFIX_TOOL_NAMES } from '@/claude/utils/bugfixTools';
 import type { ConfirmToolGate } from '@/claude/utils/startHappyServer';
 
 /**
@@ -55,6 +56,8 @@ export interface HapiMcpBridgeOptions {
     };
     /** Register the task assistant's memory and task tools. */
     assistant?: boolean;
+    /** Bug fix card: expose `bug_report_progress` and drop host display/peer tools. */
+    bugfix?: boolean;
     /** Ask for confirm-first assistant tools in the server; see `ConfirmToolGate`. */
     confirmTool?: ConfirmToolGate;
 }
@@ -89,6 +92,7 @@ export async function buildHapiMcpBridge(
         enableChangeTitle: options.enableChangeTitle,
         skillLookup: options.skillLookup,
         assistant: options.assistant,
+        ...(options.bugfix ? { bugfix: true } : {}),
         confirmTool: options.confirmTool
     });
     const bridgeCommand = getHappyCliCommand([
@@ -98,28 +102,30 @@ export async function buildHapiMcpBridge(
         '--tools',
         happyServer.toolNames.join(',')
     ]);
-    const tools: Record<string, McpServerToolConfig> = {
-        // Showing the user an image is output, not an action; Claude never
-        // asks for it either. Video and generic files still ask.
-        display_image: {
-            approval_mode: 'approve'
-        },
-        display_video: {
-            approval_mode: 'prompt'
-        },
-        display_media: {
-            approval_mode: 'prompt'
-        }
-    };
+    const tools: Record<string, McpServerToolConfig> = options.bugfix
+        ? {}
+        : {
+            // Showing the user an image is output, not an action; Claude never
+            // asks for it either. Video and generic files still ask.
+            display_image: {
+                approval_mode: 'approve'
+            },
+            display_video: {
+                approval_mode: 'prompt'
+            },
+            display_media: {
+                approval_mode: 'prompt'
+            },
+            // Discovery shortlist only - same trust as skill_lookup / change_title.
+            list_peers: {
+                approval_mode: 'approve'
+            }
+        };
     if (options.enableChangeTitle !== false) {
         tools.change_title = {
             approval_mode: 'approve'
         };
     }
-    // Discovery shortlist only - same trust as skill_lookup / change_title.
-    tools.list_peers = {
-        approval_mode: 'approve'
-    };
     // ping_peer / inspect_peer are registered on the HTTP MCP server / stdio
     // bridge, but are not auto-approved: they target another session (resume +
     // inject, or read peer histories).
@@ -127,6 +133,11 @@ export async function buildHapiMcpBridge(
         tools.skill_lookup = {
             approval_mode: 'approve'
         };
+    }
+    if (options.bugfix) {
+        for (const name of BUGFIX_TOOL_NAMES) {
+            tools[name] = { approval_mode: 'approve' };
+        }
     }
     // Task assistant: looking at the person's own sessions is its job;
     // anything that acts on other work asks (or rides a standing grant).

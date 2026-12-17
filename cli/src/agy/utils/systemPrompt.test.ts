@@ -19,4 +19,14 @@ describe('getAgySystemPromptAppend', () => {
         setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
         expect(getAgySystemPromptAppend({})).toContain('# Running on agy');
     });
+
+    it('exposes only the bugfix progress tool instruction in bugfix sandbox mode', () => {
+        const prompt = getAgySystemPromptAppend({}, { bugfix: true });
+        expect(prompt).toContain('mcp_hapi_bug_report_progress');
+        expect(prompt).not.toContain('display_image');
+        expect(prompt).not.toContain('inspect_peer');
+        expect(prompt).not.toContain('ping_peer');
+        expect(prompt).not.toContain('list_peers');
+        expect(prompt).not.toContain('skill_lookup');
+    });
 });

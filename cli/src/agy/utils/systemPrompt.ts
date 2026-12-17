@@ -13,8 +13,14 @@ import { AGY_ASSISTANT_SYSTEM_PROMPT } from '../assistantPrompt';
 export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
     'skill_lookup',
     'list_peers',
-    'display_image'
+    'display_image',
+    'bug_report_progress'
 ];
+
+const AGY_BUGFIX_TOOLS_INSTRUCTION = trimIdent(`
+    ## HAPI Bugfix Tool
+    The "hapi" MCP server gives you the "bug_report_progress" tool; agy shows it as mcp_hapi_bug_report_progress. When instructions tell you to call \`bug_report_progress\`, call \`mcp_hapi_bug_report_progress\`.
+`);
 
 const AGY_HAPI_TOOLS_INSTRUCTION = trimIdent(`
     ## HAPI Session Tools
@@ -34,7 +40,13 @@ const AGY_HAPI_TOOLS_INSTRUCTION = trimIdent(`
  * so it is not repeated in user messages. The task assistant gets its prompt
  * here too.
  */
-export function getAgySystemPromptAppend(env: NodeJS.ProcessEnv = process.env): string {
+export function getAgySystemPromptAppend(
+    env: NodeJS.ProcessEnv = process.env,
+    options?: { bugfix?: boolean }
+): string {
+    if (options?.bugfix) {
+        return AGY_BUGFIX_TOOLS_INSTRUCTION;
+    }
     const base = getAssistantRole()
         ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
         : AGY_HAPI_TOOLS_INSTRUCTION;

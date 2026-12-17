@@ -4,7 +4,16 @@ import { Store } from '../store'
 import { applyReply } from '../web/routes/bugReports'
 import type { BugReportUpdate } from './notify'
 import { computeBugSignature } from './signature'
-import { BugTriageService, buildTriagePrompt, parseVerdict, TriageUnavailableError, type TriageBackend } from './triage'
+import {
+    BugTriageService,
+    buildTriagePrompt,
+    createTriageBackend,
+    parseVerdict,
+    readTriageMachineConfig,
+    TriageUnavailableError,
+    type TriageBackend
+} from './triage'
+import type { SyncEngine } from '../sync/syncEngine'
 
 function file(store: Store, text: string, context: unknown = null, reporterId: string | null = 'lr') {
     return store.bugReports.create({
@@ -152,5 +161,56 @@ describe('bug report triage', () => {
         const prompt = buildTriagePrompt(report, [], [])
         expect(prompt).toContain('- error: boom')
         expect(prompt).not.toContain('quiet')
+    })
+
+    it('configures runner triage flavor/model and routes agy requests through oneShotPrompt', async () => {
+        expect(readTriageMachineConfig({})).toEqual({ machineId: null, flavor: 'claude', model: 'haiku' })
+        expect(readTriageMachineConfig({ DUGONG_BUG_TRIAGE_FLAVOR: 'agy' })).toEqual({
+            machineId: null,
+            flavor: 'agy',
+            model: 'gemini-4-carbon-low'
+        })
+        expect(readTriageMachineConfig({
+            DUGONG_BUG_TRIAGE_FLAVOR: 'agy',
+            DUGONG_BUG_TRIAGE_MODEL: 'gemini-4-carbon-medium',
+            DUGONG_BUG_TRIAGE_MACHINE: 'm-1'
+        })).toEqual({
+            machineId: 'm-1',
+            flavor: 'agy',
+            model: 'gemini-4-carbon-medium'
+        })
+        // Never pass a Claude model to agy.
+        expect(readTriageMachineConfig({
+            DUGONG_BUG_TRIAGE_FLAVOR: 'agy',
+            DUGONG_BUG_TRIAGE_MODEL: 'haiku'
+        }).model).toBe('gemini-4-carbon-low')
+        expect(readTriageMachineConfig({ DUGONG_BUG_TRIAGE_FLAVOR: 'bogus' })).toEqual({
+            machineId: null,
+            flavor: 'claude',
+            model: 'haiku'
+        })
+
+        const calls: Array<{ machineId: string; request: unknown }> = []
+        const fakeEngine = {
+            getMachinesByNamespace: () => [{ id: 'machine-1', active: true, metadata: { host: 'h' } }],
+            oneShotPrompt: async (machineId: string, request: unknown) => {
+                calls.push({ machineId, request })
+                return '{"classification":"dugong_bug","severity":"S2","summary":"broken"}'
+            }
+        } as unknown as SyncEngine
+
+        const agyBackend = createTriageBackend(() => fakeEngine, { DUGONG_BUG_TRIAGE_FLAVOR: 'agy' })
+        await agyBackend.complete('sys', 'usr')
+        expect(calls[0]).toEqual({
+            machineId: 'machine-1',
+            request: { system: 'sys', prompt: 'usr', flavor: 'agy', model: 'gemini-4-carbon-low' }
+        })
+
+        const claudeBackend = createTriageBackend(() => fakeEngine, {})
+        await claudeBackend.complete('sys', 'usr')
+        expect(calls[1]).toEqual({
+            machineId: 'machine-1',
+            request: { system: 'sys', prompt: 'usr', model: 'haiku' }
+        })
     })
 })
