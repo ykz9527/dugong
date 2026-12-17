@@ -6,6 +6,7 @@ components:
   - web/src/components/SessionChat.tsx
   - web/src/components/SessionHeader.tsx
   - web/src/components/SessionActionMenu.tsx
+  - web/src/components/Tasks/TaskHandoffBanner.tsx
   - web/src/components/AssistantChat/messages/UserMessage.tsx
   - web/src/components/ToolCard/ToolGroupCard.tsx
 ---

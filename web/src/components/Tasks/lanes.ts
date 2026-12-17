@@ -29,6 +29,9 @@ export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
 /** A short status after the title: what the card is doing about its PR. */
 export type TaskLaneNote = { key: string; red: boolean }
 
+/** A compact evidence pill shown beside pilot cards in review/mergeable lanes. */
+export type TaskLaneBadge = { key: string; params?: Record<string, number> }
+
 function openPull(task: TaskSummary): TaskPullRequest | null {
     return task.pullRequest?.state === 'open' ? task.pullRequest : null
 }
@@ -62,9 +65,25 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     if (task.column === 'ready' || task.column === 'backlog') return { key: 'lanes.note.queued', red: false }
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
-    if (lane === 'mergeable') return { key: 'lanes.note.mergeable', red: false }
+    if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
+    if (lane === 'mergeable') {
+        const reviewedClean = task.autoReviewSummary?.outcome === 'ok' && task.autoReviewSummary.majors === 0
+        return { key: reviewedClean ? 'lanes.note.mergeableReviewed' : 'lanes.note.mergeable', red: false }
+    }
     if (lane === 'in-review' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
+    if (lane === 'in-review' && task.handoffSummary && task.handoffSummary.decision === null) {
+        return { key: 'lanes.note.awaitingAccept', red: false }
+    }
     return null
+}
+
+export function badgeForTask(task: TaskSummary, lane: TaskLane): TaskLaneBadge | null {
+    if (lane !== 'in-review' && lane !== 'mergeable') return null
+    const handoff = task.handoffSummary
+    if (!handoff) return null
+    return handoff.evidenceCount > 0
+        ? { key: 'lanes.badge.evidence', params: { n: handoff.evidenceCount } }
+        : { key: 'lanes.badge.noEvidence' }
 }
 
 /** Lanes in `TASK_LANES` order, newest first inside each, empty lanes and archived cards left out. */

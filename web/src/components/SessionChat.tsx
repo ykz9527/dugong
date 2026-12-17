@@ -83,6 +83,7 @@ import type { SendMessageAcceptance, SendMessageSettlement } from '@/hooks/mutat
 import { handoffComposerDraft, transferComposerDraftThenNavigate } from '@/lib/composer-draft-transfer'
 import { SessionHeader } from '@/components/SessionHeader'
 import { CursorMigrationBanner } from '@/components/CursorMigrationBanner'
+import { TaskHandoffBanner } from '@/components/Tasks/TaskHandoffBanner'
 import { TeamPanel } from '@/components/TeamPanel'
 import { SessionStatusPanel } from '@/components/SessionStatusPanel'
 import { buildSessionStatusData } from '@/chat/sessionStatus'
@@ -1889,6 +1890,8 @@ function SessionChatInner(props: SessionChatProps) {
             />
 
             <CursorMigrationBanner metadata={props.session.metadata} />
+
+            <TaskHandoffBanner api={props.api} sessionId={props.session.id} />
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
-import { groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
+import { badgeForTask, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     return {
@@ -53,5 +53,30 @@ describe('lanes', () => {
         expect(groups.map((group) => [group.lane, group.tasks.map((t) => t.id)])).toEqual([
             ['needs-you', ['block']], ['working', ['run']], ['mergeable', ['merge']], ['done', ['done']]
         ])
+    })
+
+    it('surfaces auto-reviewing, awaiting-accept, mergeable-reviewed notes and evidence badges', () => {
+        const reviewing = task({
+            autoReviewSummary: { headSha: null, outcome: null, majors: 0, minors: 0, pending: true }
+        })
+        expect(noteForTask(reviewing, 'in-review')).toEqual({ key: 'lanes.note.autoReviewing', red: false })
+
+        const withHandoff = task({
+            handoffSummary: { version: 2, evidenceCount: 3, questionCount: 1, decision: null }
+        })
+        expect(noteForTask(withHandoff, 'in-review')).toEqual({ key: 'lanes.note.awaitingAccept', red: false })
+        expect(badgeForTask(withHandoff, 'in-review')).toEqual({ key: 'lanes.badge.evidence', params: { n: 3 } })
+
+        const noEvidence = task({
+            handoffSummary: { version: 1, evidenceCount: 0, questionCount: 0, decision: null }
+        })
+        expect(badgeForTask(noEvidence, 'in-review')).toEqual({ key: 'lanes.badge.noEvidence' })
+
+        const mergeableReviewed = task({
+            pullRequest: pull(),
+            autoReviewSummary: { headSha: 'abc', outcome: 'ok', majors: 0, minors: 1, pending: false }
+        })
+        expect(noteForTask(mergeableReviewed, 'mergeable')).toEqual({ key: 'lanes.note.mergeableReviewed', red: false })
+        expect(badgeForTask(task({ column: 'running', handoffSummary: { version: 1, evidenceCount: 2, questionCount: 0, decision: null } }), 'working')).toBeNull()
     })
 })

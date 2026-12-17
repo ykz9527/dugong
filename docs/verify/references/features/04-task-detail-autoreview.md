@@ -6,6 +6,7 @@ routes:
 components:
   - web/src/components/Tasks/TaskDetail.tsx
   - web/src/components/Tasks/TaskDetailPanel.tsx
+  - web/src/components/Tasks/TaskHandoffBanner.tsx
   - web/src/components/Tasks/TaskScheduleSection.tsx
 ---
 
@@ -16,7 +17,8 @@ components:
 - 侧栏每张任务卡悬停或选中后右侧显示 `ⓘ` 图标，点击打开 `TaskDetailPanel` 抽屉/弹窗。
 - 展示并编辑任务标题、prompt、列状态、目录/分支/worktree、运行历史（`task_runs`）、操作按钮（启动/取消/归档/删除）。
 - PR 快照区：PR 编号与链接、状态、CI 汇总、手动刷新。
-- **自动审区（C1）**：从 `GET /api/tasks/:id/auto-reviews` 读取，展示审阅模型、提交 SHA、结论（`重大 n` 红色 / `无重大` + `次要 n`）、总结及每条意见的 `file:line` 与理由；无审阅记录时整块隐藏。
+- **自动审区（C1 / C2）**：从 `GET /api/tasks/:id/auto-reviews` 读取，展示审阅模型、提交 SHA、结论（`重大 n` 红色 / `无重大` + `次要 n`）、总结及每条意见的 `file:line` 与理由（含 ast-grep 改动行规则命中）；无审阅记录时整块隐藏。
+- **顶部交付单（`TaskHandoffBanner`）**：仅对试点用户在 `review` 状态的卡于会话头下方展示三栏交付单（改动与相对上版 diff、验收项 `✓`/`?`/`✗`、证据缩略图与 ZoomableLightbox 预览 + 自动审折叠摘要），配「接受」「打回…」「合并 PR / 合并并部署」与「收起」按钮。
 - 定时计划区（`TaskScheduleSection`）：cron 表达式可读说明、时区、重叠策略、启用/暂停。
 
 ## 怎么到达
