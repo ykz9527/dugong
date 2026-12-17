@@ -1,0 +1,46 @@
+---
+id: task-sidebar-lanes
+routes:
+  - /sessions
+  - /sessions/
+components:
+  - web/src/components/Tasks/TaskSwitcher.tsx
+  - web/src/components/Tasks/lanes.ts
+  - web/src/components/SidebarHeader.tsx
+  - web/src/components/WorkspaceUser/WorkspaceUserPicker.tsx
+---
+
+# 02 · 任务侧栏与泳道
+
+## 子功能
+
+- 侧栏顶栏：应用标志、`Tasks` 标题、待关注角标计数（`countAttentionTasks`）、目录浏览入口（有 `workspaceRoots` 时出现）、Star 按钮、助理开关、问题报告图标、设置图标、新建卡 `+` 按钮。
+- 工作区用户选择器（`WorkspaceUserPicker`）：按目录前缀筛选任务与会话。
+- 分组视图：
+  - 试点用户（`WorkspaceUser.pilot === true`）：按 4 条泳道分组（`Needs you` / `In review` / `Working` / `Ready to merge` + `Done`），每行附状态小字（`CI failing`、`CI running`、`Fixing CI`、`CI passed`、`Queued` 等）。
+  - 非试点用户与 `Everyone`：保持经典 6 列分组（`Blocked`、`Review`、`Running`、`Ready`、`Backlog`、`Done`）。
+- 归档折叠区与行内快速改列选择器。
+
+## 怎么到达
+
+- 登录后默认落在 `/sessions`。
+- 切试点视角：用 `pilot-lanes` 造数后，通过顶栏下拉选 `verify-pilot`，或在 `goto` 时传 `--workspace-user <pilotUserId>`。
+
+## 怎么驱动
+
+```bash
+bun run verify -- up --seed pilot-lanes
+# 取 seed 输出中的 verify-pilot id
+bun run verify -- goto /sessions --workspace-user <pilotId> --wait-text "Pilot: CI Failure Card"
+bun run verify -- assert --text "Needs you" --text "In review" --text "Working" --text "Ready to merge" --text "Done" --no-console-errors --no-page-errors --no-failed-requests
+bun run verify -- screenshot sidebar-pilot-lanes
+```
+
+- 测经典列视图：切到 `verify-user` 或 `--workspace-user none`，断言 `Regular User Card` 可见且 `Ready to merge` 不存在。
+- 测空态：用 `--seed empty` 启动并打开 `/sessions`，确认空列表无崩溃。
+
+## 哪里容易骗人
+
+- 泳道只在 `DUGONG_PILOT_USERS` 命中**当前选中的工作区用户**且位于默认命名空间时显示；选 `Everyone` 即使 `DUGONG_PILOT_USERS` 已配，也故意保持 6 列，不要误判为 bug。
+- 仅在 `running` 列且含 `task_runs.status='running'` 的造数行会被 hub 启动时的 `reconcileOrphanedRuns` 扫到 `blocked`；验证 `Working` 泳道时注意不要给离线造数卡挂未结束的 `task_runs`。
+- 手机窄屏下选中会话后侧栏会隐藏，桌面宽屏（默认 `1440x900`）才左右分栏同时可见。
