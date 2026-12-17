@@ -89,7 +89,9 @@ export function createCliHandoffRoutes(options: {
             evidence: [...screenshotEvidence, ...plainEvidence]
         })
 
-        const refreshed = options.store.tasks.get(task.id) ?? task
+        // Clear any in-flight self-reported progress once the handoff is delivered.
+        const cleared = options.store.tasks.setProgress(task.id, task.namespace, null)
+        const refreshed = cleared ?? options.store.tasks.get(task.id) ?? task
         options.publish?.(buildHydratedTaskUpdatedEvent(options.store, refreshed, options.isReviewing))
 
         return c.json({ handoff }, 201)

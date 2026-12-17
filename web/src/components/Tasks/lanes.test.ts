@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
-import { badgeForTask, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
+import { badgeForTask, formatTaskProgress, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     return {
@@ -89,5 +89,23 @@ describe('lanes', () => {
         })
         expect(noteForTask(mergeableReviewed, 'mergeable')).toEqual({ key: 'lanes.note.mergeableReviewed', red: false })
         expect(badgeForTask(task({ column: 'running', handoffSummary: { version: 1, evidenceCount: 2, questionCount: 0, decision: null } }), 'working')).toBeNull()
+    })
+
+    it('renders agent self-reported progress in the working lane for running cards', () => {
+        const withPct = { text: 'Writing unit tests', percent: 60, updatedAt: 10 }
+        const textOnly = { text: 'Reproducing issue', updatedAt: 10 }
+        expect(formatTaskProgress(withPct)).toBe('Writing unit tests · 60%')
+        expect(formatTaskProgress(textOnly)).toBe('Reproducing issue')
+
+        const running = task({ column: 'running', progress: withPct })
+        expect(noteForTask(running, 'working')).toEqual({ text: 'Writing unit tests · 60%', red: false })
+
+        // PR problems still explain why a working card is running when CI is red.
+        const fixingCi = task({ column: 'running', pullRequest: pull({ checks: 'failing', mergeState: 'unstable' }), progress: withPct })
+        expect(noteForTask(fixingCi, 'working')).toEqual({ key: 'lanes.note.fixing.ci', red: false })
+
+        // Non-running cards waiting on CI show CI running rather than stale progress.
+        const waitingCi = task({ column: 'review', pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }), progress: withPct })
+        expect(noteForTask(waitingCi, 'working')).toEqual({ key: 'lanes.note.ciRunning', red: false })
     })
 })

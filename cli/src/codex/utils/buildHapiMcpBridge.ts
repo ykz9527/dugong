@@ -14,6 +14,7 @@ import { ASSISTANT_TOOL_NAMES } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES } from '@/claude/utils/bugfixTools';
 import { HANDOFF_TOOL_NAMES } from '@/claude/utils/handoffTools';
 import { TASK_MEMORY_TOOL_NAMES } from '@/claude/utils/taskMemoryTools';
+import { TASK_PROGRESS_TOOL_NAMES } from '@/claude/utils/taskProgressTools';
 import type { ConfirmToolGate } from '@/claude/utils/startHappyServer';
 
 /**
@@ -150,7 +151,7 @@ export async function buildHapiMcpBridge(
         }
     }
     if (!options.bugfix && !options.assistant) {
-        for (const name of [...HANDOFF_TOOL_NAMES, ...TASK_MEMORY_TOOL_NAMES]) {
+        for (const name of [...HANDOFF_TOOL_NAMES, ...TASK_MEMORY_TOOL_NAMES, ...TASK_PROGRESS_TOOL_NAMES]) {
             tools[name] = { approval_mode: 'approve' };
         }
     }

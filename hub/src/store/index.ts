@@ -80,7 +80,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 43
+export const SCHEMA_VERSION: number = 44
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -143,6 +143,7 @@ const BOARD_SCHEMA_SQL = `
         last_run_status TEXT,
         last_error TEXT,
         pull_request TEXT,
+        progress TEXT,
         archived_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
@@ -657,6 +658,7 @@ export class Store {
             40: () => this.migrateFromV40ToV41(),
             41: () => this.migrateFromV41ToV42(),
             42: () => this.migrateFromV42ToV43(),
+            43: () => this.migrateFromV43ToV44(),
         })
 
         if (currentVersion === 0) {
@@ -1450,6 +1452,11 @@ export class Store {
     /** v42->v43: dugong 2.0 handoff cards. */
     private migrateFromV42ToV43(): void {
         this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
+    }
+
+    /** v43->v44: dugong 2.0 agent self-reported task progress. */
+    private migrateFromV43ToV44(): void {
+        this.addColumnIfMissing('tasks', 'progress')
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

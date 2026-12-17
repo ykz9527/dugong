@@ -1545,6 +1545,7 @@ export default {
   'board.detail.prompt': '提示词',
   'board.detail.adoptedOpening': '对话的起点',
   'board.detail.adoptedOpeningHint': '仅作任务描述。启动任务会接着原对话继续，不会发送这段文字。',
+  'board.detail.progress': '当前进度',
   'board.detail.workdir': '目录',
   'board.detail.branch': '分支',
   'board.detail.worktree': 'worktree',

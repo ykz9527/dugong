@@ -30,14 +30,16 @@ describe('getAgySystemPromptAppend', () => {
         expect(prompt).not.toContain('skill_lookup');
     });
 
-    it('marks submit_handoff and memory_read as safe HAPI MCP tools', () => {
+    it('marks submit_handoff, memory_read, and report_progress as safe HAPI MCP tools', () => {
         expect(AGY_SAFE_HAPI_MCP_TOOLS).toContain('submit_handoff');
         expect(AGY_SAFE_HAPI_MCP_TOOLS).toContain('memory_read');
+        expect(AGY_SAFE_HAPI_MCP_TOOLS).toContain('report_progress');
     });
 
     it('appends lightweight submit_handoff and task memory guidance only on regular pilot sessions', () => {
         expect(getAgySystemPromptAppend({})).not.toContain('mcp_hapi_submit_handoff');
         expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_hapi_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_hapi_report_progress');
         expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' }, { bugfix: true })).not.toContain('mcp_hapi_submit_handoff');
         const memIndex = '- [repo] no-rgba — Use design tokens';
         expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex })).toContain('mcp_hapi_memory_read');

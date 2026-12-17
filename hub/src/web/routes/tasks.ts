@@ -5,6 +5,7 @@ import {
     MergeTaskPullRequestSchema,
     MoveTaskRequestSchema,
     RejectTaskHandoffRequestSchema,
+    TaskProgressSchema,
     TaskPullRequestSchema,
     TaskSpawnConfigSchema,
     TASK_RUN_ORIGINS,
@@ -78,6 +79,9 @@ export function toTask(row: StoredTask): Task | null {
     const pullRequest = row.pullRequest === null
         ? null
         : TaskPullRequestSchema.safeParse(row.pullRequest)
+    const progress = row.progress == null
+        ? null
+        : TaskProgressSchema.safeParse(row.progress)
 
     return {
         id: row.id,
@@ -98,6 +102,7 @@ export function toTask(row: StoredTask): Task | null {
         lastRunStatus: row.lastRunStatus,
         lastError: row.lastError,
         pullRequest: pullRequest && pullRequest.success ? pullRequest.data : null,
+        progress: progress && progress.success ? progress.data : null,
         archivedAt: row.archivedAt,
         createdAt: row.createdAt,
         updatedAt: row.updatedAt,

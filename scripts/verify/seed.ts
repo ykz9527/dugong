@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
+import { assistantRepoKey } from '@hapi/protocol'
 import { Store } from '../../hub/src/store'
 import { isPathInside } from './isolation'
 
@@ -439,6 +440,34 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         openedAt: now - 120_000
     })
 
+    // 3b. Working: reporting live semantic progress + repo memory in context
+    const progressWorkdir = `${pilotRoot}/progress`
+    const progressTask = store.tasks.create({
+        namespace,
+        title: 'Pilot: Writing Unit Tests',
+        prompt: 'Add unit tests for progress self-reporting and memory delivery.',
+        workdir: progressWorkdir,
+        column: 'running',
+        isolation: 'worktree',
+        spawn: { flavor: 'codex', model: 'gpt-5.4' }
+    })
+    store.tasks.setProgress(progressTask.id, namespace, {
+        text: 'Writing unit tests',
+        percent: 60,
+        updatedAt: now - 15_000
+    })
+    store.assistant.createMemory({
+        namespace,
+        workspaceUserId: pilotUser.id,
+        scope: 'repo',
+        scopeRef: assistantRepoKey(progressWorkdir),
+        name: 'design-tokens-only',
+        description: 'Use --app-* tokens from web/DESIGN.md; never hardcode rgba()',
+        type: 'feedback',
+        body: 'All web UI colors must come from CSS tokens defined in web/DESIGN.md.',
+        author: 'human'
+    })
+
     // 4. Mergeable: green CI and clean merge state
     const mergeableTask = store.tasks.create({
         namespace,
@@ -521,6 +550,7 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         { id: redTask.id, title: redTask.title, column: 'review', sessionId: redSession.id },
         { id: reviewTask.id, title: reviewTask.title, column: 'review', sessionId: reviewSession.id },
         { id: workingTask.id, title: workingTask.title, column: 'running', sessionId: null },
+        { id: progressTask.id, title: progressTask.title, column: 'running', sessionId: null },
         { id: mergeableTask.id, title: mergeableTask.title, column: 'review', sessionId: null },
         { id: doneTask.id, title: doneTask.title, column: 'done', sessionId: null },
         { id: regularTask.id, title: regularTask.title, column: 'review', sessionId: null }

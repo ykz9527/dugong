@@ -20,6 +20,7 @@ import { approveForSessionOptions } from '@/lib/permissionApproval'
 import { queryKeys } from '@/lib/query-keys'
 import { formatTaskError } from '@/lib/taskError'
 import { useTranslation } from '@/lib/use-translation'
+import { formatTaskProgress } from './lanes'
 import { TaskColumnSelect } from './TaskColumnSelect'
 import { TaskScheduleSection } from './TaskScheduleSection'
 
@@ -316,6 +317,13 @@ export function TaskDetail(props: {
     // Metadata as ledger rows; built as a list so the hairlines stagger in
     // order over the rows that are actually there.
     const metaRows: Array<{ key: string; label: string; value: ReactNode }> = [
+        ...(task.progress?.text
+            ? [{
+                key: 'progress',
+                label: t('board.detail.progress'),
+                value: <span className="break-words tabular-nums">{formatTaskProgress(task.progress)}</span>
+            }]
+            : []),
         { key: 'agent', label: t('board.new.agent'), value: task.spawn.flavor }
     ]
     if (permissionOptions.length > 0) {

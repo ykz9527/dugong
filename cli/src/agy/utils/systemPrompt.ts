@@ -18,7 +18,8 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
     'display_image',
     'bug_report_progress',
     'submit_handoff',
-    'memory_read'
+    'memory_read',
+    'report_progress'
 ];
 
 const AGY_BUGFIX_TOOLS_INSTRUCTION = trimIdent(`
