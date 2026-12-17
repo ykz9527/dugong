@@ -1,0 +1,16 @@
+#!/usr/bin/env bun
+import { runVerifyCli } from './cli'
+
+runVerifyCli()
+    .then((code) => {
+        process.exit(code)
+    })
+    .catch((error) => {
+        const message = error instanceof Error ? error.message : String(error)
+        if (process.argv.includes('--json')) {
+            console.error(JSON.stringify({ ok: false, error: message }, null, 2))
+        } else {
+            console.error(`Error: ${message}`)
+        }
+        process.exit(1)
+    })
