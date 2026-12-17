@@ -147,7 +147,7 @@ function renderBanner(options: {
             </I18nProvider>
         </QueryClientProvider>
     )
-    return { ...result, acceptTaskHandoff, rejectTaskHandoff, mergeTaskPullRequest }
+    return { ...result, client, acceptTaskHandoff, rejectTaskHandoff, mergeTaskPullRequest }
 }
 
 describe('TaskHandoffBanner', () => {
@@ -201,5 +201,91 @@ describe('TaskHandoffBanner', () => {
         const running = renderBanner({ pilot: true, task: makeTask({ column: 'running' }) })
         await new Promise((r) => setTimeout(r, 30))
         expect(running.queryByTestId('task-handoff-banner')).toBeNull()
+    })
+
+    it('keeps the post-merge deploy notice visible after the task moves to done and lets the user dismiss it', async () => {
+        let currentTask = makeTask({ column: 'review' })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const mergeTaskPullRequest = vi.fn(async () => {
+            currentTask = makeTask({ column: 'done' })
+            return {
+                task: currentTask,
+                pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
+                handoff: { ...HANDOFF_V2, decision: 'merged' as const },
+                deploy: { started: false, error: 'Deploy checks paused' }
+            }
+        })
+
+        renderBanner({
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                mergeTaskPullRequest: mergeTaskPullRequest as unknown as ApiClient['mergeTaskPullRequest']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
+
+        // Task moves out of review to done, collapsing the full handoff banner into the post-merge notice bar.
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy()
+        expect(screen.getByText('Merged. Deploy not started: Deploy checks paused')).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+        expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull()
+    })
+
+    it('clears the previous screenshot blob URL when a refreshed handoff asset fails to load', async () => {
+        const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:shot-v1')
+        const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+        try {
+            const shotV1: TaskHandoff = {
+                ...HANDOFF_V2,
+                id: 'h-shot-1',
+                evidence: [{
+                    kind: 'screenshot',
+                    label: 'desktop.png',
+                    summary: '/sessions',
+                    assetId: 'asset-1',
+                    mimeType: 'image/png',
+                    url: null,
+                    passed: true
+                }]
+            }
+            const shotV2: TaskHandoff = {
+                ...shotV1,
+                id: 'h-shot-2',
+                version: 3,
+                evidence: [{
+                    ...shotV1.evidence[0],
+                    label: 'desktop-v2.png',
+                    assetId: 'asset-2'
+                }]
+            }
+            let currentHandoffs: TaskHandoff[] = [shotV1]
+            const fetchTaskHandoffAsset = vi.fn(async (_taskId: string, handoffId: string) => {
+                if (handoffId === 'h-shot-1') return new Blob(['png'], { type: 'image/png' })
+                throw new Error('asset missing')
+            })
+            const { client } = renderBanner({
+                reviews: [],
+                overrides: {
+                    getTaskHandoffs: vi.fn(async () => ({ handoffs: currentHandoffs, deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs'],
+                    fetchTaskHandoffAsset: fetchTaskHandoffAsset as unknown as ApiClient['fetchTaskHandoffAsset']
+                }
+            })
+
+            await waitFor(() => expect(screen.getByAltText('desktop.png').getAttribute('src')).toBe('blob:shot-v1'))
+
+            currentHandoffs = [shotV2]
+            await client.invalidateQueries({ queryKey: ['tasks'] })
+
+            await waitFor(() => expect(screen.getByText('desktop-v2.png')).toBeTruthy())
+            expect(screen.queryByRole('img')).toBeNull()
+            expect(revokeObjectURL).toHaveBeenCalledWith('blob:shot-v1')
+        } finally {
+            createObjectURL.mockRestore()
+            revokeObjectURL.mockRestore()
+        }
     })
 })

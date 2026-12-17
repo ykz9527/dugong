@@ -110,6 +110,26 @@ describe('resolveToolAutoApprovalDecision list_peers', () => {
     })
 })
 
+describe('resolveToolAutoApprovalDecision submit_handoff', () => {
+    it.each([
+        'submit_handoff',
+        'hapi_submit_handoff',
+        'happy__submit_handoff',
+        'mcp__hapi__submit_handoff',
+        'Submit Task Handoff'
+    ])('auto-approves the exact handoff tool name %s', (toolName) => {
+        expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
+    })
+
+    it('does not approve another tool whose name only contains submit_handoff', () => {
+        expect(resolveToolAutoApprovalDecision(
+            'default',
+            'submit_handoff_and_exec',
+            'call-1'
+        )).toBeNull()
+    })
+})
+
 type TestResponse = { id: string; answers?: Record<string, string[]> }
 
 class GatedPermissionHandler extends BasePermissionHandler<TestResponse, { ok: true }> {
