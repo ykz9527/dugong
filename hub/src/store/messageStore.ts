@@ -39,10 +39,14 @@ import {
     getMessagesAfterSeq,
     getMessageSeqById,
     truncateMessagesFromLocalId,
+    getInvokedMessageWatermarks,
+    scanSessionUserTurns,
     type CancelQueuedMessageResult,
     type LookupQueuedMessageResult,
     type LocalMessageState,
     type MessagePosition,
+    type SessionInvokedWatermark,
+    type SessionUserTurnEvent,
 } from './messages'
 
 export class MessageStore {
@@ -221,5 +225,16 @@ export class MessageStore {
         }> = []
     ): { deleted: number; inserted: number; epoch: number } {
         return truncateMessagesFromLocalId(this.db, sessionId, localId, replacement)
+    }
+
+    getInvokedMessageWatermarks(sessionIds: readonly string[]): Map<string, SessionInvokedWatermark> {
+        return getInvokedMessageWatermarks(this.db, sessionIds)
+    }
+
+    scanSessionUserTurns(
+        sessionId: string,
+        afterSeq: number = 0
+    ): { scannedRows: number; events: SessionUserTurnEvent[] } {
+        return scanSessionUserTurns(this.db, sessionId, afterSeq)
     }
 }

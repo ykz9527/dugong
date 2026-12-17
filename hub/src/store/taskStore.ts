@@ -19,6 +19,7 @@ import {
     listMisnamedTaskSessions,
     listOffBoardSessionIds,
     listTaskRuns,
+    listTaskRunsByTaskIds,
     listTasks,
     moveTask,
     reassignTaskSession,
@@ -135,6 +136,10 @@ export class TaskStore {
 
     listRuns(taskId: string, limit?: number): StoredTaskRun[] {
         return listTaskRuns(this.db, taskId, limit)
+    }
+
+    listRunsByTaskIds(taskIds: readonly string[]): StoredTaskRun[] {
+        return listTaskRunsByTaskIds(this.db, taskIds)
     }
 
     /** Every run still marked `running`, with its session. For the reattach

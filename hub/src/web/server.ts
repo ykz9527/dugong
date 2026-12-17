@@ -52,6 +52,7 @@ import { createPilot, type Pilot } from '../pilot'
 import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoutesOptions } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
 import { createCorrectionRoutes } from './routes/corrections'
+import { createTrustRoutes } from './routes/trust'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -478,6 +479,10 @@ export function createWebApp(options: {
         getSyncEngine: options.getSyncEngine,
         isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)
+    }))
+    app.route('/api', createTrustRoutes({
+        store: options.store,
+        pilot: activePilot
     }))
     app.route('/api', createGitHostRoutes(configuration.dataDir))
 

@@ -772,6 +772,26 @@ export function listTaskRuns(db: Database, taskId: string, limit?: number): Stor
     return rows.map(toStoredTaskRun)
 }
 
+/** Batch lookup of run rows for a set of tasks (newest first per chunk). */
+export function listTaskRunsByTaskIds(db: Database, taskIds: readonly string[]): StoredTaskRun[] {
+    if (taskIds.length === 0) return []
+    const results: StoredTaskRun[] = []
+    const CHUNK = 400
+    for (let i = 0; i < taskIds.length; i += CHUNK) {
+        const slice = taskIds.slice(i, i + CHUNK)
+        const placeholders = slice.map(() => '?').join(', ')
+        const rows = db.prepare(
+            `SELECT * FROM task_runs
+             WHERE task_id IN (${placeholders})
+             ORDER BY started_at DESC, rowid DESC`
+        ).all(...slice) as DbTaskRunRow[]
+        for (const row of rows) {
+            results.push(toStoredTaskRun(row))
+        }
+    }
+    return results
+}
+
 export type ReconcileOrphanedRunsResult = {
     /** Run ids flipped to `orphaned`. */
     runIds: string[]

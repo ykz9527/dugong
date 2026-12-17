@@ -17,6 +17,12 @@ export const TASK_FEEDBACK_SCHEMA_SQL = `
     );
 `
 
+export type StoredTaskFeedback = {
+    taskId: string
+    key: string
+    createdAt: number
+}
+
 export class TaskFeedbackStore {
     private readonly db: Database
 
@@ -42,5 +48,32 @@ export class TaskFeedbackStore {
 
     clear(taskId: string, prefix: string): void {
         this.db.prepare('DELETE FROM task_feedback WHERE task_id = ? AND substr(key, 1, length(?)) = ?').run(taskId, prefix, prefix)
+    }
+
+    /** Batch lookup of recorded feedback keys for a set of tasks. */
+    listByTaskIds(taskIds: readonly string[], options?: { since?: number | null }): StoredTaskFeedback[] {
+        if (taskIds.length === 0) return []
+        const since = options?.since ?? null
+        const results: StoredTaskFeedback[] = []
+        const CHUNK = 400
+        for (let i = 0; i < taskIds.length; i += CHUNK) {
+            const slice = taskIds.slice(i, i + CHUNK)
+            const placeholders = slice.map(() => '?').join(', ')
+            const rows = since !== null
+                ? this.db.prepare(`
+                    SELECT task_id, key, created_at FROM task_feedback
+                    WHERE task_id IN (${placeholders}) AND created_at >= ?
+                    ORDER BY created_at DESC
+                `).all(...slice, since) as Array<{ task_id: string; key: string; created_at: number }>
+                : this.db.prepare(`
+                    SELECT task_id, key, created_at FROM task_feedback
+                    WHERE task_id IN (${placeholders})
+                    ORDER BY created_at DESC
+                `).all(...slice) as Array<{ task_id: string; key: string; created_at: number }>
+            for (const row of rows) {
+                results.push({ taskId: row.task_id, key: row.key, createdAt: row.created_at })
+            }
+        }
+        return results
     }
 }

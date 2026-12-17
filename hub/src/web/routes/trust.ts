@@ -1,0 +1,48 @@
+import { Hono } from 'hono'
+import { TrustWindowSchema } from '@hapi/protocol'
+import type { Pilot } from '../../pilot'
+import type { Store } from '../../store'
+import { computeTrustSummary, TrustSessionTurnCache } from '../../trust/metrics'
+import type { WebAppEnv } from '../middleware/auth'
+
+/**
+ * dugong 2.0 F12 trust metrics route (`GET /api/trust/summary`).
+ *
+ * Pilot-scoped: workspace users outside `DUGONG_PILOT_USERS` receive 403.
+ */
+export function createTrustRoutes(options: {
+    store: Store
+    pilot: Pilot
+    cache?: TrustSessionTurnCache
+}): Hono<WebAppEnv> {
+    const { store, pilot } = options
+    const cache = options.cache ?? new TrustSessionTurnCache()
+    const app = new Hono<WebAppEnv>()
+
+    app.get('/trust/summary', async (c) => {
+        const workspaceUserId = c.req.query('workspaceUser')?.trim()
+        if (!workspaceUserId) {
+            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+        }
+
+        const rawWindow = c.req.query('window')?.trim() || '30d'
+        const parsedWindow = TrustWindowSchema.safeParse(rawWindow)
+        if (!parsedWindow.success) {
+            return c.json({ error: 'Invalid window; expected 7d, 30d, or all' }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        if (!user) {
+            return c.json({ error: 'Workspace user not found' }, 404)
+        }
+        if (!pilot.includesUser(user)) {
+            return c.json({ error: 'Trust metrics are only enabled for pilot users' }, 403)
+        }
+
+        const summary = await computeTrustSummary(store, user, parsedWindow.data, { cache })
+        return c.json(summary)
+    })
+
+    return app
+}

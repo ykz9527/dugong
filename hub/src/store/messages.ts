@@ -6,7 +6,12 @@ import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
 import { getLiveReasoningStreamId, unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 
 import type { StoredMessage } from './types'
-import { decodeMessageContent, encodeMessageContent, truncateOversizedMessageContent } from './contentCodec'
+import {
+    decodeMessageContent,
+    decompressContentBytes,
+    encodeMessageContent,
+    truncateOversizedMessageContent
+} from './contentCodec'
 
 type DbMessageRow = {
     id: string
@@ -1319,4 +1324,148 @@ export function truncateMessagesFromLocalId(
         const epoch = bumpMessageEpoch(db, sessionId)
         return { deleted: deleted.changes, inserted, epoch }
     })()
+}
+
+export type SessionInvokedWatermark = {
+    invokedCount: number
+    maxInvokedSeq: number
+    epoch: number
+}
+
+export type SessionUserTurnAutomationKind = 'ci' | 'conflict' | 'review' | 'autoreview' | 'other'
+
+export type SessionUserTurnEvent =
+    | { kind: 'human'; seq: number; invokedAt: number }
+    | { kind: 'automation'; automation: SessionUserTurnAutomationKind; seq: number; invokedAt: number }
+
+const USER_ROLE_NEEDLE = Buffer.from('"role":"user"')
+
+function asPlainObject(value: unknown): Record<string, unknown> | null {
+    return value !== null && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : null
+}
+
+function normalizeAutomationKind(raw: unknown): SessionUserTurnAutomationKind {
+    if (raw === 'ci' || raw === 'conflict' || raw === 'review' || raw === 'autoreview') {
+        return raw
+    }
+    return 'other'
+}
+
+/**
+ * Watermarks per session (`invokedCount`, `maxInvokedSeq`, `epoch`) so callers
+ * caching per-session turn scans can detect append-only increments vs edits.
+ */
+export function getInvokedMessageWatermarks(
+    db: Database,
+    sessionIds: readonly string[]
+): Map<string, SessionInvokedWatermark> {
+    const result = new Map<string, SessionInvokedWatermark>()
+    if (sessionIds.length === 0) return result
+    const CHUNK = 400
+    for (let i = 0; i < sessionIds.length; i += CHUNK) {
+        const slice = sessionIds.slice(i, i + CHUNK)
+        const placeholders = slice.map(() => '?').join(', ')
+        const msgRows = db.prepare(`
+            SELECT session_id, COUNT(*) AS invoked_count, COALESCE(MAX(seq), 0) AS max_seq
+            FROM messages
+            WHERE session_id IN (${placeholders}) AND invoked_at IS NOT NULL
+            GROUP BY session_id
+        `).all(...slice) as Array<{ session_id: string; invoked_count: number; max_seq: number }>
+        const epochRows = db.prepare(`
+            SELECT session_id, epoch
+            FROM message_epochs
+            WHERE session_id IN (${placeholders})
+        `).all(...slice) as Array<{ session_id: string; epoch: number }>
+        const epochs = new Map<string, number>()
+        for (const row of epochRows) {
+            epochs.set(row.session_id, row.epoch)
+        }
+        for (const row of msgRows) {
+            result.set(row.session_id, {
+                invokedCount: row.invoked_count,
+                maxInvokedSeq: row.max_seq,
+                epoch: epochs.get(row.session_id) ?? 0
+            })
+        }
+        for (const sid of slice) {
+            if (!result.has(sid)) {
+                result.set(sid, {
+                    invokedCount: 0,
+                    maxInvokedSeq: 0,
+                    epoch: epochs.get(sid) ?? 0
+                })
+            }
+        }
+    }
+    return result
+}
+
+/**
+ * Scan invoked user turns (human vs hub automation) in a session, optionally
+ * starting strictly after `afterSeq`. Skips JSON parsing for agent/tool rows
+ * after checking the serialized `"role":"user"` marker.
+ */
+export function scanSessionUserTurns(
+    db: Database,
+    sessionId: string,
+    afterSeq: number = 0
+): { scannedRows: number; events: SessionUserTurnEvent[] } {
+    const rows = afterSeq > 0
+        ? db.prepare(`
+            SELECT seq, invoked_at, content
+            FROM messages
+            WHERE session_id = ? AND invoked_at IS NOT NULL AND seq > ?
+            ORDER BY seq ASC
+        `).all(sessionId, afterSeq) as Array<{ seq: number; invoked_at: number; content: string | Uint8Array }>
+        : db.prepare(`
+            SELECT seq, invoked_at, content
+            FROM messages
+            WHERE session_id = ? AND invoked_at IS NOT NULL
+            ORDER BY seq ASC
+        `).all(sessionId) as Array<{ seq: number; invoked_at: number; content: string | Uint8Array }>
+
+    const events: SessionUserTurnEvent[] = []
+    for (const row of rows) {
+        let decoded: unknown | null = null
+        if (typeof row.content === 'string') {
+            if (!row.content.includes('"role":"user"') && !row.content.includes('"role": "user"')) {
+                continue
+            }
+            decoded = decodeMessageContent(row.content)
+        } else {
+            const bytes = decompressContentBytes(row.content)
+            if (!bytes || bytes.indexOf(USER_ROLE_NEEDLE) === -1) {
+                continue
+            }
+            try {
+                decoded = JSON.parse(bytes.toString('utf8')) as unknown
+            } catch {
+                continue
+            }
+        }
+        const record = unwrapRoleWrappedRecordEnvelope(decoded)
+        if (!record || record.role !== 'user') continue
+        const inner = asPlainObject(record.content)
+        if (!inner || inner.type !== 'text' || typeof inner.text !== 'string' || inner.text.trim().length === 0) {
+            continue
+        }
+        const meta = asPlainObject(record.meta)
+        if (meta?.sentFrom === 'automation') {
+            events.push({
+                kind: 'automation',
+                automation: normalizeAutomationKind(meta.automation),
+                seq: row.seq,
+                invokedAt: row.invoked_at
+            })
+        } else {
+            events.push({
+                kind: 'human',
+                seq: row.seq,
+                invokedAt: row.invoked_at
+            })
+        }
+    }
+    return { scannedRows: rows.length, events }
 }
