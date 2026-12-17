@@ -1,0 +1,429 @@
+import { useEffect, useRef, useState } from 'react'
+import { useQueryClient } from '@tanstack/react-query'
+import {
+    CORRECTION_TARGETS,
+    type ApplyCorrectionResponse,
+    type CorrectionSuggestion,
+    type CorrectionTarget
+} from '@hapi/protocol'
+import { readableError, type ApiClient } from '@/api/client'
+import {
+    Dialog,
+    DialogContent,
+    DialogDescription,
+    DialogHeader,
+    DialogTitle
+} from '@/components/ui/dialog'
+import { Spinner } from '@/components/Spinner'
+import { queryKeys } from '@/lib/query-keys'
+import { useTranslation } from '@/lib/use-translation'
+import type { FueStatus } from '@/lib/use-fue'
+
+export type MarkCorrectionRequest = {
+    text: string
+    messageSeq?: number | null
+}
+
+function initialSingleLine(text: string, max: number): string {
+    const first = text.split(/\r?\n/).find((line) => line.trim().length > 0) ?? text
+    const collapsed = first.replace(/\s+/g, ' ').trim()
+    return collapsed.length <= max ? collapsed : `${collapsed.slice(0, max - 1).trimEnd()}…`
+}
+
+function basenameOfPath(path: string): string {
+    const trimmed = path.replace(/\/+$/, '')
+    const parts = trimmed.split('/')
+    return parts[parts.length - 1] || trimmed
+}
+
+/**
+ * dugong 2.0 "mark as correction" modal (`docs/dugong-2.0/frontend-changes.html` §5).
+ *
+ * Calls `POST /api/corrections/suggest` on open to fetch a fast model tier
+ * recommendation, falling back seamlessly to a 4-way manual picker when
+ * offline or slow. Applying `memory` writes directly to `assistant_memories`
+ * (with one-click Undo); applying `lint` / `rule` / `skill` opens a `backlog`
+ * worktree card in the source repository.
+ */
+export function MarkCorrectionDialog(props: {
+    api: ApiClient
+    workspaceUserId: string
+    sessionId: string
+    request: MarkCorrectionRequest | null
+    fueStatus?: FueStatus
+    onDismissFue?: () => void
+    onClose: () => void
+}) {
+    const { api, workspaceUserId, sessionId, request, fueStatus, onDismissFue, onClose } = props
+    const { t } = useTranslation()
+    const queryClient = useQueryClient()
+
+    const [target, setTarget] = useState<CorrectionTarget>('memory')
+    const [title, setTitle] = useState('')
+    const [description, setDescription] = useState('')
+    const [content, setContent] = useState('')
+    const [memoryScope, setMemoryScope] = useState<'repo' | 'user'>('repo')
+    const [workdir, setWorkdir] = useState<string | null>(null)
+    const [suggestion, setSuggestion] = useState<CorrectionSuggestion | null>(null)
+    const [loadingSuggest, setLoadingSuggest] = useState(false)
+    const [submitting, setSubmitting] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const [applied, setApplied] = useState<ApplyCorrectionResponse | null>(null)
+    const [undoing, setUndoing] = useState(false)
+    const [undone, setUndone] = useState(false)
+
+    // Avoid clobbering manual edits if the user starts editing while the fast model is still running.
+    const dirtyRef = useRef(false)
+
+    useEffect(() => {
+        if (!request) return
+        dirtyRef.current = false
+        const trimmed = request.text.trim()
+        setTarget('memory')
+        setTitle(initialSingleLine(trimmed, 60))
+        setDescription(initialSingleLine(trimmed, 160))
+        setContent(trimmed)
+        setMemoryScope('repo')
+        setWorkdir(null)
+        setSuggestion(null)
+        setError(null)
+        setApplied(null)
+        setUndoing(false)
+        setUndone(false)
+        setLoadingSuggest(true)
+
+        let cancelled = false
+        void api.suggestCorrection({
+            workspaceUserId,
+            sessionId,
+            messageText: trimmed,
+            messageSeq: request.messageSeq ?? null
+        }).then((res) => {
+            if (cancelled) return
+            setWorkdir(res.workdir)
+            setSuggestion(res.suggestion)
+            if (!res.workdir) setMemoryScope('user')
+            if (!dirtyRef.current) {
+                setTarget(res.suggestion.target)
+                setTitle(res.suggestion.title)
+                setDescription(res.suggestion.description)
+                setContent(res.suggestion.content)
+            }
+        }).catch(() => {
+            if (cancelled) return
+            setSuggestion({
+                target: 'memory',
+                reason: '',
+                title: initialSingleLine(trimmed, 60),
+                description: initialSingleLine(trimmed, 160),
+                content: trimmed,
+                source: 'fallback',
+                model: null
+            })
+        }).finally(() => {
+            if (!cancelled) setLoadingSuggest(false)
+        })
+
+        return () => {
+            cancelled = true
+        }
+    }, [api, workspaceUserId, sessionId, request])
+
+    const handleSubmit = async () => {
+        if (!request || submitting) return
+        const cleanTitle = title.replace(/\s+/g, ' ').trim()
+        const cleanDesc = description.replace(/\s+/g, ' ').trim()
+        const cleanContent = content.trim()
+        if (!cleanTitle || !cleanDesc || !cleanContent) return
+
+        setSubmitting(true)
+        setError(null)
+        try {
+            const res = await api.applyCorrection({
+                workspaceUserId,
+                sessionId,
+                target,
+                title: cleanTitle,
+                description: cleanDesc,
+                content: cleanContent,
+                originalMessage: request.text.trim(),
+                messageSeq: request.messageSeq ?? null,
+                ...(target === 'memory' ? { memoryScope } : {})
+            })
+            setApplied(res)
+            onDismissFue?.()
+            if (res.target === 'memory') {
+                await queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(workspaceUserId) })
+            } else {
+                await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            }
+        } catch (err) {
+            setError(readableError(err))
+        } finally {
+            setSubmitting(false)
+        }
+    }
+
+    const handleUndoMemory = async () => {
+        if (!applied || applied.target !== 'memory' || undoing) return
+        setUndoing(true)
+        setError(null)
+        try {
+            await api.deleteAssistantMemory(applied.memory.id)
+            setUndone(true)
+            await queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(workspaceUserId) })
+        } catch (err) {
+            setError(readableError(err))
+        } finally {
+            setUndoing(false)
+        }
+    }
+
+    const canSubmit = !submitting
+        && title.trim().length > 0
+        && description.trim().length > 0
+        && content.trim().length > 0
+
+    return (
+        <Dialog open={request !== null} onOpenChange={(open) => { if (!open && !submitting) onClose() }}>
+            <DialogContent className="max-w-xl" data-testid="mark-correction-dialog">
+                <DialogHeader>
+                    <DialogTitle>{t('correction.dialog.title')}</DialogTitle>
+                    <DialogDescription>{t('correction.dialog.subtitle')}</DialogDescription>
+                </DialogHeader>
+
+                {fueStatus === 'engaging' && onDismissFue ? (
+                    <div className="mt-3 flex items-start gap-3 border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3 py-2 text-xs">
+                        <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-[var(--app-fg)]">{t('correction.fueTitle')}</div>
+                            <p className="mt-0.5 text-[var(--app-hint)]">{t('correction.fueBody')}</p>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={onDismissFue}
+                            className="shrink-0 cursor-pointer rounded-full border border-[var(--app-fg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-fg)] hover:bg-[var(--app-fg)] hover:text-[var(--app-bg)]"
+                        >
+                            {t('correction.fueGotIt')}
+                        </button>
+                    </div>
+                ) : null}
+
+                {applied ? (
+                    <div className="mt-4 space-y-4">
+                        <div
+                            role="status"
+                            data-testid="mark-correction-result"
+                            className="border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3.5 py-3 text-sm text-[var(--app-fg)]"
+                        >
+                            {undone ? (
+                                <span>{t('correction.done.undone')}</span>
+                            ) : applied.target === 'memory' ? (
+                                <span>{t('correction.done.memory', { name: applied.memory.name })}</span>
+                            ) : (
+                                <span>{t('correction.done.card', { title: applied.task.title })}</span>
+                            )}
+                        </div>
+
+                        {error ? (
+                            <p role="alert" className="text-xs text-[var(--app-accent)]">{error}</p>
+                        ) : null}
+
+                        <div className="flex items-center justify-end gap-2">
+                            {applied.target === 'memory' && !undone ? (
+                                <button
+                                    type="button"
+                                    disabled={undoing}
+                                    onClick={() => void handleUndoMemory()}
+                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1.5 text-xs font-semibold text-[var(--app-fg)] disabled:opacity-50"
+                                >
+                                    {t('correction.done.undo')}
+                                </button>
+                            ) : null}
+                            <button
+                                type="button"
+                                onClick={onClose}
+                                className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-4 py-1.5 text-xs font-semibold text-[var(--app-bg)]"
+                            >
+                                {t('button.close')}
+                            </button>
+                        </div>
+                    </div>
+                ) : (
+                    <form
+                        className="mt-4 space-y-4"
+                        onSubmit={(event) => {
+                            event.preventDefault()
+                            void handleSubmit()
+                        }}
+                    >
+                        {/* Classifier status / reason */}
+                        {loadingSuggest ? (
+                            <div className="flex items-center gap-2 text-xs text-[var(--app-hint)]">
+                                <Spinner size="sm" label={null} className="text-current" />
+                                <span>{t('correction.dialog.classifying')}</span>
+                            </div>
+                        ) : suggestion?.source === 'model' ? (
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                                {suggestion.model ? (
+                                    <span className="font-semibold text-[var(--app-fg)]">
+                                        {t('correction.dialog.recommendedBy', { model: suggestion.model })}
+                                    </span>
+                                ) : null}
+                                {suggestion.reason ? (
+                                    <span className="text-[var(--app-hint)]">{suggestion.reason}</span>
+                                ) : null}
+                            </div>
+                        ) : suggestion?.source === 'fallback' ? (
+                            <p className="text-xs text-[var(--app-hint)]">{t('correction.dialog.fallbackHint')}</p>
+                        ) : null}
+
+                        {/* 4-tier selector */}
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            {CORRECTION_TARGETS.map((option) => {
+                                const selected = target === option
+                                const isRecommended = suggestion?.source === 'model' && suggestion.target === option
+                                return (
+                                    <button
+                                        key={option}
+                                        type="button"
+                                        data-testid={`correction-target-${option}`}
+                                        onClick={() => {
+                                            dirtyRef.current = true
+                                            setTarget(option)
+                                        }}
+                                        className={`flex cursor-pointer flex-col items-start gap-0.5 border px-3 py-2 text-left transition-colors duration-300 ${
+                                            selected
+                                                ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                : 'border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
+                                        }`}
+                                    >
+                                        <span className="flex w-full items-center gap-1.5 text-xs font-semibold">
+                                            <span>{t(`correction.target.${option}`)}</span>
+                                            {isRecommended ? (
+                                                <span
+                                                    className={`ml-auto rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
+                                                        selected
+                                                            ? 'border-[var(--app-bg)] text-[var(--app-bg)]'
+                                                            : 'border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                    }`}
+                                                >
+                                                    {t('correction.dialog.recommended')}
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                        <span className={`text-[11px] ${selected ? 'opacity-80' : 'text-[var(--app-hint)]'}`}>
+                                            {t(`correction.target.${option}Hint`)}
+                                        </span>
+                                    </button>
+                                )
+                            })}
+                        </div>
+
+                        {/* Memory scope toggle when target === memory and workdir exists */}
+                        {target === 'memory' && workdir ? (
+                            <div className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="text-[var(--app-hint)]">{t('correction.field.scope')}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setMemoryScope('repo')}
+                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
+                                        memoryScope === 'repo'
+                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                    }`}
+                                >
+                                    {t('correction.scope.repo', { repo: basenameOfPath(workdir) })}
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={() => setMemoryScope('user')}
+                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
+                                        memoryScope === 'user'
+                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                    }`}
+                                >
+                                    {t('correction.scope.user')}
+                                </button>
+                            </div>
+                        ) : null}
+
+                        {/* Editable title / description / content */}
+                        <div className="space-y-3">
+                            <label className="block">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.title')}</span>
+                                <input
+                                    type="text"
+                                    value={title}
+                                    maxLength={80}
+                                    disabled={submitting}
+                                    onChange={(event) => {
+                                        dirtyRef.current = true
+                                        setTitle(event.target.value)
+                                    }}
+                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
+                                />
+                            </label>
+
+                            <label className="block">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.description')}</span>
+                                <input
+                                    type="text"
+                                    value={description}
+                                    maxLength={200}
+                                    disabled={submitting}
+                                    onChange={(event) => {
+                                        dirtyRef.current = true
+                                        setDescription(event.target.value)
+                                    }}
+                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-xs text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
+                                />
+                            </label>
+
+                            <label className="block">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.content')}</span>
+                                <textarea
+                                    rows={4}
+                                    value={content}
+                                    maxLength={6000}
+                                    disabled={submitting}
+                                    onChange={(event) => {
+                                        dirtyRef.current = true
+                                        setContent(event.target.value)
+                                    }}
+                                    className="mt-1 w-full resize-y border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-xs leading-relaxed text-[var(--app-fg)] focus:border-[var(--app-fg)] focus:outline-none"
+                                />
+                            </label>
+                        </div>
+
+                        {error ? (
+                            <p role="alert" className="text-xs text-[var(--app-accent)]">{error}</p>
+                        ) : null}
+
+                        <div className="flex items-center justify-end gap-2 border-t border-[var(--app-border)] pt-3">
+                            <button
+                                type="button"
+                                disabled={submitting}
+                                onClick={onClose}
+                                className="cursor-pointer px-3 py-1.5 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                            >
+                                {t('button.cancel')}
+                            </button>
+                            <button
+                                type="submit"
+                                disabled={!canSubmit}
+                                className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-4 py-1.5 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                            >
+                                {submitting
+                                    ? t('correction.submit.saving')
+                                    : target === 'memory'
+                                        ? t('correction.submit.memory')
+                                        : t('correction.submit.card')}
+                            </button>
+                        </div>
+                    </form>
+                )}
+            </DialogContent>
+        </Dialog>
+    )
+}

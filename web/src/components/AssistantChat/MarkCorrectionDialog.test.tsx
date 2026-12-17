@@ -1,0 +1,154 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ApiClient } from '@/api/client'
+import { I18nProvider } from '@/lib/i18n-context'
+import { MarkCorrectionDialog } from './MarkCorrectionDialog'
+
+afterEach(() => {
+    cleanup()
+})
+
+function renderDialog(options: {
+    suggestImpl?: ApiClient['suggestCorrection']
+    applyImpl?: ApiClient['applyCorrection']
+    deleteMemoryImpl?: ApiClient['deleteAssistantMemory']
+    fueStatus?: 'unseen' | 'engaging' | 'acknowledged'
+} = {}) {
+    const suggestCorrection = options.suggestImpl ?? vi.fn(async () => ({
+        workdir: '/home/kzz/dugong',
+        suggestion: {
+            target: 'lint' as const,
+            reason: 'Color literals are mechanically checkable with ast-grep.',
+            title: 'Ban rgba literals in components',
+            description: 'Use DESIGN.md CSS tokens instead of rgba.',
+            content: 'Add an ast-grep rule forbidding rgba() literals in web/src/components.',
+            source: 'model' as const,
+            model: 'gemini-4-carbon-low'
+        }
+    }))
+    const applyCorrection = options.applyImpl ?? vi.fn(async (payload) => {
+        if (payload.target === 'memory') {
+            return {
+                target: 'memory' as const,
+                memory: {
+                    id: 'mem-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-kzz',
+                    scope: payload.memoryScope === 'user' ? 'user' as const : 'repo' as const,
+                    scopeRef: payload.memoryScope === 'user' ? 'u-kzz' : '/home/kzz/dugong',
+                    name: payload.title,
+                    description: payload.description,
+                    type: 'feedback' as const,
+                    body: payload.content,
+                    createdBy: 'human' as const,
+                    lastEditedBy: 'human' as const,
+                    source: { sessionId: 's-1', messageSeq: null },
+                    previous: null,
+                    createdAt: 1,
+                    updatedAt: 1
+                }
+            }
+        }
+        return {
+            target: payload.target,
+            task: {
+                id: 't-new',
+                namespace: 'default',
+                title: payload.title,
+                prompt: payload.content,
+                column: 'backlog' as const,
+                machineId: 'm-1',
+                workdir: '/home/kzz/dugong',
+                isolation: 'worktree' as const,
+                worktreeName: null,
+                baseRef: null,
+                branch: null,
+                worktreePath: null,
+                spawn: { flavor: 'claude' as const },
+                currentSessionId: null,
+                lastRunId: null,
+                lastRunStatus: null,
+                lastError: null,
+                pullRequest: null,
+                archivedAt: null,
+                createdAt: 1,
+                updatedAt: 1,
+                seq: 1
+            }
+        }
+    })
+    const deleteAssistantMemory = options.deleteMemoryImpl ?? vi.fn(async () => {})
+    const onDismissFue = vi.fn()
+    const onClose = vi.fn()
+
+    const api = {
+        suggestCorrection,
+        applyCorrection,
+        deleteAssistantMemory
+    } as unknown as ApiClient
+
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const result = render(
+        <QueryClientProvider client={client}>
+            <I18nProvider>
+                <MarkCorrectionDialog
+                    api={api}
+                    workspaceUserId="u-kzz"
+                    sessionId="s-1"
+                    request={{ text: 'Do not write rgba in components; use DESIGN.md tokens.' }}
+                    fueStatus={options.fueStatus ?? 'engaging'}
+                    onDismissFue={onDismissFue}
+                    onClose={onClose}
+                />
+            </I18nProvider>
+        </QueryClientProvider>
+    )
+
+    return { ...result, suggestCorrection, applyCorrection, deleteAssistantMemory, onDismissFue, onClose }
+}
+
+describe('MarkCorrectionDialog', () => {
+    it('loads model suggestion, allows FUE dismiss, and creates a backlog card for lint rules', async () => {
+        const { applyCorrection, onDismissFue } = renderDialog()
+
+        await waitFor(() => expect(screen.getByText(/Suggested by gemini-4-carbon-low/)).toBeTruthy())
+        expect(screen.getByText('Recommended')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+        expect((screen.getByDisplayValue('Ban rgba literals in components') as HTMLInputElement)).toBeTruthy()
+
+        // Affirmative FUE dismiss button works cleanly.
+        fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
+        expect(onDismissFue).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(screen.getByRole('button', { name: 'Create backlog card' }))
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            workspaceUserId: 'u-kzz',
+            sessionId: 's-1',
+            target: 'lint',
+            title: 'Ban rgba literals in components'
+        })))
+        await waitFor(() => expect(screen.getByText('Created backlog card: Ban rgba literals in components')).toBeTruthy())
+    })
+
+    it('falls back cleanly to manual selection, saves assistant memory, and supports one-click undo', async () => {
+        const { applyCorrection, deleteAssistantMemory } = renderDialog({
+            suggestImpl: vi.fn(async () => { throw new Error('runner offline') }) as unknown as ApiClient['suggestCorrection'],
+            fueStatus: 'acknowledged'
+        })
+
+        await waitFor(() => expect(screen.getByText('Model suggestion unavailable — pick a tier manually.')).toBeTruthy())
+        fireEvent.click(screen.getByTestId('correction-target-memory'))
+        fireEvent.click(screen.getByRole('button', { name: 'Save to memory' }))
+
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            target: 'memory'
+        })))
+        await waitFor(() => expect(screen.getByText(/Saved to assistant memory:/)).toBeTruthy())
+
+        fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+        await waitFor(() => expect(deleteAssistantMemory).toHaveBeenCalledWith('mem-1'))
+        await waitFor(() => expect(screen.getByText('Memory removed.')).toBeTruthy())
+    })
+})

@@ -22,6 +22,9 @@ import { useTerminalToolDisplayMode } from '@/hooks/useTerminalToolDisplayMode'
 import { useTranslation } from '@/lib/use-translation'
 import { CloseIcon } from '@/components/icons'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
+import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
+import { useFue } from '@/lib/use-fue'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
@@ -1747,6 +1750,17 @@ export function HappyThread(props: {
         })
     }, [props.session])
 
+    const { activeUser } = useActiveWorkspaceUser(
+        typeof props.api?.getWorkspaceUsers === 'function' ? props.api : null
+    )
+    const correctionFue = useFue('mark-correction')
+    const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
+    const canMarkCorrection = activeUser?.pilot === true && props.metadata?.role !== 'assistant'
+    const handleMarkCorrection = useCallback((payload: { text: string }) => {
+        correctionFue.engage()
+        setCorrectionRequest({ text: payload.text })
+    }, [correctionFue.engage])
+
     const chatContextValue = useMemo<HappyChatContextValue>(() => ({
                 api: props.api,
                 sessionId: props.sessionId,
@@ -1768,7 +1782,11 @@ export function HappyThread(props: {
                 isLoadingMoreMessages: props.isLoadingMoreMessages,
                 onNestedScrollFollowChange: handleNestedScrollFollowChange,
                 loadOlderMessagesPreservingScroll: loadOlderFromConsumer,
-                onRunInTerminal: props.onRunInTerminal
+                onRunInTerminal: props.onRunInTerminal,
+                ...(canMarkCorrection ? {
+                    onMarkCorrection: handleMarkCorrection,
+                    correctionFueStatus: correctionFue.status
+                } : {})
     }), [
         props.api,
         props.sessionId,
@@ -1791,6 +1809,9 @@ export function HappyThread(props: {
         handleNestedScrollFollowChange,
         loadOlderFromConsumer,
         props.onRunInTerminal,
+        canMarkCorrection,
+        handleMarkCorrection,
+        correctionFue.status,
     ])
 
     return (
@@ -1883,6 +1904,17 @@ export function HappyThread(props: {
                     sourceContentWidth={shareTurn?.sourceContentWidth ?? null}
                     onClose={() => setShareTurn(null)}
                 />
+                {canMarkCorrection && activeUser ? (
+                    <MarkCorrectionDialog
+                        api={props.api}
+                        workspaceUserId={activeUser.id}
+                        sessionId={props.sessionId}
+                        request={correctionRequest}
+                        fueStatus={correctionFue.status}
+                        onDismissFue={correctionFue.dismiss}
+                        onClose={() => setCorrectionRequest(null)}
+                    />
+                ) : null}
             </ThreadPrimitive.Root>
         </HappyChatProvider>
     )

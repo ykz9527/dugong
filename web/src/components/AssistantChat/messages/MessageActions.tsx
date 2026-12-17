@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 import { ShareTurnButton } from './ShareTurnButton'
 import { MessageActionButton } from './MessageActionButton'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import { FueDot } from '@/components/Fue'
 
 export type MessageHistoryAction = {
     kind: 'forkCurrent' | 'forkAtMessage' | 'rewind'
@@ -26,6 +27,8 @@ type MessageActionsProps = {
     historyActionPending?: boolean
     onFork?: () => Promise<void>
     onRewind?: () => Promise<void>
+    onMarkCorrection?: () => void
+    showCorrectionFueDot?: boolean
 }
 
 type MessageActionsAuiState = {
@@ -54,7 +57,9 @@ export function MessageActions({
     showRewind = false,
     historyActionPending = false,
     onFork,
-    onRewind
+    onRewind,
+    onMarkCorrection,
+    showCorrectionFueDot = false
 }: MessageActionsProps) {
     const { copied, copy } = useCopyToClipboard()
     const { t } = useTranslation()
@@ -104,6 +109,18 @@ export function MessageActions({
         </MessageActionButton>
     ) : null
 
+    const markCorrectionButton = onMarkCorrection ? (
+        <button
+            type="button"
+            data-testid="mark-correction-button"
+            onClick={onMarkCorrection}
+            className="relative inline-flex cursor-pointer items-center rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-2 py-0 text-[11px] font-medium leading-4 text-[var(--app-hint)] transition-colors duration-300 hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]"
+        >
+            {t('correction.action')}
+            {showCorrectionFueDot ? <FueDot pulsing /> : null}
+        </button>
+    ) : null
+
     return (
         <>
             <div
@@ -112,6 +129,7 @@ export function MessageActions({
                     align === 'end' ? 'justify-end' : 'justify-start'
                 )}
             >
+                {align === 'end' ? markCorrectionButton : null}
                 {align === 'end' ? <DesktopTimestamp /> : null}
                 {align === 'end' && hasMetadata && metadata ? <MessageInfoPopover metadata={metadata} /> : null}
                 {align === 'end' ? shareButton : null}

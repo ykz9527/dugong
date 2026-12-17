@@ -7,6 +7,7 @@ components:
   - web/src/components/SessionHeader.tsx
   - web/src/components/SessionActionMenu.tsx
   - web/src/components/Tasks/TaskHandoffBanner.tsx
+  - web/src/components/AssistantChat/MarkCorrectionDialog.tsx
   - web/src/components/AssistantChat/messages/UserMessage.tsx
   - web/src/components/ToolCard/ToolGroupCard.tsx
 ---
@@ -18,6 +19,7 @@ components:
 - 顶部 `SessionHeader`：标题、agent 图标、机器名、模型、文件/大纲/`⋯` 动作菜单（重命名、导出、报告问题等）。
 - 消息流渲染：用户消息、agent 文本/Markdown/代码块/Mermaid 图、推理折叠块、工具调用卡（含 MCP）、计划更新卡（`plan_update`）。
 - **自动化消息（B2 / C1）**：带 `meta.sentFrom='automation'` 与 `meta.automation` 的消息靠左渲染在细框内，带 `[data-hapi-automation="<kind>"]` 胶囊标签（`自动 · CI 反馈 / 冲突 / 审阅意见 / 自动审`），不显示成用户灰底气泡。
+- **标为纠正（试点用户）**：普通用户消息悬停操作条出现 `[data-testid="mark-correction-button"]`（「标为纠正」，带首次 FUE 红点），点击打开 `MarkCorrectionDialog`（自动请求 `/api/corrections/suggest` 推荐 `lint` / `rule` / `skill` / `memory` 层级，无 runner 时降级手动四选一；`memory` 直写助手记忆并支持一键撤销，`lint`/`rule`/`skill` 在当前仓库开 `backlog` 沉淀卡）。
 - 输入框与补全：`/` 斜杠命令、`$` skill、`@` 会话/文件引用、附件上传、草稿持久化、发送失败恢复与「重新打开」按钮。
 - URL 查询 `?outline=true` 自动打开消息大纲抽屉。
 
