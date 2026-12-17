@@ -2,7 +2,7 @@
 
 面向人与其他会话的验证入口：新会话只读 [SKILL.md](./SKILL.md) 和对应功能文件，就能用 `dugong-verify` 驱动任意页面并产出证据。
 
-## 功能地图（17 个功能）
+## 功能地图（18 个功能）
 
 | # | 功能文件 | 覆盖路由 / 入口 | 推荐造数预设 |
 |---|---|---|---|
@@ -23,6 +23,7 @@
 | 15 | [设置：Git 托管平台](./references/features/15-settings-git-host.md) | `/settings/git-host` | `basic` |
 | 16 | [设置：存储与用量](./references/features/16-settings-storage-usage.md) | `/settings/storage`、`/settings/usage` | `basic` |
 | 17 | [共享落地页](./references/features/17-share-target.md) | `/share`、`/sessions/new` | `basic` |
+| 18 | [设置：信任面板](./references/features/18-settings-trust.md) | `/settings/trust`（仅试点用户） | `pilot-lanes` |
 
 ## 跨页面旅程
 

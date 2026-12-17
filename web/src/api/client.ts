@@ -104,7 +104,9 @@ import type {
     TaskRun,
     TaskSchedule,
     TaskScheduleInput,
-    TaskScheduleSlot
+    TaskScheduleSlot,
+    TrustSummaryResponse,
+    TrustWindow
 } from '@hapi/protocol'
 import type {
     AnswerAssistantQuestionResponse,
@@ -1958,5 +1960,14 @@ export class ApiClient {
             throw new ApiError(`Failed to fetch screenshot (${response.status})`, response.status)
         }
         return await response.blob()
+    }
+
+    /** dugong 2.0 F12: pilot-only trust metrics summary. */
+    async getTrustSummary(workspaceUserId: string, window: TrustWindow = '30d'): Promise<TrustSummaryResponse> {
+        const params = new URLSearchParams({
+            workspaceUser: workspaceUserId,
+            window
+        })
+        return await this.request<TrustSummaryResponse>(`/api/trust/summary?${params.toString()}`)
     }
 }

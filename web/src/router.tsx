@@ -108,6 +108,7 @@ const SettingsAboutPage = lazyRouteComponent(() => import('@/routes/settings/abo
 const SettingsGitHostPage = lazyRouteComponent(() => import('@/routes/settings/git-host'))
 const SettingsStoragePage = lazyRouteComponent(() => import('@/routes/settings/storage'))
 const SettingsUsagePage = lazyRouteComponent(() => import('@/routes/settings/usage'))
+const SettingsTrustPage = lazyRouteComponent(() => import('@/routes/settings/trust'))
 const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/settings/bug-reports'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
 
@@ -1330,6 +1331,12 @@ const settingsUsageRoute = createRoute({
     component: SettingsUsagePage,
 })
 
+const settingsTrustRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'trust',
+    component: SettingsTrustPage,
+})
+
 const settingsBugReportsRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'bug-reports',
@@ -1375,6 +1382,7 @@ export const routeTree = rootRoute.addChildren([
         settingsGitHostRoute,
         settingsStorageRoute,
         settingsUsageRoute,
+        settingsTrustRoute,
         settingsBugReportsRoute,
         settingsAboutRoute,
     ]),

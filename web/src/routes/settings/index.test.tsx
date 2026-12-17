@@ -25,6 +25,7 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
 
 const getHubSettings = vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false })
 const updateHubSettings = vi.fn().mockResolvedValue({ sessionSummaryContract: true, sessionSummaryInChat: false })
+const getWorkspaceUsers = vi.fn().mockResolvedValue({ workspaceUsers: [] })
 
 vi.mock('@/hooks/useColorTheme', () => ({
     useColorTheme: () => ({ colorTheme: 'default', setColorTheme }),
@@ -160,7 +161,7 @@ vi.mock('@/hooks/useChatSurfaceColors', () => ({
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: { getHubSettings, updateHubSettings },
+        api: { getHubSettings, updateHubSettings, getWorkspaceUsers },
         baseUrl: 'http://127.0.0.1:3006',
         token: context.token,
     }),

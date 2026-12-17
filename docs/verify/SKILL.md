@@ -83,6 +83,6 @@ bun run verify -- down
 8. [08 工作区目录浏览](./references/features/08-workspace-browser.md)
 9. [09 任务助理面板](./references/features/09-assistant-panel.md)
 10. [10 问题报告弹窗](./references/features/10-bug-report-dialog.md) → [11 设置：问题报告](./references/features/11-settings-bug-reports.md)
-11. [12–16 设置各子页](./README.md#功能地图17-个功能)
+11. [12–16、18 设置各子页](./README.md#功能地图18-个功能)
 12. [17 共享落地页](./references/features/17-share-target.md)
 13. [跨页面旅程（5 条）](./references/journeys.md)
