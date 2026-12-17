@@ -1,0 +1,13 @@
+id: web-no-sub-10px-text
+valid:
+  - |
+    export const A = () => <span className="text-[10px] font-semibold" />
+  - |
+    export const B = () => <span className="text-[15px] text-xs" />
+invalid:
+  - |
+    export const C = () => <span className="text-[9px] font-semibold" />
+  - |
+    export const D = () => <span className="sm:text-[8.5px]" />
+  - |
+    export const E = ({ extra }: { extra: string }) => <span className={`text-[8px] ${extra}`} />

@@ -1,0 +1,15 @@
+id: web-no-sub-10px-text
+language: tsx
+severity: warning
+files:
+  - web/src/components/**/*.tsx
+  - web/src/routes/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Font size below 10px
+note: >-
+  Per web/DESIGN.md, minimum font size is 10px (counters only).
+rule:
+  kind: string_fragment
+  regex: '(?:^|[\s"''`])(?:[a-z0-9-]+:)*text-\[[0-9](?:\.[0-9]+)?px\]'

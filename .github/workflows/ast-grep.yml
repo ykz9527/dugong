@@ -1,0 +1,31 @@
+name: ast-grep
+
+on:
+    push:
+    pull_request:
+
+jobs:
+    rules:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.3.14
+            - name: Install ast-grep
+              run: |
+                  curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip
+                  unzip -o /tmp/ast-grep.zip -d /tmp/ast-grep-bin
+                  mkdir -p "$HOME/.local/bin"
+                  install -m 0755 /tmp/ast-grep-bin/ast-grep "$HOME/.local/bin/ast-grep"
+                  echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+                  rm -rf /tmp/ast-grep.zip /tmp/ast-grep-bin
+                  "$HOME/.local/bin/ast-grep" --version
+            - name: Run ast-grep rule tests
+              run: ast-grep test --skip-snapshot-tests
+            - name: Run hub ast-grep integration tests
+              env:
+                  REQUIRE_AST_GREP: "1"
+              run: |
+                  bun install --frozen-lockfile
+                  bun test hub/src/sync/taskAutoReviewRules.test.ts

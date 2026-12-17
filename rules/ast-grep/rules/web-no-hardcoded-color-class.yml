@@ -1,0 +1,16 @@
+id: web-no-hardcoded-color-class
+language: tsx
+severity: warning
+files:
+  - web/src/components/**/*.tsx
+  - web/src/routes/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Hardcoded color in class name
+note: >-
+  Use --app-* or --p-* design tokens from web/DESIGN.md instead of arbitrary
+  hex or rgb/rgba color classes.
+rule:
+  kind: string_fragment
+  regex: '(?:^|[\s"''`])(?:[a-z0-9-]+:)*(?:bg|text|border|ring|fill|stroke|outline|shadow|from|via|to|decoration)-\[(?:#[0-9a-fA-F]{3,8}|rgba?\([^)]+\))\]'

@@ -1,0 +1,17 @@
+id: no-unscoped-pkill
+valid:
+  - |
+    process.kill(pid, 'SIGTERM')
+  - |
+    Bun.spawn(['kill', '-TERM', String(pid)])
+  - |
+    const note = 'Never use pkill here'
+invalid:
+  - |
+    Bun.spawn(['pkill', '-f', 'dugong'])
+  - |
+    execSync('pkill -9 node')
+  - |
+    spawn('bash', ['-c', `pkill -f ${name}`])
+  - |
+    Bun.spawn({ cmd: ['pkill', '-f', 'dugong'] })

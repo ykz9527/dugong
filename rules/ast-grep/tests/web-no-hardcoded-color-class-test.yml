@@ -1,0 +1,19 @@
+id: web-no-hardcoded-color-class
+valid:
+  - |
+    export const A = () => <div className="bg-[var(--app-bg)] text-[var(--app-fg)] border-[var(--app-border)]" />
+  - |
+    export const B = () => <div className="text-[15px] bg-transparent hover:bg-[var(--app-subtle-bg)]" />
+  - |
+    export const C = ({ extra }: { extra: string }) => <div className={`text-[var(--app-hint)] ${extra}`} />
+invalid:
+  - |
+    export const D = () => <div className="bg-[#ffffff] text-[var(--app-fg)]" />
+  - |
+    export const E = () => <div className="hover:text-[#d12a1e]" />
+  - |
+    export const F = () => <div className="border-[rgba(0,0,0,0.2)]" />
+  - |
+    export const G = ({ extra }: { extra: string }) => <div className={`text-[#24292f] ${extra}`} />
+  - |
+    export const H = ({ extra }: { extra: string }) => <div className={`${extra} bg-[#ffffff]`} />

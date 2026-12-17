@@ -1,4 +1,4 @@
-import { TaskSpawnConfigSchema, type TaskAutoReview, type TaskPullRequest } from '@hapi/protocol'
+import { TaskSpawnConfigSchema, type TaskAutoReview, type TaskAutoReviewFinding, type TaskPullRequest } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
 import type { TaskFeedbackKind } from './taskFeedback'
 import type { TaskReviewResult } from './taskReview'
@@ -9,6 +9,7 @@ import {
     parseAutoReview,
     reviewModelFor
 } from './taskAutoReviewPrompt'
+import type { TaskAutoReviewRuleChecker } from './taskAutoReviewRules'
 
 /**
  * dugong 2.0 step C1: a second model reviews a pilot card's PR before a
@@ -32,6 +33,29 @@ export const AUTO_REVIEW_KEY_PREFIX = 'autoreview'
 export const AUTO_REVIEW_ROUND_PREFIX = 'autoreview:'
 export const AUTO_REVIEW_LIMIT_KEY = 'autoreview-limit'
 const UNAVAILABLE_BACKOFF_MS = 10 * 60_000
+const MAX_COMBINED_FINDINGS = 12
+
+/** Merge deterministic rule hits with model findings: deduplicate, keep major first. */
+export function mergeReviewFindings(
+    ruleFindings: readonly TaskAutoReviewFinding[],
+    modelFindings: readonly TaskAutoReviewFinding[]
+): TaskAutoReviewFinding[] {
+    const merged: TaskAutoReviewFinding[] = []
+    const seen = new Set<string>()
+    for (const severity of ['major', 'minor'] as const) {
+        for (const list of [ruleFindings, modelFindings]) {
+            for (const finding of list) {
+                if (finding.severity !== severity) continue
+                const key = `${finding.file}:${finding.line ?? ''}:${finding.title.trim().toLowerCase()}`
+                if (seen.has(key)) continue
+                seen.add(key)
+                merged.push(finding)
+                if (merged.length >= MAX_COMBINED_FINDINGS) return merged
+            }
+        }
+    }
+    return merged
+}
 
 /** Nothing can answer right now (no runner online, the model call failed): try again later. */
 export class AutoReviewUnavailableError extends Error {}
@@ -41,6 +65,8 @@ export type TaskAutoReviewDeps = {
     readDiff: (pull: TaskPullRequest) => Promise<TaskReviewResult<string>>
     /** One prompt, one answer. Throws `AutoReviewUnavailableError` when it should be retried later. */
     complete: (request: { system: string; prompt: string; model: string }) => Promise<string>
+    /** Optional deterministic rule check (C2: ast-grep on added lines only). */
+    checkRules?: TaskAutoReviewRuleChecker
     deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
     escalate: (task: StoredTask, message: string) => void
     /** `DUGONG_AUTO_REVIEW_MODEL`. */
@@ -123,6 +149,16 @@ export class TaskAutoReviewService {
             answer = parseAutoReview(lastText)
         }
 
+        let ruleFindings: TaskAutoReviewFinding[] = []
+        if (this.deps.checkRules) {
+            try {
+                ruleFindings = await this.deps.checkRules(task, pull, diff.value)
+            } catch (error) {
+                this.log(`rule check of ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+        }
+
+        const findings = mergeReviewFindings(ruleFindings, answer?.findings ?? [])
         const review: TaskAutoReview = {
             taskId: task.id,
             headSha: pull.headSha,
@@ -130,13 +166,14 @@ export class TaskAutoReviewService {
             model,
             outcome: answer ? 'ok' : 'failed',
             summary: answer?.summary ?? null,
-            findings: answer?.findings ?? [],
+            findings,
             error: answer ? null : `unusable answer: ${lastText.slice(0, 200)}`,
             createdAt: now()
         }
         this.deps.store.taskAutoReviews.record(review)
         const majors = review.findings.filter((finding) => finding.severity === 'major').length
-        this.log(`reviewed ${task.id} PR #${pull.number} at ${pull.headSha.slice(0, 7)} with ${model}: ${review.outcome}, ${review.findings.length} findings (${majors} major)`)
+        const ruleNote = ruleFindings.length > 0 ? `, ${ruleFindings.length} from rules` : ''
+        this.log(`reviewed ${task.id} PR #${pull.number} at ${pull.headSha.slice(0, 7)} with ${model}: ${review.outcome}, ${review.findings.length} findings (${majors} major${ruleNote})`)
         return this.deps.store.taskAutoReviews.get(task.id, pull.headSha)
     }
 

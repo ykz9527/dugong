@@ -1,0 +1,16 @@
+id: web-no-arbitrary-radius
+language: tsx
+severity: warning
+files:
+  - web/src/components/**/*.tsx
+  - web/src/routes/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Arbitrary border radius
+note: >-
+  Per web/DESIGN.md, boxes use radius 0 and pills/dots use rounded-full.
+  Remove arbitrary rounded-[...] classes.
+rule:
+  kind: string_fragment
+  regex: '(?:^|[\s"''`])(?:[a-z0-9-]+:)*rounded(?:-[a-z]+)?-\[[^\]]+\]'

@@ -1,0 +1,32 @@
+id: web-no-inline-color-literal
+language: tsx
+severity: warning
+files:
+  - web/src/components/**/*.tsx
+  - web/src/routes/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Hardcoded inline color literal
+note: >-
+  Use CSS variables (var(--app-*) or var(--p-*)) from web/DESIGN.md instead of
+  literal hex or rgb/rgba color values in inline styles.
+rule:
+  kind: pair
+  inside:
+    kind: jsx_attribute
+    stopBy: end
+    has:
+      kind: property_identifier
+      regex: ^style$
+  all:
+    - has:
+        field: key
+        regex: ^(?:color|background|backgroundColor|borderColor|borderTopColor|borderRightColor|borderBottomColor|borderLeftColor|outlineColor|fill|stroke)$
+    - has:
+        field: value
+        any:
+          - kind: string
+            regex: '#[0-9a-fA-F]{3,8}|\brgba?\('
+          - kind: template_string
+            regex: '#[0-9a-fA-F]{3,8}|\brgba?\('

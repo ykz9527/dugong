@@ -1,0 +1,13 @@
+id: web-no-tailwind-hue
+valid:
+  - |
+    export const A = () => <span className="text-red-500 bg-[var(--app-bg)]" />
+  - |
+    export const B = () => <span className="text-[var(--app-badge-success-text)] border-[var(--app-border)]" />
+invalid:
+  - |
+    export const C = () => <span className="bg-blue-500 text-white" />
+  - |
+    export const D = () => <span className="hover:text-emerald-600" />
+  - |
+    export const E = ({ extra }: { extra: string }) => <span className={`border-purple-400 ${extra}`} />

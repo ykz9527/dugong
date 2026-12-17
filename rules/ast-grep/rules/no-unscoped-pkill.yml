@@ -1,0 +1,29 @@
+id: no-unscoped-pkill
+language: ts
+severity: error
+files:
+  - hub/src/**/*.ts
+  - cli/src/**/*.ts
+  - scripts/**/*.ts
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: Unscoped pkill process termination
+note: >-
+  Stop child processes by exact PID (process.kill(pid)) instead of pkill, which
+  can terminate unrelated sessions or its own shell.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        regex: '(?:^|\.)(?:spawn|spawnSync|exec|execSync|execFile|execFileSync)$'
+    - has:
+        field: arguments
+        has:
+          any:
+            - kind: string_fragment
+              regex: '(?:^|[\s;&|])pkill(?:\s|$)'
+            - kind: template_string
+              regex: '(?:^|[\s;&|])pkill(?:\s|$)'
+          stopBy: end

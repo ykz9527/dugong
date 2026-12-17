@@ -1,0 +1,15 @@
+id: web-no-arbitrary-radius
+valid:
+  - |
+    export const A = () => <button className="rounded-full px-3 py-1" />
+  - |
+    export const B = () => <div className="rounded-none border border-[var(--app-border)]" />
+invalid:
+  - |
+    export const C = () => <div className="rounded-[12px] p-4" />
+  - |
+    export const D = () => <div className="hover:rounded-t-[6px]" />
+  - |
+    export const E = ({ extra }: { extra: string }) => <div className={`rounded-[8px] ${extra}`} />
+  - |
+    export const F = ({ extra }: { extra: string }) => <div className={`${extra} rounded-[6px]`} />

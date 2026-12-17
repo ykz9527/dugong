@@ -9,6 +9,7 @@ import { NativeNotificationComposer } from './notifications/nativeNotificationCo
 import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
+import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
 import type { TaskFeedbackKind } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
@@ -479,7 +480,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         console.log(`[TaskPrSync] ${task.id}: ${message}`)
         if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
     }
-    // C1: one prompt on a runner, Claude with every tool off.
+    // C1 + C2: one-shot runner review plus deterministic ast-grep rule checks on added lines.
     const autoReview = new TaskAutoReviewService({
         store,
         readDiff: (pull) => taskReview.readPullDiff(pull),
@@ -493,6 +494,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 throw new AutoReviewUnavailableError(error instanceof Error ? error.message : String(error))
             }
         },
+        checkRules: createAstGrepRuleChecker(),
         deliver: deliverFeedback,
         escalate: escalateFeedback,
         modelOverride: process.env.DUGONG_AUTO_REVIEW_MODEL

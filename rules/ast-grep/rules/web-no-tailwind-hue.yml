@@ -1,0 +1,17 @@
+id: web-no-tailwind-hue
+language: tsx
+severity: warning
+files:
+  - web/src/components/**/*.tsx
+  - web/src/routes/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Non-spec Tailwind palette hue
+note: >-
+  Per web/DESIGN.md, the palette is black, white, grey, and one red accent
+  (red-* remaps to --p-red). Use --app-* design tokens instead of chromatic
+  Tailwind palette classes.
+rule:
+  kind: string_fragment
+  regex: '(?:^|[\s"''`])(?:[a-z0-9-]+:)*(?:bg|text|border|ring|fill|stroke|from|via|to)-(?:blue|indigo|violet|purple|fuchsia|pink|rose|sky|cyan|teal|emerald|lime|yellow|orange)-[0-9]{2,3}\b'

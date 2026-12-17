@@ -1,0 +1,15 @@
+id: web-no-inline-color-literal
+valid:
+  - |
+    export const A = () => <div style={{ color: 'var(--app-fg)', backgroundColor: 'var(--app-bg)' }} />
+  - |
+    export const B = () => <div style={{ width: '100px', borderColor: 'transparent' }} />
+  - |
+    export const C = () => <a href="#section">jump</a>
+invalid:
+  - |
+    export const D = () => <div style={{ color: '#d12a1e' }} />
+  - |
+    export const E = () => <div style={{ backgroundColor: 'rgba(0, 0, 0, 0.5)' }} />
+  - |
+    export const F = () => <div style={{ borderColor: `rgb(255, 0, 0)` }} />

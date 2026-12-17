@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import type { TaskPullRequest } from '@hapi/protocol'
+import type { TaskAutoReviewFinding, TaskPullRequest } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { AUTO_REVIEW_REWORK_LIMIT, AutoReviewUnavailableError, TaskAutoReviewService } from './taskAutoReview'
 
@@ -18,7 +18,12 @@ function setup(store: Store = new Store(':memory:')) {
     const calls: Array<{ model: string; prompt: string }> = []
     const delivered: Array<{ text: string; kind: string }> = []
     const escalated: string[] = []
-    const state = { reply: answer() as string | Error, deliverable: true, now: 1_000 }
+    const state = {
+        reply: answer() as string | Error,
+        ruleFindings: [] as TaskAutoReviewFinding[] | Error,
+        deliverable: true,
+        now: 1_000
+    }
     const service = new TaskAutoReviewService({
         store,
         readDiff: async () => ({ outcome: 'ok', value: DIFF }),
@@ -26,6 +31,10 @@ function setup(store: Store = new Store(':memory:')) {
             calls.push({ model, prompt })
             if (state.reply instanceof Error) throw state.reply
             return state.reply
+        },
+        checkRules: async () => {
+            if (state.ruleFindings instanceof Error) throw state.ruleFindings
+            return state.ruleFindings
         },
         deliver: async (_task, text, kind) => {
             if (!state.deliverable) return false
@@ -171,5 +180,60 @@ describe('TaskAutoReviewService', () => {
         state.reply = answer('major')
         await service.consider(task, { ...PULL, headSha: 'again' })
         expect(delivered).toHaveLength(AUTO_REVIEW_REWORK_LIMIT + 1)
+    })
+
+    it('merges deterministic rule findings into the card review and sends major rule hits back', async () => {
+        const { store, service, delivered, state, card } = setup()
+        state.reply = answer('minor')
+        state.ruleFindings = [
+            {
+                severity: 'major',
+                file: 'hub/src/worker.ts',
+                line: 3,
+                title: 'Unscoped pkill process termination',
+                detail: 'Kill by PID. [ast-grep: no-unscoped-pkill]'
+            },
+            {
+                severity: 'minor',
+                file: 'web/src/components/A.tsx',
+                line: 5,
+                title: 'Hardcoded color in class name',
+                detail: 'Use tokens. [ast-grep: web-no-hardcoded-color-class]'
+            }
+        ]
+        const task = card()
+
+        await service.consider(task, PULL)
+
+        const stored = store.taskAutoReviews.get(task.id, PULL.headSha as string)
+        expect(stored?.outcome).toBe('ok')
+        expect(stored?.findings).toHaveLength(3)
+        expect(stored?.findings[0].severity).toBe('major')
+        expect(stored?.findings[0].title).toBe('Unscoped pkill process termination')
+        expect(delivered).toHaveLength(1)
+        expect(delivered[0].text).toContain('Unscoped pkill process termination')
+        expect(delivered[0].text).not.toContain('Hardcoded color in class name')
+    })
+
+    it('keeps minor rule hits on the card only and degrades cleanly if rule checking throws', async () => {
+        const { store, service, delivered, state, card } = setup()
+        state.reply = answer()
+        state.ruleFindings = [
+            {
+                severity: 'minor',
+                file: 'web/src/components/A.tsx',
+                line: 5,
+                title: 'Arbitrary border radius',
+                detail: 'Use rounded-full or 0. [ast-grep: web-no-arbitrary-radius]'
+            }
+        ]
+        const task = card()
+        await service.consider(task, PULL)
+        expect(delivered).toHaveLength(0)
+        expect(store.taskAutoReviews.get(task.id, PULL.headSha as string)?.findings).toHaveLength(1)
+
+        state.ruleFindings = new Error('boom')
+        await service.consider(task, { ...PULL, headSha: 'bbbbbbb2222' })
+        expect(store.taskAutoReviews.get(task.id, 'bbbbbbb2222')?.outcome).toBe('ok')
     })
 })
