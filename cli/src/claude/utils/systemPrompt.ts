@@ -2,6 +2,7 @@ import { trimIdent } from "@/utils/trimIdent";
 import { buildSessionCitationSteerInstruction } from "@hapi/protocol/sessionCitation";
 import { shouldIncludeCoAuthoredBy } from "./claudeSettings";
 import { DISPLAY_IMAGE_PROMPT_CLAUDE, DISPLAY_MEDIA_PROMPT_CLAUDE, DISPLAY_VIDEO_PROMPT_CLAUDE } from "@/modules/common/displayImagePrompt";
+import { withPilotHandoffInstruction } from "@/modules/common/handoffInstruction";
 import { withSessionSummaryInstruction } from "@/modules/common/sessionSummaryInstruction";
 import { AWAIT_BACKGROUND_TASK_PROMPT_CLAUDE } from "@/modules/common/awaitBackgroundTaskPrompt";
 import { ASSISTANT_SYSTEM_PROMPT, getAssistantRole } from "../assistantRole";
@@ -38,13 +39,13 @@ const CO_AUTHORED_CREDITS = (() => trimIdent(`
  * Co-Authored-By is read once from Claude settings; session-summary contract
  * is resolved at call time so hub toggle / env apply after session bootstrap.
  */
-export function getSystemPrompt(): string {
+export function getSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
     const includeCoAuthored = shouldIncludeCoAuthoredBy();
     const base = includeCoAuthored
         ? BASE_SYSTEM_PROMPT + '\n\n' + CO_AUTHORED_CREDITS
         : BASE_SYSTEM_PROMPT;
     const withRole = getAssistantRole()
         ? base + '\n\n' + ASSISTANT_SYSTEM_PROMPT
-        : base;
-    return withSessionSummaryInstruction(withRole);
+        : withPilotHandoffInstruction(base, 'mcp__hapi__submit_handoff', env);
+    return withSessionSummaryInstruction(withRole, env);
 }

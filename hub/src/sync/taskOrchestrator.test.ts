@@ -1604,3 +1604,35 @@ describe('one name for a card and its session', () => {
         expect(sessionName('sess-1')).toBe('Release notes')
     })
 })
+
+describe('pilotHandoff spawn flag', () => {
+    it('passes pilotHandoff only for non-sandbox pilot tasks', async () => {
+        const seen: SpawnTaskSessionInput[] = []
+        const pilotOrchestrator = new TaskOrchestrator({
+            store,
+            getSession: (id) => sessions.get(id) ?? null,
+            spawnSession: async (input) => {
+                seen.push(input)
+                const sessionId = `sess-pilot-${seen.length}`
+                seedSession(sessionId)
+                return { type: 'success', sessionId }
+            },
+            sendMessage: async () => {},
+            subscribe: () => () => {},
+            isPilotTask: (task) => task.workdir.startsWith('/home/kzz'),
+            reattachWindowMs: 0
+        })
+
+        const pilotCard = makeTask({ workdir: '/home/kzz/repo' })
+        const regularCard = makeTask({ workdir: '/home/other/repo' })
+        const bugfixCard = makeTask({ workdir: '/home/kzz/repo', spawn: { flavor: 'claude', sandbox: 'bugfix' } })
+
+        await pilotOrchestrator.startTask(pilotCard.id, 'default')
+        await pilotOrchestrator.startTask(regularCard.id, 'default')
+        await pilotOrchestrator.startTask(bugfixCard.id, 'default')
+
+        expect(seen[0].pilotHandoff).toBe(true)
+        expect(seen[1].pilotHandoff).toBeUndefined()
+        expect(seen[2].pilotHandoff).toBeUndefined()
+    })
+})

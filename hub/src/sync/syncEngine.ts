@@ -243,6 +243,10 @@ export class SyncEngine {
         this.hubOwnerUserId = String(ownerUserId)
     }
 
+    setPilotHandoffPolicy(policy: ((spawn: { existingSessionId?: string }) => boolean) | null): void {
+        this.rpcGateway.pilotHandoffPolicy = policy
+    }
+
     stop(): void {
         if (this.inactivityTimer) {
             clearInterval(this.inactivityTimer)

@@ -747,13 +747,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           cwd: spawnDirectory,
           detached: true,  // Sessions stay alive when runner stops
           stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
-          env: {
-            // Make JSC collect earlier so idle wrappers keep a lower heap
-            // high-water mark. Placed before process.env so users can override it.
-            BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
-            ...process.env,
-            ...extraEnv
-          }
+          env: buildSpawnChildEnv(process.env, extraEnv, options)
         });
 
         happyProcess.stderr?.on('data', (data) => {
@@ -1760,4 +1754,29 @@ export function buildCliArgs(
     args.push('--dugong-sandbox', options.sandbox);
   }
   return args;
+}
+
+/**
+ * Build child process env for a runner-spawned session.
+ * Strips ambient `DUGONG_PILOT_HANDOFF` so non-pilot sessions never inherit it,
+ * and sets it strictly for regular pilot task sessions.
+ */
+export function buildSpawnChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  extraEnv: Record<string, string> | undefined,
+  options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'assistant' | 'sandbox'>
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {
+    // Make JSC collect earlier so idle wrappers keep a lower heap
+    // high-water mark. Placed before baseEnv so users can override it.
+    BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
+    ...baseEnv,
+    ...extraEnv
+  };
+  if (options.pilotHandoff === true && !options.assistant && !options.sandbox) {
+    env.DUGONG_PILOT_HANDOFF = '1';
+  } else {
+    delete env.DUGONG_PILOT_HANDOFF;
+  }
+  return env;
 }

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, classifyRecoveredProcessGeneration, createSpawnDeduplicator, recoverSpawnDedupe, releaseRecoveredSpawnDedupe } from './run'
+import { buildCliArgs, buildSpawnChildEnv, classifyRecoveredProcessGeneration, createSpawnDeduplicator, recoverSpawnDedupe, releaseRecoveredSpawnDedupe } from './run'
 
 describe('buildCliArgs', () => {
     it('marks a task assistant spawn and passes its directories (claude, codex and agy)', () => {
@@ -31,6 +31,26 @@ describe('buildCliArgs', () => {
         expect(agyArgs).toEqual(expect.arrayContaining([
             'agy', '--permission-mode', 'always-proceed', '--model', 'gemini-4-neon-high', '--dugong-sandbox', 'bugfix'
         ]))
+    })
+
+    it('sets DUGONG_PILOT_HANDOFF strictly for pilot task spawns and strips ambient values otherwise', () => {
+        const pilotEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, { pilotHandoff: true })
+        expect(pilotEnv.DUGONG_PILOT_HANDOFF).toBe('1')
+
+        const regularEnv = buildSpawnChildEnv({ PATH: '/bin', DUGONG_PILOT_HANDOFF: '1' }, undefined, {})
+        expect(regularEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+
+        const assistantEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, {
+            pilotHandoff: true,
+            assistant: { workspaceUserId: 'wu-1', addDirs: [] }
+        })
+        expect(assistantEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+
+        const sandboxEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, {
+            pilotHandoff: true,
+            sandbox: 'bugfix'
+        })
+        expect(sandboxEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
     })
 
     it('adds --permission-mode for valid permission mode', () => {

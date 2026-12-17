@@ -1,0 +1,32 @@
+/**
+ * Pilot-only lightweight instruction for `submit_handoff`.
+ *
+ * Enabled strictly when the runner launches a dugong 2.0 pilot task session
+ * (`DUGONG_PILOT_HANDOFF=1`). Non-pilot sessions, standalone CLI sessions,
+ * task assistants, and bugfix sandboxes never receive this text.
+ */
+
+export function isPilotHandoffEnabled(
+    env: NodeJS.ProcessEnv = process.env
+): boolean {
+    const raw = env.DUGONG_PILOT_HANDOFF?.trim().toLowerCase()
+    return raw === '1' || raw === 'true'
+}
+
+export function buildPilotHandoffInstruction(toolName: string): string {
+    return [
+        'Task handoff (pilot):',
+        `When your changes are verified and ready for human review, call "${toolName}" once with concise changes, acceptance checks (marking open decisions as "question"), and any evidence (test summaries, local screenshotPaths, or a dugong-verify evidenceDir). Skip it for plain Q&A turns with no changes to review.`
+    ].join('\n')
+}
+
+export function withPilotHandoffInstruction(
+    base: string,
+    toolName: string,
+    env: NodeJS.ProcessEnv = process.env
+): string {
+    if (!isPilotHandoffEnabled(env)) return base
+    const extra = buildPilotHandoffInstruction(toolName)
+    const trimmed = base.trimEnd()
+    return trimmed.length > 0 ? `${trimmed}\n\n${extra}` : extra
+}

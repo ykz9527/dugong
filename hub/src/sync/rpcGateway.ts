@@ -77,6 +77,8 @@ export type SpawnExtra = {
     assistant?: { workspaceUserId: string; addDirs: string[] }
     /** Bug fix card: run the agent in the bugfix sandbox. */
     sandbox?: 'bugfix'
+    /** dugong 2.0 pilot task session: enable lightweight `submit_handoff` system hint. */
+    pilotHandoff?: boolean
 }
 
 /**
@@ -84,6 +86,9 @@ export type SpawnExtra = {
  * ask: it reuses, or works in the directory of, a sandboxed session.
  */
 export type SandboxPolicy = (spawn: { directory: string; existingSessionId?: string; resumeSessionId?: string }) => 'bugfix' | undefined
+
+/** Decides whether a resumed/reopened session belongs to a dugong 2.0 pilot task. */
+export type PilotHandoffPolicy = (spawn: { existingSessionId?: string }) => boolean
 
 export class RpcTargetMissingError extends Error {
     readonly code: 'handler-not-registered' | 'socket-disconnected'
@@ -168,6 +173,8 @@ export type RpcListPiModelsResponse = PiModelsResponse
 export class RpcGateway {
     /** Set by the sync engine; see {@link SandboxPolicy}. */
     sandboxPolicy: SandboxPolicy | null = null
+    /** Set by the hub when dugong 2.0 pilot is enabled; see {@link PilotHandoffPolicy}. */
+    pilotHandoffPolicy: PilotHandoffPolicy | null = null
 
     constructor(
         private readonly io: Server,
@@ -287,6 +294,9 @@ export class RpcGateway {
         // Every spawn passes here, so a bug fix card's agent cannot be resumed,
         // reopened or forked out of its sandbox by a path that forgot to ask.
         const sandbox = extra?.sandbox ?? this.sandboxPolicy?.({ directory, existingSessionId, resumeSessionId })
+        const pilotHandoff = !extra?.assistant && !sandbox && (
+            extra?.pilotHandoff === true || this.pilotHandoffPolicy?.({ existingSessionId }) === true
+        )
         try {
             const result = await this.machineRpc(
                 machineId,
@@ -312,7 +322,8 @@ export class RpcGateway {
                     startingMode,
                     forkSession: forkSession === true,
                     ...(extra?.assistant ? { assistant: extra.assistant } : {}),
-                    ...(sandbox ? { sandbox } : {})
+                    ...(sandbox ? { sandbox } : {}),
+                    ...(pilotHandoff ? { pilotHandoff: true } : {})
                 }
             )
             if (result && typeof result === 'object') {

@@ -1,5 +1,6 @@
 import { buildSessionCitationSteerInstruction } from '@hapi/protocol/sessionCitation';
 import { getAssistantRole } from '@/claude/assistantRole';
+import { withPilotHandoffInstruction } from '@/modules/common/handoffInstruction';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 import { trimIdent } from '@/utils/trimIdent';
@@ -50,6 +51,6 @@ export function getAgySystemPromptAppend(
     }
     const base = getAssistantRole()
         ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
-        : AGY_HAPI_TOOLS_INSTRUCTION;
+        : withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_hapi_submit_handoff', env);
     return withSessionSummaryInstruction(base, env);
 }
