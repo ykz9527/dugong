@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, rmSync } from 'node:fs'
-import { dirname, resolve } from 'node:path'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { Store } from '../../hub/src/store'
 import { isPathInside } from './isolation'
@@ -341,6 +341,67 @@ function seedPilotLanes(store: Store, dbPath: string, namespace: string, result:
         ],
         error: null,
         createdAt: now - 60_000
+    })
+    store.taskHandoffs.create({
+        taskId: reviewTask.id,
+        headSha: 'bbb0000111122223333444455556666777788880',
+        changes: [
+            'Added isolated dugong-verify up/down lifecycle',
+            'Captured assertions and logs into evidence.json'
+        ],
+        checks: [
+            { text: 'Starts isolated hub and web under 1 minute', status: 'pass' }
+        ],
+        evidence: [
+            { kind: 'test', label: 'verify.e2e.test.ts (13/13)', passed: true }
+        ],
+        createdAt: now - 120_000
+    })
+    const handoffV2Id = randomUUID()
+    const shotAssetId = randomUUID()
+    const shotDir = join(dirname(dbPath), 'handoff-evidence', handoffV2Id)
+    mkdirSync(shotDir, { recursive: true, mode: 0o700 })
+    // Valid 1x1 PNG so thumbnail and lightbox load with HTTP 200 during verify runs.
+    const tinyPng = Buffer.from(
+        '89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c6368686800000037000c51065e670000000049454e44ae426082',
+        'hex'
+    )
+    writeFileSync(join(shotDir, shotAssetId), tinyPng, { mode: 0o600 })
+    store.taskHandoffs.create({
+        id: handoffV2Id,
+        taskId: reviewTask.id,
+        headSha: reviewSha,
+        changes: [
+            'Added isolated dugong-verify up/down lifecycle',
+            'Captured assertions and logs into evidence.json',
+            'Added stale-build detection in doctor'
+        ],
+        checks: [
+            { text: 'Starts isolated hub and web under 1 minute', status: 'pass' },
+            { text: 'Leaves zero stray processes after down', status: 'pass' },
+            { text: 'Keep 7-day screenshot retention?', status: 'question', detail: 'Awaiting owner decision' }
+        ],
+        evidence: [
+            {
+                kind: 'screenshot',
+                label: 'verify-desktop.png',
+                summary: '/sessions/review',
+                assetId: shotAssetId,
+                mimeType: 'image/png',
+                url: null,
+                passed: true
+            },
+            {
+                kind: 'test',
+                label: 'verify.e2e.test.ts (13/13)',
+                summary: 'All 13 assertions passed',
+                assetId: null,
+                mimeType: null,
+                url: null,
+                passed: true
+            }
+        ],
+        createdAt: now - 30_000
     })
     attachSessionToTask(dbPath, reviewTask.id, reviewSession.id, 'review', false)
 

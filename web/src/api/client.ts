@@ -94,6 +94,8 @@ import type {
     Task,
     TaskAutoReview,
     TaskColumn,
+    TaskHandoff,
+    TaskHandoffListResponse,
     TaskPullRequest,
     TaskRun,
     TaskSchedule,
@@ -1709,6 +1711,53 @@ export class ApiClient {
     /** dugong 2.0: the automatic reviews of a card's PR, newest first (empty outside the pilot). */
     async getTaskAutoReviews(taskId: string): Promise<{ reviews: TaskAutoReview[] }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/auto-reviews`)
+    }
+
+    /** dugong 2.0: versioned handoff cards for a task, newest first. */
+    async getTaskHandoffs(taskId: string): Promise<TaskHandoffListResponse> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoffs`)
+    }
+
+    async fetchTaskHandoffAsset(taskId: string, handoffId: string, assetId: string): Promise<Blob> {
+        const headers = new Headers()
+        const authToken = (this.getToken ? this.getToken() : null) ?? this.token
+        if (authToken) {
+            headers.set('authorization', `Bearer ${authToken}`)
+        }
+        const response = await fetch(
+            this.buildUrl(`/api/tasks/${encodeURIComponent(taskId)}/handoffs/${encodeURIComponent(handoffId)}/assets/${encodeURIComponent(assetId)}`),
+            { headers }
+        )
+        if (!response.ok) {
+            throw new ApiError(`Failed to fetch handoff asset (${response.status})`, response.status)
+        }
+        return await response.blob()
+    }
+
+    async acceptTaskHandoff(taskId: string): Promise<{ task: Task; handoff: TaskHandoff | null }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/accept`, { method: 'POST' })
+    }
+
+    async rejectTaskHandoff(taskId: string, reason: string): Promise<{ task: Task; handoff: TaskHandoff | null }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/reject`, {
+            method: 'POST',
+            body: JSON.stringify({ reason })
+        })
+    }
+
+    async mergeTaskPullRequest(
+        taskId: string,
+        options?: { method?: 'squash' | 'merge' | 'rebase'; deploy?: boolean }
+    ): Promise<{
+        task: Task
+        pullRequest: TaskPullRequest
+        handoff: TaskHandoff | null
+        deploy: { started: boolean; runId?: string; error?: string } | null
+    }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/merge`, {
+            method: 'POST',
+            body: JSON.stringify(options ?? {})
+        })
     }
 
     async getTaskRuns(taskId: string, limit?: number): Promise<{ runs: TaskRun[] }> {

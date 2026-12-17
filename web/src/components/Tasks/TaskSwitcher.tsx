@@ -11,7 +11,7 @@ import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneNote } from './lanes'
+import { badgeForTask, groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
 import { StatusDot, taskColumnTone } from './StatusDot'
 import { TaskColumnSelect } from './TaskColumnSelect'
 import { useTaskLifecycle } from './useTaskLifecycle'
@@ -155,6 +155,7 @@ export function TaskSwitcher(props: {
             index={index}
             task={task}
             note={lane ? noteForTask(task, lane) : null}
+            badge={lane ? badgeForTask(task, lane) : null}
             selected={
                 task.currentSessionId !== null
                 && task.currentSessionId === selectedSessionId
@@ -279,6 +280,8 @@ function TaskSwitcherRow(props: {
     task: TaskSummary
     /** Pilot lanes only: what the card is doing about its PR. */
     note?: TaskLaneNote | null
+    /** Pilot lanes only: compact evidence count pill. */
+    badge?: TaskLaneBadge | null
     selected: boolean
     pendingCount: number
     schedule?: TaskSchedule
@@ -323,6 +326,15 @@ function TaskSwitcherRow(props: {
                     className={`shrink-0 ${props.schedule.enabled ? 'opacity-70' : 'opacity-30'}`}
                 >
                     <ScheduleClockIcon className="h-3.5 w-3.5" />
+                </span>
+            ) : null}
+            {props.badge ? (
+                <span className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
+                    props.selected
+                        ? 'border-current opacity-75'
+                        : 'border-[var(--app-border)] text-[var(--app-hint)] [@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'
+                }`}>
+                    {t(props.badge.key, props.badge.params)}
                 </span>
             ) : null}
             {props.note ? (
