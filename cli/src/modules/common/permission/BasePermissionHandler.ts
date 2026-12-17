@@ -38,7 +38,13 @@ const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'happy__list_peers',
     'mcp__hapi__list_peers',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
-    'list peer sessions'
+    'list peer sessions',
+    // Self-reporting handoff card scoped server-side to the session's own pilot task.
+    'submit_handoff',
+    'hapi_submit_handoff',
+    'happy__submit_handoff',
+    'mcp__hapi__submit_handoff',
+    'submit task handoff'
 ]);
 // ping_peer / inspect_peer intentionally omitted from always-approve: they can
 // resume+inject into another session or read peer histories, so permission

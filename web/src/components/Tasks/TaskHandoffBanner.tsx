@@ -16,31 +16,78 @@ import { useTranslation } from '@/lib/use-translation'
  * the session's task is in `review` and has a submitted handoff, an open PR,
  * or an automatic review. Collapsible to a one-line summary bar.
  */
+type PostMergeNotice = {
+    taskId: string
+    text: string
+    isError: boolean
+}
+
 export function TaskHandoffBanner(props: {
     api: ApiClient | null
     sessionId: string
 }) {
     const { api, sessionId } = props
+    const { t } = useTranslation()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { tasks } = useTasks(api, { includeArchived: true })
+    const [postMergeNotice, setPostMergeNotice] = useState<PostMergeNotice | null>(null)
+
+    useEffect(() => {
+        setPostMergeNotice(null)
+    }, [sessionId])
 
     const task = useMemo(
         () => tasks.find((row) => row.currentSessionId === sessionId) ?? null,
         [tasks, sessionId]
     )
 
-    if (!api || activeUser?.pilot !== true || !task || task.column !== 'review' || task.archivedAt !== null) {
+    if (!api || activeUser?.pilot !== true || !task || task.archivedAt !== null) {
         return null
     }
 
-    return <TaskHandoffBannerInner key={task.id} api={api} task={task} />
+    if (task.column !== 'review') {
+        if (!postMergeNotice || postMergeNotice.taskId !== task.id) return null
+        return (
+            <section
+                aria-label={t('handoff.title')}
+                data-testid="task-handoff-merge-notice"
+                className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
+            >
+                <div className="mx-auto flex w-full max-w-content items-center gap-3 px-4 py-2 text-xs sm:px-6">
+                    <span
+                        role={postMergeNotice.isError ? 'alert' : 'status'}
+                        className={postMergeNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}
+                    >
+                        {postMergeNotice.text}
+                    </span>
+                    <button
+                        type="button"
+                        onClick={() => setPostMergeNotice(null)}
+                        className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                    >
+                        {t('button.dismiss')}
+                    </button>
+                </div>
+            </section>
+        )
+    }
+
+    return (
+        <TaskHandoffBannerInner
+            key={task.id}
+            api={api}
+            task={task}
+            onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
+        />
+    )
 }
 
 export function TaskHandoffBannerInner(props: {
     api: ApiClient
     task: TaskSummary
+    onMergeNotice?: (notice: { text: string; isError: boolean } | null) => void
 }) {
-    const { api, task } = props
+    const { api, task, onMergeNotice } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
 
@@ -166,14 +213,15 @@ export function TaskHandoffBannerInner(props: {
         setBusyAction('merge')
         setActionError(null)
         setActionNotice(null)
+        onMergeNotice?.(null)
         try {
             const result = await api.mergeTaskPullRequest(task.id, { method: 'squash', deploy })
             if (deploy && result.deploy) {
-                setActionNotice(
-                    result.deploy.started
-                        ? t('handoff.deployStarted')
-                        : t('handoff.deploySkipped', { error: result.deploy.error ?? '' })
-                )
+                const notice = result.deploy.started
+                    ? { text: t('handoff.deployStarted'), isError: false }
+                    : { text: t('handoff.deploySkipped', { error: result.deploy.error ?? '' }), isError: true }
+                setActionNotice(notice.text)
+                onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
         } catch (error) {
@@ -558,6 +606,7 @@ function HandoffScreenshotThumb(props: {
     const [objectUrl, setObjectUrl] = useState<string | null>(null)
 
     useEffect(() => {
+        setObjectUrl(null)
         if (!item.assetId) return
         let cancelled = false
         let createdUrl: string | null = null
@@ -568,7 +617,7 @@ function HandoffScreenshotThumb(props: {
                 setObjectUrl(createdUrl)
             })
             .catch(() => {
-                // Leave placeholder box on transient error.
+                if (!cancelled) setObjectUrl(null)
             })
         return () => {
             cancelled = true

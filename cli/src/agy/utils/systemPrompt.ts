@@ -14,7 +14,8 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
     'skill_lookup',
     'list_peers',
     'display_image',
-    'bug_report_progress'
+    'bug_report_progress',
+    'submit_handoff'
 ];
 
 const AGY_BUGFIX_TOOLS_INSTRUCTION = trimIdent(`

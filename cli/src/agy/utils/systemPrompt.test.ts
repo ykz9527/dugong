@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { setAssistantRole } from '@/claude/assistantRole';
-import { getAgySystemPromptAppend } from './systemPrompt';
+import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './systemPrompt';
 
 describe('getAgySystemPromptAppend', () => {
     afterEach(() => setAssistantRole(null));
@@ -28,5 +28,9 @@ describe('getAgySystemPromptAppend', () => {
         expect(prompt).not.toContain('ping_peer');
         expect(prompt).not.toContain('list_peers');
         expect(prompt).not.toContain('skill_lookup');
+    });
+
+    it('marks submit_handoff as a safe HAPI MCP tool', () => {
+        expect(AGY_SAFE_HAPI_MCP_TOOLS).toContain('submit_handoff');
     });
 });
