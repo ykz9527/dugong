@@ -1,4 +1,10 @@
-import { TaskSpawnConfigSchema, type TaskAutoReview, type TaskAutoReviewFinding, type TaskPullRequest } from '@hapi/protocol'
+import {
+    TaskSpawnConfigSchema,
+    type OneShotPromptFlavor,
+    type TaskAutoReview,
+    type TaskAutoReviewFinding,
+    type TaskPullRequest
+} from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
 import type { TaskFeedbackKind } from './taskFeedback'
 import type { TaskReviewResult } from './taskReview'
@@ -7,7 +13,8 @@ import {
     autoReviewFeedbackMessage,
     buildAutoReviewPrompt,
     parseAutoReview,
-    reviewModelFor
+    reviewTargetsFor,
+    type AutoReviewTarget
 } from './taskAutoReviewPrompt'
 import type { TaskAutoReviewRuleChecker } from './taskAutoReviewRules'
 
@@ -57,18 +64,30 @@ export function mergeReviewFindings(
     return merged
 }
 
+export type AutoReviewUnavailableScope = 'flavor' | 'all'
+
 /** Nothing can answer right now (no runner online, the model call failed): try again later. */
-export class AutoReviewUnavailableError extends Error {}
+export class AutoReviewUnavailableError extends Error {
+    readonly scope: AutoReviewUnavailableScope
+
+    constructor(message: string, options?: { scope?: AutoReviewUnavailableScope }) {
+        super(message)
+        this.name = 'AutoReviewUnavailableError'
+        this.scope = options?.scope ?? 'flavor'
+    }
+}
 
 export type TaskAutoReviewDeps = {
     store: Store
     readDiff: (pull: TaskPullRequest) => Promise<TaskReviewResult<string>>
     /** One prompt, one answer. Throws `AutoReviewUnavailableError` when it should be retried later. */
-    complete: (request: { system: string; prompt: string; model: string }) => Promise<string>
+    complete: (request: { system: string; prompt: string; flavor: OneShotPromptFlavor; model: string }) => Promise<string>
     /** Optional deterministic rule check (C2: ast-grep on added lines only). */
     checkRules?: TaskAutoReviewRuleChecker
     deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
     escalate: (task: StoredTask, message: string) => void
+    /** `DUGONG_AUTO_REVIEW_FLAVOR`. */
+    flavorOverride?: OneShotPromptFlavor
     /** `DUGONG_AUTO_REVIEW_MODEL`. */
     modelOverride?: string
     /** Called when a card's review starts or settles so SSE listeners refresh sidebar state. */
@@ -81,7 +100,8 @@ export class TaskAutoReviewService {
     private readonly deps: TaskAutoReviewDeps
     private readonly inFlight = new Set<string>()
     private readonly undeliveredLogged = new Set<string>()
-    private pausedUntil = 0
+    private allPausedUntil = 0
+    private readonly flavorPausedUntil = new Map<OneShotPromptFlavor, number>()
 
     constructor(deps: TaskAutoReviewDeps) {
         this.deps = deps
@@ -118,7 +138,17 @@ export class TaskAutoReviewService {
 
     private async review(task: StoredTask, pull: TaskPullRequest & { headSha: string }): Promise<TaskAutoReview | null> {
         const now = this.deps.now ?? Date.now
-        if (now() < this.pausedUntil) return null
+        const currentTime = now()
+        if (currentTime < this.allPausedUntil) return null
+
+        // An unreadable spawn config: assume a non-Claude author, so Claude reviews first.
+        const spawn = TaskSpawnConfigSchema.safeParse(task.spawn)
+        const targets = reviewTargetsFor(
+            spawn.success ? spawn.data : { flavor: 'codex' },
+            { flavor: this.deps.flavorOverride, model: this.deps.modelOverride }
+        )
+        const activeTargets = targets.filter((target) => currentTime >= (this.flavorPausedUntil.get(target.flavor) ?? 0))
+        if (activeTargets.length === 0) return null
 
         const diff = await this.deps.readDiff(pull)
         if (diff.outcome !== 'ok') {
@@ -135,30 +165,53 @@ export class TaskAutoReviewService {
             this.deps.store.taskAutoReviews.record(failed)
             return failed
         }
-        // An unreadable spawn config: assume a non-Claude author, so Claude reviews.
-        const spawn = TaskSpawnConfigSchema.safeParse(task.spawn)
-        const model = reviewModelFor(spawn.success ? spawn.data : { flavor: 'codex' }, this.deps.modelOverride)
         const prompt = buildAutoReviewPrompt({ taskTitle: task.title, taskPrompt: task.prompt, prTitle: pull.title, diff: diff.value })
 
+        let usedTarget: AutoReviewTarget | null = null
         let answer: ReturnType<typeof parseAutoReview> = null
         let lastText = ''
-        for (let attempt = 0; attempt < 2 && !answer; attempt += 1) {
-            try {
-                lastText = await this.deps.complete({
-                    system: AUTO_REVIEW_SYSTEM_PROMPT,
-                    prompt: attempt === 0 ? prompt : `${prompt}\n\nYour last answer was not one valid JSON object in the format above. Reply with the JSON object only.`,
-                    model
-                })
-            } catch (error) {
-                if (error instanceof AutoReviewUnavailableError) {
-                    this.pausedUntil = now() + UNAVAILABLE_BACKOFF_MS
-                    this.log(`review of ${task.id} postponed: ${error.message}`)
-                    return null
+        for (let idx = 0; idx < activeTargets.length; idx += 1) {
+            const target = activeTargets[idx]
+            let unavailable = false
+            let candidateAnswer: ReturnType<typeof parseAutoReview> = null
+            let candidateText = ''
+            for (let attempt = 0; attempt < 2 && !candidateAnswer; attempt += 1) {
+                try {
+                    candidateText = await this.deps.complete({
+                        system: AUTO_REVIEW_SYSTEM_PROMPT,
+                        prompt: attempt === 0 ? prompt : `${prompt}\n\nYour last answer was not one valid JSON object in the format above. Reply with the JSON object only.`,
+                        flavor: target.flavor,
+                        model: target.model
+                    })
+                } catch (error) {
+                    if (error instanceof AutoReviewUnavailableError) {
+                        unavailable = true
+                        if (error.scope === 'all') {
+                            this.allPausedUntil = now() + UNAVAILABLE_BACKOFF_MS
+                            this.log(`review of ${task.id} postponed: ${error.message}`)
+                            return null
+                        }
+                        this.flavorPausedUntil.set(target.flavor, now() + UNAVAILABLE_BACKOFF_MS)
+                        const next = activeTargets[idx + 1]
+                        if (next) {
+                            this.log(`review of ${task.id} with ${target.flavor}/${target.model} unavailable (${error.message}); falling back to ${next.flavor}/${next.model}`)
+                        } else {
+                            this.log(`review of ${task.id} postponed: ${error.message}`)
+                        }
+                        break
+                    }
+                    throw error
                 }
-                throw error
+                candidateAnswer = parseAutoReview(candidateText)
             }
-            answer = parseAutoReview(lastText)
+            if (!unavailable) {
+                usedTarget = target
+                answer = candidateAnswer
+                lastText = candidateText
+                break
+            }
         }
+        if (!usedTarget) return null
 
         let ruleFindings: TaskAutoReviewFinding[] = []
         if (this.deps.checkRules) {
@@ -174,7 +227,7 @@ export class TaskAutoReviewService {
             taskId: task.id,
             headSha: pull.headSha,
             prNumber: pull.number,
-            model,
+            model: usedTarget.model,
             outcome: answer ? 'ok' : 'failed',
             summary: answer?.summary ?? null,
             findings,
@@ -184,7 +237,7 @@ export class TaskAutoReviewService {
         this.deps.store.taskAutoReviews.record(review)
         const majors = review.findings.filter((finding) => finding.severity === 'major').length
         const ruleNote = ruleFindings.length > 0 ? `, ${ruleFindings.length} from rules` : ''
-        this.log(`reviewed ${task.id} PR #${pull.number} at ${pull.headSha.slice(0, 7)} with ${model}: ${review.outcome}, ${review.findings.length} findings (${majors} major${ruleNote})`)
+        this.log(`reviewed ${task.id} PR #${pull.number} at ${pull.headSha.slice(0, 7)} with ${usedTarget.flavor}/${usedTarget.model}: ${review.outcome}, ${review.findings.length} findings (${majors} major${ruleNote})`)
         return this.deps.store.taskAutoReviews.get(task.id, pull.headSha)
     }
 

@@ -9,6 +9,7 @@ import { NativeNotificationComposer } from './notifications/nativeNotificationCo
 import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
+import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
 import type { TaskFeedbackKind } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
@@ -482,16 +483,25 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         console.log(`[TaskPrSync] ${task.id}: ${message}`)
         if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
     }
-    // C1 + C2: one-shot runner review plus deterministic ast-grep rule checks on added lines.
+    // C1 + C2: cross-family one-shot runner review plus deterministic ast-grep rule checks on added lines.
+    const autoReviewConfig = readAutoReviewConfig(process.env)
     taskAutoReview = new TaskAutoReviewService({
         store,
         readDiff: (pull) => taskReview.readPullDiff(pull),
         complete: async (request) => {
             const engine = syncEngine
-            const machine = engine ? pickHostMachine(engine) : undefined
-            if (!engine || !machine) throw new AutoReviewUnavailableError('no runner online to review with')
+            if (!engine) throw new AutoReviewUnavailableError('hub is starting', { scope: 'all' })
+            const machine = autoReviewConfig.machineId
+                ? engine.getMachinesByNamespace(GIT_HOST_OWNER_NAMESPACE).find((candidate) => candidate.active && candidate.id === autoReviewConfig.machineId)
+                : pickHostMachine(engine)
+            if (!machine) throw new AutoReviewUnavailableError('no runner online to review with', { scope: 'all' })
             try {
-                return await engine.oneShotPrompt(machine.id, request)
+                return await engine.oneShotPrompt(machine.id, {
+                    system: request.system,
+                    prompt: request.prompt,
+                    ...(request.flavor !== 'claude' ? { flavor: request.flavor } : {}),
+                    model: request.model
+                })
             } catch (error) {
                 throw new AutoReviewUnavailableError(error instanceof Error ? error.message : String(error))
             }
@@ -499,7 +509,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         checkRules: createAstGrepRuleChecker(),
         deliver: deliverFeedback,
         escalate: escalateFeedback,
-        modelOverride: process.env.DUGONG_AUTO_REVIEW_MODEL,
+        flavorOverride: autoReviewConfig.flavorOverride,
+        modelOverride: autoReviewConfig.modelOverride,
         onChanged: (taskId) => {
             const row = store.tasks.get(taskId)
             if (row) {
