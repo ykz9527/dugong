@@ -164,6 +164,33 @@ export class TaskHandoffStore {
         return row ? fromRow(row) : null
     }
 
+    /** Batch lookup of all handoffs for a set of tasks, optionally since `createdAt >= since`. */
+    listByTaskIds(taskIds: readonly string[], options?: { since?: number | null }): TaskHandoff[] {
+        if (taskIds.length === 0) return []
+        const since = options?.since ?? null
+        const results: TaskHandoff[] = []
+        const CHUNK = 400
+        for (let i = 0; i < taskIds.length; i += CHUNK) {
+            const slice = taskIds.slice(i, i + CHUNK)
+            const placeholders = slice.map(() => '?').join(', ')
+            const rows = since !== null
+                ? this.db.prepare(`
+                    SELECT * FROM task_handoffs
+                    WHERE task_id IN (${placeholders}) AND created_at >= ?
+                    ORDER BY created_at DESC, version DESC
+                `).all(...slice, since) as Row[]
+                : this.db.prepare(`
+                    SELECT * FROM task_handoffs
+                    WHERE task_id IN (${placeholders})
+                    ORDER BY created_at DESC, version DESC
+                `).all(...slice) as Row[]
+            for (const row of rows) {
+                results.push(fromRow(row))
+            }
+        }
+        return results
+    }
+
     /** Batch lookup of latest handoff summary for task list hydration (no N+1). */
     latestSummaryByTaskIds(taskIds: readonly string[]): Map<string, TaskHandoffSummary> {
         const summaries = new Map<string, TaskHandoffSummary>()

@@ -28,14 +28,31 @@ function safeParse(json: string): unknown | null {
     }
 }
 
+function decompressZstd(raw: Uint8Array): Buffer {
+    const bunGlobal = typeof Bun !== 'undefined'
+        ? (Bun as unknown as { zstdDecompressSync?: (input: Uint8Array) => Uint8Array })
+        : null
+    if (bunGlobal?.zstdDecompressSync) {
+        const out = bunGlobal.zstdDecompressSync(raw)
+        return Buffer.from(out.buffer, out.byteOffset, out.byteLength)
+    }
+    return zstdDecompressSync(raw)
+}
+
+/** Decompress a zstd BLOB from `messages.content` without parsing JSON. */
+export function decompressContentBytes(raw: Uint8Array): Buffer | null {
+    try {
+        return decompressZstd(raw)
+    } catch {
+        return null
+    }
+}
+
 /** Inverse of encodeMessageContent; tolerant like safeJsonParse (null on any
  *  malformed row) because readers treat content as best-effort display data. */
 export function decodeMessageContent(raw: string | Uint8Array | null): unknown | null {
     if (raw === null) return null
     if (typeof raw === 'string') return safeParse(raw)
-    try {
-        return safeParse(zstdDecompressSync(raw).toString('utf8'))
-    } catch {
-        return null
-    }
+    const bytes = decompressContentBytes(raw)
+    return bytes ? safeParse(bytes.toString('utf8')) : null
 }

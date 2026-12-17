@@ -41,7 +41,13 @@ export type {
     StoredAssistantQuestion,
     VersionedUpdateResult
 } from './types'
-export type { CancelQueuedMessageResult, LookupQueuedMessageResult } from './messages'
+export type {
+    CancelQueuedMessageResult,
+    LookupQueuedMessageResult,
+    SessionInvokedWatermark,
+    SessionUserTurnEvent
+} from './messages'
+export type { StoredTaskFeedback } from './taskFeedbackStore'
 export type {
     CreateTaskInput,
     FinishTaskRunInput,
