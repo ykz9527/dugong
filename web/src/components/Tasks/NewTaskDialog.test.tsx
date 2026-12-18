@@ -114,8 +114,25 @@ describe('New task composer', () => {
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             prompt: 'Rewrite the tokenizer',
             workdir: '/srv/repo',
-            isolation: 'worktree',
+            isolation: 'simple',
             spawn: { flavor: 'claude', permissionMode: 'auto' },
+            machineId: 'box-1'
+        })))
+    })
+
+    it('defaults agy tasks to always-proceed and direct-directory isolation', async () => {
+        const api = makeApi([])
+        renderComposer(api)
+
+        await composeWithDirectory('Run evaluation script')
+        fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'agy' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+
+        await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
+            prompt: 'Run evaluation script',
+            workdir: '/srv/repo',
+            isolation: 'simple',
+            spawn: { flavor: 'agy', permissionMode: 'always-proceed' },
             machineId: 'box-1'
         })))
     })

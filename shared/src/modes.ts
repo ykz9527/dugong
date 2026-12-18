@@ -22,6 +22,17 @@ export const CREATABLE_AGENT_FLAVORS: readonly AgentFlavor[] = AGENT_FLAVORS.fil
 export const AGY_PERMISSION_MODES = ['request-review', 'acceptEdits', 'plan', 'always-proceed'] as const
 export type AgyPermissionMode = typeof AGY_PERMISSION_MODES[number]
 
+/**
+ * What an Antigravity (`agy`) session runs as when nobody said.
+ *
+ * Same reasoning as `DEFAULT_CLAUDE_PERMISSION_MODE` and
+ * `DEFAULT_CODEX_PERMISSION_MODE`: `request-review` stops at every shell tool
+ * call, turning unattended board/experiment runs into a queue of manual
+ * approvals. Only a fallback — an explicit pick (including `request-review`)
+ * always wins.
+ */
+export const DEFAULT_AGY_PERMISSION_MODE: AgyPermissionMode = 'always-proceed'
+
 export const CLAUDE_PERMISSION_MODES = ['default', 'acceptEdits', 'auto', 'bypassPermissions', 'plan'] as const
 export type ClaudePermissionMode = typeof CLAUDE_PERMISSION_MODES[number]
 
@@ -267,6 +278,9 @@ export function getDefaultPermissionModeForFlavor(flavor?: string | null): Permi
     }
     if (flavor === 'codex') {
         return DEFAULT_CODEX_PERMISSION_MODE
+    }
+    if (flavor === 'agy') {
+        return DEFAULT_AGY_PERMISSION_MODE
     }
     const modes = getPermissionModesForFlavor(flavor)
     return modes.includes('default') ? 'default' : (modes[0] ?? 'default')
