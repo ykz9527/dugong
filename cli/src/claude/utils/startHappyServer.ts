@@ -27,6 +27,7 @@ import {
 import type { InlineMediaSource } from "@/modules/common/inlineMediaSource";
 import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from "@/modules/common/displayImagePrompt";
 import { resolveSkill } from "@/modules/common/skills";
+import { resolveHubSkill } from "./hubSkillLookup";
 import { AWAIT_BACKGROUND_TASK_TOOL_DESCRIPTION } from "@/modules/common/awaitBackgroundTaskPrompt";
 import {
     INSPECT_PEER_TOOL_DESCRIPTION,
@@ -509,15 +510,20 @@ function createHapiMcpServer(
         }, async (args: { name: string }) => {
             logger.debug('[hapiMCP] Looking up skill:', args.name);
             try {
-                const skill = await resolveSkill(args.name, skillLookup.workingDirectory, {
+                const localSkill = await resolveSkill(args.name, skillLookup.workingDirectory, {
                     flavor: skillLookup.flavor
                 });
+                const hubSkill = localSkill
+                    ? null
+                    : await resolveHubSkill(client.sessionId, args.name);
+                const skill = localSkill ?? hubSkill;
                 if (!skill) {
                     throw new Error(`Skill not found: ${args.name}`);
                 }
 
                 const header = [
                     `Skill: ${skill.name}`,
+                    ...(hubSkill ? [`Source: ${hubSkill.source} (${hubSkill.repoName})`] : []),
                     ...(skill.description ? [`Description: ${skill.description}`] : [])
                 ].join('\n');
                 return {

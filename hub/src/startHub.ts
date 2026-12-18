@@ -14,6 +14,7 @@ import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
 import type { TaskFeedbackKind, TaskFeedbackMeta } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
+import { SkillRepoService } from './skills/skillRepoService'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
 import { NotificationHub } from './notifications/notificationHub'
@@ -157,6 +158,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let taskPrSync: TaskPrSync | null = null
     let taskWorktree: TaskWorktreeService | null = null
     let taskWorktreeReaper: TaskWorktreeReaper | null = null
+    let skillRepoService: SkillRepoService | null = null
     let taskScheduler: TaskScheduler | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
@@ -433,6 +435,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
     taskWorktreeReaper.start()
+    skillRepoService = new SkillRepoService(store, config.dataDir)
+    skillRepoService.start()
     taskOrchestrator.start()
 
     // Recurring runs: fires task schedules on their cron. Holds its first
@@ -763,7 +767,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             getDeployer: () => deployer
         },
         pilot,
-        isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true
+        isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
+        skillRepoService
     })
     bugForwarder?.start()
     bugTriage?.start()
@@ -859,6 +864,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             deployer?.stop()
             taskScheduler?.stop()
             taskWorktreeReaper?.stop()
+            skillRepoService?.stop()
             taskPrSync?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()

@@ -30,7 +30,7 @@ describe('schema migration v34 to v35', () => {
 
         const migrated = new Store(dbPath)
         const db = (migrated as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(44)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(45)
         expect(migrated.assistant.getMachineId(user.id, 'default')).toBeNull()
         expect(migrated.assistant.getAgent(user.id, 'default')).toBe('codex')
         migrated.assistant.setMachineId(user.id, 'default', 'm-1')

@@ -44,7 +44,11 @@ import type {
     AgyModelsResponse,
     ClaudeModelsResponse,
     CodexModelsResponse,
+    CreateSkillRepoRequest,
     CursorMigrateOutcome,
+    SkillRepoListResponse,
+    SkillRepoResponse,
+    UpdateSkillRepoRequest,
     CursorMigrateToAcpRequest,
     CursorChatStoreStatus,
     CursorModelsResponse,
@@ -1386,10 +1390,46 @@ export class ApiClient {
         )
     }
 
-    async getSkills(sessionId: string): Promise<SkillsResponse> {
+    async getSkills(sessionId: string, workspaceUserId?: string | null): Promise<SkillsResponse> {
+        const query = workspaceUserId
+            ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}`
+            : ''
         return await this.request<SkillsResponse>(
-            `/api/sessions/${encodeURIComponent(sessionId)}/skills`
+            `/api/sessions/${encodeURIComponent(sessionId)}/skills${query}`
         )
+    }
+
+    async getSkillRepos(workspaceUserId?: string | null): Promise<SkillRepoListResponse> {
+        const query = workspaceUserId
+            ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}`
+            : ''
+        return await this.request<SkillRepoListResponse>(`/api/skill-repos${query}`)
+    }
+
+    async createSkillRepo(body: CreateSkillRepoRequest): Promise<SkillRepoResponse> {
+        return await this.request<SkillRepoResponse>('/api/skill-repos', {
+            method: 'POST',
+            body: JSON.stringify(body)
+        })
+    }
+
+    async updateSkillRepo(id: string, patch: UpdateSkillRepoRequest): Promise<SkillRepoResponse> {
+        return await this.request<SkillRepoResponse>(`/api/skill-repos/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(patch)
+        })
+    }
+
+    async syncSkillRepo(id: string): Promise<SkillRepoResponse> {
+        return await this.request<SkillRepoResponse>(`/api/skill-repos/${encodeURIComponent(id)}/sync`, {
+            method: 'POST'
+        })
+    }
+
+    async deleteSkillRepo(id: string): Promise<{ ok: boolean }> {
+        return await this.request<{ ok: boolean }>(`/api/skill-repos/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        })
     }
 
     async renameSession(sessionId: string, name: string): Promise<void> {

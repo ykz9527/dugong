@@ -175,6 +175,9 @@ export type GitStatusFiles = {
 export type SkillSummary = {
     name: string
     description?: string
+    source?: 'local' | 'personal' | 'team'
+    repoId?: string
+    repoName?: string
 }
 
 export type SkillsResponse = {

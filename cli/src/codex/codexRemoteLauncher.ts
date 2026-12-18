@@ -3642,7 +3642,8 @@ class CodexRemoteLauncher extends RemoteLauncherBase {
             // parent-thread mcp_tool_call_end reaches this launcher; child
             // events are filtered above by thread id.
             emitTitleSummary: false,
-            ...(getAssistantRole() ? { assistant: true } : {})
+            ...(getAssistantRole() ? { assistant: true } : {}),
+            skillLookup: { workingDirectory: session.path, flavor: 'codex' }
         });
         this.happyServer = happyServer;
 

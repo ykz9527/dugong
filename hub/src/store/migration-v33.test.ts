@@ -50,7 +50,7 @@ describe('schema migration v32 to v33', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        expect(userVersion(internalDb(migrated))).toBe(44)
+        expect(userVersion(internalDb(migrated))).toBe(45)
         expect(migrated.tasks.get(task.id)?.title).toBe('Nightly')
 
         const schedule = migrated.taskSchedules.upsert({

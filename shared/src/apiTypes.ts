@@ -1632,3 +1632,152 @@ export const MachineWorktreeCleanupResponseSchema = z.object({
     summary: MachineWorktreeSummarySchema
 })
 export type MachineWorktreeCleanupResponse = z.infer<typeof MachineWorktreeCleanupResponseSchema>
+
+// --- Team & Personal Skill Repositories (F9) --------------------------
+
+export const SkillRepoScopeSchema = z.enum(['team', 'user'])
+export type SkillRepoScope = z.infer<typeof SkillRepoScopeSchema>
+
+export const SkillSourceSchema = z.enum(['local', 'personal', 'team'])
+export type SkillSource = z.infer<typeof SkillSourceSchema>
+
+const SAFE_REPO_URL_RE = /^(?:https?:\/\/|ssh:\/\/|file:\/\/|git@[^\s:]+:|\/)/
+const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/
+
+export function isValidSkillRepoUrl(raw: string): boolean {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.length > 512) return false
+    if (trimmed.startsWith('-')) return false
+    if (/[\s\0]/.test(trimmed)) return false
+    return SAFE_REPO_URL_RE.test(trimmed)
+}
+
+export function isValidSkillRepoBranch(raw: string): boolean {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.length > 128) return false
+    if (trimmed.startsWith('-') || trimmed.startsWith('/') || trimmed.endsWith('/') || trimmed.endsWith('.')) return false
+    if (trimmed.includes('..') || trimmed.includes('//') || trimmed.includes('@{')) return false
+    return SAFE_GIT_BRANCH_RE.test(trimmed)
+}
+
+export function normalizeSkillRepoSubdir(raw: string | null | undefined): string | null {
+    if (raw === undefined || raw === null) return null
+    const cleaned = raw.trim().replace(/^\/+|\/+$/g, '')
+    return cleaned.length > 0 ? cleaned : null
+}
+
+export function isValidSkillRepoSubdir(raw: string): boolean {
+    const trimmed = raw.trim()
+    if (!trimmed) return true
+    if (trimmed.length > 256 || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes('\0') || /[\r\n]/.test(trimmed)) {
+        return false
+    }
+    const parts = trimmed.split('/').filter((part) => part.length > 0)
+    return parts.every((part) => part !== '.' && part !== '..')
+}
+
+export const SkillRepoSchema = z.object({
+    id: z.string(),
+    namespace: z.string(),
+    scope: SkillRepoScopeSchema,
+    workspaceUserId: z.string().nullable(),
+    name: z.string(),
+    repoUrl: z.string(),
+    branch: z.string(),
+    subdir: z.string().nullable(),
+    enabled: z.boolean(),
+    lastSyncedAt: z.number().nullable(),
+    lastCommitSha: z.string().nullable(),
+    lastError: z.string().nullable(),
+    skillCount: z.number().int().nonnegative(),
+    createdAt: z.number(),
+    updatedAt: z.number()
+})
+export type SkillRepo = z.infer<typeof SkillRepoSchema>
+
+export const SyncedSkillEntrySchema = z.object({
+    name: z.string(),
+    description: z.string().optional(),
+    source: z.enum(['personal', 'team']),
+    repoId: z.string(),
+    repoName: z.string()
+})
+export type SyncedSkillEntry = z.infer<typeof SyncedSkillEntrySchema>
+
+export const CreateSkillRepoRequestSchema = z.object({
+    scope: SkillRepoScopeSchema,
+    workspaceUserId: z.string().trim().min(1).nullable().optional(),
+    name: z.string().trim().min(1).max(80),
+    repoUrl: z.string().trim().refine(isValidSkillRepoUrl, {
+        message: 'Repository URL must start with https://, http://, ssh://, git@host:, file://, or /'
+    }),
+    branch: z.string().trim().refine(isValidSkillRepoBranch, {
+        message: 'Invalid git branch name'
+    }).optional().default('main'),
+    subdir: z.string().trim().refine(isValidSkillRepoSubdir, {
+        message: 'Subdirectory must be a relative path without ..'
+    }).nullable().optional()
+}).superRefine((data, ctx) => {
+    if (data.scope === 'user' && !data.workspaceUserId) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['workspaceUserId'],
+            message: 'Personal skill repositories require a workspace user'
+        })
+    }
+    if (data.scope === 'team' && data.workspaceUserId) {
+        ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['workspaceUserId'],
+            message: 'Team skill repositories cannot be bound to a workspace user'
+        })
+    }
+})
+export type CreateSkillRepoRequest = z.infer<typeof CreateSkillRepoRequestSchema>
+
+export const UpdateSkillRepoRequestSchema = z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    repoUrl: z.string().trim().refine(isValidSkillRepoUrl, {
+        message: 'Repository URL must start with https://, http://, ssh://, git@host:, file://, or /'
+    }).optional(),
+    branch: z.string().trim().refine(isValidSkillRepoBranch, {
+        message: 'Invalid git branch name'
+    }).optional(),
+    subdir: z.string().trim().refine(isValidSkillRepoSubdir, {
+        message: 'Subdirectory must be a relative path without ..'
+    }).nullable().optional(),
+    enabled: z.boolean().optional()
+})
+export type UpdateSkillRepoRequest = z.infer<typeof UpdateSkillRepoRequestSchema>
+
+export const SkillRepoListResponseSchema = z.object({
+    repos: z.array(SkillRepoSchema),
+    skills: z.array(SyncedSkillEntrySchema)
+})
+export type SkillRepoListResponse = z.infer<typeof SkillRepoListResponseSchema>
+
+export const SkillRepoResponseSchema = z.object({
+    repo: SkillRepoSchema,
+    skills: z.array(SyncedSkillEntrySchema)
+})
+export type SkillRepoResponse = z.infer<typeof SkillRepoResponseSchema>
+
+export const CliResolveSkillRequestSchema = z.object({
+    sessionId: z.string().min(1),
+    name: z.string().trim().min(1).max(128)
+})
+export type CliResolveSkillRequest = z.infer<typeof CliResolveSkillRequestSchema>
+
+export const CliResolvedSkillSchema = z.object({
+    name: z.string(),
+    description: z.string().optional(),
+    body: z.string(),
+    source: z.enum(['personal', 'team']),
+    repoName: z.string()
+})
+export type CliResolvedSkill = z.infer<typeof CliResolvedSkillSchema>
+
+export const CliResolveSkillResponseSchema = z.object({
+    skill: CliResolvedSkillSchema.nullable()
+})
+export type CliResolveSkillResponse = z.infer<typeof CliResolveSkillResponseSchema>

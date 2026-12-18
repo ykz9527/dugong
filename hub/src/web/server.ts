@@ -39,6 +39,9 @@ import { createCliAssistantRoutes } from './routes/cliAssistant'
 import { createCliHandoffRoutes } from './routes/cliHandoff'
 import { createCliTaskMemoryRoutes } from './routes/cliTaskMemories'
 import { createCliTaskProgressRoutes } from './routes/cliTaskProgress'
+import { createCliSkillRoutes } from './routes/cliSkills'
+import { createSkillRepoRoutes } from './routes/skillRepos'
+import { SkillRepoService } from '../skills/skillRepoService'
 import { createCodexDesktopRoutes } from './routes/codexDesktop'
 import { createPiSessionRoutes } from './routes/piSessions'
 import { createClaudeSessionRoutes } from './routes/claudeSessions'
@@ -315,6 +318,7 @@ export function createWebApp(options: {
     pilot?: Pilot
     /** True while an automatic review is in flight for `taskId`. */
     isTaskAutoReviewing?: (taskId: string) => boolean
+    skillRepoService?: SkillRepoService
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -376,6 +380,7 @@ export function createWebApp(options: {
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
     const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
+    const skillRepoService = options.skillRepoService ?? new SkillRepoService(options.store, configuration.dataDir, { syncIntervalMs: 0 })
     app.route('/cli', createCliBugfixRoutes({
         getSyncEngine: options.getSyncEngine,
         getFixer: () => options.bugReports?.getFixer?.() ?? null
@@ -397,6 +402,11 @@ export function createWebApp(options: {
         isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
+    app.route('/cli', createCliSkillRoutes({
+        store: options.store,
+        getSyncEngine: options.getSyncEngine,
+        skillRepoService
+    }))
 
     app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
     app.route('/api', createBindRoutes(options.jwtSecret, options.store))
@@ -412,7 +422,8 @@ export function createWebApp(options: {
     }))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret))
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
-    app.route('/api', createSessionsRoutes(options.getSyncEngine, options.store, options.getTaskOrchestrator))
+    app.route('/api', createSessionsRoutes(options.getSyncEngine, options.store, options.getTaskOrchestrator, () => skillRepoService))
+    app.route('/api', createSkillRepoRoutes({ store: options.store, skillRepoService }))
     app.route('/api', createMessagesRoutes(options.getSyncEngine))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine, (namespace, workspaceUserId, sessionId, tools) => {
         // Only the session the hub itself assigned as this person's assistant,
@@ -655,6 +666,7 @@ export async function startWebServer(options: {
     /** dugong 2.0 pilot scope; absent means off. */
     pilot?: Pilot
     isTaskAutoReviewing?: (taskId: string) => boolean
+    skillRepoService?: SkillRepoService
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
@@ -677,7 +689,8 @@ export async function startWebServer(options: {
         officialWebUrl: options.officialWebUrl,
         bugReports: options.bugReports,
         pilot: options.pilot,
-        isTaskAutoReviewing: options.isTaskAutoReviewing
+        isTaskAutoReviewing: options.isTaskAutoReviewing,
+        skillRepoService: options.skillRepoService
     })
 
     const configuration = getConfiguration()

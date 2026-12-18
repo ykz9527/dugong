@@ -90,7 +90,10 @@ export async function codexLocalLauncher(session: CodexSession): Promise<'switch
     const effectiveCodexCwd = cwdOverride ? resolve(session.path, cwdOverride) : session.path;
 
     // Start dugong hub for MCP bridge (same as remote mode)
-    const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, getAssistantRole() ? { assistant: true } : undefined);
+    const { server: happyServer, mcpServers } = await buildHapiMcpBridge(session.client, {
+        ...(getAssistantRole() ? { assistant: true } : {}),
+        skillLookup: { workingDirectory: effectiveCodexCwd, flavor: 'codex' }
+    });
     logger.debug(`[codex-local]: Started hapi MCP bridge server at ${happyServer.url}`);
 
     const reportTranscriptSyncFailure = (transcriptPath: string, error: unknown): void => {

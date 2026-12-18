@@ -22,24 +22,46 @@ function levenshteinDistance(a: string, b: string): number {
     return matrix[b.length][a.length]
 }
 
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
+import { useTranslation } from '@/lib/use-translation'
+
+function formatSkillDescription(
+    skill: SkillSummary,
+    labels: { personal: string; team: string }
+): string | undefined {
+    const tag = skill.source === 'personal'
+        ? labels.personal
+        : skill.source === 'team'
+            ? labels.team
+            : null
+    if (!tag) return skill.description
+    return skill.description ? `[${tag}] ${skill.description}` : `[${tag}]`
+}
+
 export function useSkills(
     api: ApiClient | null,
-    sessionId: string | null
+    sessionId: string | null,
+    workspaceUserId?: string | null
 ): {
     skills: SkillSummary[]
     isLoading: boolean
     error: string | null
     getSuggestions: (query: string) => Promise<Suggestion[]>
 } {
+    const { t } = useTranslation()
+    const { activeUser } = useActiveWorkspaceUser(
+        typeof api?.getWorkspaceUsers === 'function' ? api : null
+    )
+    const effectiveWorkspaceUserId = workspaceUserId !== undefined ? workspaceUserId : (activeUser?.id ?? null)
     const resolvedSessionId = sessionId ?? 'unknown'
 
     const query = useQuery({
-        queryKey: queryKeys.skills(resolvedSessionId),
+        queryKey: queryKeys.skills(resolvedSessionId, effectiveWorkspaceUserId),
         queryFn: async () => {
             if (!api || !sessionId) {
                 throw new Error('Session unavailable')
             }
-            const response = await api.getSkills(sessionId)
+            const response = await api.getSkills(sessionId, effectiveWorkspaceUserId)
             if (!response.success) {
                 throw new Error(response.error ?? 'Failed to load skills')
             }
@@ -76,6 +98,11 @@ export function useSkills(
             ? queryText.slice(1).toLowerCase()
             : queryText.toLowerCase()
 
+        const sourceLabels = {
+            personal: t('settings.skills.source.personal'),
+            team: t('settings.skills.source.team')
+        }
+
         if (!searchTerm) {
             return [...currentSkills]
                 .sort((a, b) => getRecency(b.name) - getRecency(a.name) || a.name.localeCompare(b.name))
@@ -83,7 +110,7 @@ export function useSkills(
                     key: `$${skill.name}`,
                     text: `$${skill.name}`,
                     label: `$${skill.name}`,
-                    description: skill.description,
+                    description: formatSkillDescription(skill, sourceLabels),
                     source: 'builtin'
                 }))
         }
@@ -108,10 +135,10 @@ export function useSkills(
                 key: `$${skill.name}`,
                 text: `$${skill.name}`,
                 label: `$${skill.name}`,
-                description: skill.description,
+                description: formatSkillDescription(skill, sourceLabels),
                 source: 'builtin'
             }))
-    }, [query.refetch, skills])
+    }, [query.refetch, skills, t])
 
     return {
         skills,
