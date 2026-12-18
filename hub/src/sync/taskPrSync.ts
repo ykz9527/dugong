@@ -10,8 +10,10 @@ import {
     CI_ROUND_PREFIX,
     feedbackFor,
     feedbackMessage,
+    isQueuedAutomationFeedbackStale,
     type TaskFeedbackItem,
-    type TaskFeedbackKind
+    type TaskFeedbackKind,
+    type TaskFeedbackMeta
 } from './taskFeedback'
 import type { TaskAutoReviewService } from './taskAutoReview'
 import { readStoredPull, type TaskReviewService } from './taskReview'
@@ -81,7 +83,9 @@ export type TaskPrSyncDeps = {
      * last one reopened. False when it could not be delivered; it is then
      * tried again on the next poll.
      */
-    deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
+    deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind, meta?: TaskFeedbackMeta) => Promise<boolean>
+    /** Cancel a queued (uninvoked) message when its PR feedback is no longer current. */
+    cancelQueuedMessage?: (sessionId: string, messageId: string) => Promise<unknown>
     /** CI stayed red for `CI_REWORK_LIMIT` rounds: a person has to look. Once per streak. */
     escalate: (task: StoredTask, message: string) => void
     /** C1; absent in tests that are not about it. */
@@ -115,7 +119,19 @@ export class TaskPrSync {
     }
 
     handleEvent(event: SyncEvent): void {
-        if (event.type !== 'message-received' || !this.deps.pilot.enabled) return
+        if (!this.deps.pilot.enabled) return
+        if (event.type === 'task-updated') {
+            const task = event.namespace
+                ? this.deps.store.tasks.getByNamespace(event.taskId, event.namespace)
+                : this.deps.store.tasks.get(event.taskId)
+            if (!task || !this.deps.pilot.includesTask(task)) return
+            const pull = readStoredPull(task)
+            if (task.column === 'done' || (pull && pull.state !== 'open')) {
+                void this.cancelStaleQueuedFeedback(task, pull)
+            }
+            return
+        }
+        if (event.type !== 'message-received') return
         const urls = extractPullRequestUrls(event.message.content)
         if (urls.length === 0) return
         const task = this.deps.store.tasks.getBySession(event.sessionId)
@@ -164,10 +180,35 @@ export class TaskPrSync {
     }
 
     private async afterRead(task: StoredTask, pull: TaskPullRequest): Promise<void> {
-        await this.sendFeedback(task, pull)
+        const latest = this.deps.store.tasks.getByNamespace(task.id, task.namespace) ?? task
+        await this.cancelStaleQueuedFeedback(latest, pull)
+        await this.sendFeedback(latest, pull)
         // Re-read: feedback that was just delivered sent the card back to work.
         const current = this.deps.store.tasks.getByNamespace(task.id, task.namespace)
         if (current) void this.deps.autoReview?.consider(current, pull)
+    }
+
+    /**
+     * Cancel any queued (uninvoked) hub automation feedback for this card whose
+     * PR has since merged/closed, moved to a newer commit, or turned green.
+     */
+    async cancelStaleQueuedFeedback(task: StoredTask, pull: TaskPullRequest | null): Promise<number> {
+        const sessionId = task.currentSessionId
+        const cancel = this.deps.cancelQueuedMessage
+        if (!sessionId || !cancel) return 0
+
+        const queued = this.deps.store.messages.getImmediateQueuedLocalMessages(sessionId)
+        let cancelled = 0
+        for (const msg of queued) {
+            if (!isQueuedAutomationFeedbackStale(msg.content, { column: task.column, pull })) continue
+            try {
+                await cancel(sessionId, msg.id)
+                cancelled += 1
+            } catch (error) {
+                this.log(`cancel stale queued feedback ${msg.id} for ${task.id} failed: ${error instanceof Error ? error.message : String(error)}`)
+            }
+        }
+        return cancelled
     }
 
     /** Tell the agent what is wrong with its PR, once per problem per commit. */
@@ -202,7 +243,10 @@ export class TaskPrSync {
         if (items.length === 0) return
 
         const keys = items.map((item) => item.key).join(', ')
-        const delivered = await this.deps.deliver(task, feedbackMessage(items), items[0].kind)
+        const delivered = await this.deps.deliver(task, feedbackMessage(items), items[0].kind, {
+            prNumber: pull.number,
+            headSha: pull.headSha
+        })
         if (!delivered) {
             // Retried every poll; said once.
             if (!this.undeliveredLogged.has(`${task.id} ${keys}`)) this.log(`could not deliver ${keys} to ${task.id}; will retry`)

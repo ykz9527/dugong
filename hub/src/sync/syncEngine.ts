@@ -1118,6 +1118,8 @@ export class SyncEngine {
             deliveryMode?: MessageDeliveryMode
             /** See `MessageService.sendMessage`. */
             automation?: string
+            /** See `MessageService.sendMessage`. */
+            automationMeta?: { prNumber?: number; headSha?: string }
             /** Task assistant only: see `MessageService.sendMessage`. */
             taskContext?: string
         }

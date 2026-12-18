@@ -11,7 +11,7 @@ import { TaskPrSync } from './sync/taskPrSync'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
 import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
-import type { TaskFeedbackKind } from './sync/taskFeedback'
+import type { TaskFeedbackKind, TaskFeedbackMeta } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
@@ -483,11 +483,21 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // B2: feedback goes into the card's own conversation, reopened if the
     // agent has finished, marked as the hub's so it never counts as a
     // person's message.
-    const deliverFeedback = async (task: StoredTask, text: string, kind: TaskFeedbackKind): Promise<boolean> => {
+    const deliverFeedback = async (
+        task: StoredTask,
+        text: string,
+        kind: TaskFeedbackKind,
+        meta?: TaskFeedbackMeta
+    ): Promise<boolean> => {
         const engine = syncEngine
         if (!engine) return false
         const send = async (sessionId: string) => {
-            await engine.sendMessage(sessionId, { text, sentFrom: 'automation', automation: kind })
+            await engine.sendMessage(sessionId, {
+                text,
+                sentFrom: 'automation',
+                automation: kind,
+                ...(meta ? { automationMeta: meta } : {})
+            })
             return true
         }
         try {
@@ -544,6 +554,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         pilot,
         review: taskReview,
         deliver: deliverFeedback,
+        cancelQueuedMessage: async (sessionId, messageId) => {
+            await syncEngine?.cancelQueuedMessage(sessionId, messageId)
+        },
         escalate: escalateFeedback,
         autoReview: taskAutoReview
     })
