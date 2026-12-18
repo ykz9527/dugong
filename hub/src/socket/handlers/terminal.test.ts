@@ -304,7 +304,35 @@ describe('terminal socket handlers', () => {
             terminalId: 'terminal-1',
             data: 'scrollback'
         })
+        expect(lastEmit(cliSocket, 'terminal:open')?.data).toEqual({
+            sessionId: 'session-1',
+            terminalId: 'terminal-1',
+            cols: 90,
+            rows: 24,
+            skipReplay: true
+        })
         clearUserTerminalBuffer('session-1', 'terminal-1')
+    })
+
+    it('requests CLI scrollback replay when hub has no buffer for a reattaching terminal', () => {
+        clearUserTerminalBuffer('session-1', 'terminal-after-restart')
+        const { terminalSocket, cliNamespace } = createHarness()
+        const cliSocket = new FakeSocket('cli-socket-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-1')
+
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-after-restart',
+            cols: 120,
+            rows: 30
+        })
+
+        expect(lastEmit(cliSocket, 'terminal:open')?.data).toEqual({
+            sessionId: 'session-1',
+            terminalId: 'terminal-after-restart',
+            cols: 120,
+            rows: 30
+        })
     })
 
     it('joins terminal socket to session room on create', () => {

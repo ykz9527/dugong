@@ -122,9 +122,11 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
-            transports: ['polling', 'websocket'],
-            // Skip the HTTP long-polling phase on reconnects once a websocket
-            // upgrade has succeeded — see useAgentTerminalSocket.
+            // Connect over WebSocket first so terminal traffic bypasses the
+            // browser's 6-connection HTTP/1.1 per-origin pool (shared with SSE
+            // event streams on LAN) and skips polling handshake round-trips;
+            // still falls back to polling if WebSockets are blocked.
+            transports: ['websocket', 'polling'],
             rememberUpgrade: true,
             autoConnect: false
         })
