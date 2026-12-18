@@ -331,10 +331,11 @@ export class SkillRepoService {
     private async performSync(repo: SkillRepo): Promise<SkillRepoSyncOutcome> {
         const syncedAt = Date.now()
         try {
+            const requestedBranch = repo.branch.trim()
             if (!isValidSkillRepoUrl(repo.repoUrl)) {
                 throw new Error('Invalid repository URL')
             }
-            if (!isValidSkillRepoBranch(repo.branch)) {
+            if (requestedBranch && !isValidSkillRepoBranch(requestedBranch)) {
                 throw new Error('Invalid git branch name')
             }
             if (repo.subdir && !isValidSkillRepoSubdir(repo.subdir)) {
@@ -357,17 +358,28 @@ export class SkillRepoService {
 
             if (needsFreshClone) {
                 await rm(checkoutDir, { recursive: true, force: true })
-                await runGit(
-                    ['clone', '--depth', '1', '--branch', repo.branch, '--single-branch', '--', repo.repoUrl, checkoutDir],
-                    { timeoutMs: this.gitTimeoutMs }
-                )
+                const cloneArgs = requestedBranch
+                    ? ['clone', '--depth', '1', '--branch', requestedBranch, '--single-branch', '--', repo.repoUrl, checkoutDir]
+                    : ['clone', '--depth', '1', '--single-branch', '--', repo.repoUrl, checkoutDir]
+                await runGit(cloneArgs, { timeoutMs: this.gitTimeoutMs })
             } else {
-                await runGit(
-                    ['-C', checkoutDir, 'fetch', '--depth', '1', 'origin', '--', repo.branch],
-                    { timeoutMs: this.gitTimeoutMs }
-                )
+                const fetchArgs = requestedBranch
+                    ? ['-C', checkoutDir, 'fetch', '--depth', '1', 'origin', '--', requestedBranch]
+                    : ['-C', checkoutDir, 'fetch', '--depth', '1', 'origin', 'HEAD']
+                await runGit(fetchArgs, { timeoutMs: this.gitTimeoutMs })
                 await runGit(['-C', checkoutDir, 'reset', '--hard', 'FETCH_HEAD'], { timeoutMs: this.gitTimeoutMs })
                 await runGit(['-C', checkoutDir, 'clean', '-fd'], { timeoutMs: this.gitTimeoutMs })
+            }
+
+            let detectedBranch: string | undefined
+            if (!requestedBranch) {
+                const sym = await runGit(['-C', checkoutDir, 'symbolic-ref', '--short', 'HEAD'], {
+                    timeoutMs: this.gitTimeoutMs
+                }).catch(() => null)
+                const candidate = sym?.stdout.trim() ?? ''
+                if (candidate && isValidSkillRepoBranch(candidate)) {
+                    detectedBranch = candidate
+                }
             }
 
             const head = await runGit(['-C', checkoutDir, 'rev-parse', 'HEAD'], { timeoutMs: this.gitTimeoutMs })
@@ -377,6 +389,7 @@ export class SkillRepoService {
 
             const updated = this.store.skillRepos.recordSyncResult(repo.id, repo.namespace, {
                 syncedAt,
+                ...(detectedBranch ? { branch: detectedBranch } : {}),
                 commitSha,
                 skillCount: records.length,
                 error: null

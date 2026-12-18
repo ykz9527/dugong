@@ -130,7 +130,7 @@ export class SkillRepoStore {
             workspace_user_id: input.scope === 'user' ? input.workspaceUserId : null,
             name: input.name.trim(),
             repo_url: input.repoUrl.trim(),
-            branch: input.branch.trim() || 'main',
+            branch: input.branch.trim(),
             subdir: normalizeSkillRepoSubdir(input.subdir),
             enabled: 1,
             last_synced_at: null,
@@ -201,6 +201,7 @@ export class SkillRepoStore {
         namespace: string,
         result: {
             syncedAt: number
+            branch?: string
             commitSha?: string | null
             skillCount?: number
             error: string | null
@@ -209,13 +210,15 @@ export class SkillRepoStore {
         const existing = this.get(id, namespace)
         if (!existing) return null
 
+        const branch = result.branch !== undefined ? result.branch.trim() : existing.branch
         const commitSha = result.commitSha !== undefined ? result.commitSha : existing.lastCommitSha
         const skillCount = result.skillCount !== undefined ? result.skillCount : existing.skillCount
         const updatedAt = Date.now()
 
         this.db.prepare(`
             UPDATE skill_repos
-            SET last_synced_at = @last_synced_at,
+            SET branch = @branch,
+                last_synced_at = @last_synced_at,
                 last_commit_sha = @last_commit_sha,
                 last_error = @last_error,
                 skill_count = @skill_count,
@@ -224,6 +227,7 @@ export class SkillRepoStore {
         `).run({
             id,
             namespace,
+            branch,
             last_synced_at: result.syncedAt,
             last_commit_sha: commitSha,
             last_error: result.error,
@@ -233,6 +237,7 @@ export class SkillRepoStore {
 
         return {
             ...existing,
+            branch,
             lastSyncedAt: result.syncedAt,
             lastCommitSha: commitSha,
             lastError: result.error,

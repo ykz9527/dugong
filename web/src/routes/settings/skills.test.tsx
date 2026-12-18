@@ -114,8 +114,9 @@ describe('SettingsSkillsPage', () => {
         fireEvent.click(screen.getAllByRole('button', { name: 'Skills (1)' })[0])
         expect(screen.getByText('$tdd')).toBeTruthy()
 
-        // Open team add form, click obra/superpowers preset, submit.
+        // Open team add form: defaults to a single repo input (advanced fields hidden).
         fireEvent.click(screen.getByRole('button', { name: 'Add team repo' }))
+        expect(screen.queryByLabelText('Branch (optional)')).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: 'Fill obra/superpowers' }))
         fireEvent.click(screen.getByRole('button', { name: 'Add & sync' }))
 
@@ -123,13 +124,38 @@ describe('SettingsSkillsPage', () => {
             scope: 'team',
             name: 'superpowers',
             repoUrl: 'https://github.com/obra/superpowers.git',
-            branch: 'main',
             subdir: null
         }))
 
         // Trigger manual sync on the first repo.
         fireEvent.click(screen.getAllByRole('button', { name: 'Sync' })[0])
         await waitFor(() => expect(syncSkillRepo).toHaveBeenCalledWith('repo-team-1'))
+    })
+
+    it('auto-parses GitHub tree URLs and allows optional overrides under Advanced', async () => {
+        renderPage()
+        await waitFor(() => expect(screen.getByText('superpowers')).toBeTruthy())
+
+        fireEvent.click(screen.getByRole('button', { name: 'Add personal repo' }))
+        const urlInput = screen.getByLabelText('Git URL, owner/repo, or local path')
+        fireEvent.change(urlInput, {
+            target: { value: 'https://github.com/acme/my-skills/tree/dev/custom' }
+        })
+        expect(screen.getByText('Will sync as my-skills (dev · custom)')).toBeTruthy()
+
+        // Expand advanced options to override name only.
+        fireEvent.click(screen.getByRole('button', { name: /Advanced/ }))
+        fireEvent.change(screen.getByLabelText('Name (optional)'), { target: { value: 'alice-dev' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Add & sync' }))
+
+        await waitFor(() => expect(createSkillRepo).toHaveBeenCalledWith({
+            scope: 'user',
+            workspaceUserId: 'u-alice',
+            name: 'alice-dev',
+            repoUrl: 'https://github.com/acme/my-skills.git',
+            branch: 'dev',
+            subdir: 'custom'
+        }))
     })
 
     it('prompts to select a workspace user for personal repos when in Everyone view', async () => {

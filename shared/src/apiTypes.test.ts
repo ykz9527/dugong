@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest'
 import {
     ClearOpencodeSessionCallbackRequestSchema,
     ClearOpencodeSessionResponseSchema,
+    CreateSkillRepoRequestSchema,
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
+    parseSkillRepoInput,
     SendMessageRequestSchema
 } from './apiTypes'
 
@@ -147,5 +149,52 @@ describe('SendMessageRequestSchema deliveryMode', () => {
             expect(parsed.error.issues.some((issue) => issue.path[0] === 'deliveryMode')).toBe(true)
             expect(parsed.error.issues.some((issue) => issue.message.includes('cannot use steer'))).toBe(true)
         }
+    })
+})
+
+describe('parseSkillRepoInput', () => {
+    it('expands owner/repo shorthand and derives repo name', () => {
+        expect(parseSkillRepoInput('obra/superpowers')).toEqual({
+            repoUrl: 'https://github.com/obra/superpowers.git',
+            name: 'superpowers'
+        })
+    })
+
+    it('extracts clone URL, branch, and subdir from GitHub and GitLab tree URLs', () => {
+        expect(parseSkillRepoInput('https://github.com/acme/tools/tree/dev/skills/core')).toEqual({
+            repoUrl: 'https://github.com/acme/tools.git',
+            name: 'tools',
+            branch: 'dev',
+            subdir: 'skills/core'
+        })
+        expect(parseSkillRepoInput('https://gitlab.example.com/team/kit/-/tree/release/prompts')).toEqual({
+            repoUrl: 'https://gitlab.example.com/team/kit.git',
+            name: 'kit',
+            branch: 'release',
+            subdir: 'prompts'
+        })
+    })
+
+    it('derives names from SSH URLs and local paths while rejecting flags or bad paths', () => {
+        expect(parseSkillRepoInput('git@github.com:org/my-skills.git')).toEqual({
+            repoUrl: 'git@github.com:org/my-skills.git',
+            name: 'my-skills'
+        })
+        expect(parseSkillRepoInput('/home/dev/local-skills/')).toEqual({
+            repoUrl: '/home/dev/local-skills/',
+            name: 'local-skills'
+        })
+        expect(parseSkillRepoInput('--upload-pack=evil')).toBeNull()
+        expect(parseSkillRepoInput('not a url')).toBeNull()
+    })
+
+    it('accepts one-field CreateSkillRepoRequest without name or branch', () => {
+        const parsed = CreateSkillRepoRequestSchema.parse({
+            scope: 'team',
+            repoUrl: 'obra/superpowers'
+        })
+        expect(parsed.repoUrl).toBe('obra/superpowers')
+        expect(parsed.name).toBeUndefined()
+        expect(parsed.branch).toBeUndefined()
     })
 })
