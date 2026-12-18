@@ -1,5 +1,76 @@
 import type { ChildProcess } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import spawn from 'cross-spawn';
+
+const UTC_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
+const UTC_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+/** Linux `/proc/<pid>/stat` starttime is always exported in USER_HZ (100 ticks/sec). */
+const LINUX_USER_HZ = 100;
+let cachedLinuxBootTimeSec: number | null | undefined;
+
+function getLinuxBootTimeSec(): number | null {
+  if (cachedLinuxBootTimeSec !== undefined) return cachedLinuxBootTimeSec;
+  try {
+    const stat = readFileSync('/proc/stat', 'utf8');
+    const match = stat.match(/^btime\s+(\d+)/m);
+    const parsed = match ? Number(match[1]) : Number.NaN;
+    cachedLinuxBootTimeSec = Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    cachedLinuxBootTimeSec = null;
+  }
+  return cachedLinuxBootTimeSec;
+}
+
+function formatCtimeUtc(epochSec: number): string {
+  const date = new Date(epochSec * 1000);
+  const day = UTC_DAYS[date.getUTCDay()];
+  const month = UTC_MONTHS[date.getUTCMonth()];
+  const dom = String(date.getUTCDate()).padStart(2, ' ');
+  const hh = String(date.getUTCHours()).padStart(2, '0');
+  const mm = String(date.getUTCMinutes()).padStart(2, '0');
+  const ss = String(date.getUTCSeconds()).padStart(2, '0');
+  return `${day} ${month} ${dom} ${hh}:${mm}:${ss} ${date.getUTCFullYear()}`;
+}
+
+/** Parse `/proc/<pid>/stat` into the same UTC `ctime` string as `LC_ALL=C TZ=UTC ps -o lstart=`. */
+export function parseLinuxProcStartMarker(procStat: string, bootTimeSec: number): string | null {
+  const rparen = procStat.lastIndexOf(')');
+  if (rparen === -1) return null;
+  const fields = procStat.slice(rparen + 2).trim().split(/\s+/);
+  // Field 22 (`starttime`) is index 19 after field 2 (`comm` ending with ')').
+  const ticks = Number(fields[19]);
+  if (!Number.isFinite(ticks) || ticks < 0) return null;
+  return formatCtimeUtc(bootTimeSec + Math.floor(ticks / LINUX_USER_HZ));
+}
+
+function readLinuxProcessStartMarker(pid: number): string | null | undefined {
+  const bootTimeSec = getLinuxBootTimeSec();
+  if (bootTimeSec === null) return undefined;
+  try {
+    return parseLinuxProcStartMarker(readFileSync(`/proc/${pid}/stat`, 'utf8'), bootTimeSec);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ESRCH') return null;
+    return undefined;
+  }
+}
+
+function readLinuxIsRunnerProcess(pid: number): boolean | undefined {
+  try {
+    const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+    const tgidMatch = status.match(/^Tgid:\s+(\d+)/m);
+    if (!tgidMatch || Number(tgidMatch[1]) !== pid) {
+      // Thread ID (not a process leader); never treat as a live runner process.
+      return false;
+    }
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, 'utf8').replace(/\0+/g, ' ').trim();
+    return isRunnerCommand(cmdline);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === 'ENOENT' || code === 'ESRCH') return false;
+    return undefined;
+  }
+}
 
 export const isWindows = (): boolean => process.platform === 'win32';
 
@@ -35,6 +106,10 @@ export function getProcessStartMarker(pid: number): string | null {
     const match = (result.stdout?.toString() ?? '').match(/CreationDate=([^\r\n]+)/);
     return match?.[1]?.trim() || null;
   }
+  if (process.platform === 'linux') {
+    const linuxMarker = readLinuxProcessStartMarker(pid);
+    if (linuxMarker !== undefined) return linuxMarker;
+  }
   const result = spawn.sync('ps', ['-p', String(pid), '-o', 'lstart='], {
     stdio: 'pipe',
     env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' }
@@ -43,7 +118,6 @@ export function getProcessStartMarker(pid: number): string | null {
   return result.stdout?.toString().trim() || null;
 }
 
-// ponytail: ps -p is cheap and avoids PID-reuse false positives after OS upgrades/reboots
 function isRunnerCommand(commandLine: string): boolean {
   return /(?:^|\s)runner(?:\s|$)/.test(commandLine) && /(?:^|\s)start-sync(?:\s|$)/.test(commandLine);
 }
@@ -61,6 +135,10 @@ export function isHapiRunnerProcess(pid: number): boolean {
       return isProcessAlive(pid);
     }
     return isRunnerCommand(result.stdout?.toString() ?? '');
+  }
+  if (process.platform === 'linux') {
+    const linuxResult = readLinuxIsRunnerProcess(pid);
+    if (linuxResult !== undefined) return linuxResult;
   }
   const result = spawn.sync('ps', ['-p', String(pid), '-o', 'command='], { stdio: 'pipe' });
   if (result.error) {
