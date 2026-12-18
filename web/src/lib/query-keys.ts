@@ -4,6 +4,7 @@ export const queryKeys = {
     messages: (sessionId: string) => ['messages', sessionId] as const,
     userTurns: (sessionId: string) => ['user-turns', sessionId] as const,
     machines: ['machines'] as const,
+    machineWorktrees: ['machines', 'worktrees'] as const,
     sqliteStorage: ['sqlite-storage'] as const,
     hubSettings: ['hub-settings'] as const,
     githubStars: ['github-stars'] as const,

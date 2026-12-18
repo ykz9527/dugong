@@ -20,6 +20,7 @@ import type { TaskOrchestrator } from '../sync/taskOrchestrator'
 import type { AssistantService } from '../sync/assistantService'
 import type { TaskReviewService } from '../sync/taskReview'
 import type { TaskWorktreeService } from '../sync/taskWorktree'
+import type { TaskWorktreeReaper } from '../sync/taskWorktreeReaper'
 import type { TaskScheduler } from '../sync/taskScheduler'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
@@ -298,6 +299,7 @@ export function createWebApp(options: {
     getAssistantService?: () => AssistantService | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
+    getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -423,7 +425,7 @@ export function createWebApp(options: {
         }
         options.getSseManager()?.broadcast({ type: 'assistant-grants-updated', namespace, workspaceUserId })
     }))
-    app.route('/api', createMachinesRoutes(options.getSyncEngine))
+    app.route('/api', createMachinesRoutes(options.getSyncEngine, options.getTaskWorktreeReaper))
     app.route('/api', createStorageRoutes(configuration.dbPath))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir))
     app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
@@ -638,6 +640,7 @@ export async function startWebServer(options: {
     getAssistantService?: () => AssistantService | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
+    getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -661,6 +664,7 @@ export async function startWebServer(options: {
         getAssistantService: options.getAssistantService,
         getTaskReview: options.getTaskReview,
         getTaskWorktree: options.getTaskWorktree,
+        getTaskWorktreeReaper: options.getTaskWorktreeReaper,
         getTaskScheduler: options.getTaskScheduler,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,

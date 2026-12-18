@@ -6,10 +6,18 @@ import type { Machine } from '@/types/api'
 import SettingsMachinesPage from '@/routes/settings/machines'
 
 const renameMachineMock = vi.fn()
+const getMachineWorktreesMock = vi.fn()
+const cleanupMachineWorktreesMock = vi.fn()
 const machinesMock = vi.fn()
 
 vi.mock('@/lib/app-context', () => ({
-    useAppContext: () => ({ api: { renameMachine: renameMachineMock } }),
+    useAppContext: () => ({
+        api: {
+            renameMachine: renameMachineMock,
+            getMachineWorktrees: getMachineWorktreesMock,
+            cleanupMachineWorktrees: cleanupMachineWorktreesMock,
+        }
+    }),
 }))
 
 vi.mock('@/hooks/queries/useMachines', () => ({
@@ -53,6 +61,11 @@ describe('SettingsMachinesPage', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         renameMachineMock.mockResolvedValue(undefined)
+        getMachineWorktreesMock.mockResolvedValue({ summaries: [], retainDays: 7 })
+        cleanupMachineWorktreesMock.mockResolvedValue({
+            result: { scanned: 2, removed: 1, prunedMissing: 0, skippedDirty: 1, skippedUnmerged: 0, skippedOther: 0, errors: 0 },
+            summary: { machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 1, autoReclaimableCount: 0 }
+        })
         machinesMock.mockReturnValue([makeMachine()])
     })
 
@@ -179,5 +192,31 @@ describe('SettingsMachinesPage', () => {
         renderPage()
 
         expect(screen.getByText('No machines online.')).toBeTruthy()
+    })
+
+    it('shows disk headroom, low-disk alert, worktree counts, and triggers safe worktree cleanup', async () => {
+        const GIB = 1024 * 1024 * 1024
+        machinesMock.mockReturnValue([makeMachine({
+            health: {
+                collectedAt: 1,
+                diskFreeBytes: 6.5 * GIB,
+                diskTotalBytes: 600 * GIB,
+                diskMinFreeBytes: 10 * GIB,
+                diskPath: '/home'
+            }
+        } as Partial<Machine>)])
+        getMachineWorktreesMock.mockResolvedValue({
+            summaries: [{ machineId: 'machine-1', totalWorktrees: 4, reclaimableCount: 2, autoReclaimableCount: 1 }],
+            retainDays: 7
+        })
+
+        renderPage()
+
+        expect(screen.getByText(/6\.5 GB free of 600 GB · below 10\.0 GB worktree floor/)).toBeTruthy()
+        expect(await screen.findByText('4 worktrees · 2 reclaimable')).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clean up worktrees' }))
+        await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenCalledWith('machine-1', { includeRecent: true }))
+        expect(await screen.findByText('Removed 1, kept 1 (dirty or unmerged).')).toBeTruthy()
     })
 })

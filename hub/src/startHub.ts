@@ -13,6 +13,7 @@ import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
 import type { TaskFeedbackKind, TaskFeedbackMeta } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
+import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
 import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
 import { NotificationHub } from './notifications/notificationHub'
@@ -155,6 +156,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let taskReview: TaskReviewService | null = null
     let taskPrSync: TaskPrSync | null = null
     let taskWorktree: TaskWorktreeService | null = null
+    let taskWorktreeReaper: TaskWorktreeReaper | null = null
     let taskScheduler: TaskScheduler | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
@@ -423,6 +425,14 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             return await syncEngine.removeWorktree(machineId, request)
         }
     })
+    taskWorktreeReaper = new TaskWorktreeReaper({
+        store,
+        worktree: taskWorktree,
+        getOnlineMachineIds: (namespace) =>
+            syncEngine?.getOnlineMachinesByNamespace(namespace).map((machine) => machine.id) ?? [],
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+    })
+    taskWorktreeReaper.start()
     taskOrchestrator.start()
 
     // Recurring runs: fires task schedules on their cron. Holds its first
@@ -727,6 +737,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getAssistantService: () => assistantService,
         getTaskReview: () => taskReview,
         getTaskWorktree: () => taskWorktree,
+        getTaskWorktreeReaper: () => taskWorktreeReaper,
         getTaskScheduler: () => taskScheduler,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
@@ -847,6 +858,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             bugFixer?.stop()
             deployer?.stop()
             taskScheduler?.stop()
+            taskWorktreeReaper?.stop()
             taskPrSync?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()

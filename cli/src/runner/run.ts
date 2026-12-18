@@ -25,6 +25,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, fetchBaseRef, removeWorktree, teardownWorktree, type WorktreeInfo } from './worktree';
+import { checkWorktreeDiskQuota } from './diskQuota';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
 import { join } from 'path';
 import { buildMachineMetadata } from '@/agent/sessionFactory';
@@ -622,6 +623,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
 
       if (sessionType === 'worktree') {
+        const diskQuota = checkWorktreeDiskQuota(directory);
+        if (!diskQuota.ok) {
+          logger.debug(`[RUNNER RUN] Worktree creation blocked by disk quota: ${diskQuota.error}`);
+          return {
+            type: 'error',
+            errorMessage: diskQuota.error
+          };
+        }
         // Cursor Agent has native `--worktree` under ~/.cursor/worktrees/. Prefer that
         // over HAPI's sibling-directory worktree so Cursor sandbox/skills see the same layout.
         // Exception: if `directory` is already a linked git worktree (e.g. HAPI feature

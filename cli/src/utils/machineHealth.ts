@@ -1,8 +1,9 @@
 import { execSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { availableParallelism, cpus, freemem, loadavg, platform, totalmem, uptime } from 'node:os'
+import { availableParallelism, cpus, freemem, homedir, loadavg, platform, totalmem, uptime } from 'node:os'
 import type { MachineHealth } from '@hapi/protocol/types'
 import { MachineHealthSchema } from '@hapi/protocol/schemas'
+import { measureDiskSpace, readMinFreeDiskBytes } from '@/runner/diskQuota'
 
 type CpuTimesSnapshot = {
     idle: number
@@ -176,11 +177,16 @@ function computeUptimeSeconds(): number | undefined {
     return Math.floor(seconds)
 }
 
-export function collectMachineHealth(now: number = Date.now()): MachineHealth {
+export function collectMachineHealth(
+    now: number = Date.now(),
+    options?: { diskPath?: string; minFreeDiskBytes?: number }
+): MachineHealth {
     const cpuCount = availableParallelism()
     const memoryPercent = computeMemoryPercent()
     const uptimeSeconds = computeUptimeSeconds()
     const load1m = isUnixLikeLoadPlatform() ? loadavg()[0] : undefined
+    const disk = measureDiskSpace(options?.diskPath ?? homedir())
+    const minFreeDiskBytes = options?.minFreeDiskBytes ?? readMinFreeDiskBytes()
 
     const cpuSnapshot = sumCpuTimes()
     let cpuPercent: number | undefined
@@ -197,7 +203,13 @@ export function collectMachineHealth(now: number = Date.now()): MachineHealth {
         ...(load1m !== undefined ? { load1m } : {}),
         ...(cpuPercent !== undefined ? { cpuPercent } : {}),
         ...(memoryPercent !== undefined ? { memoryPercent } : {}),
-        ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {})
+        ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {}),
+        ...(disk ? {
+            diskFreeBytes: disk.freeBytes,
+            diskTotalBytes: disk.totalBytes,
+            diskMinFreeBytes: minFreeDiskBytes,
+            diskPath: disk.path
+        } : {})
     }
 
     const parsed = MachineHealthSchema.safeParse(health)
