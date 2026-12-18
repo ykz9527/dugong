@@ -4,6 +4,11 @@ on:
     push:
     pull_request:
 
+permissions:
+    contents: read
+    checks: write
+    pull-requests: read
+
 jobs:
     rules:
         runs-on: ubuntu-latest
@@ -29,3 +34,18 @@ jobs:
               run: |
                   bun install --frozen-lockfile
                   bun test hub/src/sync/taskAutoReviewRules.test.ts
+            - name: Set up reviewdog
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              uses: reviewdog/action-setup@v1
+            - name: Annotate changed PR lines via reviewdog
+              if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+              env:
+                  REVIEWDOG_GITHUB_API_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+              run: |
+                  ast-grep scan --format sarif > /tmp/ast-grep.sarif || true
+                  reviewdog \
+                    -f=sarif \
+                    -name="ast-grep" \
+                    -reporter=github-pr-check \
+                    -filter-mode=added \
+                    -fail-level=error < /tmp/ast-grep.sarif
