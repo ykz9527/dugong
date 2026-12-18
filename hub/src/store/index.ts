@@ -22,6 +22,7 @@ import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore
 import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoReviewStore'
 import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
+import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 
 export type {
     NativeDevicePlatform,
@@ -80,7 +81,7 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 44
+export const SCHEMA_VERSION: number = 45
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -107,7 +108,8 @@ const REQUIRED_TABLES = [
     'task_feedback',
     'deploy_runs',
     'task_auto_reviews',
-    'task_handoffs'
+    'task_handoffs',
+    'skill_repos'
 ] as const
 
 /**
@@ -356,6 +358,7 @@ export class Store {
     readonly deployRuns: DeployRunStore
     readonly taskAutoReviews: TaskAutoReviewStore
     readonly taskHandoffs: TaskHandoffStore
+    readonly skillRepos: SkillRepoStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -419,6 +422,7 @@ export class Store {
         this.deployRuns = new DeployRunStore(this.db)
         this.taskAutoReviews = new TaskAutoReviewStore(this.db)
         this.taskHandoffs = new TaskHandoffStore(this.db)
+        this.skillRepos = new SkillRepoStore(this.db)
     }
 
     /**
@@ -659,6 +663,7 @@ export class Store {
             41: () => this.migrateFromV41ToV42(),
             42: () => this.migrateFromV42ToV43(),
             43: () => this.migrateFromV43ToV44(),
+            44: () => this.migrateFromV44ToV45(),
         })
 
         if (currentVersion === 0) {
@@ -937,6 +942,7 @@ export class Store {
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
         this.db.exec(TASK_AUTO_REVIEW_SCHEMA_SQL)
         this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
+        this.db.exec(SKILL_REPO_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1457,6 +1463,11 @@ export class Store {
     /** v43->v44: dugong 2.0 agent self-reported task progress. */
     private migrateFromV43ToV44(): void {
         this.addColumnIfMissing('tasks', 'progress')
+    }
+
+    /** v44->v45: team and per-user isolated Git skill repositories (F9). */
+    private migrateFromV44ToV45(): void {
+        this.db.exec(SKILL_REPO_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

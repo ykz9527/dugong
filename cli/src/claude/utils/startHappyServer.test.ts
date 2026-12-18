@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
 import { AwaitedBackgroundTasks } from '@/api/awaitedBackgroundTasks'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
+import * as hubSkillLookup from './hubSkillLookup'
 
 type ToolResult = {
     content?: Array<{ type: string; text?: string }>
@@ -48,6 +49,7 @@ describe('startHappyServer skill_lookup', () => {
         sendAgentMessage = vi.fn()
         awaited = new AwaitedBackgroundTasks()
         const sessionClient = {
+            sessionId: 'sess-1',
             updateMetadata: vi.fn(),
             sendAgentMessage,
             sendClaudeSessionMessage: vi.fn(),
@@ -98,14 +100,45 @@ describe('startHappyServer skill_lookup', () => {
     })
 
     it('returns a tool error for an unknown skill', async () => {
-        const mcp = await connect()
-        const result = await mcp.callTool({
-            name: 'skill_lookup',
-            arguments: { name: 'missing' }
-        }) as ToolResult
+        const hubSpy = vi.spyOn(hubSkillLookup, 'resolveHubSkill').mockResolvedValueOnce(null)
+        try {
+            const mcp = await connect()
+            const result = await mcp.callTool({
+                name: 'skill_lookup',
+                arguments: { name: 'missing' }
+            }) as ToolResult
 
-        expect(result.isError).toBe(true)
-        expect(result.content?.[0]?.text).toContain('Skill not found: missing')
+            expect(result.isError).toBe(true)
+            expect(result.content?.[0]?.text).toContain('Skill not found: missing')
+            expect(hubSpy).toHaveBeenCalledWith('sess-1', 'missing')
+        } finally {
+            hubSpy.mockRestore()
+        }
+    })
+
+    it('falls back to Hub team/personal skill repos when no local skill matches', async () => {
+        const hubSpy = vi.spyOn(hubSkillLookup, 'resolveHubSkill').mockResolvedValueOnce({
+            name: 'team-tdd',
+            description: 'Team TDD flow',
+            body: '# Team TDD\nWrite failing test first.',
+            source: 'team',
+            repoName: 'superpowers'
+        })
+        try {
+            const mcp = await connect()
+            const result = await mcp.callTool({
+                name: 'skill_lookup',
+                arguments: { name: 'team-tdd' }
+            }) as ToolResult
+
+            expect(result.isError).toBe(false)
+            expect(result.content?.[0]?.text).toContain('Skill: team-tdd')
+            expect(result.content?.[0]?.text).toContain('Source: team (superpowers)')
+            expect(result.content?.[0]?.text).toContain('Write failing test first.')
+            expect(hubSpy).toHaveBeenCalledWith('sess-1', 'team-tdd')
+        } finally {
+            hubSpy.mockRestore()
+        }
     })
 
     it('does not expose the fallback tool to native-skill sessions', async () => {

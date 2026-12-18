@@ -3245,7 +3245,10 @@ describe('codexRemoteLauncher', () => {
 
         await codexRemoteLauncher(session as never);
 
-        expect(harness.bridgeOptions).toEqual([{ emitTitleSummary: false }]);
+        expect(harness.bridgeOptions).toEqual([{
+            emitTitleSummary: false,
+            skillLookup: { workingDirectory: '/tmp/hapi-update', flavor: 'codex' }
+        }]);
         expect(summaryMessages).toContainEqual(expect.objectContaining({
             type: 'summary',
             summary: 'Parent Title'

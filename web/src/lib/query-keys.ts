@@ -39,7 +39,8 @@ export const queryKeys = {
     sessionGrokReasoningEffortOptions: (sessionId: string) => ['session-grok-reasoning-effort-options', sessionId] as const,
     machineAgyModels: (machineId: string) => ['machine-agy-models', machineId] as const,
     machinePiModels: (machineId: string) => ['machine-pi-models', machineId] as const,
-    skills: (sessionId: string) => ['skills', sessionId] as const,
+    skills: (sessionId: string, workspaceUserId?: string | null) => ['skills', sessionId, workspaceUserId ?? ''] as const,
+    skillRepos: (workspaceUserId?: string | null) => ['skill-repos', workspaceUserId ?? 'team'] as const,
     scratchlist: (sessionId: string) => ['scratchlist', sessionId] as const,
     workspaceUsers: ['workspace-users'] as const,
     // One prefix so filing or moving a report refreshes every list and detail.

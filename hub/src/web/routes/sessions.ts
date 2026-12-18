@@ -41,6 +41,7 @@ import { TitleSuggestionError } from '../../sync/titleSuggestion'
 import { RpcTargetMissingError, SideQuestionFailedError } from '../../sync/rpcGateway'
 import { requireSessionFromParam, requireSyncEngine } from './guards'
 import { resolveWorkspaceScope, sessionInScope } from './workspaceScope'
+import { resolveSessionOwningWorkspaceUserIds, type SkillRepoService } from '../../skills/skillRepoService'
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 const UPLOAD_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
@@ -180,7 +181,8 @@ function estimateBase64Bytes(base64: string): number {
 export function createSessionsRoutes(
     getSyncEngine: () => SyncEngine | null,
     store: Store,
-    getTaskOrchestrator: () => TaskOrchestrator | null = () => null
+    getTaskOrchestrator: () => TaskOrchestrator | null = () => null,
+    getSkillRepoService: () => SkillRepoService | null = () => null
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -1645,18 +1647,81 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
+        const skillRepoService = getSkillRepoService()
+        const namespace = c.get('namespace')
+        let localSkills: Array<{ name: string; description?: string; source?: 'local' | 'personal' | 'team'; repoId?: string; repoName?: string }> = []
+        let localError: string | null = null
+
         try {
             const result = await engine.listSkills(
                 sessionResult.sessionId,
                 sessionResult.session.metadata?.flavor ?? 'claude'
             )
-            return c.json(result)
+            if (result.success && Array.isArray(result.skills)) {
+                localSkills = result.skills
+            } else if (!result.success) {
+                localError = result.error ?? 'Failed to list skills'
+            }
         } catch (error) {
-            return c.json({
-                success: false,
-                error: error instanceof Error ? error.message : 'Failed to list skills'
-            })
+            localError = error instanceof Error ? error.message : 'Failed to list skills'
         }
+
+        if (!skillRepoService) {
+            if (localError) {
+                return c.json({ success: false, error: localError })
+            }
+            return c.json({ success: true, skills: localSkills })
+        }
+
+        // Strict per-user isolation: if the session belongs to specific workspace user(s),
+        // only their personal repos + team repos apply. If unowned, honor an explicit
+        // ?workspaceUser=<id> (validated in this namespace) or fall back to team only.
+        const ownerIds = resolveSessionOwningWorkspaceUserIds(
+            store,
+            namespace,
+            sessionResult.sessionId,
+            sessionResult.session.metadata
+        )
+        let scopeUserIds = ownerIds
+        if (scopeUserIds.length === 0) {
+            const requestedUser = c.req.query('workspaceUser')?.trim()
+            if (requestedUser && store.workspaceUsers.get(requestedUser, namespace)) {
+                scopeUserIds = [requestedUser]
+            }
+        }
+
+        const hubSkills = await skillRepoService.listSkillsForScope(namespace, scopeUserIds)
+        if (localError && hubSkills.length === 0) {
+            return c.json({ success: false, error: localError })
+        }
+
+        // Merge priority: Project/Local > Personal > Team.
+        const merged = new Map<string, {
+            name: string
+            description?: string
+            source?: 'local' | 'personal' | 'team'
+            repoId?: string
+            repoName?: string
+        }>()
+        for (const skill of localSkills) {
+            if (!merged.has(skill.name)) {
+                merged.set(skill.name, { ...skill, source: 'local' })
+            }
+        }
+        for (const skill of hubSkills) {
+            if (!merged.has(skill.name)) {
+                merged.set(skill.name, {
+                    name: skill.name,
+                    ...(skill.description ? { description: skill.description } : {}),
+                    source: skill.source,
+                    repoId: skill.repoId,
+                    repoName: skill.repoName
+                })
+            }
+        }
+
+        const skills = Array.from(merged.values()).sort((a, b) => a.name.localeCompare(b.name))
+        return c.json({ success: true, skills })
     })
 
     app.get('/sessions/:id/codex-models', async (c) => {

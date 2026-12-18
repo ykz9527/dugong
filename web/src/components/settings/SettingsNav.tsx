@@ -34,6 +34,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
     const { composerEnterBehavior } = useComposerEnterBehavior()
     const { activeUser } = useActiveWorkspaceUser(api)
     const trustFue = useFue('trust-dashboard')
+    const skillsFue = useFue('skill-repos')
 
     const summaries: Record<string, string> = {
         general: locale === 'zh-CN' ? '简体中文' : 'English',
@@ -41,6 +42,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
         chat: t(`settings.chat.enterBehavior.${composerEnterBehavior}`),
         voice: t('settings.hub.voice.summary'),
         machines: t('settings.hub.machines.summary'),
+        skills: t('settings.skills.summary'),
         storage: t('settings.storage.summary'),
         usage: t('settings.usage.summary'),
         trust: t('settings.trust.summary'),
@@ -62,12 +64,15 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
             {visibleCategories.map((category, index) => {
                 const active = props.activeId === category.id
                 const showTrustFue = category.id === 'trust' && trustFue.status !== 'acknowledged' && !active
+                const showSkillsFue = category.id === 'skills' && skillsFue.status !== 'acknowledged' && !active
+                const showFue = showTrustFue || showSkillsFue
                 return (
                     <button
                         key={category.id}
                         type="button"
                         onClick={() => {
                             if (category.id === 'trust') trustFue.dismiss()
+                            if (category.id === 'skills') skillsFue.dismiss()
                             void navigate({ to: category.path })
                         }}
                         aria-current={active ? 'page' : undefined}
@@ -80,7 +85,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
                             <span className={`inline-flex items-center gap-2 ${props.mobile ? 'text-[15px] text-[var(--app-fg)]' : ''}`}>
                                 <span className="relative">
                                     {t(category.titleKey)}
-                                    {showTrustFue ? <FueDot pulsing className="-right-3 top-1" /> : null}
+                                    {showFue ? <FueDot pulsing className="-right-3 top-1" /> : null}
                                 </span>
                             </span>
                             {props.mobile ? <span className="mt-0.5 block truncate text-[13px] text-[var(--app-hint)]">{summaries[category.id]}</span> : null}

@@ -165,7 +165,11 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     });
 
     // Start dugong MCP server
-    const happyServer = await startHappyServer(session, { assistant: Boolean(options.assistant), bugfix: options.sandbox === 'bugfix' });
+    const happyServer = await startHappyServer(session, {
+        assistant: Boolean(options.assistant),
+        bugfix: options.sandbox === 'bugfix',
+        skillLookup: { workingDirectory, flavor: 'claude' }
+    });
     logger.debug(`[START] dugong MCP server started at ${happyServer.url}`);
 
     const formatFailureReason = (message: string): string => {
