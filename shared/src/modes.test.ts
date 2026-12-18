@@ -200,6 +200,10 @@ describe('getDefaultPermissionModeForFlavor', () => {
         expect(getDefaultPermissionModeForFlavor('codex')).toBe('auto')
     })
 
+    it('starts an unspecified agy session on always-proceed', () => {
+        expect(getDefaultPermissionModeForFlavor('agy')).toBe('always-proceed')
+    })
+
     it('leaves every other flavor on its own default', () => {
         // Grok has an `auto` too, but nobody asked for its default to move.
         expect(getDefaultPermissionModeForFlavor('grok')).toBe('default')

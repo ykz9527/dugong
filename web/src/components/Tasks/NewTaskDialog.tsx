@@ -61,7 +61,7 @@ export function NewTaskDialog(props: {
     const [permissionMode, setPermissionMode] = useState<PermissionMode>(
         () => getDefaultPermissionModeForFlavor('claude')
     )
-    const [isolation, setIsolation] = useState<'simple' | 'worktree'>('worktree')
+    const [isolation, setIsolation] = useState<'simple' | 'worktree'>('simple')
     const [baseRef, setBaseRef] = useState('')
     const [start, setStart] = useState(false)
     // Two ways to make a task: describe work that has not happened, or take
