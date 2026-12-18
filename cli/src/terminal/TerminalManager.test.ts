@@ -115,4 +115,52 @@ describe('TerminalManager Windows support', () => {
         )
         expect(terminal.write).toHaveBeenCalledWith('echo one\r')
     })
+
+    it('replays local output buffer when reattaching after hub restart unless skipReplay is set', () => {
+        const terminal = {
+            write: vi.fn(),
+            resize: vi.fn(),
+            close: vi.fn()
+        } as unknown as Bun.Terminal
+
+        const proc = {
+            terminal,
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+            kill: vi.fn()
+        } as unknown as Bun.Subprocess
+
+        let dataCallback: ((term: unknown, chunk: Uint8Array) => void) | undefined
+        const spawnMock = vi.fn((_cmd: string[], opts: { terminal?: { data?: (term: unknown, chunk: Uint8Array) => void } }) => {
+            dataCallback = opts.terminal?.data
+            return proc
+        })
+        globalWithBun.Bun = { spawn: spawnMock }
+
+        const outputs: string[] = []
+        const manager = new TerminalManager({
+            sessionId: 'session-1',
+            getSessionPath: () => 'C:\\workspace\\project',
+            onReady: () => {},
+            onOutput: (payload) => outputs.push(payload.data),
+            onExit: () => {},
+            onError: () => {},
+            idleTimeoutMs: 0
+        })
+
+        manager.create('terminal-1', 120, 30)
+        dataCallback?.(terminal, new TextEncoder().encode('prompt$ '))
+        expect(outputs).toEqual(['prompt$ '])
+
+        // Reattach without skipReplay (e.g. hub restarted and lost its buffer): CLI replays scrollback.
+        outputs.length = 0
+        manager.create('terminal-1', 120, 30)
+        expect(outputs).toEqual(['prompt$ '])
+
+        // Reattach with skipReplay: true (hub already replayed its buffer): CLI stays quiet.
+        outputs.length = 0
+        manager.create('terminal-1', 120, 30, { skipReplay: true })
+        expect(outputs).toEqual([])
+    })
 })

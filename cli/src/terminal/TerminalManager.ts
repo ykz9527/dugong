@@ -12,6 +12,7 @@ type TerminalRuntime = TerminalSession & {
     proc: Bun.Subprocess
     terminal: Bun.Terminal
     idleTimer: ReturnType<typeof setTimeout> | null
+    outputBuffer: string
 }
 
 type TerminalManagerOptions = {
@@ -27,6 +28,7 @@ type TerminalManagerOptions = {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000
 const DEFAULT_MAX_TERMINALS = 4
+const MAX_LOCAL_OUTPUT_BUFFER_CHARS = 256 * 1024
 const SENSITIVE_ENV_KEYS = new Set([
     'CLI_API_TOKEN',
     'DUGONG_API_URL',
@@ -150,13 +152,16 @@ export class TerminalManager {
         this.filteredEnv = buildFilteredEnv()
     }
 
-    create(terminalId: string, cols: number, rows: number): void {
+    create(terminalId: string, cols: number, rows: number, options?: { skipReplay?: boolean }): void {
         const existing = this.terminals.get(terminalId)
         if (existing) {
             existing.cols = cols
             existing.rows = rows
             existing.terminal.resize(cols, rows)
             this.markActivity(existing)
+            if (!options?.skipReplay && existing.outputBuffer) {
+                this.onOutput({ sessionId: this.sessionId, terminalId, data: existing.outputBuffer })
+            }
             this.onReady({ sessionId: this.sessionId, terminalId })
             return
         }
@@ -185,10 +190,16 @@ export class TerminalManager {
                     rows,
                     data: (terminal, data) => {
                         const text = decoder.decode(data, { stream: true })
+                        const active = this.terminals.get(terminalId)
                         if (text) {
+                            if (active) {
+                                const next = active.outputBuffer + text
+                                active.outputBuffer = next.length > MAX_LOCAL_OUTPUT_BUFFER_CHARS
+                                    ? next.slice(next.length - MAX_LOCAL_OUTPUT_BUFFER_CHARS)
+                                    : next
+                            }
                             this.onOutput({ sessionId: this.sessionId, terminalId, data: text })
                         }
-                        const active = this.terminals.get(terminalId)
                         if (active) {
                             this.markActivity(active)
                         }
@@ -228,7 +239,8 @@ export class TerminalManager {
                 rows,
                 proc,
                 terminal,
-                idleTimer: null
+                idleTimer: null,
+                outputBuffer: ''
             }
 
             this.terminals.set(terminalId, runtime)

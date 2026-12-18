@@ -142,11 +142,20 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
 
         socket.join(`session:${sessionId}`)
 
+        const buffered = getUserTerminalBuffer(sessionId, terminalId)
+        // Skip CLI-side scrollback replay when the hub already has scrollback
+        // to replay or the same socket is repeating terminal:create (no replay
+        // wanted). When the hub restarted and lost its in-memory buffer while
+        // the CLI shell stayed alive, omitting skipReplay lets the CLI replay
+        // its local scrollback so the reattached terminal never stays blank.
+        const skipReplay = Boolean(buffered) || !shouldReplayBuffer
+
         cliSocket.emit('terminal:open', {
             sessionId,
             terminalId,
             cols,
-            rows
+            rows,
+            ...(skipReplay ? { skipReplay: true } : {})
         })
         terminalRegistry.markActivity(terminalId)
 
@@ -155,7 +164,6 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         // The buffer is never explicitly cleared here: it persists so a client
         // whose socket reconnects with the same terminalId still sees the
         // accumulated output. It is bounded to 256KB per terminal.
-        const buffered = getUserTerminalBuffer(sessionId, terminalId)
         if (buffered && shouldReplayBuffer) {
             socket.emit('terminal:output', { terminalId, data: buffered })
         }

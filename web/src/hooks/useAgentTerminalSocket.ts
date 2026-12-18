@@ -91,12 +91,11 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             reconnectionAttempts: Infinity,
             reconnectionDelay: 1000,
             reconnectionDelayMax: 5000,
-            transports: ['polling', 'websocket'],
-            // Once a websocket upgrade has succeeded, reconnects go straight
-            // to websocket instead of repeating the HTTP long-polling
-            // handshake — several fewer round-trips through the relay tunnel
-            // on every reconnect. First-ever connects keep the polling
-            // fallback for networks that block websockets.
+            // Connect over WebSocket first so terminal traffic bypasses the
+            // browser's 6-connection HTTP/1.1 per-origin pool (shared with SSE
+            // event streams on LAN) and skips polling handshake round-trips;
+            // still falls back to polling if WebSockets are blocked.
+            transports: ['websocket', 'polling'],
             rememberUpgrade: true,
             autoConnect: false
         })

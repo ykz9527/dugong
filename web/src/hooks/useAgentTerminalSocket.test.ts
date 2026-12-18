@@ -43,9 +43,13 @@ class FakeSocket {
 }
 
 let lastSocket: FakeSocket | null = null
+let lastManagerOptions: Record<string, unknown> | null = null
 
 vi.mock('socket.io-client', () => ({
     Manager: class {
+        constructor(_url: string, opts: Record<string, unknown>) {
+            lastManagerOptions = opts
+        }
         socket(_nsp: string, opts: { auth: unknown }): FakeSocket {
             lastSocket = new FakeSocket(opts.auth)
             return lastSocket
@@ -60,6 +64,14 @@ const options = { baseUrl: 'http://localhost:3000', token: 'tok', sessionId: 'se
 describe('useAgentTerminalSocket subscribe gating', () => {
     beforeEach(() => {
         lastSocket = null
+        lastManagerOptions = null
+    })
+
+    it('prefers websocket transport before polling so LAN HTTP/1.1 SSE pools do not block terminals', () => {
+        const { result } = renderHook(() => useAgentTerminalSocket(options))
+
+        act(() => result.current.connect())
+        expect(lastManagerOptions?.transports).toEqual(['websocket', 'polling'])
     })
 
     it('does NOT subscribe on connect when the viewer never asked (hidden mount)', () => {
