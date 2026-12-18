@@ -16,6 +16,7 @@ vi.mock('@tanstack/react-router', () => ({
 
 afterEach(() => {
     cleanup()
+    localStorage.clear()
     vi.restoreAllMocks()
     setActiveWorkspaceUserId(null)
 })
@@ -135,6 +136,56 @@ describe('New task composer', () => {
             spawn: { flavor: 'agy', permissionMode: 'always-proceed' },
             machineId: 'box-1'
         })))
+    })
+
+    it('auto-picks worktree for concurrent repo tasks or code/PR prompts, and remembers manual choice per directory', async () => {
+        const runningInRepo = {
+            id: 't-active',
+            namespace: 'default',
+            title: 'Active task',
+            column: 'running',
+            machineId: 'box-1',
+            workdir: '/srv/repo',
+            isolation: 'worktree',
+            worktreeName: null,
+            baseRef: null,
+            branch: null,
+            worktreePath: null,
+            spawn: { flavor: 'claude' },
+            currentSessionId: null,
+            lastRunId: null,
+            lastRunStatus: null,
+            lastError: null,
+            pullRequest: null,
+            archivedAt: null,
+            createdAt: 1,
+            updatedAt: 1,
+            seq: 1
+        } as unknown as Task
+        const api = makeApi([runningInRepo])
+        renderComposer(api)
+
+        // Picking /srv/repo while another task is running auto-selects Git worktree.
+        await composeWithDirectory('Inspect logs')
+        await waitFor(() =>
+            expect((screen.getByLabelText('Isolation') as HTMLSelectElement).value).toBe('worktree')
+        )
+        expect(screen.getByText('Another active task is in this repo — picked Git worktree to avoid conflicts.')).toBeTruthy()
+
+        // Manual override to Run in place is respected and remembered on submit.
+        fireEvent.change(screen.getByLabelText('Isolation'), { target: { value: 'simple' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+        await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
+            workdir: '/srv/repo',
+            isolation: 'simple'
+        })))
+
+        // Next task in the same directory remembers 'simple' even with a code/PR prompt.
+        await composeWithDirectory('Fix timeout and open PR')
+        await waitFor(() =>
+            expect((screen.getByLabelText('Isolation') as HTMLSelectElement).value).toBe('simple')
+        )
+        expect(screen.getByText('Remembered from your last task in this directory.')).toBeTruthy()
     })
 
     it('keeps Create disabled until the prompt and directory are both set', async () => {

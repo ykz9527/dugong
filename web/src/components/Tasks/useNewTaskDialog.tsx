@@ -3,6 +3,7 @@ import { isPathOwnedBy } from '@hapi/protocol'
 import type { CreateTaskRequest } from '@hapi/protocol/apiTypes'
 import type { ApiClient } from '@/api/client'
 import { useMachines } from '@/hooks/queries/useMachines'
+import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTaskActions, type AdoptTaskInput } from '@/hooks/mutations/useTaskActions'
 import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
@@ -36,6 +37,7 @@ export function useNewTaskDialog(
     // why it is not running.
     const [startFailure, setStartFailure] = useState<string | null>(null)
     const { machines } = useMachines(api, true)
+    const { tasks: existingTasks } = useTasks(api, { includeArchived: false })
     const { activeUser } = useActiveWorkspaceUser(api)
     // Its own mutation set, so a create that failed is reported inside the
     // dialog and nowhere else — the host's error line stays about the host's
@@ -93,6 +95,7 @@ export function useNewTaskDialog(
         dialog: isOpen ? (
             <NewTaskDialog
                 machines={machines}
+                existingTasks={existingTasks}
                 initialWorkdir={initial?.workdir}
                 initialMachineId={initial?.machineId}
                 activeUser={activeUser}
