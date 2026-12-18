@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { readableError, type ApiClient } from '@/api/client'
@@ -76,12 +76,13 @@ export function DirectoryPicker(props: {
     /** The selected user's own directories; one tap each. */
     shortcuts?: readonly string[]
     allowCreate?: boolean
-    onPick: (path: string) => void
+    onPick: (path: string, meta?: { isGitRepo?: boolean }) => void
     onClose: () => void
 }) {
     const { t } = useTranslation()
     const queryClient = useQueryClient()
     const [path, setPath] = useState(() => props.initialPath || props.roots[0] || '/')
+    const gitRepoByPathRef = useRef<Map<string, boolean>>(new Map())
     // null = not creating; a string is the name being typed.
     const [newFolder, setNewFolder] = useState<string | null>(null)
     const [createError, setCreateError] = useState<string | null>(null)
@@ -100,6 +101,13 @@ export function DirectoryPicker(props: {
         () => (query.data?.entries ?? []).filter((entry) => entry.type === 'directory'),
         [query.data]
     )
+    useEffect(() => {
+        for (const entry of directories) {
+            if (typeof entry.isGitRepo === 'boolean') {
+                gitRepoByPathRef.current.set(joinPath(path, entry.name), entry.isGitRepo)
+            }
+        }
+    }, [directories, path])
     // Only directories the runner would let us reach are worth offering.
     const shortcuts = useMemo(
         () => (props.shortcuts ?? []).filter((entry) => isWithinRoots(entry, props.roots)),
@@ -131,8 +139,10 @@ export function DirectoryPicker(props: {
             // The listing we came from is stale now; the new folder is the
             // natural place to be, since the point was to work there.
             await queryClient.invalidateQueries({ queryKey: ['machine-directory', props.machineId, path] })
+            const createdPath = result.path ?? joinPath(path, name)
+            gitRepoByPathRef.current.set(createdPath, false)
             setNewFolder(null)
-            setPath(result.path ?? joinPath(path, name))
+            setPath(createdPath)
         } catch (err) {
             setCreateError(readableError(err))
         } finally {
@@ -305,7 +315,13 @@ export function DirectoryPicker(props: {
                             <Button type="button" variant="outline" onClick={props.onClose}>
                                 {t('board.picker.cancel')}
                             </Button>
-                            <Button type="button" onClick={() => props.onPick(path)}>
+                            <Button
+                                type="button"
+                                onClick={() => {
+                                    const isGitRepo = gitRepoByPathRef.current.get(path)
+                                    props.onPick(path, isGitRepo === undefined ? undefined : { isGitRepo })
+                                }}
+                            >
                                 {t('board.picker.use')}
                             </Button>
                         </div>

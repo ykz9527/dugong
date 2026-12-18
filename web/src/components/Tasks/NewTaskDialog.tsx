@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import {
@@ -9,7 +9,8 @@ import {
     isPathOwnedBy,
     isPermissionModeAllowedForFlavor,
     type AgentFlavor,
-    type PermissionMode
+    type PermissionMode,
+    type TaskSummary
 } from '@hapi/protocol'
 import type { CreateTaskRequest } from '@hapi/protocol/apiTypes'
 import type { Machine } from '@/types/api'
@@ -22,6 +23,13 @@ import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
 import { DirectoryPicker } from './DirectoryPicker'
 import { ADOPTABLE_FLAVORS, AdoptSessionPicker, type AdoptableFlavor, type AdoptableSession } from './AdoptSessionPicker'
+import {
+    hasActiveTaskInDirectory,
+    readRememberedIsolation,
+    recommendTaskIsolation,
+    rememberIsolation,
+    type TaskIsolationMode
+} from './taskIsolation'
 
 /**
  * Compose a task.
@@ -32,6 +40,8 @@ import { ADOPTABLE_FLAVORS, AdoptSessionPicker, type AdoptableFlavor, type Adopt
  */
 export function NewTaskDialog(props: {
     machines: Machine[]
+    /** Existing non-archived tasks so auto-isolation detects concurrent work in the same repo. */
+    existingTasks?: readonly Pick<TaskSummary, 'workdir' | 'column' | 'archivedAt'>[]
     /** The workspace user being looked through, if any; their directories are the task's natural home. */
     activeUser: { id: string; name: string; paths: readonly string[] } | null
     isPending: boolean
@@ -51,6 +61,7 @@ export function NewTaskDialog(props: {
     const [isPicking, setIsPicking] = useState(false)
     const [prompt, setPrompt] = useState('')
     const [workdir, setWorkdir] = useState(props.initialWorkdir ?? '')
+    const [workdirIsGitRepo, setWorkdirIsGitRepo] = useState<boolean | undefined>(undefined)
     const [title, setTitle] = useState('')
     const [machineId, setMachineId] = useState(props.initialMachineId ?? '')
     const [flavor, setFlavor] = useState<AgentFlavor>('claude')
@@ -61,7 +72,8 @@ export function NewTaskDialog(props: {
     const [permissionMode, setPermissionMode] = useState<PermissionMode>(
         () => getDefaultPermissionModeForFlavor('claude')
     )
-    const [isolation, setIsolation] = useState<'simple' | 'worktree'>('simple')
+    const [isolation, setIsolation] = useState<TaskIsolationMode>('simple')
+    const [manualIsolation, setManualIsolation] = useState(false)
     const [baseRef, setBaseRef] = useState('')
     const [start, setStart] = useState(false)
     // Two ways to make a task: describe work that has not happened, or take
@@ -113,6 +125,22 @@ export function NewTaskDialog(props: {
     const willBindWorkdir = Boolean(
         props.activeUser && workdir.trim() && !isPathOwnedBy(workdir.trim(), props.activeUser.paths)
     )
+    const existingTasks = props.existingTasks ?? []
+    const autoIsolation = useMemo(
+        () => recommendTaskIsolation({
+            workdir,
+            prompt,
+            isGitRepo: workdirIsGitRepo,
+            remembered: readRememberedIsolation(workdir),
+            hasActiveTaskInDir: hasActiveTaskInDirectory(existingTasks, workdir)
+        }),
+        [workdir, prompt, workdirIsGitRepo, existingTasks]
+    )
+    useEffect(() => {
+        if (!manualIsolation) {
+            setIsolation(autoIsolation.mode)
+        }
+    }, [autoIsolation.mode, manualIsolation])
 
     const submit = () => {
         if (!canSubmit) return
@@ -128,6 +156,7 @@ export function NewTaskDialog(props: {
             }, workdir.trim())
             return
         }
+        rememberIsolation(workdir.trim(), isolation)
         props.onSubmit({
             prompt: prompt.trim(),
             workdir: workdir.trim(),
@@ -229,6 +258,8 @@ export function NewTaskDialog(props: {
                                         // A path only means something on the machine it
                                         // was browsed on; switching machines invalidates it.
                                         setWorkdir('')
+                                        setWorkdirIsGitRepo(undefined)
+                                        setManualIsolation(false)
                                     }}
                                     className={selectClass}
                                 >
@@ -361,31 +392,42 @@ export function NewTaskDialog(props: {
                             </label>
                         ) : null}
 
-                        <div className={`grid grid-cols-2 gap-x-5 ${isAdopting ? 'hidden' : ''}`}>
-                            <label className="flex min-w-0 flex-col gap-1.5">
-                                <span className={labelClass}>{t('board.new.isolation')}</span>
-                                <SelectControl
-                                    chevronClassName="right-0"
-                                    value={isolation}
-                                    onChange={(event) => setIsolation(event.target.value as 'simple' | 'worktree')}
-                                    className={selectClass}
-                                >
-                                    <option value="worktree">{t('board.new.isolation.worktree')}</option>
-                                    <option value="simple">{t('board.new.isolation.simple')}</option>
-                                </SelectControl>
-                            </label>
+                        <div className={`flex flex-col gap-1.5 ${isAdopting ? 'hidden' : ''}`}>
+                            <div className="grid grid-cols-2 gap-x-5">
+                                <label className="flex min-w-0 flex-col gap-1.5">
+                                    <span className={labelClass}>{t('board.new.isolation')}</span>
+                                    <SelectControl
+                                        chevronClassName="right-0"
+                                        aria-label={t('board.new.isolation')}
+                                        value={isolation}
+                                        onChange={(event) => {
+                                            setManualIsolation(true)
+                                            setIsolation(event.target.value as TaskIsolationMode)
+                                        }}
+                                        className={selectClass}
+                                    >
+                                        <option value="worktree">{t('board.new.isolation.worktree')}</option>
+                                        <option value="simple">{t('board.new.isolation.simple')}</option>
+                                    </SelectControl>
+                                </label>
 
-                            <label className="flex min-w-0 flex-col gap-1.5">
-                                <span className={labelClass}>{t('board.new.baseRef')}</span>
-                                <input
-                                    type="text"
-                                    value={baseRef}
-                                    onChange={(event) => setBaseRef(event.target.value)}
-                                    placeholder={t('board.new.baseRefPlaceholder')}
-                                    disabled={isolation !== 'worktree'}
-                                    className={`${fieldClass} disabled:opacity-50`}
-                                />
-                            </label>
+                                <label className="flex min-w-0 flex-col gap-1.5">
+                                    <span className={labelClass}>{t('board.new.baseRef')}</span>
+                                    <input
+                                        type="text"
+                                        value={baseRef}
+                                        onChange={(event) => setBaseRef(event.target.value)}
+                                        placeholder={t('board.new.baseRefPlaceholder')}
+                                        disabled={isolation !== 'worktree'}
+                                        className={`${fieldClass} disabled:opacity-50`}
+                                    />
+                                </label>
+                            </div>
+                            {!manualIsolation && workdir.trim() ? (
+                                <span className="text-[13px] text-[var(--app-hint)]">
+                                    {t(`board.new.isolation.hint.${autoIsolation.reason}`)}
+                                </span>
+                            ) : null}
                         </div>
 
                         <label className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${isAdopting ? 'hidden' : ''}`}>
@@ -422,8 +464,10 @@ export function NewTaskDialog(props: {
                             shortcuts={userPaths}
                             allowCreate
                             initialPath={pickerStart}
-                            onPick={(picked) => {
+                            onPick={(picked, meta) => {
                                 setWorkdir(picked)
+                                setWorkdirIsGitRepo(meta?.isGitRepo)
+                                setManualIsolation(false)
                                 setIsPicking(false)
                             }}
                             onClose={() => setIsPicking(false)}
