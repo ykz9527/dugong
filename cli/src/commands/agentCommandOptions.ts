@@ -77,12 +77,6 @@ export function parseRemoteAgentCommandOptions<
                 throw new Error('Missing --resume value')
             }
             options.resumeSessionId = sessionId
-        } else if (arg === '--existing-session-id') {
-            const sessionId = args[++i]
-            if (!sessionId || sessionId.startsWith('-')) {
-                throw new Error('Missing --existing-session-id value')
-            }
-            options.existingSessionId = sessionId
         } else if (arg === '-s' || arg === '--session') {
             // OpenCode-native resume flags (dugong opencode -s / --session <id>)
             const sessionId = args[++i]
