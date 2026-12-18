@@ -122,6 +122,38 @@ describe('dugong 2.0 lanes', () => {
         await screen.findByText('Stuck')
         expect(headings()).toEqual(['Blocked1', 'Review1'])
     })
+
+    it('splits ready/backlog into a collapsible Parked section collapsed by default', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([
+            makeTask({ id: 'run', column: 'running', title: 'Active work' }),
+            makeTask({ id: 'later', column: 'backlog', title: 'Idea for later', currentSessionId: 's-later' }),
+            makeTask({ id: 'ready', column: 'ready', title: 'Scheduled check' })
+        ])
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        renderSwitcher(api)
+
+        await screen.findByText('Active work')
+        expect(screen.queryByText('Idea for later')).toBeNull()
+        const toggle = screen.getByRole('button', { name: /Parked/ })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByText('Idea for later')).toBeTruthy()
+        expect(screen.getByText('Scheduled check')).toBeTruthy()
+    })
+
+    it('auto-expands Parked when the currently open session lives in it', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([
+            makeTask({ id: 'later', column: 'backlog', title: 'Open parked card', currentSessionId: 's-later' })
+        ])
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        renderSwitcher(api, 's-later')
+
+        expect(await screen.findByText('Open parked card')).toBeTruthy()
+    })
 })
 
 describe('groupTasksForSwitcher', () => {
@@ -160,13 +192,41 @@ describe('collectArchivedTasks', () => {
 })
 
 describe('countAttentionTasks', () => {
-    it('counts only blocked and review', () => {
+    it('counts only blocked and review for classic column users', () => {
         expect(countAttentionTasks([
             makeTask({ id: 'a', column: 'blocked' }),
             makeTask({ id: 'b', column: 'review' }),
             makeTask({ id: 'c', column: 'running' }),
             makeTask({ id: 'd', column: 'done' })
         ])).toBe(2)
+    })
+
+    it('counts needs-you and in-review lanes for pilot users', () => {
+        expect(countAttentionTasks([
+            makeTask({ id: 'perm', column: 'running', currentSessionId: 's-1' }),
+            makeTask({ id: 'settled', column: 'review' }),
+            makeTask({
+                id: 'ci-wait',
+                column: 'review',
+                pullRequest: {
+                    url: 'https://github.com/a/b/pull/1',
+                    number: 1,
+                    state: 'open',
+                    title: 'x',
+                    headBranch: 'h',
+                    baseBranch: 'main',
+                    isDraft: false,
+                    mergeable: true,
+                    checks: 'pending',
+                    checkedAt: 1,
+                    mergeState: 'unknown'
+                }
+            }),
+            makeTask({ id: 'parked', column: 'backlog' })
+        ], {
+            pilot: true,
+            pendingBySession: new Map([['s-1', 1]])
+        })).toBe(2)
     })
 })
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
-import { badgeForTask, formatTaskProgress, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
+import { badgeForTask, countPilotAttentionTasks, formatTaskProgress, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     return {
@@ -40,22 +40,44 @@ describe('lanes', () => {
         expect(laneForTask(task(), 0)).toBe('in-review')
     })
 
-    it('keeps blocked cards and permission requests at the top, queued cards with the working ones', () => {
+    it('keeps blocked cards and permission requests at the top, and separates parked cards from working', () => {
         expect(laneForTask(task({ column: 'blocked' }), 0)).toBe('needs-you')
         expect(laneForTask(task({ column: 'running' }), 2)).toBe('needs-you')
-        expect(laneForTask(task({ column: 'ready' }), 0)).toBe('working')
-        expect(noteForTask(task({ column: 'ready' }), 'working')).toEqual({ key: 'lanes.note.queued', red: false })
+        expect(laneForTask(task({ column: 'ready' }), 1)).toBe('needs-you')
+        expect(laneForTask(task({ column: 'ready' }), 0)).toBe('parked')
+        expect(laneForTask(task({ column: 'backlog' }), 0)).toBe('parked')
+        expect(noteForTask(task({ column: 'ready' }), 'parked')).toBeNull()
+        expect(noteForTask(task({ column: 'backlog' }), 'parked')).toBeNull()
 
         const groups = groupTasksIntoLanes([
             task({ id: 'done', column: 'done' }),
+            task({ id: 'later', column: 'backlog' }),
+            task({ id: 'ready', column: 'ready' }),
             task({ id: 'run', column: 'running' }),
             task({ id: 'merge', pullRequest: pull() }),
             task({ id: 'block', column: 'blocked' }),
             task({ id: 'gone', archivedAt: 5 })
         ], () => 0)
         expect(groups.map((group) => [group.lane, group.tasks.map((t) => t.id)])).toEqual([
-            ['needs-you', ['block']], ['working', ['run']], ['mergeable', ['merge']], ['done', ['done']]
+            ['needs-you', ['block']],
+            ['working', ['run']],
+            ['mergeable', ['merge']],
+            ['parked', ['later', 'ready']],
+            ['done', ['done']]
         ])
+    })
+
+    it('counts pilot attention tasks strictly from needs-you and in-review lanes', () => {
+        const items = [
+            task({ id: 'perm', column: 'running', currentSessionId: 's-perm' }),
+            task({ id: 'review-settled', column: 'review' }),
+            task({ id: 'review-ci-pending', column: 'review', pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }) }),
+            task({ id: 'mergeable', column: 'review', pullRequest: pull() }),
+            task({ id: 'parked', column: 'backlog' }),
+            task({ id: 'archived-blocked', column: 'blocked', archivedAt: 100 })
+        ]
+        const pending = new Map([['s-perm', 1]])
+        expect(countPilotAttentionTasks(items, (t) => (t.currentSessionId ? pending.get(t.currentSessionId) ?? 0 : 0))).toBe(2)
     })
 
     it('surfaces auto-reviewing, awaiting-accept, mergeable-reviewed notes and evidence badges', () => {

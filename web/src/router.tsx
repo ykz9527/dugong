@@ -38,6 +38,7 @@ import { useMachineLabels } from '@/hooks/useMachineLabels'
 import { useSession } from '@/hooks/queries/useSession'
 import { useCursorChatStoreStatus } from '@/hooks/queries/useCursorChatStoreStatus'
 import { useSessions, useSessionsReader } from '@/hooks/queries/useSessions'
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useSlashCommands } from '@/hooks/queries/useSlashCommands'
 import { useSkills } from '@/hooks/queries/useSkills'
@@ -230,6 +231,18 @@ function SessionsPage() {
     const sidebar = useSidebarResize()
     const newTask = useNewTaskDialog(api)
     const { tasks: sidebarTasks } = useTasks(api, { includeArchived: true })
+    const { activeUser } = useActiveWorkspaceUser(api)
+    const pendingBySession = useMemo(
+        () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
+        [sessions]
+    )
+    const attentionCount = useMemo(
+        () => countAttentionTasks(sidebarTasks, {
+            pilot: activeUser?.pilot === true,
+            pendingBySession
+        }),
+        [sidebarTasks, activeUser?.pilot, pendingBySession]
+    )
     const split = useIsSplitLayout()
     // Clicking either the star button or the invite retires the invite.
     const starInvite = useFue('github-star-invite')
@@ -308,7 +321,7 @@ function SessionsPage() {
                         </div>
                     ) : null}
                     <SidebarHeader
-                        attentionCount={countAttentionTasks(sidebarTasks)}
+                        attentionCount={attentionCount}
                         actions={sidebarActions}
                     />
                     {showStarInvite ? <StarInvite onDismiss={starInvite.dismiss} /> : null}

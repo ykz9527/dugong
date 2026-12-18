@@ -11,7 +11,7 @@ import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { badgeForTask, groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
+import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
 import { StatusDot, taskColumnTone } from './StatusDot'
 import { TaskColumnSelect } from './TaskColumnSelect'
 import { useTaskLifecycle } from './useTaskLifecycle'
@@ -84,9 +84,22 @@ export function collectArchivedTasks(tasks: TaskSummary[]): TaskSummary[] {
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
 }
 
-/** Cards that are waiting on a human — what the tab badge counts. Archived
- *  tasks are nobody's problem, which is what `taskNeedsAttention` already says. */
-export function countAttentionTasks(tasks: TaskSummary[]): number {
+/** Cards that are waiting on a human — what the tab badge counts. Pilot users
+ *  follow the lane view (`needs-you` + `in-review`), so a running card waiting
+ *  on permission counts while a review card waiting on CI stays quiet. */
+export function countAttentionTasks(
+    tasks: TaskSummary[],
+    options?: {
+        pilot?: boolean
+        pendingBySession?: ReadonlyMap<string, number>
+    }
+): number {
+    if (options?.pilot) {
+        const pendingBySession = options.pendingBySession
+        const pendingFor = (task: TaskSummary) =>
+            task.currentSessionId ? pendingBySession?.get(task.currentSessionId) ?? 0 : 0
+        return countPilotAttentionTasks(tasks, pendingFor)
+    }
     return tasks.filter((task) => taskNeedsAttention(task)).length
 }
 
@@ -134,8 +147,10 @@ export function TaskSwitcher(props: {
     const lifecycle = useTaskLifecycle(props.api)
     const { actions } = lifecycle
     // Out of the way by default, one press back — the session list treats its
-    // finished rows the same way.
+    // finished rows the same way. Parked cards (`ready`/`backlog` in pilot view)
+    // follow the same quiet default so active lanes stay scannable.
     const [showArchived, setShowArchived] = useState(false)
+    const [showParked, setShowParked] = useState(false)
     const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
 
     const listError = error ?? actions.error
@@ -148,6 +163,17 @@ export function TaskSwitcher(props: {
         setClickedSessionId(null)
     }, [props.selectedSessionId])
     const selectedSessionId = clickedSessionId ?? props.selectedSessionId
+    const lastAutoExpandedSessionRef = useRef<string | null>(null)
+    useEffect(() => {
+        if (!lanes || !selectedSessionId || lastAutoExpandedSessionRef.current === selectedSessionId) return
+        const inParked = groups.some(
+            (group) => group.lane === 'parked' && group.tasks.some((task) => task.currentSessionId === selectedSessionId)
+        )
+        if (inParked) {
+            lastAutoExpandedSessionRef.current = selectedSessionId
+            setShowParked(true)
+        }
+    }, [lanes, groups, selectedSessionId])
 
     const renderRow = (task: TaskSummary, index: number, lane?: TaskLane) => (
         <TaskSwitcherRow
@@ -233,17 +259,36 @@ export function TaskSwitcher(props: {
                         </div>
                     ) : null}
 
-                    {groups.map((group) => (
-                        <section key={group.key} className="flex flex-col">
-                            {/* Grouped lists are skimmed by heading, so the
-                                heading carries the column's tone. */}
-                            <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
-                                <span>{group.label}</span>
-                                <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
-                            </h3>
-                            {group.tasks.map((task, index) => renderRow(task, index, group.lane))}
-                        </section>
-                    ))}
+                    {groups.map((group) => {
+                        const collapsible = group.lane === 'parked'
+                        const expanded = !collapsible || showParked
+                        return (
+                            <section key={group.key} className="flex flex-col">
+                                {/* Grouped lists are skimmed by heading, so the
+                                    heading carries the column's tone. */}
+                                {collapsible ? (
+                                    <h3 className={`pw-eyebrow px-3 pb-2 pt-5 ${group.textClass}`}>
+                                        <button
+                                            type="button"
+                                            onClick={() => setShowParked((prev) => !prev)}
+                                            aria-expanded={showParked}
+                                            className="flex w-full items-baseline gap-2 text-left transition-colors duration-300 hover:text-[var(--app-fg)] focus:outline-none focus-visible:text-[var(--app-fg)]"
+                                        >
+                                            <span>{group.label}</span>
+                                            <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
+                                            <span aria-hidden="true" className="text-[10px] text-[var(--app-hint)]">{showParked ? '▾' : '▸'}</span>
+                                        </button>
+                                    </h3>
+                                ) : (
+                                    <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
+                                        <span>{group.label}</span>
+                                        <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
+                                    </h3>
+                                )}
+                                {expanded ? group.tasks.map((task, index) => renderRow(task, index, group.lane)) : null}
+                            </section>
+                        )
+                    })}
 
                     {showArchived && archived.length > 0 ? (
                         <section className="flex flex-col">
