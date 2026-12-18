@@ -73,6 +73,18 @@ export function InfoIcon(props: IconProps) {
     )
 }
 
+export function MoreHorizontalIcon(props: IconProps) {
+    return createIcon(
+        <>
+            <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none" />
+            <circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none" />
+        </>,
+        props,
+        2
+    )
+}
+
 export function ForkIcon(props: IconProps) {
     return createIcon(
         <>

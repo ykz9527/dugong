@@ -432,4 +432,21 @@ describe('MessageActions', () => {
         fireEvent.click(screen.getAllByRole('button', { name: 'Rewind' }).at(-1)!)
         expect(onRewind).toHaveBeenCalledTimes(1)
     })
+
+    it('tucks Mark as correction inside the More actions overflow menu on user messages', () => {
+        const onMarkCorrection = vi.fn()
+        renderActions({
+            align: 'end',
+            copyText: 'Use --app-* tokens only',
+            onMarkCorrection
+        })
+
+        const moreButton = screen.getByTestId('message-more-actions-button')
+        expect(moreButton).toHaveAttribute('aria-label', 'More actions')
+        expect(moreButton.className).toBe(MESSAGE_ACTION_BUTTON_CLASS)
+        const correctionItem = screen.getByTestId('mark-correction-button')
+        expect(correctionItem.parentElement).not.toBe(document.querySelector('.happy-message-actions'))
+        fireEvent.click(correctionItem)
+        expect(onMarkCorrection).toHaveBeenCalledTimes(1)
+    })
 })

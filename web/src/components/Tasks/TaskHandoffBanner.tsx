@@ -1,11 +1,14 @@
+import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { TaskAutoReview, TaskHandoff, TaskHandoffEvidence, TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
+import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { queryKeys } from '@/lib/query-keys'
+import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 /**
@@ -14,12 +17,26 @@ import { useTranslation } from '@/lib/use-translation'
  *
  * Shown directly under the session header only for pilot workspace users when
  * the session's task is in `review` and has a submitted handoff, an open PR,
- * or an automatic review. Collapsible to a one-line summary bar.
+ * or an automatic review. Defaults to a compact conclusion + screenshots +
+ * attention-check view with full changes/checks behind a details toggle, a
+ * binary accept/merge vs. send-back action bar, and an integrated path from
+ * send-back reasons into MarkCorrectionDialog.
  */
 type PostMergeNotice = {
     taskId: string
     text: string
     isError: boolean
+}
+
+type PostRejectPrompt = {
+    taskId: string
+    reason: string
+}
+
+type SecondaryAction = {
+    key: string
+    label: string
+    onClick: () => void
 }
 
 export function TaskHandoffBanner(props: {
@@ -30,10 +47,15 @@ export function TaskHandoffBanner(props: {
     const { t } = useTranslation()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { tasks } = useTasks(api, { includeArchived: true })
+    const correctionFue = useFue('mark-correction')
     const [postMergeNotice, setPostMergeNotice] = useState<PostMergeNotice | null>(null)
+    const [postRejectPrompt, setPostRejectPrompt] = useState<PostRejectPrompt | null>(null)
+    const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
 
     useEffect(() => {
         setPostMergeNotice(null)
+        setPostRejectPrompt(null)
+        setCorrectionRequest(null)
     }, [sessionId])
 
     const task = useMemo(
@@ -45,49 +67,129 @@ export function TaskHandoffBanner(props: {
         return null
     }
 
+    const openCorrection = (text: string) => {
+        setPostRejectPrompt(null)
+        correctionFue.engage()
+        setCorrectionRequest({ text })
+    }
+
+    const activeMergeNotice = postMergeNotice && postMergeNotice.taskId === task.id ? postMergeNotice : null
+    const activeRejectPrompt = postRejectPrompt && postRejectPrompt.taskId === task.id ? postRejectPrompt : null
+
+    const correctionDialog = (
+        <MarkCorrectionDialog
+            api={api}
+            workspaceUserId={activeUser.id}
+            sessionId={sessionId}
+            request={correctionRequest}
+            fueStatus={correctionFue.status}
+            onDismissFue={correctionFue.dismiss}
+            onClose={() => setCorrectionRequest(null)}
+        />
+    )
+
     if (task.column !== 'review') {
-        if (!postMergeNotice || postMergeNotice.taskId !== task.id) return null
+        if (!activeMergeNotice && !activeRejectPrompt && !correctionRequest) return null
         return (
-            <section
-                aria-label={t('handoff.title')}
-                data-testid="task-handoff-merge-notice"
-                className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
-            >
-                <div className="mx-auto flex w-full max-w-content items-center gap-3 px-4 py-2 text-xs sm:px-6">
-                    <span
-                        role={postMergeNotice.isError ? 'alert' : 'status'}
-                        className={postMergeNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}
+            <>
+                {activeMergeNotice ? (
+                    <section
+                        aria-label={t('handoff.title')}
+                        data-testid="task-handoff-merge-notice"
+                        className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
                     >
-                        {postMergeNotice.text}
-                    </span>
-                    <button
-                        type="button"
-                        onClick={() => setPostMergeNotice(null)}
-                        className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                        <div className="mx-auto flex w-full max-w-content items-center gap-3 px-4 py-2 text-xs sm:px-6">
+                            <span
+                                role={activeMergeNotice.isError ? 'alert' : 'status'}
+                                className={activeMergeNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}
+                            >
+                                {activeMergeNotice.text}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setPostMergeNotice(null)}
+                                className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                            >
+                                {t('button.dismiss')}
+                            </button>
+                        </div>
+                    </section>
+                ) : null}
+
+                {activeRejectPrompt ? (
+                    <section
+                        aria-label={t('correction.action')}
+                        data-testid="task-handoff-reject-correction-bar"
+                        className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
                     >
-                        {t('button.dismiss')}
-                    </button>
-                </div>
-            </section>
+                        <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-2.5 px-4 py-2 text-xs sm:px-6">
+                            <span role="status" className="text-[var(--app-fg)]">
+                                {t('handoff.rejectSavedPrompt')}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => openCorrection(activeRejectPrompt.reason)}
+                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
+                            >
+                                {t('correction.action')}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setPostRejectPrompt(null)}
+                                className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                            >
+                                {t('button.dismiss')}
+                            </button>
+                        </div>
+                    </section>
+                ) : null}
+
+                {correctionDialog}
+            </>
         )
     }
 
     return (
-        <TaskHandoffBannerInner
-            key={task.id}
-            api={api}
-            task={task}
-            onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
-        />
+        <>
+            <TaskHandoffBannerInner
+                key={task.id}
+                api={api}
+                task={task}
+                postRejectPrompt={activeRejectPrompt}
+                onDismissRejectPrompt={() => setPostRejectPrompt(null)}
+                onOpenCorrection={openCorrection}
+                onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
+                onRejected={(reason, saveAsRule) => {
+                    if (saveAsRule) {
+                        openCorrection(reason)
+                    } else {
+                        setPostRejectPrompt({ taskId: task.id, reason })
+                    }
+                }}
+            />
+            {correctionDialog}
+        </>
     )
 }
 
 export function TaskHandoffBannerInner(props: {
     api: ApiClient
     task: TaskSummary
+    postRejectPrompt?: PostRejectPrompt | null
+    onDismissRejectPrompt?: () => void
+    onOpenCorrection?: (text: string) => void
     onMergeNotice?: (notice: { text: string; isError: boolean } | null) => void
+    onRejected?: (reason: string, saveAsRule: boolean) => void
 }) {
-    const { api, task, onMergeNotice } = props
+    const {
+        api,
+        task,
+        postRejectPrompt,
+        onDismissRejectPrompt,
+        onOpenCorrection,
+        onMergeNotice,
+        onRejected
+    } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
 
@@ -114,10 +216,13 @@ export function TaskHandoffBannerInner(props: {
     const hasOpenPull = task.pullRequest?.state === 'open'
 
     const [collapsed, setCollapsed] = useState(false)
+    const [detailsOpen, setDetailsOpen] = useState(false)
     const [diffOnly, setDiffOnly] = useState(false)
     const [showFindings, setShowFindings] = useState(false)
+    const [moreMenuOpen, setMoreMenuOpen] = useState(false)
     const [rejectOpen, setRejectOpen] = useState(false)
     const [rejectReason, setRejectReason] = useState('')
+    const [saveAsRule, setSaveAsRule] = useState(false)
     const [busyAction, setBusyAction] = useState<'accept' | 'reject' | 'merge' | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
     const [actionNotice, setActionNotice] = useState<string | null>(null)
@@ -142,6 +247,10 @@ export function TaskHandoffBannerInner(props: {
     )
     const otherEvidenceItems = useMemo(
         () => (latest?.evidence ?? []).filter((item) => !(item.kind === 'screenshot' && Boolean(item.assetId))),
+        [latest]
+    )
+    const attentionChecks = useMemo(
+        () => (latest?.checks ?? []).filter((check) => check.status !== 'pass'),
         [latest]
     )
 
@@ -177,6 +286,7 @@ export function TaskHandoffBannerInner(props: {
     }
 
     const handleAccept = async () => {
+        setMoreMenuOpen(false)
         setBusyAction('accept')
         setActionError(null)
         setActionNotice(null)
@@ -194,13 +304,16 @@ export function TaskHandoffBannerInner(props: {
     const handleRejectSubmit = async () => {
         const trimmed = rejectReason.trim()
         if (!trimmed) return
+        const shouldSaveRule = saveAsRule
         setBusyAction('reject')
         setActionError(null)
         setActionNotice(null)
         try {
             await api.rejectTaskHandoff(task.id, trimmed)
             setRejectReason('')
+            setSaveAsRule(false)
             setRejectOpen(false)
+            onRejected?.(trimmed, shouldSaveRule)
             await refreshTaskQueries()
         } catch (error) {
             setActionError(readableError(error))
@@ -210,6 +323,7 @@ export function TaskHandoffBannerInner(props: {
     }
 
     const handleMerge = async (deploy: boolean) => {
+        setMoreMenuOpen(false)
         setBusyAction('merge')
         setActionError(null)
         setActionNotice(null)
@@ -232,9 +346,90 @@ export function TaskHandoffBannerInner(props: {
     }
 
     const canMergePull = Boolean(task.pullRequest && task.pullRequest.state === 'open' && !task.pullRequest.isDraft)
+    const prReadyToMerge = canMergePull
+        && task.pullRequest?.checks !== 'failing'
+        && task.pullRequest?.checks !== 'pending'
+        && task.pullRequest?.mergeState !== 'dirty'
+
     const passCount = latest ? latest.checks.filter((c) => c.status === 'pass').length : 0
     const questionCount = latest ? latest.checks.filter((c) => c.status === 'question').length : 0
     const failCount = latest ? latest.checks.filter((c) => c.status === 'fail').length : 0
+
+    const changeCount = latest?.changes.length ?? 0
+    const hasDetailsContent = Boolean(
+        changeCount > 0
+        || (latest && latest.checks.length > 0)
+        || task.pullRequest
+    )
+
+    // Binary footer choice: one primary pill + optional secondary dropdown + Send back.
+    const primaryAction: { label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void } = (() => {
+        if (prReadyToMerge) {
+            if (deployAvailable) {
+                return {
+                    label: t('handoff.action.mergeAndDeploy'),
+                    busyLabel: t('handoff.action.merging'),
+                    action: 'merge',
+                    onClick: () => void handleMerge(true)
+                }
+            }
+            return {
+                label: latest?.decision === 'accepted'
+                    ? t('handoff.action.merge')
+                    : t('handoff.action.acceptAndMerge'),
+                busyLabel: t('handoff.action.merging'),
+                action: 'merge',
+                onClick: () => void handleMerge(false)
+            }
+        }
+        return {
+            label: t('handoff.action.accept'),
+            busyLabel: t('handoff.action.accepting'),
+            action: 'accept',
+            onClick: () => void handleAccept()
+        }
+    })()
+
+    const secondaryActions: SecondaryAction[] = (() => {
+        if (!canMergePull) return []
+        const items: SecondaryAction[] = []
+        if (prReadyToMerge) {
+            if (deployAvailable) {
+                items.push({
+                    key: 'merge-only',
+                    label: t('handoff.action.mergeOnly'),
+                    onClick: () => void handleMerge(false)
+                })
+            }
+            if (latest?.decision !== 'accepted') {
+                items.push({
+                    key: 'accept-only',
+                    label: t('handoff.action.acceptOnly'),
+                    onClick: () => void handleAccept()
+                })
+            }
+        } else {
+            if (deployAvailable) {
+                items.push({
+                    key: 'merge-deploy',
+                    label: t('handoff.action.mergeAndDeploy'),
+                    onClick: () => void handleMerge(true)
+                })
+                items.push({
+                    key: 'merge-only',
+                    label: t('handoff.action.mergeOnly'),
+                    onClick: () => void handleMerge(false)
+                })
+            } else {
+                items.push({
+                    key: 'merge',
+                    label: t('handoff.action.merge'),
+                    onClick: () => void handleMerge(false)
+                })
+            }
+        }
+        return items
+    })()
 
     if (collapsed) {
         return (
@@ -267,7 +462,7 @@ export function TaskHandoffBannerInner(props: {
                         </span>
                     ) : null}
                     {reviewText ? (
-                        <span className={majors > 0 ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
+                        <span className={majors > 0 || latestReview?.outcome === 'failed' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
                             {reviewText}
                         </span>
                     ) : null}
@@ -283,6 +478,8 @@ export function TaskHandoffBannerInner(props: {
         )
     }
 
+    const showAttentionStrip = attentionChecks.length > 0 || screenshotItems.length > 0 || otherEvidenceItems.length > 0
+
     return (
         <section
             aria-label={t('handoff.title')}
@@ -290,83 +487,102 @@ export function TaskHandoffBannerInner(props: {
             className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
         >
             <div className="mx-auto w-full max-w-content px-4 sm:px-6">
-                <div className="grid grid-cols-1 gap-4 py-3 md:grid-cols-3 md:gap-6">
-                    {/* Column 1: Changes */}
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                            <span className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.changes')}</span>
-                            {latest ? (
-                                <span className="rounded-full border border-[var(--app-border)] px-1.5 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
-                                    v{latest.version}
-                                </span>
-                            ) : null}
-                            {previous ? (
-                                <button
-                                    type="button"
-                                    onClick={() => setDiffOnly((v) => !v)}
-                                    className={`cursor-pointer rounded-full border px-2 py-0 text-[10px] font-semibold leading-4 transition-colors duration-300 ${
-                                        diffOnly
-                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
-                                    }`}
-                                >
-                                    {diffOnly
-                                        ? t('handoff.showAll')
-                                        : t('handoff.diffToggle', { version: previous.version })}
-                                </button>
-                            ) : null}
-                        </div>
-                        {latest && visibleChanges.length > 0 ? (
-                            <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
-                                {visibleChanges.map((item, idx) => {
-                                    const isNew = Boolean(previous && !prevChangeSet.has(item))
-                                    return (
-                                        <li key={`${idx}-${item}`} className="flex gap-1.5 break-words">
-                                            <span className="shrink-0 text-[var(--app-hint)]">·</span>
-                                            <span className="min-w-0 flex-1">
-                                                {item}
-                                                {isNew && !diffOnly ? (
-                                                    <span className="ml-1.5 rounded-full border border-[var(--app-fg)] px-1.5 py-0 text-[10px] font-semibold leading-4">
-                                                        +
-                                                    </span>
-                                                ) : null}
-                                            </span>
-                                        </li>
-                                    )
-                                })}
-                            </ul>
-                        ) : (
-                            <p className="mt-1.5 text-[13px] text-[var(--app-hint)]">
-                                {task.pullRequest ? (
-                                    <a
-                                        href={task.pullRequest.url}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="pw-underline text-[var(--app-fg)]"
-                                    >
-                                        {t('handoff.prLink', { number: task.pullRequest.number })} · {task.pullRequest.title}
-                                    </a>
-                                ) : t('handoff.noHandoffYet')}
-                            </p>
-                        )}
-                    </div>
+                {/* Row 1: Compact verdict summary */}
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-xs">
+                    <span className="pw-eyebrow text-[var(--app-fg)]">
+                        {t('handoff.title')}
+                        {latest ? ` v${latest.version}` : ''}
+                    </span>
 
-                    {/* Column 2: Acceptance checks */}
-                    <div className="min-w-0">
-                        <div className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.checks')}</div>
-                        {latest && latest.checks.length > 0 ? (
-                            <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
-                                {latest.checks.map((check, idx) => (
+                    {!latest && task.pullRequest ? (
+                        <a
+                            href={task.pullRequest.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="pw-underline font-medium text-[var(--app-fg)]"
+                        >
+                            {t('handoff.prLink', { number: task.pullRequest.number })} · {task.pullRequest.title}
+                        </a>
+                    ) : null}
+
+                    {latest && latest.checks.length > 0 ? (
+                        <span className="tabular-nums text-[var(--app-hint)]">
+                            ✓ {passCount}/{latest.checks.length}
+                            {questionCount > 0 ? (
+                                <span className="ml-1.5 font-semibold text-[var(--app-accent)]">? {questionCount}</span>
+                            ) : null}
+                            {failCount > 0 ? (
+                                <span className="ml-1.5 font-semibold text-[var(--app-accent)]">✗ {failCount}</span>
+                            ) : null}
+                        </span>
+                    ) : null}
+
+                    {task.pullRequest?.checks && task.pullRequest.checks !== 'none' && task.pullRequest.checks !== 'passing' ? (
+                        <span className={task.pullRequest.checks === 'failing' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
+                            {t(`board.pr.checks.${task.pullRequest.checks}`)}
+                        </span>
+                    ) : null}
+
+                    {task.pullRequest?.mergeState === 'dirty' ? (
+                        <span className="font-semibold text-[var(--app-accent)]">{t('board.pr.conflicts')}</span>
+                    ) : null}
+
+                    {reviewText ? (
+                        <span className={majors > 0 || latestReview?.outcome === 'failed' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
+                            {reviewText}
+                        </span>
+                    ) : null}
+
+                    {latestReview && latestReview.findings.length > 0 ? (
+                        <button
+                            type="button"
+                            onClick={() => setShowFindings((v) => !v)}
+                            className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                        >
+                            {showFindings
+                                ? t('handoff.review.hideFindings')
+                                : t('handoff.review.showFindings', { n: latestReview.findings.length })}
+                        </button>
+                    ) : null}
+
+                    {latest?.decision ? (
+                        <span className="rounded-full border border-[var(--app-border)] px-2 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
+                            {t(`handoff.decision.${latest.decision}`)}
+                        </span>
+                    ) : null}
+
+                    <div className="ml-auto flex shrink-0 items-center gap-3">
+                        {hasDetailsContent ? (
+                            <button
+                                type="button"
+                                data-testid="handoff-details-toggle"
+                                onClick={() => setDetailsOpen((v) => !v)}
+                                className="pw-underline cursor-pointer text-xs font-semibold text-[var(--app-fg)]"
+                            >
+                                {detailsOpen
+                                    ? `${t('handoff.action.hideDetails')} ▴`
+                                    : `${changeCount > 0 ? t('handoff.action.showDetailsCount', { n: changeCount }) : t('handoff.action.showDetails')} ▾`}
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            onClick={() => setCollapsed(true)}
+                            className="cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                        >
+                            {t('handoff.action.collapse')} ⌃
+                        </button>
+                    </div>
+                </div>
+
+                {/* Row 2: What needs human eyes right now — attention checks + screenshots + evidence */}
+                {showAttentionStrip ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--app-border)] py-2">
+                        {attentionChecks.length > 0 ? (
+                            <ul className="min-w-0 flex-1 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
+                                {attentionChecks.map((check, idx) => (
                                     <li key={`${idx}-${check.text}`} className="flex gap-2 break-words">
-                                        <span
-                                            aria-hidden="true"
-                                            className={`shrink-0 font-semibold ${
-                                                check.status === 'pass'
-                                                    ? 'text-[var(--app-fg)]'
-                                                    : 'text-[var(--app-accent)]'
-                                            }`}
-                                        >
-                                            {check.status === 'pass' ? '✓' : check.status === 'question' ? '?' : '✗'}
+                                        <span aria-hidden="true" className="shrink-0 font-semibold text-[var(--app-accent)]">
+                                            {check.status === 'question' ? '?' : '✗'}
                                         </span>
                                         <span className="min-w-0 flex-1">
                                             <span>{check.text}</span>
@@ -377,71 +593,143 @@ export function TaskHandoffBannerInner(props: {
                                     </li>
                                 ))}
                             </ul>
-                        ) : task.pullRequest ? (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px]">
-                                <a
-                                    href={task.pullRequest.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="pw-underline font-medium text-[var(--app-fg)]"
-                                >
-                                    {t('handoff.prLink', { number: task.pullRequest.number })}
-                                </a>
-                                {task.pullRequest.checks && task.pullRequest.checks !== 'none' ? (
-                                    <span className={task.pullRequest.checks === 'failing' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
-                                        {t(`board.pr.checks.${task.pullRequest.checks}`)}
-                                    </span>
-                                ) : null}
-                                {task.pullRequest.mergeState === 'dirty' ? (
-                                    <span className="font-semibold text-[var(--app-accent)]">{t('board.pr.conflicts')}</span>
-                                ) : null}
-                            </div>
-                        ) : (
-                            <p className="mt-1.5 text-[13px] text-[var(--app-hint)]">{t('handoff.noChecksYet')}</p>
-                        )}
-                    </div>
+                        ) : null}
 
-                    {/* Column 3: Evidence + Auto-review */}
-                    <div className="min-w-0">
-                        <div className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.evidenceReview')}</div>
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                            {latest && screenshotItems.map((item) => (
-                                <HandoffScreenshotThumb
-                                    key={item.assetId}
-                                    api={api}
-                                    taskId={task.id}
-                                    handoffId={latest.id}
-                                    item={item}
-                                    onOpen={(url, label) => setLightboxItem({ url, label })}
-                                />
-                            ))}
-                            {otherEvidenceItems.map((item, idx) => (
-                                <HandoffEvidenceChip key={`${idx}-${item.label}`} item={item} />
-                            ))}
-                            {(!latest || latest.evidence.length === 0) ? (
-                                <span className="text-xs text-[var(--app-hint)]">{t('handoff.noEvidence')}</span>
-                            ) : null}
-                        </div>
-                        {reviewText ? (
-                            <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                                <span className={majors > 0 ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
-                                    {reviewText}
-                                </span>
-                                {latestReview && latestReview.findings.length > 0 ? (
-                                    <button
-                                        type="button"
-                                        onClick={() => setShowFindings((v) => !v)}
-                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
-                                    >
-                                        {showFindings
-                                            ? t('handoff.review.hideFindings')
-                                            : t('handoff.review.showFindings', { n: latestReview.findings.length })}
-                                    </button>
-                                ) : null}
+                        {(screenshotItems.length > 0 || otherEvidenceItems.length > 0) ? (
+                            <div className="flex flex-wrap items-center gap-1.5">
+                                {latest && screenshotItems.map((item) => (
+                                    <HandoffScreenshotThumb
+                                        key={item.assetId}
+                                        api={api}
+                                        taskId={task.id}
+                                        handoffId={latest.id}
+                                        item={item}
+                                        onOpen={(url, label) => setLightboxItem({ url, label })}
+                                    />
+                                ))}
+                                {otherEvidenceItems.map((item, idx) => (
+                                    <HandoffEvidenceChip key={`${idx}-${item.label}`} item={item} />
+                                ))}
                             </div>
                         ) : null}
                     </div>
-                </div>
+                ) : null}
+
+                {/* Tier 2: Expandable changes & full acceptance checks */}
+                {detailsOpen ? (
+                    <div
+                        data-testid="handoff-details-panel"
+                        className="grid grid-cols-1 gap-4 border-t border-[var(--app-border)] py-3 md:grid-cols-2 md:gap-6"
+                    >
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.changes')}</span>
+                                {latest ? (
+                                    <span className="rounded-full border border-[var(--app-border)] px-1.5 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
+                                        v{latest.version}
+                                    </span>
+                                ) : null}
+                                {previous ? (
+                                    <button
+                                        type="button"
+                                        onClick={() => setDiffOnly((v) => !v)}
+                                        className={`cursor-pointer rounded-full border px-2 py-0 text-[10px] font-semibold leading-4 transition-colors duration-300 ${
+                                            diffOnly
+                                                ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                        }`}
+                                    >
+                                        {diffOnly
+                                            ? t('handoff.showAll')
+                                            : t('handoff.diffToggle', { version: previous.version })}
+                                    </button>
+                                ) : null}
+                            </div>
+                            {latest && visibleChanges.length > 0 ? (
+                                <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
+                                    {visibleChanges.map((item, idx) => {
+                                        const isNew = Boolean(previous && !prevChangeSet.has(item))
+                                        return (
+                                            <li key={`${idx}-${item}`} className="flex gap-1.5 break-words">
+                                                <span className="shrink-0 text-[var(--app-hint)]">·</span>
+                                                <span className="min-w-0 flex-1">
+                                                    {item}
+                                                    {isNew && !diffOnly ? (
+                                                        <span className="ml-1.5 rounded-full border border-[var(--app-fg)] px-1.5 py-0 text-[10px] font-semibold leading-4">
+                                                            +
+                                                        </span>
+                                                    ) : null}
+                                                </span>
+                                            </li>
+                                        )
+                                    })}
+                                </ul>
+                            ) : (
+                                <p className="mt-1.5 text-[13px] text-[var(--app-hint)]">
+                                    {task.pullRequest ? (
+                                        <a
+                                            href={task.pullRequest.url}
+                                            target="_blank"
+                                            rel="noreferrer"
+                                            className="pw-underline text-[var(--app-fg)]"
+                                        >
+                                            {t('handoff.prLink', { number: task.pullRequest.number })} · {task.pullRequest.title}
+                                        </a>
+                                    ) : t('handoff.noHandoffYet')}
+                                </p>
+                            )}
+                        </div>
+
+                        <div className="min-w-0">
+                            <div className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.checks')}</div>
+                            {latest && latest.checks.length > 0 ? (
+                                <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
+                                    {latest.checks.map((check, idx) => (
+                                        <li key={`${idx}-${check.text}`} className="flex gap-2 break-words">
+                                            <span
+                                                aria-hidden="true"
+                                                className={`shrink-0 font-semibold ${
+                                                    check.status === 'pass'
+                                                        ? 'text-[var(--app-fg)]'
+                                                        : 'text-[var(--app-accent)]'
+                                                }`}
+                                            >
+                                                {check.status === 'pass' ? '✓' : check.status === 'question' ? '?' : '✗'}
+                                            </span>
+                                            <span className="min-w-0 flex-1">
+                                                <span>{check.text}</span>
+                                                {check.detail ? (
+                                                    <span className="ml-1 text-xs text-[var(--app-hint)]">· {check.detail}</span>
+                                                ) : null}
+                                            </span>
+                                        </li>
+                                    ))}
+                                </ul>
+                            ) : task.pullRequest ? (
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[13px]">
+                                    <a
+                                        href={task.pullRequest.url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="pw-underline font-medium text-[var(--app-fg)]"
+                                    >
+                                        {t('handoff.prLink', { number: task.pullRequest.number })}
+                                    </a>
+                                    {task.pullRequest.checks && task.pullRequest.checks !== 'none' ? (
+                                        <span className={task.pullRequest.checks === 'failing' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
+                                            {t(`board.pr.checks.${task.pullRequest.checks}`)}
+                                        </span>
+                                    ) : null}
+                                    {task.pullRequest.mergeState === 'dirty' ? (
+                                        <span className="font-semibold text-[var(--app-accent)]">{t('board.pr.conflicts')}</span>
+                                    ) : null}
+                                </div>
+                            ) : (
+                                <p className="mt-1.5 text-[13px] text-[var(--app-hint)]">{t('handoff.noChecksYet')}</p>
+                            )}
+                        </div>
+                    </div>
+                ) : null}
 
                 {/* Optional expandable auto-review findings ledger */}
                 {showFindings && latestReview && latestReview.findings.length > 0 ? (
@@ -467,16 +755,56 @@ export function TaskHandoffBannerInner(props: {
                     </div>
                 ) : null}
 
-                {/* Footer actions */}
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] pb-3 pt-2.5">
-                    <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => void handleAccept()}
-                        className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                    >
-                        {busyAction === 'accept' ? t('handoff.action.accepting') : t('handoff.action.accept')}
-                    </button>
+                {/* Footer binary actions */}
+                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] py-2">
+                    <div className="inline-flex items-center gap-1">
+                        <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={primaryAction.onClick}
+                            className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                        >
+                            {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
+                        </button>
+
+                        {secondaryActions.length > 0 ? (
+                            <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                                <Popover.Trigger asChild>
+                                    <button
+                                        type="button"
+                                        disabled={busyAction !== null}
+                                        data-testid="handoff-more-actions-button"
+                                        aria-label={t('handoff.action.moreActions')}
+                                        title={t('handoff.action.moreActions')}
+                                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                                    >
+                                        ▾
+                                    </button>
+                                </Popover.Trigger>
+                                <Popover.Portal>
+                                    <Popover.Content
+                                        side="bottom"
+                                        align="start"
+                                        sideOffset={6}
+                                        collisionPadding={8}
+                                        className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
+                                    >
+                                        {secondaryActions.map((item) => (
+                                            <button
+                                                key={item.key}
+                                                type="button"
+                                                disabled={busyAction !== null}
+                                                onClick={item.onClick}
+                                                className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
+                                            >
+                                                {item.label}
+                                            </button>
+                                        ))}
+                                    </Popover.Content>
+                                </Popover.Portal>
+                            </Popover.Root>
+                        ) : null}
+                    </div>
 
                     <button
                         type="button"
@@ -485,91 +813,82 @@ export function TaskHandoffBannerInner(props: {
                             setRejectOpen((v) => !v)
                             setActionError(null)
                         }}
-                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-fg)] disabled:opacity-50"
+                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
                     >
                         {t('handoff.action.reject')}
                     </button>
 
-                    {canMergePull ? (
-                        deployAvailable ? (
-                            <>
-                                <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={() => void handleMerge(true)}
-                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-fg)] disabled:opacity-50"
-                                >
-                                    {busyAction === 'merge' ? t('handoff.action.merging') : t('handoff.action.mergeAndDeploy')}
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={() => void handleMerge(false)}
-                                    className="cursor-pointer px-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
-                                >
-                                    {t('handoff.action.mergeOnly')}
-                                </button>
-                            </>
-                        ) : (
+                    {postRejectPrompt && onOpenCorrection ? (
+                        <div
+                            data-testid="task-handoff-reject-correction-bar"
+                            className="ml-auto flex flex-wrap items-center gap-2 text-xs"
+                        >
+                            <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
                             <button
                                 type="button"
-                                disabled={busyAction !== null}
-                                onClick={() => void handleMerge(false)}
-                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-fg)] disabled:opacity-50"
+                                onClick={() => onOpenCorrection(postRejectPrompt.reason)}
+                                className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
                             >
-                                {busyAction === 'merge' ? t('handoff.action.merging') : t('handoff.action.merge')}
+                                {t('correction.action')}
                             </button>
-                        )
+                            {onDismissRejectPrompt ? (
+                                <button
+                                    type="button"
+                                    onClick={onDismissRejectPrompt}
+                                    className="cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                                >
+                                    {t('button.dismiss')}
+                                </button>
+                            ) : null}
+                        </div>
                     ) : null}
-
-                    {latest?.decision ? (
-                        <span className="text-xs text-[var(--app-hint)]">
-                            {t(`handoff.decision.${latest.decision}`)}
-                        </span>
-                    ) : null}
-
-                    <button
-                        type="button"
-                        onClick={() => setCollapsed(true)}
-                        className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
-                    >
-                        {t('handoff.action.collapse')} ⌃
-                    </button>
                 </div>
 
-                {/* Inline rejection input */}
+                {/* Inline rejection form with optional "also save as rule / memory" */}
                 {rejectOpen ? (
                     <form
                         onSubmit={(event) => {
                             event.preventDefault()
                             void handleRejectSubmit()
                         }}
-                        className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] pb-3 pt-2.5"
+                        className="space-y-2 border-t border-[var(--app-border)] pb-3 pt-2.5"
                     >
-                        <input
-                            type="text"
-                            value={rejectReason}
-                            onChange={(event) => setRejectReason(event.target.value)}
-                            placeholder={t('handoff.action.rejectPlaceholder')}
-                            disabled={busyAction !== null}
-                            autoFocus
-                            className="min-w-0 flex-1 border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-[13px] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
-                        />
-                        <button
-                            type="submit"
-                            disabled={busyAction !== null || rejectReason.trim().length === 0}
-                            className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                        >
-                            {busyAction === 'reject' ? t('handoff.action.rejectSending') : t('handoff.action.rejectSubmit')}
-                        </button>
-                        <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={() => setRejectOpen(false)}
-                            className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
-                        >
-                            {t('handoff.action.cancel')}
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <input
+                                type="text"
+                                value={rejectReason}
+                                onChange={(event) => setRejectReason(event.target.value)}
+                                placeholder={t('handoff.action.rejectPlaceholder')}
+                                disabled={busyAction !== null}
+                                autoFocus
+                                className="min-w-0 flex-1 border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-[13px] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
+                            />
+                            <button
+                                type="submit"
+                                disabled={busyAction !== null || rejectReason.trim().length === 0}
+                                className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                            >
+                                {busyAction === 'reject' ? t('handoff.action.rejectSending') : t('handoff.action.rejectSubmit')}
+                            </button>
+                            <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => setRejectOpen(false)}
+                                className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                            >
+                                {t('handoff.action.cancel')}
+                            </button>
+                        </div>
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--app-hint)] hover:text-[var(--app-fg)]">
+                            <input
+                                type="checkbox"
+                                checked={saveAsRule}
+                                onChange={(event) => setSaveAsRule(event.target.checked)}
+                                disabled={busyAction !== null}
+                                className="h-3.5 w-3.5 accent-[var(--app-fg)]"
+                            />
+                            <span>{t('handoff.action.saveAsRule')}</span>
+                        </label>
                     </form>
                 ) : null}
 
@@ -631,7 +950,7 @@ function HandoffScreenshotThumb(props: {
             disabled={!objectUrl}
             onClick={() => objectUrl && onOpen(objectUrl, item.label)}
             title={item.summary ? `${item.label} · ${item.summary}` : item.label}
-            className="h-11 w-16 shrink-0 cursor-pointer overflow-hidden border border-[var(--app-border)] bg-[var(--app-subtle-bg)] hover:border-[var(--app-fg)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-accent)] disabled:cursor-default"
+            className="h-10 w-14 shrink-0 cursor-pointer overflow-hidden border border-[var(--app-border)] bg-[var(--app-subtle-bg)] hover:border-[var(--app-fg)] focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-accent)] disabled:cursor-default"
         >
             {objectUrl ? (
                 <img src={objectUrl} alt={item.label} className="h-full w-full object-cover" />
@@ -650,7 +969,7 @@ function HandoffEvidenceChip(props: { item: TaskHandoffEvidence }) {
     const content = (
         <span
             title={item.summary ?? item.label}
-            className="inline-flex h-11 max-w-[180px] items-center gap-1 border border-[var(--app-border)] bg-[var(--app-bg)] px-2 font-mono text-[11px] text-[var(--app-fg)]"
+            className="inline-flex h-10 max-w-[180px] items-center gap-1 border border-[var(--app-border)] bg-[var(--app-bg)] px-2 font-mono text-[11px] text-[var(--app-fg)]"
         >
             <span className={`shrink-0 font-semibold ${markClass}`}>{mark}</span>
             <span className="truncate">{item.label}</span>
