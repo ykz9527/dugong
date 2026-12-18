@@ -151,15 +151,23 @@ function renderBanner(options: {
 }
 
 describe('TaskHandoffBanner', () => {
-    it('renders changes, checks, evidence, auto-review details, version diff, collapse, and actions for pilot review cards', async () => {
+    it('defaults to a summary-first banner, expands details on demand, and wires binary actions + collapse', async () => {
         const { acceptTaskHandoff, rejectTaskHandoff, mergeTaskPullRequest } = renderBanner()
 
         await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
-        await waitFor(() => expect(screen.getByText('Hub caches model lists per machine')).toBeTruthy())
         await waitFor(() => expect(screen.getByText(/Another model reviewed \(review-model\): 1 minor, no major/)).toBeTruthy())
-        expect(screen.getByText('Added dark-mode border token')).toBeTruthy()
+
+        // Default summary view shows attention (?) checks and evidence, keeping full changes & passed checks folded.
         expect(screen.getByText('Fallback for legacy CLI?')).toBeTruthy()
         expect(screen.getByText('dugong-verify assertions (4/4)')).toBeTruthy()
+        expect(screen.queryByText('Hub caches model lists per machine')).toBeNull()
+        expect(screen.queryByText('Added dark-mode border token')).toBeNull()
+
+        // Expanding "Changes & details" reveals changes, passed checks, and version diff.
+        fireEvent.click(screen.getByTestId('handoff-details-toggle'))
+        expect(screen.getByText('Hub caches model lists per machine')).toBeTruthy()
+        expect(screen.getByText('Added dark-mode border token')).toBeTruthy()
+        expect(screen.getByText('Both machines list models independently')).toBeTruthy()
 
         // Toggle version diff against v1: hides unchanged bullet.
         fireEvent.click(screen.getByRole('button', { name: 'Diff v1' }))
@@ -170,26 +178,91 @@ describe('TaskHandoffBanner', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Details (1)' }))
         expect(screen.getByText('Missing timeout')).toBeTruthy()
 
-        // Reject inline form sends feedback.
-        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
-        const input = screen.getByPlaceholderText('What needs to change?')
-        fireEvent.change(input, { target: { value: 'Hide legacy CLI instead' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
-        await waitFor(() => expect(rejectTaskHandoff).toHaveBeenCalledWith('t-1', 'Hide legacy CLI instead'))
-
-        // Accept and Merge & deploy wire through to API.
-        fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+        // Binary action bar: Merge & deploy is primary (PR passing + deployAvailable); Accept only lives in the dropdown.
+        expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only' }))
         await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1'))
 
         fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
         await waitFor(() => expect(mergeTaskPullRequest).toHaveBeenCalledWith('t-1', { method: 'squash', deploy: true }))
         expect(screen.getByText('Merged. Deploy checks started.')).toBeTruthy()
 
+        // Reject inline form without checking "save as rule" sends feedback and offers a one-click correction bar.
+        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
+        const input = screen.getByPlaceholderText('What needs to change?')
+        fireEvent.change(input, { target: { value: 'Hide legacy CLI instead' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+        await waitFor(() => expect(rejectTaskHandoff).toHaveBeenCalledWith('t-1', 'Hide legacy CLI instead'))
+        expect(screen.getByTestId('task-handoff-reject-correction-bar')).toBeTruthy()
+
         // Collapse and re-expand cleanly.
         fireEvent.click(screen.getByRole('button', { name: /Collapse/ }))
-        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Merge & deploy' })).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: /Expand/ }))
-        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy()
+    })
+
+    it('opens MarkCorrectionDialog directly when sending back with "Also save as rule / memory" checked, even after task leaves review', async () => {
+        let currentTask = makeTask({ column: 'review' })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const rejectTaskHandoff = vi.fn(async () => {
+            currentTask = makeTask({ column: 'running' })
+            return { handoff: { ...HANDOFF_V2, decision: 'rejected' as const }, messageSent: true }
+        })
+        const suggestCorrection = vi.fn(async () => ({
+            workdir: '/repo',
+            suggestion: {
+                target: 'memory' as const,
+                reason: 'Style preference',
+                title: 'Use design tokens',
+                description: 'Never hardcode rgba in components',
+                content: 'Never hardcode rgba colors; always use --app-* tokens.',
+                source: 'fallback' as const,
+                model: null
+            }
+        }))
+
+        renderBanner({
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                rejectTaskHandoff: rejectTaskHandoff as unknown as ApiClient['rejectTaskHandoff'],
+                suggestCorrection: suggestCorrection as unknown as ApiClient['suggestCorrection']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
+        fireEvent.change(screen.getByPlaceholderText('What needs to change?'), {
+            target: { value: 'Never hardcode rgba colors' }
+        })
+        fireEvent.click(screen.getByRole('checkbox', { name: 'Also save as rule / memory' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+
+        await waitFor(() => expect(rejectTaskHandoff).toHaveBeenCalledWith('t-1', 'Never hardcode rgba colors'))
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        await waitFor(() => expect(screen.getByTestId('mark-correction-dialog')).toBeTruthy())
+        expect(suggestCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            messageText: 'Never hardcode rgba colors',
+            sessionId: 's-1'
+        }))
+    })
+
+    it('uses Accept as primary when PR checks are failing and puts Merge PR into More actions', async () => {
+        renderBanner({
+            task: makeTask({
+                pullRequest: { ...PULL, checks: 'failing' }
+            }),
+            overrides: {
+                getTaskHandoffs: vi.fn(async () => ({ handoffs: [HANDOFF_V2], deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy())
+        expect(screen.queryByRole('button', { name: 'Accept & merge' })).toBeNull()
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy()
     })
 
     it('stays hidden for non-pilot users and running cards', async () => {
