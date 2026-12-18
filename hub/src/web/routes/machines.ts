@@ -3,17 +3,22 @@ import {
     MachineCreateDirectoryRequestSchema,
     MachineListDirectoryRequestSchema,
     MachinePathsExistsRequestSchema,
+    MachineWorktreeCleanupRequestSchema,
     RenameMachineRequestSchema,
     SpawnSessionRequestSchema
 } from '@hapi/protocol'
 import { Hono } from 'hono'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import type { SyncEngine } from '../../sync/syncEngine'
+import type { TaskWorktreeReaper } from '../../sync/taskWorktreeReaper'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireMachine } from './guards'
 
-export function createMachinesRoutes(getSyncEngine: () => SyncEngine | null): Hono<WebAppEnv> {
+export function createMachinesRoutes(
+    getSyncEngine: () => SyncEngine | null,
+    getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
+): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     app.get('/machines', (c) => {
@@ -25,6 +30,45 @@ export function createMachinesRoutes(getSyncEngine: () => SyncEngine | null): Ho
         const namespace = c.get('namespace')
         const machines = engine.getOnlineMachinesByNamespace(namespace)
         return c.json({ machines })
+    })
+
+    app.get('/machines/worktrees', (c) => {
+        const reaper = getTaskWorktreeReaper?.()
+        if (!reaper) {
+            return c.json({ summaries: [], retainDays: 0 })
+        }
+        const namespace = c.get('namespace')
+        return c.json({
+            summaries: reaper.summarizeByMachine(namespace),
+            retainDays: reaper.retainDays
+        })
+    })
+
+    app.post('/machines/:id/worktrees/cleanup', async (c) => {
+        const engine = getSyncEngine()
+        const reaper = getTaskWorktreeReaper?.()
+        if (!engine || !reaper) {
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        const machineId = c.req.param('id')
+        const machine = requireMachine(c, engine, machineId)
+        if (machine instanceof Response) {
+            return machine
+        }
+
+        const rawBody = await c.req.json().catch(() => ({}))
+        const parsed = MachineWorktreeCleanupRequestSchema.safeParse(rawBody)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        const result = await reaper.reclaimForMachine(machineId, namespace, {
+            includeRecent: parsed.data.includeRecent ?? true
+        })
+        const summary = reaper.summarizeMachine(machineId, namespace)
+        return c.json({ result, summary })
     })
 
     app.patch('/machines/:id', async (c) => {

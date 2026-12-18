@@ -923,11 +923,12 @@ export class ApiMachineClient {
 
     private startKeepAlive(): void {
         this.stopKeepAlive()
+        const diskPath = () => this.machine.metadata?.workspaceRoots?.[0] ?? homedir()
         const emitAlive = () => {
             this.socket.emit('machine-alive', {
                 machineId: this.machine.id,
                 time: Date.now(),
-                health: collectMachineHealth()
+                health: collectMachineHealth(Date.now(), { diskPath: diskPath() })
             })
             const installedCliMtimeMs = getInstalledCliMtimeMs()
             if (

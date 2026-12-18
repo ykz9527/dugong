@@ -32,11 +32,16 @@ function healthDisplayChanged(
         return true
     }
 
+    const diskBucket = (bytes: number | undefined): number | undefined =>
+        bytes === undefined ? undefined : Math.floor(bytes / (100 * 1024 * 1024))
+
     return before.load1m !== after.load1m
         || before.cpuPercent !== after.cpuPercent
         || before.memoryPercent !== after.memoryPercent
         || before.cpuCount !== after.cpuCount
         || before.uptimeSeconds !== after.uptimeSeconds
+        || diskBucket(before.diskFreeBytes) !== diskBucket(after.diskFreeBytes)
+        || before.diskMinFreeBytes !== after.diskMinFreeBytes
 }
 
 export class MachineCache {

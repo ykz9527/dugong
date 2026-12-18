@@ -284,4 +284,45 @@ describe('worktree teardown', () => {
             expect(branches.trim()).toBe('');
         });
     });
+
+    describe('teardownWorktree with mergedHeadSha (F15)', () => {
+        it('removes a clean worktree under keepUnmerged when its branch tip matches mergedHeadSha, and keeps it if extra commits exist', async () => {
+            const repo = makeRepo();
+            const created = await createWorktree({ basePath: repo, nameHint: 'merged-pr' });
+            if (!created.ok) throw new Error(created.error);
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            writeFileSync(join(created.info.worktreePath, 'feature.txt'), 'ok\n');
+            git(created.info.worktreePath, ['add', 'feature.txt']);
+            git(created.info.worktreePath, ['commit', '-m', 'feat']);
+            const tipSha = execFileSync('git', ['rev-parse', `refs/heads/${created.info.branch}`], { cwd: repo, encoding: 'utf8' }).trim();
+
+            // Without mergedHeadSha, keepUnmerged refuses because commits exist beyond creation.
+            const refused = await teardownWorktree({
+                worktreePath: created.info.worktreePath,
+                branch: created.info.branch,
+                keepUnmerged: true
+            });
+            expect(refused).toEqual({ outcome: 'unmerged' });
+
+            // With a mismatched mergedHeadSha (e.g. extra commit after merge), still refuses.
+            const mismatched = await teardownWorktree({
+                worktreePath: created.info.worktreePath,
+                branch: created.info.branch,
+                keepUnmerged: true,
+                mergedHeadSha: 'deadbeef1234567'
+            });
+            expect(mismatched).toEqual({ outcome: 'unmerged' });
+
+            // With matching mergedHeadSha, removes the clean worktree safely.
+            const removed = await teardownWorktree({
+                worktreePath: created.info.worktreePath,
+                branch: created.info.branch,
+                keepUnmerged: true,
+                mergedHeadSha: tipSha
+            });
+            expect(removed.outcome).toBe('removed');
+            expect(existsSync(created.info.worktreePath)).toBe(false);
+        });
+    });
 });

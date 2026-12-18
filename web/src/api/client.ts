@@ -58,6 +58,8 @@ import type {
     MachineCreateDirectoryResponse,
     MachineListDirectoryResponse,
     MachinePathsExistsResponse,
+    MachineWorktreeCleanupResponse,
+    MachineWorktreesResponse,
     OpencodeModelsResponse,
     OpencodeReasoningEffortResponse,
     PiModelsResponse,
@@ -1140,6 +1142,23 @@ export class ApiClient {
             method: 'PATCH',
             body: JSON.stringify({ displayName })
         })
+    }
+
+    async getMachineWorktrees(): Promise<MachineWorktreesResponse> {
+        return await this.request<MachineWorktreesResponse>('/api/machines/worktrees')
+    }
+
+    async cleanupMachineWorktrees(
+        machineId: string,
+        options?: { includeRecent?: boolean }
+    ): Promise<MachineWorktreeCleanupResponse> {
+        return await this.request<MachineWorktreeCleanupResponse>(
+            `/api/machines/${encodeURIComponent(machineId)}/worktrees/cleanup`,
+            {
+                method: 'POST',
+                body: JSON.stringify(options ?? { includeRecent: true })
+            }
+        )
     }
 
     async getSqliteStorageUsage(): Promise<SqliteStorageUsageResponse> {

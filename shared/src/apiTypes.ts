@@ -1566,6 +1566,10 @@ export const RemoveWorktreeRequestSchema = z.object({
     /** Leave the worktree alone if `branch` has commits it was not created
      *  with. A scheduled run that committed work keeps it for review. */
     keepUnmerged: z.boolean().optional(),
+    /** Commit SHA known to be merged on the forge (e.g. a merged PR's headSha).
+     *  When `keepUnmerged` is set and the local branch tip matches this SHA,
+     *  no unmerged local commits exist beyond the merged PR. */
+    mergedHeadSha: z.string().trim().min(7).max(40).optional(),
     /** Only report whether the worktree holds uncommitted work (`dirty` or
      *  `clean`); remove nothing. Lets the hub ask before it stops anything. */
     probe: z.boolean().optional()
@@ -1589,3 +1593,42 @@ export const RemoveWorktreeResponseSchema = z.discriminatedUnion('outcome', [
 ])
 
 export type RemoveWorktreeResponse = z.infer<typeof RemoveWorktreeResponseSchema>
+
+// --- Machine worktree summaries & cleanup (F15) -----------------------
+
+export const MachineWorktreeSummarySchema = z.object({
+    machineId: z.string(),
+    totalWorktrees: z.number().int().nonnegative(),
+    reclaimableCount: z.number().int().nonnegative(),
+    autoReclaimableCount: z.number().int().nonnegative()
+})
+export type MachineWorktreeSummary = z.infer<typeof MachineWorktreeSummarySchema>
+
+export const MachineWorktreesResponseSchema = z.object({
+    summaries: z.array(MachineWorktreeSummarySchema),
+    retainDays: z.number().int().nonnegative()
+})
+export type MachineWorktreesResponse = z.infer<typeof MachineWorktreesResponseSchema>
+
+export const MachineWorktreeCleanupRequestSchema = z.object({
+    /** When true (default for manual cleanup), include finished tasks within the retention window. */
+    includeRecent: z.boolean().optional()
+})
+export type MachineWorktreeCleanupRequest = z.infer<typeof MachineWorktreeCleanupRequestSchema>
+
+export const MachineWorktreeCleanupResultSchema = z.object({
+    scanned: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    prunedMissing: z.number().int().nonnegative(),
+    skippedDirty: z.number().int().nonnegative(),
+    skippedUnmerged: z.number().int().nonnegative(),
+    skippedOther: z.number().int().nonnegative(),
+    errors: z.number().int().nonnegative()
+})
+export type MachineWorktreeCleanupResult = z.infer<typeof MachineWorktreeCleanupResultSchema>
+
+export const MachineWorktreeCleanupResponseSchema = z.object({
+    result: MachineWorktreeCleanupResultSchema,
+    summary: MachineWorktreeSummarySchema
+})
+export type MachineWorktreeCleanupResponse = z.infer<typeof MachineWorktreeCleanupResponseSchema>

@@ -344,7 +344,11 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
   }
 
   if (request.keepUnmerged === true && request.branch
-    && await branchHasNewCommits({ repoRoot, branch: request.branch })) {
+    && !(await isBranchSafeToReclaim({
+      repoRoot,
+      branch: request.branch,
+      mergedHeadSha: request.mergedHeadSha
+    }))) {
     return { outcome: 'unmerged' };
   }
 
@@ -377,6 +381,42 @@ export async function branchHasNewCommits(options: { repoRoot: string; branch: s
     return !created || created !== tip;
   } catch {
     return true;
+  }
+}
+
+/**
+ * Whether `branch` can be safely reclaimed under `keepUnmerged`:
+ *  1. It has not moved since creation (`!branchHasNewCommits`), OR
+ *  2. Its current tip matches a forge-confirmed merged PR `mergedHeadSha`
+ *     (meaning zero local commits were added after the PR was merged), OR
+ *  3. Git itself reports `refs/heads/<branch>` is already an ancestor of `HEAD`.
+ */
+export async function isBranchSafeToReclaim(options: {
+  repoRoot: string;
+  branch: string;
+  mergedHeadSha?: string;
+}): Promise<boolean> {
+  if (!(await branchHasNewCommits({ repoRoot: options.repoRoot, branch: options.branch }))) {
+    return true;
+  }
+
+  let tip: string;
+  try {
+    tip = (await runGit(['rev-parse', `refs/heads/${options.branch}`], options.repoRoot)).stdout.trim();
+  } catch {
+    return false;
+  }
+
+  const mergedSha = options.mergedHeadSha?.trim().toLowerCase();
+  if (mergedSha && mergedSha.length >= 7 && tip.toLowerCase().startsWith(mergedSha)) {
+    return true;
+  }
+
+  try {
+    await runGit(['merge-base', '--is-ancestor', `refs/heads/${options.branch}`, 'HEAD'], options.repoRoot);
+    return true;
+  } catch {
+    return false;
   }
 }
 

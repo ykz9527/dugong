@@ -544,7 +544,15 @@ export const MachineHealthSchema = z.object({
     load1m: z.number().nonnegative().optional(),
     cpuPercent: z.number().min(0).max(100).optional(),
     memoryPercent: z.number().min(0).max(100).optional(),
-    uptimeSeconds: z.number().nonnegative().optional()
+    uptimeSeconds: z.number().nonnegative().optional(),
+    /** Available disk bytes for unprivileged users on `diskPath` (F15). */
+    diskFreeBytes: z.number().nonnegative().optional(),
+    /** Total filesystem bytes on `diskPath` (F15). */
+    diskTotalBytes: z.number().nonnegative().optional(),
+    /** Configured worktree disk floor in bytes (`DUGONG_MIN_FREE_DISK_GB`, 0 disables). */
+    diskMinFreeBytes: z.number().nonnegative().optional(),
+    /** Filesystem path sampled for disk telemetry (workspace root or home). */
+    diskPath: z.string().min(1).optional()
 }).strict()
 
 export type MachineHealth = z.infer<typeof MachineHealthSchema>

@@ -78,7 +78,7 @@ export class TaskWorktreeService {
 
     async teardown(
         task: StoredTask,
-        options?: { force?: boolean; deleteBranch?: boolean; keepUnmerged?: boolean }
+        options?: { force?: boolean; deleteBranch?: boolean; keepUnmerged?: boolean; mergedHeadSha?: string }
     ): Promise<WorktreeTeardownResult> {
         const target = this.target(task)
         if ('outcome' in target) return target
@@ -87,7 +87,8 @@ export class TaskWorktreeService {
             worktreePath: target.worktreePath,
             branch: options?.deleteBranch === false ? undefined : task.branch ?? undefined,
             force: options?.force === true,
-            ...(options?.keepUnmerged ? { keepUnmerged: true } : {})
+            ...(options?.keepUnmerged ? { keepUnmerged: true } : {}),
+            ...(options?.mergedHeadSha ? { mergedHeadSha: options.mergedHeadSha } : {})
         })
         // Only a probe is answered with `clean`; anything else asked for a removal.
         return result.outcome === 'clean'
