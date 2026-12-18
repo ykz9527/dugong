@@ -316,4 +316,22 @@ describe('TaskAutoReviewService', () => {
         await service.consider(task, { ...PULL, headSha: 'bbbbbbb2222' })
         expect(store.taskAutoReviews.get(task.id, 'bbbbbbb2222')?.outcome).toBe('ok')
     })
+
+    it('skips delivering a completed review when the PR merged or advanced to a newer commit mid-review', async () => {
+        const { store, service, delivered, state, card } = setup()
+        const task = card()
+        store.tasks.setPullRequest(task.id, 'default', PULL)
+        state.reply = () => {
+            // Simulate PR advancing while the reviewer model was running.
+            store.tasks.setPullRequest(task.id, 'default', { ...PULL, headSha: 'newer-sha-999' })
+            return JSON.stringify({
+                summary: 'Found a major issue',
+                findings: [{ severity: 'major', file: 'a.ts', line: 10, title: 'Null deref', detail: 'Guard null.' }]
+            })
+        }
+
+        await service.consider(task, PULL)
+        expect(delivered).toHaveLength(0)
+        expect(store.taskAutoReviews.get(task.id, PULL.headSha as string)?.outcome).toBe('ok')
+    })
 })

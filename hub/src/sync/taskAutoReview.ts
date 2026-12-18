@@ -6,8 +6,8 @@ import {
     type TaskPullRequest
 } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
-import type { TaskFeedbackKind } from './taskFeedback'
-import type { TaskReviewResult } from './taskReview'
+import type { TaskFeedbackKind, TaskFeedbackMeta } from './taskFeedback'
+import { readStoredPull, type TaskReviewResult } from './taskReview'
 import {
     AUTO_REVIEW_SYSTEM_PROMPT,
     autoReviewFeedbackMessage,
@@ -84,7 +84,7 @@ export type TaskAutoReviewDeps = {
     complete: (request: { system: string; prompt: string; flavor: OneShotPromptFlavor; model: string }) => Promise<string>
     /** Optional deterministic rule check (C2: ast-grep on added lines only). */
     checkRules?: TaskAutoReviewRuleChecker
-    deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind) => Promise<boolean>
+    deliver: (task: StoredTask, text: string, kind: TaskFeedbackKind, meta?: TaskFeedbackMeta) => Promise<boolean>
     escalate: (task: StoredTask, message: string) => void
     /** `DUGONG_AUTO_REVIEW_FLAVOR`. */
     flavorOverride?: OneShotPromptFlavor
@@ -244,6 +244,18 @@ export class TaskAutoReviewService {
     /** Major findings back to the agent, once per commit; retried on later polls until delivered. */
     private async sendBack(task: StoredTask, pull: TaskPullRequest & { headSha: string }, review: TaskAutoReview): Promise<void> {
         if (review.outcome !== 'ok') return
+        const current = this.deps.store.tasks.getByNamespace(task.id, task.namespace)
+        if (current) {
+            if (current.column === 'done') return
+            const currentPull = readStoredPull(current)
+            if (currentPull && (
+                currentPull.state !== 'open'
+                || currentPull.number !== pull.number
+                || (currentPull.headSha && currentPull.headSha !== pull.headSha)
+            )) {
+                return
+            }
+        }
         const sent = this.deps.store.taskFeedback
         const majors = review.findings.filter((finding) => finding.severity === 'major')
         if (majors.length === 0) {
@@ -259,7 +271,10 @@ export class TaskAutoReviewService {
             }
             return
         }
-        const delivered = await this.deps.deliver(task, autoReviewFeedbackMessage(pull, majors), 'autoreview')
+        const delivered = await this.deps.deliver(task, autoReviewFeedbackMessage(pull, majors), 'autoreview', {
+            prNumber: pull.number,
+            headSha: pull.headSha
+        })
         if (delivered) {
             sent.record(task.id, key)
             this.undeliveredLogged.delete(`${task.id} ${key}`)

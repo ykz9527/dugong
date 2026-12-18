@@ -1,4 +1,4 @@
-import type { TaskPullRequest } from '@hapi/protocol'
+import { isObject, unwrapRoleWrappedRecordEnvelope, type TaskPullRequest } from '@hapi/protocol'
 
 /**
  * dugong 2.0 step B2: what a card's agent should hear about its own PR.
@@ -17,6 +17,49 @@ import type { TaskPullRequest } from '@hapi/protocol'
 export const CI_REWORK_LIMIT = 5
 
 export type TaskFeedbackKind = 'ci' | 'conflict' | 'review' | 'autoreview'
+
+export type TaskFeedbackMeta = {
+    prNumber?: number
+    headSha?: string
+}
+
+const PR_AUTOMATION_KINDS = new Set<string>(['ci', 'conflict', 'review', 'autoreview'])
+
+/**
+ * Decide whether an uninvoked queued hub automation message is already stale
+ * given the card's current column and PR snapshot. Human messages and non-PR
+ * automation messages always return `false`.
+ */
+export function isQueuedAutomationFeedbackStale(
+    content: unknown,
+    context: { column: string; pull: TaskPullRequest | null }
+): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(content)
+    if (!record || record.role !== 'user') return false
+    const meta = isObject(record.meta) ? record.meta : null
+    if (!meta || meta.sentFrom !== 'automation') return false
+    const kind = typeof meta.automation === 'string' ? meta.automation : ''
+    if (!PR_AUTOMATION_KINDS.has(kind)) return false
+
+    if (context.column === 'done') return true
+    const pull = context.pull
+    if (!pull) return false
+    if (pull.state !== 'open') return true
+
+    const prNumber = typeof meta.automationPrNumber === 'number' ? meta.automationPrNumber : null
+    if (prNumber !== null && prNumber !== pull.number) return true
+
+    const headSha = typeof meta.automationHeadSha === 'string' && meta.automationHeadSha.length > 0
+        ? meta.automationHeadSha
+        : null
+    if (headSha && pull.headSha && headSha !== pull.headSha) return true
+
+    if (kind === 'ci' && pull.checks === 'passing') return true
+    if (kind === 'conflict' && pull.mergeState !== undefined && pull.mergeState !== 'dirty') return true
+    if (kind === 'review' && pull.reviewDecision !== undefined && pull.reviewDecision !== 'changes_requested') return true
+
+    return false
+}
 
 export type TaskFeedbackItem = {
     kind: TaskFeedbackKind

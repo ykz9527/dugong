@@ -4,6 +4,7 @@ import { createPilot } from '../pilot'
 import { Store } from '../store'
 import type { SyncEvent } from './syncEngine'
 import { shouldRecordSessionActivity } from './sessionActivity'
+import { isQueuedAutomationFeedbackStale } from './taskFeedback'
 import { TaskPrSync, extractPullRequestUrls } from './taskPrSync'
 import type { TaskReviewResult, TaskReviewService } from './taskReview'
 
@@ -45,7 +46,8 @@ function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store;
     const pilot = createPilot(store.workspaceUsers, ['Kai'])
     const adopted: Array<[string, string]> = []
     const refreshed: string[] = []
-    const delivered: Array<{ taskId: string; text: string; kind: string }> = []
+    const delivered: Array<{ taskId: string; text: string; kind: string; meta?: { prNumber?: number; headSha?: string } }> = []
+    const cancelled: Array<{ sessionId: string; messageId: string }> = []
     const escalated: string[] = []
     const state = { pull: OPEN, deliverable: true }
     const review: Review = {
@@ -56,10 +58,14 @@ function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store;
         store,
         pilot,
         review,
-        deliver: async (task, text, kind) => {
+        deliver: async (task, text, kind, meta) => {
             if (!state.deliverable) return false
-            delivered.push({ taskId: task.id, text, kind })
+            delivered.push({ taskId: task.id, text, kind, meta })
             return true
+        },
+        cancelQueuedMessage: async (sessionId, messageId) => {
+            cancelled.push({ sessionId, messageId })
+            store.messages.deleteQueuedMessageById(sessionId, messageId)
         },
         escalate: (task) => { escalated.push(task.id) },
         autoReview: options.considered
@@ -82,7 +88,7 @@ function setup(options: { refresh?: Review['refreshPullRequest']; store?: Store;
         }
         return task
     }
-    return { store, sync, adopted, refreshed, delivered, escalated, state, card }
+    return { store, sync, adopted, refreshed, delivered, cancelled, escalated, state, card }
 }
 
 const message = (sessionId: string, content: unknown) =>
@@ -230,5 +236,44 @@ describe('feedback to the agent (B2)', () => {
         const automated = { role: 'user', content: { type: 'text', text: 'CI failed' }, meta: { sentFrom: 'automation', automation: 'ci' } }
         expect(shouldRecordSessionActivity(automated)).toBe(false)
         expect(shouldRecordSessionActivity({ ...automated, meta: { sentFrom: 'webapp' } })).toBe(true)
+    })
+
+    it('cancels stale queued PR automation feedback when the PR merges, advances, turns green, or card finishes without touching human messages', async () => {
+        const { store, sync, cancelled, state, card } = setup()
+        const task = card('/home/kai/a', { state: 'open', headSha: '5a441db0' }, 'sess-stale')
+
+        const staleCi = store.messages.addMessage('sess-stale', {
+            role: 'user',
+            content: { type: 'text', text: 'CI failed on PR #7 at 5a441db.' },
+            meta: { sentFrom: 'automation', automation: 'ci', automationPrNumber: 7, automationHeadSha: '5a441db0' }
+        }, 'loc-stale-ci')
+        const humanQueued = store.messages.addMessage('sess-stale', {
+            role: 'user',
+            content: { type: 'text', text: 'Also tidy the README.' },
+            meta: { sentFrom: 'webapp' }
+        }, 'loc-human')
+
+        // Still failing on same commit -> keep both
+        state.pull = red('5a441db0')
+        expect(isQueuedAutomationFeedbackStale(staleCi.content, { column: 'running', pull: state.pull })).toBe(false)
+        expect(isQueuedAutomationFeedbackStale(humanQueued.content, { column: 'done', pull: { ...OPEN, state: 'merged' } })).toBe(false)
+
+        // Commit advances and turns green -> stale CI queued row is cancelled; human message stays queued
+        state.pull = { ...OPEN, headSha: 'fe936fd3', checks: 'passing' }
+        await sync.poll()
+        expect(cancelled).toEqual([{ sessionId: 'sess-stale', messageId: staleCi.id }])
+        expect(store.messages.getImmediateQueuedLocalMessages('sess-stale').map((m) => m.id)).toEqual([humanQueued.id])
+
+        // Moving card to done via task-updated event cancels any queued automation feedback immediately
+        const mergedCi = store.messages.addMessage('sess-stale', {
+            role: 'user',
+            content: { type: 'text', text: 'CI failed on PR #7 at fe936fd3.' },
+            meta: { sentFrom: 'automation', automation: 'ci', automationPrNumber: 7, automationHeadSha: 'fe936fd3' }
+        }, 'loc-done-ci')
+        store.tasks.move(task.id, 'default', 'done')
+        sync.handleEvent({ type: 'task-updated', taskId: task.id, namespace: 'default', data: {} } as SyncEvent)
+        await Promise.resolve()
+        expect(cancelled.map((item) => item.messageId)).toContain(mergedCi.id)
+        expect(store.messages.getImmediateQueuedLocalMessages('sess-stale').map((m) => m.id)).toEqual([humanQueued.id])
     })
 })
