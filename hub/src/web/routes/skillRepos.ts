@@ -1,6 +1,7 @@
 import { Hono } from 'hono'
 import {
     CreateSkillRepoRequestSchema,
+    parseSkillRepoInput,
     UpdateSkillRepoRequestSchema,
     type SkillRepoListResponse,
     type SkillRepoResponse
@@ -58,14 +59,23 @@ export function createSkillRepoRoutes(options: {
             }
         }
 
+        const derived = parseSkillRepoInput(parsed.data.repoUrl)
+        if (!derived) {
+            return c.json({ error: 'Invalid repository URL' }, 400)
+        }
+
+        const name = parsed.data.name?.trim() || derived.name
+        const branch = parsed.data.branch?.trim() || derived.branch || ''
+        const subdir = parsed.data.subdir?.trim() || derived.subdir || null
+
         const created = store.skillRepos.create({
             namespace,
             scope: parsed.data.scope,
             workspaceUserId: parsed.data.scope === 'user' ? (parsed.data.workspaceUserId ?? null) : null,
-            name: parsed.data.name,
-            repoUrl: parsed.data.repoUrl,
-            branch: parsed.data.branch,
-            subdir: parsed.data.subdir ?? null
+            name,
+            repoUrl: derived.repoUrl,
+            branch,
+            subdir
         })
 
         const outcome = await skillRepoService.syncRepo(created)

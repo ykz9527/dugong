@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import type { SkillRepo, SkillRepoScope, SyncedSkillEntry } from '@hapi/protocol'
+import { parseSkillRepoInput, type SkillRepo, type SkillRepoScope, type SyncedSkillEntry } from '@hapi/protocol'
 import { readableError } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,12 +14,7 @@ import { queryKeys } from '@/lib/query-keys'
 import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
-const SUPERPOWERS_PRESET = {
-    name: 'superpowers',
-    repoUrl: 'https://github.com/obra/superpowers.git',
-    branch: 'main',
-    subdir: ''
-} as const
+const SUPERPOWERS_PRESET_URL = 'obra/superpowers'
 
 type RepoFormState = {
     name: string
@@ -31,7 +26,7 @@ type RepoFormState = {
 const EMPTY_FORM: RepoFormState = {
     name: '',
     repoUrl: '',
-    branch: 'main',
+    branch: '',
     subdir: ''
 }
 
@@ -62,6 +57,7 @@ export default function SettingsSkillsPage() {
     })
 
     const [addingScope, setAddingScope] = useState<SkillRepoScope | null>(null)
+    const [showAdvanced, setShowAdvanced] = useState(false)
     const [form, setForm] = useState<RepoFormState>(EMPTY_FORM)
     const [formError, setFormError] = useState<string | null>(null)
     const [expandedRepoIds, setExpandedRepoIds] = useState<Record<string, boolean>>({})
@@ -78,17 +74,22 @@ export default function SettingsSkillsPage() {
     const createMutation = useMutation({
         mutationFn: async (scope: SkillRepoScope) => {
             if (!api) throw new Error('API unavailable')
+            const parsed = parseSkillRepoInput(form.repoUrl)
+            const resolvedName = form.name.trim() || parsed?.name || ''
+            const resolvedBranch = form.branch.trim() || parsed?.branch || ''
+            const resolvedSubdir = form.subdir.trim() || parsed?.subdir || null
             return await api.createSkillRepo({
                 scope,
                 ...(scope === 'user' ? { workspaceUserId } : {}),
-                name: form.name.trim(),
-                repoUrl: form.repoUrl.trim(),
-                branch: form.branch.trim() || 'main',
-                subdir: form.subdir.trim() || null
+                ...(resolvedName ? { name: resolvedName } : {}),
+                repoUrl: parsed?.repoUrl ?? form.repoUrl.trim(),
+                ...(resolvedBranch ? { branch: resolvedBranch } : {}),
+                subdir: resolvedSubdir
             })
         },
         onSuccess: async () => {
             setForm(EMPTY_FORM)
+            setShowAdvanced(false)
             setFormError(null)
             setAddingScope(null)
             await invalidateSkills()
@@ -161,15 +162,20 @@ export default function SettingsSkillsPage() {
 
     const openAddForm = (scope: SkillRepoScope) => {
         setAddingScope((current) => (current === scope ? null : scope))
+        setShowAdvanced(false)
         setForm(EMPTY_FORM)
         setFormError(null)
     }
 
     const renderRepoForm = (scope: SkillRepoScope) => {
+        const parsedPreview = parseSkillRepoInput(form.repoUrl)
         const canSubmit = !createMutation.isPending
-            && form.name.trim().length > 0
             && form.repoUrl.trim().length > 0
             && (scope === 'team' || Boolean(workspaceUserId))
+
+        const previewName = form.name.trim() || parsedPreview?.name || null
+        const previewBranch = form.branch.trim() || parsedPreview?.branch || null
+        const previewSubdir = form.subdir.trim() || parsedPreview?.subdir || null
 
         return (
             <form
@@ -180,35 +186,11 @@ export default function SettingsSkillsPage() {
                 }}
                 className="space-y-3 border-t border-[var(--app-border)] py-3"
             >
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="block">
-                        <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.name')}</span>
-                        <input
-                            type="text"
-                            value={form.name}
-                            onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-                            placeholder={t('settings.skills.form.namePlaceholder')}
-                            disabled={createMutation.isPending}
-                            className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
-                        />
-                    </label>
-                    <label className="block">
-                        <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.branch')}</span>
-                        <input
-                            type="text"
-                            value={form.branch}
-                            onChange={(e) => setForm((prev) => ({ ...prev, branch: e.target.value }))}
-                            placeholder="main"
-                            disabled={createMutation.isPending}
-                            className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
-                        />
-                    </label>
-                </div>
-
                 <label className="block">
                     <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.repoUrl')}</span>
                     <input
                         type="text"
+                        autoFocus
                         value={form.repoUrl}
                         onChange={(e) => setForm((prev) => ({ ...prev, repoUrl: e.target.value }))}
                         placeholder={t('settings.skills.form.repoUrlPlaceholder')}
@@ -217,17 +199,56 @@ export default function SettingsSkillsPage() {
                     />
                 </label>
 
-                <label className="block">
-                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.subdir')}</span>
-                    <input
-                        type="text"
-                        value={form.subdir}
-                        onChange={(e) => setForm((prev) => ({ ...prev, subdir: e.target.value }))}
-                        placeholder={t('settings.skills.form.subdirPlaceholder')}
-                        disabled={createMutation.isPending}
-                        className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 font-mono text-xs text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
-                    />
-                </label>
+                {parsedPreview && previewName ? (
+                    <p className="text-xs text-[var(--app-hint)]">
+                        {t('settings.skills.form.autoPreview', {
+                            name: previewName,
+                            branch: previewBranch ?? t('settings.skills.form.branchAuto'),
+                            subdir: previewSubdir ? ` · ${previewSubdir}` : ''
+                        })}
+                    </p>
+                ) : null}
+
+                {showAdvanced ? (
+                    <div className="space-y-3 border-t border-[var(--app-border)] pt-3">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <label className="block">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.name')}</span>
+                                <input
+                                    type="text"
+                                    value={form.name}
+                                    onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
+                                    placeholder={parsedPreview?.name ?? t('settings.skills.form.nameAutoPlaceholder')}
+                                    disabled={createMutation.isPending}
+                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
+                                />
+                            </label>
+                            <label className="block">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.branch')}</span>
+                                <input
+                                    type="text"
+                                    value={form.branch}
+                                    onChange={(e) => setForm((prev) => ({ ...prev, branch: e.target.value }))}
+                                    placeholder={parsedPreview?.branch ?? t('settings.skills.form.branchAutoPlaceholder')}
+                                    disabled={createMutation.isPending}
+                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
+                                />
+                            </label>
+                        </div>
+
+                        <label className="block">
+                            <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.form.subdir')}</span>
+                            <input
+                                type="text"
+                                value={form.subdir}
+                                onChange={(e) => setForm((prev) => ({ ...prev, subdir: e.target.value }))}
+                                placeholder={parsedPreview?.subdir ?? t('settings.skills.form.subdirPlaceholder')}
+                                disabled={createMutation.isPending}
+                                className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 font-mono text-xs text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
+                            />
+                        </label>
+                    </div>
+                ) : null}
 
                 {formError ? (
                     <p role="alert" className="text-xs text-[var(--app-accent)]">{formError}</p>
@@ -243,16 +264,26 @@ export default function SettingsSkillsPage() {
                             variant="outline"
                             size="sm"
                             disabled={createMutation.isPending}
-                            onClick={() => setForm({ ...SUPERPOWERS_PRESET })}
+                            onClick={() => setForm((prev) => ({ ...prev, repoUrl: SUPERPOWERS_PRESET_URL }))}
                         >
                             {t('settings.skills.form.presetSuperpowers')}
                         </Button>
                     ) : null}
                     <button
                         type="button"
+                        aria-expanded={showAdvanced}
+                        disabled={createMutation.isPending}
+                        onClick={() => setShowAdvanced((prev) => !prev)}
+                        className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                    >
+                        {showAdvanced ? t('settings.skills.form.advancedHide') : t('settings.skills.form.advancedShow')}
+                    </button>
+                    <button
+                        type="button"
                         disabled={createMutation.isPending}
                         onClick={() => {
                             setAddingScope(null)
+                            setShowAdvanced(false)
                             setFormError(null)
                         }}
                         className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
@@ -270,8 +301,9 @@ export default function SettingsSkillsPage() {
         const isBusy = busyRepoId === repo.id
         const shortSha = repo.lastCommitSha ? repo.lastCommitSha.slice(0, 7) : null
 
+        const branchLabel = repo.branch || t('settings.skills.form.branchAuto')
         const metaParts = [
-            `${repo.repoUrl} (${repo.branch}${repo.subdir ? ` · ${repo.subdir}` : ''})`
+            `${repo.repoUrl} (${branchLabel}${repo.subdir ? ` · ${repo.subdir}` : ''})`
         ]
         const statusParts: string[] = []
         if (!repo.enabled) {

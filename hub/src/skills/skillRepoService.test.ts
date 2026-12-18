@@ -300,4 +300,43 @@ describe('SkillRepoService + team/personal isolation (F9)', () => {
         expect(await service.resolveSkillForScope('default', [], 'escaped')).toBeNull()
         store.close()
     })
+
+    it('auto-derives repo name and detects remote default branch (e.g. master) when omitted', async () => {
+        const dataDir = makeTempDir('dugong-skill-autobranch-data-')
+        const masterGitDir = makeTempDir('dugong-skill-master-repo-')
+        git(masterGitDir, ['init', '-b', 'master'])
+        git(masterGitDir, ['config', 'user.email', 'test@example.local'])
+        git(masterGitDir, ['config', 'user.name', 'Test'])
+        mkdirSync(join(masterGitDir, 'skills', 'deploy'), { recursive: true })
+        writeFileSync(
+            join(masterGitDir, 'skills', 'deploy', 'SKILL.md'),
+            '---\nname: deploy\ndescription: Master branch skill\n---\nDeploy body',
+            'utf-8'
+        )
+        git(masterGitDir, ['add', '.'])
+        git(masterGitDir, ['commit', '-m', 'init master'])
+
+        const store = new Store(':memory:')
+        const service = new SkillRepoService(store, dataDir, { syncIntervalMs: 0 })
+        const apiApp = new Hono<WebAppEnv>()
+        apiApp.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        apiApp.route('/api', createSkillRepoRoutes({ store, skillRepoService: service }))
+
+        // Submit ONLY scope + repoUrl (no name, no branch, no subdir)
+        const res = await apiApp.request('/api/skill-repos', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ scope: 'team', repoUrl: masterGitDir })
+        })
+        expect(res.status).toBe(201)
+        const body = await res.json() as { repo: { name: string; branch: string; skillCount: number }; skills: Array<{ name: string }> }
+        expect(body.repo.name).toContain('dugong-skill-master-repo-')
+        expect(body.repo.branch).toBe('master')
+        expect(body.repo.skillCount).toBe(1)
+        expect(body.skills.map((s) => s.name)).toEqual(['deploy'])
+        store.close()
+    })
 })

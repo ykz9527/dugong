@@ -1643,6 +1643,80 @@ export type SkillSource = z.infer<typeof SkillSourceSchema>
 
 const SAFE_REPO_URL_RE = /^(?:https?:\/\/|ssh:\/\/|file:\/\/|git@[^\s:]+:|\/)/
 const SAFE_GIT_BRANCH_RE = /^[A-Za-z0-9._/-]+$/
+const GITHUB_SHORTHAND_RE = /^([A-Za-z0-9][A-Za-z0-9._-]{0,99})\/([A-Za-z0-9._-]{1,100})$/
+const HOSTED_TREE_URL_RE = /^(https?:\/\/[^/\s?#]+\/[^/\s?#]+\/[^/\s?#]+?)(?:\.git)?\/(?:-\/)?tree\/([^/\s?#]+)(?:\/([^\s?#]+))?\/?$/
+
+export type ParsedSkillRepoInput = {
+    repoUrl: string
+    name: string
+    branch?: string
+    subdir?: string
+}
+
+function deriveRepoNameFromUrl(rawUrl: string): string {
+    const cleaned = rawUrl.trim().replace(/[?#].*$/, '').replace(/\/+$/, '')
+    const tail = cleaned.split(/[/:]/).filter((part) => part.length > 0).pop() ?? ''
+    const stripped = tail.replace(/\.git$/i, '').trim()
+    if (!stripped || stripped === '.' || stripped === '..') {
+        return 'skills'
+    }
+    return stripped.slice(0, 80)
+}
+
+/**
+ * Normalizes a human-pasted skill repository input:
+ * - `owner/repo` -> `https://github.com/owner/repo.git`
+ * - `https://host/owner/repo/tree/<branch>[/<subdir>]` (or GitLab `/-/tree/...`)
+ *   -> extracts clone URL, branch, and optional subdir
+ * - Standard git URLs / local paths -> keeps URL as-is and derives repo name
+ */
+export function parseSkillRepoInput(raw: string): ParsedSkillRepoInput | null {
+    const trimmed = raw.trim()
+    if (!trimmed || trimmed.length > 512 || trimmed.startsWith('-') || /[\s\0]/.test(trimmed)) {
+        return null
+    }
+
+    const shorthand = trimmed.match(GITHUB_SHORTHAND_RE)
+    if (shorthand) {
+        const owner = shorthand[1]
+        const repoPart = shorthand[2].replace(/\.git$/i, '')
+        if (!repoPart || repoPart === '.' || repoPart === '..' || repoPart.startsWith('-')) {
+            return null
+        }
+        return {
+            repoUrl: `https://github.com/${owner}/${repoPart}.git`,
+            name: repoPart.slice(0, 80)
+        }
+    }
+
+    const treeMatch = trimmed.match(HOSTED_TREE_URL_RE)
+    if (treeMatch) {
+        const baseUrl = `${treeMatch[1]}.git`
+        const branch = treeMatch[2]
+        const rawSubdir = treeMatch[3] ? normalizeSkillRepoSubdir(treeMatch[3]) : null
+        if (
+            isValidSkillRepoUrl(baseUrl)
+            && isValidSkillRepoBranch(branch)
+            && (!rawSubdir || isValidSkillRepoSubdir(rawSubdir))
+        ) {
+            return {
+                repoUrl: baseUrl,
+                name: deriveRepoNameFromUrl(baseUrl),
+                branch,
+                ...(rawSubdir ? { subdir: rawSubdir } : {})
+            }
+        }
+    }
+
+    if (!isValidSkillRepoUrl(trimmed)) {
+        return null
+    }
+
+    return {
+        repoUrl: trimmed,
+        name: deriveRepoNameFromUrl(trimmed)
+    }
+}
 
 export function isValidSkillRepoUrl(raw: string): boolean {
     const trimmed = raw.trim()
@@ -1707,13 +1781,13 @@ export type SyncedSkillEntry = z.infer<typeof SyncedSkillEntrySchema>
 export const CreateSkillRepoRequestSchema = z.object({
     scope: SkillRepoScopeSchema,
     workspaceUserId: z.string().trim().min(1).nullable().optional(),
-    name: z.string().trim().min(1).max(80),
-    repoUrl: z.string().trim().refine(isValidSkillRepoUrl, {
-        message: 'Repository URL must start with https://, http://, ssh://, git@host:, file://, or /'
+    name: z.string().trim().max(80).optional(),
+    repoUrl: z.string().trim().refine((val) => parseSkillRepoInput(val) !== null, {
+        message: 'Enter owner/repo, a Git URL (https://, ssh://, git@host:, file://), or a local /path'
     }),
-    branch: z.string().trim().refine(isValidSkillRepoBranch, {
+    branch: z.string().trim().refine((val) => val === '' || isValidSkillRepoBranch(val), {
         message: 'Invalid git branch name'
-    }).optional().default('main'),
+    }).optional(),
     subdir: z.string().trim().refine(isValidSkillRepoSubdir, {
         message: 'Subdirectory must be a relative path without ..'
     }).nullable().optional()
@@ -1733,7 +1807,7 @@ export const CreateSkillRepoRequestSchema = z.object({
         })
     }
 })
-export type CreateSkillRepoRequest = z.infer<typeof CreateSkillRepoRequestSchema>
+export type CreateSkillRepoRequest = z.input<typeof CreateSkillRepoRequestSchema>
 
 export const UpdateSkillRepoRequestSchema = z.object({
     name: z.string().trim().min(1).max(80).optional(),
