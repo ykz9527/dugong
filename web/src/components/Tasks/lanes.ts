@@ -12,17 +12,19 @@ import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
  *    conflict, a change request) that the agent is not working on, either
  *    because the feedback could not reach it or because it gave up after
  *    five rounds;
- *  - working: running, queued to run, or waiting on CI checks / cross-model
+ *  - in-review: settled `review` cards waiting on a person to review or accept;
+ *  - working: actively running, or waiting on CI checks / cross-model
  *    automatic review (nothing for a person to do yet);
  *  - mergeable: open PR, CI green, nothing standing in the way;
- *  - in-review: settled `review` cards waiting on a person to review or accept;
+ *  - parked: `ready` and `backlog` cards set aside for later (or sleeping
+ *    between scheduled runs), kept out of `working` so active load stays clear;
  *  - done.
  *
  * Only shown for a workspace user in the pilot (`WorkspaceUser.pilot`);
  * everyone else keeps the column groups.
  */
 
-export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'done'] as const
+export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'parked', 'done'] as const
 export type TaskLane = typeof TASK_LANES[number]
 
 export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
@@ -61,18 +63,18 @@ function isMergeable(pull: TaskPullRequest): boolean {
 export function laneForTask(task: TaskSummary, pendingRequests: number): TaskLane {
     if (task.column === 'done') return 'done'
     if (task.column === 'blocked' || pendingRequests > 0) return 'needs-you'
-    const working = task.column === 'running' || task.column === 'ready' || task.column === 'backlog'
+    if (task.column === 'running') return 'working'
+    if (task.column === 'ready' || task.column === 'backlog') return 'parked'
     const pull = openPull(task)
-    if (pull && !working && pullProblem(pull)) return 'needs-you'
-    if (working) return 'working'
+    if (pull && pullProblem(pull)) return 'needs-you'
     if (task.autoReviewSummary?.pending || pull?.checks === 'pending') return 'working'
     return pull && isMergeable(pull) ? 'mergeable' : 'in-review'
 }
 
 export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | null {
+    if (lane === 'parked') return null
     const pull = openPull(task)
     const problem = pull ? pullProblem(pull) : null
-    if (task.column === 'ready' || task.column === 'backlog') return { key: 'lanes.note.queued', red: false }
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
     if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
@@ -88,6 +90,20 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
         return { key: 'lanes.note.awaitingAccept', red: false }
     }
     return null
+}
+
+/** Pilot attention count: non-archived tasks waiting on a human (`needs-you` or `in-review`). */
+export function countPilotAttentionTasks(
+    tasks: TaskSummary[],
+    pendingFor: (task: TaskSummary) => number
+): number {
+    let count = 0
+    for (const task of tasks) {
+        if (task.archivedAt !== null) continue
+        const lane = laneForTask(task, pendingFor(task))
+        if (lane === 'needs-you' || lane === 'in-review') count += 1
+    }
+    return count
 }
 
 export function badgeForTask(task: TaskSummary, lane: TaskLane): TaskLaneBadge | null {
