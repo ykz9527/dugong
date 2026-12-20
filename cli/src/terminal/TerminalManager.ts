@@ -12,6 +12,7 @@ type TerminalRuntime = TerminalSession & {
     proc: Bun.Subprocess
     terminal: Bun.Terminal
     idleTimer: ReturnType<typeof setTimeout> | null
+    repaintTimer: ReturnType<typeof setTimeout> | null
     outputBuffer: string
 }
 
@@ -155,9 +156,26 @@ export class TerminalManager {
     create(terminalId: string, cols: number, rows: number, options?: { skipReplay?: boolean }): void {
         const existing = this.terminals.get(terminalId)
         if (existing) {
+            const sameSize = existing.cols === cols && existing.rows === rows
+            this.clearRepaintTimer(existing)
             existing.cols = cols
             existing.rows = rows
-            existing.terminal.resize(cols, rows)
+            if (!options?.skipReplay && !existing.outputBuffer && sameSize) {
+                // Reattaching with no buffered scrollback and unchanged dimensions:
+                // TIOCSWINSZ with the same size is a kernel no-op, so nudge rows by 1
+                // and restore to deliver SIGWINCH and make interactive shells repaint.
+                const nudgedRows = rows > 1 ? rows - 1 : rows + 1
+                existing.terminal.resize(cols, nudgedRows)
+                existing.repaintTimer = setTimeout(() => {
+                    existing.repaintTimer = null
+                    if (this.terminals.get(terminalId) === existing) {
+                        existing.terminal.resize(existing.cols, existing.rows)
+                    }
+                }, 50)
+                existing.repaintTimer.unref?.()
+            } else {
+                existing.terminal.resize(cols, rows)
+            }
             this.markActivity(existing)
             if (!options?.skipReplay && existing.outputBuffer) {
                 this.onOutput({ sessionId: this.sessionId, terminalId, data: existing.outputBuffer })
@@ -240,6 +258,7 @@ export class TerminalManager {
                 proc,
                 terminal,
                 idleTimer: null,
+                repaintTimer: null,
                 outputBuffer: ''
             }
 
@@ -272,6 +291,7 @@ export class TerminalManager {
         if (!runtime) {
             return
         }
+        this.clearRepaintTimer(runtime)
         runtime.cols = cols
         runtime.rows = rows
         runtime.terminal.resize(cols, rows)
@@ -314,6 +334,7 @@ export class TerminalManager {
         }
 
         this.terminals.delete(terminalId)
+        this.clearRepaintTimer(runtime)
         if (runtime.idleTimer) {
             clearTimeout(runtime.idleTimer)
         }
@@ -330,6 +351,13 @@ export class TerminalManager {
             runtime.terminal.close()
         } catch (error) {
             logger.debug('[TERMINAL] Failed to close terminal', { error })
+        }
+    }
+
+    private clearRepaintTimer(runtime: TerminalRuntime): void {
+        if (runtime.repaintTimer) {
+            clearTimeout(runtime.repaintTimer)
+            runtime.repaintTimer = null
         }
     }
 

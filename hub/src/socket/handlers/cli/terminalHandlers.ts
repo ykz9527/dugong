@@ -78,7 +78,7 @@ export function registerTerminalHandlers(socket: CliSocketWithData, deps: Termin
         }
         const entry = resolveOwnedEntry(parsed.data)
         if (!entry) return
-        terminalRegistry.markActivity(parsed.data.terminalId)
+        terminalRegistry.noteOutput(parsed.data.terminalId)
         // Keep buffering while the web socket is detached so its replacement
         // can replay everything the still-running PTY emitted in the gap.
         appendUserTerminalOutput(parsed.data.sessionId, parsed.data.terminalId, parsed.data.data)

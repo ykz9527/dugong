@@ -251,6 +251,7 @@ export default function TerminalPage() {
     // page or reloading reattaches to it, and the hub replays its scrollback.
     const terminalId = getShellTerminalId(sessionId)
     const terminalRef = useRef<Terminal | null>(null)
+    const pendingOutputRef = useRef<string[]>([])
     const commandInputRef = useRef<HTMLTextAreaElement | null>(null)
     const inputDisposableRef = useRef<{ dispose: () => void } | null>(null)
     const connectOnceRef = useRef(false)
@@ -309,7 +310,12 @@ export default function TerminalPage() {
 
     useEffect(() => {
         onOutput((data) => {
-            terminalRef.current?.write(data)
+            const terminal = terminalRef.current
+            if (terminal) {
+                terminal.write(data)
+            } else {
+                pendingOutputRef.current.push(data)
+            }
             pendingCommand.noteOutput()
         })
     }, [onOutput, pendingCommand.noteOutput])
@@ -336,6 +342,11 @@ export default function TerminalPage() {
     const handleTerminalMount = useCallback(
         (terminal: Terminal) => {
             terminalRef.current = terminal
+            if (pendingOutputRef.current.length > 0) {
+                const queued = pendingOutputRef.current.join('')
+                pendingOutputRef.current.length = 0
+                terminal.write(queued)
+            }
             inputDisposableRef.current?.dispose()
             inputDisposableRef.current = terminal.onData((data) => {
                 setNotice(null)
@@ -381,6 +392,7 @@ export default function TerminalPage() {
 
     useEffect(() => {
         connectOnceRef.current = false
+        pendingOutputRef.current.length = 0
         setExitInfo(null)
         setCommandDraft('')
         setInputMode('command')
@@ -395,6 +407,9 @@ export default function TerminalPage() {
     useEffect(() => {
         return () => {
             inputDisposableRef.current?.dispose()
+            inputDisposableRef.current = null
+            terminalRef.current = null
+            pendingOutputRef.current.length = 0
             connectOnceRef.current = false
             if (exitNavTimerRef.current) {
                 clearTimeout(exitNavTimerRef.current)

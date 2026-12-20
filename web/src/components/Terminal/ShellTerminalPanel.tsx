@@ -61,6 +61,7 @@ export function ShellTerminalPanel(props: {
     const { sessionId, onClose } = props
     const terminalId = getShellTerminalId(sessionId)
     const terminalRef = useRef<Terminal | null>(null)
+    const pendingOutputRef = useRef<string[]>([])
     const inputDisposableRef = useRef<{ dispose: () => void } | null>(null)
     const connectOnceRef = useRef(false)
     const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null)
@@ -92,7 +93,12 @@ export function ShellTerminalPanel(props: {
 
     useEffect(() => {
         onOutput((data) => {
-            terminalRef.current?.write(data)
+            const terminal = terminalRef.current
+            if (terminal) {
+                terminal.write(data)
+            } else {
+                pendingOutputRef.current.push(data)
+            }
             pending.noteOutput()
         })
     }, [onOutput, pending.noteOutput])
@@ -113,8 +119,13 @@ export function ShellTerminalPanel(props: {
     useEffect(() => {
         return () => {
             inputDisposableRef.current?.dispose()
+            inputDisposableRef.current = null
+            terminalRef.current = null
+            pendingOutputRef.current.length = 0
+            connectOnceRef.current = false
             if (exitTimerRef.current) {
                 clearTimeout(exitTimerRef.current)
+                exitTimerRef.current = null
             }
             disconnect()
         }
@@ -122,6 +133,11 @@ export function ShellTerminalPanel(props: {
 
     const handleMount = useCallback((terminal: Terminal) => {
         terminalRef.current = terminal
+        if (pendingOutputRef.current.length > 0) {
+            const queued = pendingOutputRef.current.join('')
+            pendingOutputRef.current.length = 0
+            terminal.write(queued)
+        }
         inputDisposableRef.current?.dispose()
         inputDisposableRef.current = terminal.onData((data) => {
             setNotice(null)
