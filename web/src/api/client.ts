@@ -112,6 +112,11 @@ import type {
     TaskSchedule,
     TaskScheduleInput,
     TaskScheduleSlot,
+    TaskTrigger,
+    TaskTriggerCreateRequest,
+    TaskTriggerListResponse,
+    TaskTriggerPollResponse,
+    TaskTriggerUpdateRequest,
     TrustSummaryResponse,
     TrustWindow
 } from '@hapi/protocol'
@@ -2034,5 +2039,37 @@ export class ApiClient {
             window
         })
         return await this.request<TrustSummaryResponse>(`/api/trust/summary?${params.toString()}`)
+    }
+
+    /** dugong 2.0 F10: pilot-only external GitHub polling triggers. */
+    async getTaskTriggers(workspaceUserId: string): Promise<TaskTriggerListResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<TaskTriggerListResponse>(`/api/triggers?${params.toString()}`)
+    }
+
+    async createTaskTrigger(payload: TaskTriggerCreateRequest): Promise<{ trigger: TaskTrigger }> {
+        return await this.request<{ trigger: TaskTrigger }>('/api/triggers', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async updateTaskTrigger(id: string, payload: TaskTriggerUpdateRequest): Promise<{ trigger: TaskTrigger }> {
+        return await this.request<{ trigger: TaskTrigger }>(`/api/triggers/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async deleteTaskTrigger(id: string): Promise<{ ok: boolean }> {
+        return await this.request<{ ok: boolean }>(`/api/triggers/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        })
+    }
+
+    async pollTaskTrigger(id: string): Promise<TaskTriggerPollResponse> {
+        return await this.request<TaskTriggerPollResponse>(`/api/triggers/${encodeURIComponent(id)}/poll`, {
+            method: 'POST'
+        })
     }
 }

@@ -10,8 +10,25 @@ export type {
     GitHostTarget,
     PullSnapshot
 } from './types'
-export { createPull, findPullByHead, getPull, getPullDiff, getDefaultBranch, mergePull, rollUpChecks } from './github'
-export type { MergePullMethod, MergePullResult } from './github'
+export {
+    createPull,
+    findPullByHead,
+    getPull,
+    getPullDiff,
+    getDefaultBranch,
+    listFailedWorkflowRuns,
+    listLabeledIssues,
+    listWorkflowRunFailedJobs,
+    mergePull,
+    rollUpChecks
+} from './github'
+export type {
+    GitHubIssueItem,
+    GitHubWorkflowFailedJob,
+    GitHubWorkflowRunItem,
+    MergePullMethod,
+    MergePullResult
+} from './github'
 
 /**
  * The namespace that owns the hub's git host tokens. The tokens are global

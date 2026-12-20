@@ -11,6 +11,7 @@ export const queryKeys = {
     usageSummary: (range: string, timeZone: string) => ['usage-summary', range, timeZone] as const,
     usageQuotas: ['usage-quotas'] as const,
     trustSummary: (workspaceUserId: string, window: string) => ['trust', 'summary', workspaceUserId, window] as const,
+    taskTriggers: (workspaceUserId: string) => ['task-triggers', workspaceUserId] as const,
     machineClaudeModels: (machineId: string) => ['machine-claude-models', machineId] as const,
     machineCodexModels: (machineId: string) => ['machine-codex-models', machineId] as const,
     sessionCodexModels: (sessionId: string) => ['session-codex-models', sessionId] as const,

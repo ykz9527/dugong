@@ -8,6 +8,7 @@ import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import ConsoleLayout from './layout'
 import ConsoleOverviewPage from './index'
 import ConsoleInboxPage from './inbox'
+import ConsoleTriggersPage from './triggers'
 import ConsoleVerifyMapPage from './map'
 import { getConsoleTab } from './tabs'
 
@@ -166,7 +167,61 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
         })),
         getSessions: vi.fn(async () => ({ sessions: [] })),
         mergeTaskPullRequest: vi.fn(async () => ({ task: {} })),
-        acceptTaskHandoff: vi.fn(async () => ({ task: {} }))
+        acceptTaskHandoff: vi.fn(async () => ({ task: {} })),
+        getTaskTriggers: vi.fn(async () => ({
+            hasGithubToken: true,
+            triggers: [
+                {
+                    id: 'tr-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    name: 'ykz9527/dugong · #dugong',
+                    kind: 'github_issue_label',
+                    repoUrl: 'https://github.com/ykz9527/dugong',
+                    repoSlug: 'ykz9527/dugong',
+                    label: 'dugong',
+                    branch: null,
+                    workdir: '/srv/dugong',
+                    machineId: 'm1',
+                    baseRef: null,
+                    spawn: { flavor: 'agy' },
+                    promptTemplate: null,
+                    autoStart: false,
+                    enabled: true,
+                    pollIntervalSec: 120,
+                    lastPolledAt: Date.now() - 30_000,
+                    lastTriggeredAt: Date.now() - 60_000,
+                    lastError: null,
+                    triggeredCount: 1,
+                    createdAt: 1,
+                    updatedAt: 1
+                }
+            ],
+            recentEvents: [
+                {
+                    id: 'ev-1',
+                    triggerId: 'tr-1',
+                    eventKey: 'issue:42',
+                    eventTitle: '#42 Fix sidebar clip',
+                    eventUrl: 'https://github.com/ykz9527/dugong/issues/42',
+                    taskId: 't-red',
+                    taskSessionId: 's-red',
+                    status: 'started',
+                    error: null,
+                    createdAt: Date.now() - 60_000
+                }
+            ]
+        })),
+        createTaskTrigger: vi.fn(async () => ({ trigger: { id: 'tr-new' } })),
+        updateTaskTrigger: vi.fn(async () => ({ trigger: { id: 'tr-1' } })),
+        deleteTaskTrigger: vi.fn(async () => ({ ok: true })),
+        pollTaskTrigger: vi.fn(async () => ({
+            trigger: { id: 'tr-1' },
+            createdCount: 1,
+            skippedCount: 0,
+            events: [],
+            error: null
+        }))
     } as unknown as ApiClient
 }
 
@@ -194,6 +249,7 @@ describe('console workspace', () => {
         expect(getConsoleTab('/console').id).toBe('overview')
         expect(getConsoleTab('/console/').id).toBe('overview')
         expect(getConsoleTab('/console/inbox').id).toBe('inbox')
+        expect(getConsoleTab('/console/triggers').id).toBe('triggers')
         expect(getConsoleTab('/console/usage').id).toBe('usage')
         expect(getConsoleTab('/console/deploy').id).toBe('deploy')
         expect(getConsoleTab('/console/map').id).toBe('map')
@@ -269,5 +325,41 @@ describe('console workspace', () => {
             expect(api.mergeTaskPullRequest).toHaveBeenCalledWith('t-green', { method: 'squash', deploy: false })
         })
         expect(await screen.findByText('Completed 1, failed 0.')).toBeInTheDocument()
+    })
+
+    it('lists triggers, polls on demand, creates a new rule, and opens spawned sessions in ConsoleTriggersPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        renderWithProviders(<ConsoleTriggersPage />, { api })
+
+        expect(await screen.findByText('ykz9527/dugong · #dugong')).toBeInTheDocument()
+        expect(screen.getByText('#42 Fix sidebar clip')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+        await waitFor(() => {
+            expect(api.pollTaskTrigger).toHaveBeenCalledWith('tr-1')
+        })
+        expect(await screen.findByText('Created 1 task card(s)')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Open task session' }))
+        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({
+            to: '/sessions/$sessionId',
+            params: { sessionId: 's-red' }
+        }))
+
+        fireEvent.click(screen.getByRole('button', { name: 'New trigger' }))
+        fireEvent.change(screen.getByPlaceholderText('ykz9527/dugong or full repo URL'), {
+            target: { value: 'ykz9527/dugong' }
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Save trigger' }))
+        await waitFor(() => {
+            expect(api.createTaskTrigger).toHaveBeenCalledWith(expect.objectContaining({
+                workspaceUserId: 'u-pilot',
+                kind: 'github_issue_label',
+                repoUrl: 'ykz9527/dugong',
+                label: 'dugong',
+                autoStart: false
+            }))
+        })
     })
 })

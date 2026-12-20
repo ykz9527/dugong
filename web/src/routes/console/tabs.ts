@@ -4,6 +4,7 @@ export const consoleTabs = [
     { id: 'usage', path: '/console/usage', labelKey: 'console.tab.usage', titleKey: 'settings.usage.title', ownerOnly: true },
     { id: 'trust', path: '/console/trust', labelKey: 'console.tab.trust', titleKey: 'settings.trust.title', pilotOnly: true },
     { id: 'skills', path: '/console/skills', labelKey: 'console.tab.skills', titleKey: 'settings.skills.title' },
+    { id: 'triggers', path: '/console/triggers', labelKey: 'console.tab.triggers', titleKey: 'console.triggers.title', pilotOnly: true, ownerOnly: true },
     { id: 'machines', path: '/console/machines', labelKey: 'console.tab.machines', titleKey: 'settings.machines.title' },
     { id: 'deploy', path: '/console/deploy', labelKey: 'console.tab.deploy', titleKey: 'console.deploy.title' },
     { id: 'map', path: '/console/map', labelKey: 'console.tab.map', titleKey: 'console.map.title', pilotOnly: true },
