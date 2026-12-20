@@ -27,6 +27,12 @@ const EN_CONVENTION_RE = /\b(?:from now on|next time|by default|as a rule|make s
 const DIRECTIVE_OVERRIDE_RE = /(?:以后|下次|往后|别再|别用|别写死|别动|别改|别直接|别把|不要再|不要用|不要写死|不要动|不要改|不要直接|不要擅自|不要把|禁止|不允许|千万别|改回|记住|\b(?:don'?t|do not|never|from now on|next time|always|instead)\b)/i
 const BARE_COMMAND_RE = /^[/$][^\s]+$/
 
+/** Avoid cluttering ultra-short replies ("A", "ok", "继续") with manual save controls. */
+export function canOfferManualCorrection(rawText: string): boolean {
+    const trimmed = rawText.trim()
+    return trimmed.length >= MIN_CORRECTION_CHARS && !BARE_COMMAND_RE.test(trimmed)
+}
+
 export function looksLikeCorrectionMessage(rawText: string): boolean {
     const trimmed = rawText.trim()
     if (trimmed.length < MIN_CORRECTION_CHARS || trimmed.length > MAX_CORRECTION_CHARS) {

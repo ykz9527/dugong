@@ -7,8 +7,9 @@ import { MessageAttachments } from '@/components/AssistantChat/messages/MessageA
 import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } from '@/components/AssistantChat/messages/user-bubble'
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
+import { BookmarkIcon } from '@/components/icons'
 import { MessageActions } from '@/components/AssistantChat/messages/MessageActions'
-import { shouldShowCorrectionHint } from '@/components/AssistantChat/correctionDetection'
+import { canOfferManualCorrection, shouldShowCorrectionHint } from '@/components/AssistantChat/correctionDetection'
 import { useTranslation } from '@/lib/use-translation'
 
 export function HappyUserMessage() {
@@ -149,6 +150,12 @@ export function HappyUserMessage() {
             status
         })
     )
+    const showManualCorrectionIcon = Boolean(
+        !showCorrectionHint
+        && hasText
+        && ctx.onMarkCorrection
+        && canOfferManualCorrection(text)
+    )
 
     const messageActions = (
         <MessageActions
@@ -167,7 +174,7 @@ export function HappyUserMessage() {
             onRewind={showRewind && localId
                 ? () => ctx.onRewindConversation!(localId)
                 : undefined}
-            onMarkCorrection={hasText && ctx.onMarkCorrection
+            onMarkCorrection={showManualCorrectionIcon
                 ? () => ctx.onMarkCorrection!({ text, messageId })
                 : undefined}
             showCorrectionFueDot={ctx.correctionFueStatus === 'unseen'}
@@ -213,9 +220,10 @@ export function HappyUserMessage() {
                             type="button"
                             data-testid="correction-hint-action"
                             onClick={() => ctx.onMarkCorrection!({ text, messageId })}
-                            className="cursor-pointer rounded-l-full py-0.5 pl-2.5 pr-1.5 text-[var(--app-fg)] transition-colors duration-300 hover:text-[var(--app-accent)]"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded-l-full py-0.5 pl-2.5 pr-1.5 text-[var(--app-fg)] transition-colors duration-300 hover:text-[var(--app-accent)]"
                         >
-                            {t('correction.hint.action')}
+                            <BookmarkIcon className="h-3 w-3 shrink-0" />
+                            <span>{t('correction.hint.action')}</span>
                         </button>
                         {ctx.onDismissCorrectionHint ? (
                             <button

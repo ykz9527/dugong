@@ -113,12 +113,19 @@ function renderDialog(options: {
 }
 
 describe('MarkCorrectionDialog', () => {
-    it('loads model suggestion, allows FUE dismiss, and creates a backlog card for lint rules', async () => {
+    it('loads model suggestion into compact preview, allows FUE dismiss + optional edit toggle, and creates a backlog card', async () => {
         const { applyCorrection, onDismissFue } = renderDialog()
 
         await waitFor(() => expect(screen.getByText(/Suggested by gemini-4-carbon-low/)).toBeTruthy())
-        expect(screen.getByText('Recommended')).toBeTruthy()
+        expect(screen.getByText(/Recommended/)).toBeTruthy()
         expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+        // Compact preview shows distilled title/content while keeping inputs folded by default.
+        expect(screen.getByTestId('correction-preview')).toBeTruthy()
+        expect(screen.getByText('Ban rgba literals in components')).toBeTruthy()
+        expect(screen.queryByTestId('correction-editor')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('correction-toggle-editor'))
+        expect(screen.getByTestId('correction-editor')).toBeTruthy()
         expect((screen.getByDisplayValue('Ban rgba literals in components') as HTMLInputElement)).toBeTruthy()
 
         // Affirmative FUE dismiss button works cleanly.
@@ -135,13 +142,14 @@ describe('MarkCorrectionDialog', () => {
         await waitFor(() => expect(screen.getByText('Created backlog card: Ban rgba literals in components')).toBeTruthy())
     })
 
-    it('falls back cleanly to manual selection, saves assistant memory, and supports one-click undo', async () => {
+    it('auto-opens editor on fallback, saves assistant memory, and supports one-click undo', async () => {
         const { applyCorrection, deleteAssistantMemory } = renderDialog({
             suggestImpl: vi.fn(async () => { throw new Error('runner offline') }) as unknown as ApiClient['suggestCorrection'],
             fueStatus: 'acknowledged'
         })
 
         await waitFor(() => expect(screen.getByText('Model suggestion unavailable — pick a tier manually.')).toBeTruthy())
+        expect(screen.getByTestId('correction-editor')).toBeTruthy()
         fireEvent.click(screen.getByTestId('correction-target-memory'))
         fireEvent.click(screen.getByRole('button', { name: 'Save to memory' }))
 

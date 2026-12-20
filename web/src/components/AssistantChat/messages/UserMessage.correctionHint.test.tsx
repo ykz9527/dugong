@@ -102,6 +102,8 @@ describe('HappyUserMessage proactive correction hint', () => {
 
         const hint = screen.getByTestId('correction-hint')
         expect(hint.getAttribute('data-hapi-share-action')).toBe('true')
+        // Do not show a duplicate hover bookmark button beside the proactive pill.
+        expect(screen.queryByTestId('mark-correction-button')).toBeNull()
 
         fireEvent.click(screen.getByTestId('correction-hint-action'))
         expect(onMarkCorrection).toHaveBeenCalledWith({ text, messageId: 'm-3' })
@@ -110,9 +112,17 @@ describe('HappyUserMessage proactive correction hint', () => {
         expect(onDismissCorrectionHint).toHaveBeenCalledWith('m-3')
     })
 
-    it('stays hidden on casual chat, opening prompt, or dismissed messages', () => {
-        renderUserMessage({ text: 'Sounds good, go ahead and deploy.' })
+    it('shows the one-click hover bookmark on normal messages and hides it on ultra-short replies', () => {
+        const normalText = 'Sounds good, go ahead and deploy.'
+        const { onMarkCorrection } = renderUserMessage({ text: normalText })
         expect(screen.queryByTestId('correction-hint')).toBeNull()
+        fireEvent.click(screen.getByTestId('mark-correction-button'))
+        expect(onMarkCorrection).toHaveBeenCalledWith({ text: normalText, messageId: 'm-3' })
+        cleanup()
+
+        renderUserMessage({ text: 'A' })
+        expect(screen.queryByTestId('correction-hint')).toBeNull()
+        expect(screen.queryByTestId('mark-correction-button')).toBeNull()
         cleanup()
 
         renderUserMessage({
@@ -121,6 +131,7 @@ describe('HappyUserMessage proactive correction hint', () => {
             threadLength: 2
         })
         expect(screen.queryByTestId('correction-hint')).toBeNull()
+        expect(screen.getByTestId('mark-correction-button')).toBeTruthy()
         cleanup()
 
         renderUserMessage({
@@ -128,5 +139,6 @@ describe('HappyUserMessage proactive correction hint', () => {
             dismissed: true
         })
         expect(screen.queryByTestId('correction-hint')).toBeNull()
+        expect(screen.getByTestId('mark-correction-button')).toBeTruthy()
     })
 })
