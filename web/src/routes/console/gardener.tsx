@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useLocation, useNavigate } from '@tanstack/react-router'
 import {
     CREATABLE_AGENT_FLAVORS,
     GARDENER_CADENCE_OPTIONS,
@@ -96,9 +96,21 @@ export default function ConsoleGardenerPage() {
         retry: false
     })
 
-    const [showForm, setShowForm] = useState(false)
+    const searchStr = useLocation({ select: (loc) => (loc as { searchStr?: string }).searchStr ?? '' })
+    const shouldAutoOpenForm = useMemo(() => {
+        const raw = new URLSearchParams(searchStr).get('create')
+        return raw === '1' || raw === 'true'
+    }, [searchStr])
+
+    const [showForm, setShowForm] = useState(() => shouldAutoOpenForm)
     const [showAdvanced, setShowAdvanced] = useState(false)
     const [form, setForm] = useState<GardenerFormState>(DEFAULT_FORM)
+
+    useEffect(() => {
+        if (shouldAutoOpenForm) {
+            setShowForm(true)
+        }
+    }, [shouldAutoOpenForm])
     const [formError, setFormError] = useState<string | null>(null)
     const [busyKey, setBusyKey] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)

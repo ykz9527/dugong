@@ -1,50 +1,83 @@
-import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { verifyFeatureMap } from 'virtual:verify-feature-map'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { readableError } from '@/api/client'
+import { StatusDot } from '@/components/Tasks/StatusDot'
+import type { TaskLane } from '@/components/Tasks/lanes'
 import {
-    ArrowRightIcon,
     SettingsPageContent,
-    SettingsSection,
+    settingsPillClass,
     settingsRowClass
 } from '@/components/settings/SettingsPrimitives'
+import { Button } from '@/components/ui/button'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
-import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { buildReviewInbox } from './inboxScoring'
+import {
+    buildReviewInbox,
+    filterReviewInbox,
+    type InboxFilter,
+    type InboxItem
+} from './inboxScoring'
+import { buildProjectOverview, type ProjectGroup } from './projectOverview'
 
 const BYTES_PER_GIB = 1024 * 1024 * 1024
+const MAX_PREVIEW_TASKS_PER_PROJECT = 4
+
+type BatchResult = {
+    succeeded: number
+    failed: Array<{ title: string; error: string }>
+}
 
 function formatGiB(bytes: number): string {
     const gib = bytes / BYTES_PER_GIB
     return gib >= 100 ? `${Math.round(gib)} GB` : `${gib.toFixed(1)} GB`
 }
 
-function formatPercent(rate: number | null | undefined): string {
-    if (rate == null) return '—'
-    return `${Math.round(rate * 100)}%`
+function laneChipClass(lane: TaskLane): string {
+    if (lane === 'needs-you') {
+        return 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+    }
+    if (lane === 'mergeable') {
+        return 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+    }
+    if (lane === 'in-review') {
+        return 'border border-[var(--app-border)] text-[var(--app-fg)]'
+    }
+    return 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
 }
 
-export default function ConsoleOverviewPage() {
-    const { api, token } = useAppContext()
+function laneLabelKey(lane: TaskLane): string {
+    if (lane === 'needs-you') return 'console.dispatch.stage.needsYou'
+    if (lane === 'in-review') return 'console.dispatch.stage.inReview'
+    if (lane === 'working') return 'console.dispatch.stage.working'
+    if (lane === 'mergeable') return 'console.dispatch.stage.mergeable'
+    return 'console.dispatch.stage.parked'
+}
+
+export default function ConsoleDispatchPage() {
+    const { api } = useAppContext()
     const { t } = useTranslation()
     const navigate = useNavigate()
-    const { activeUser } = useActiveWorkspaceUser(api)
+    const queryClient = useQueryClient()
     const { machines } = useMachines(api, true)
-    const { tasks } = useTasks(api, { includeArchived: true })
+    const { tasks, isLoading: tasksLoading } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
     const reporterId = useBugReporterId()
 
-    const isOwner = getNamespaceFromToken(token) === 'default'
-    const isPilot = activeUser?.pilot === true
-    const workspaceUserId = activeUser?.id ?? null
+    const [filter, setFilter] = useState<InboxFilter>('all')
+    const [busyTaskId, setBusyTaskId] = useState<string | null>(null)
+    const [batchBusy, setBatchBusy] = useState(false)
+    const [rowError, setRowError] = useState<{ taskId: string; message: string } | null>(null)
+    const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
+    const [showCompletedProjects, setShowCompletedProjects] = useState(false)
+    const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({})
 
     const worktreesQuery = useQuery({
         queryKey: queryKeys.machineWorktrees,
@@ -54,38 +87,16 @@ export default function ConsoleOverviewPage() {
         },
         enabled: Boolean(api?.getMachineWorktrees),
         staleTime: 30_000,
-        refetchOnWindowFocus: false
-    })
-
-    const skillReposQuery = useQuery({
-        queryKey: queryKeys.skillRepos(workspaceUserId),
-        queryFn: async () => {
-            if (!api) throw new Error('API unavailable')
-            return await api.getSkillRepos(workspaceUserId)
-        },
-        enabled: Boolean(api),
-        staleTime: 15_000,
-        refetchOnWindowFocus: false
-    })
-
-    const trustQuery = useQuery({
-        queryKey: queryKeys.trustSummary(workspaceUserId ?? '', '30d'),
-        queryFn: async () => {
-            if (!api || !workspaceUserId) throw new Error('API unavailable')
-            return await api.getTrustSummary(workspaceUserId, '30d')
-        },
-        enabled: Boolean(api && isPilot && workspaceUserId),
-        staleTime: 30_000,
         refetchOnWindowFocus: false,
-        retry: false
     })
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
     const isAdmin = mineReports.data?.isAdmin === true
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
 
-    const diskMetrics = useMemo(() => {
+    const systemAlert = useMemo(() => {
         const online = machines.filter((m) => m.active)
+        let worstName: string | null = null
         let worstFreeBytes: number | null = null
         let worstUsedPct: number | null = null
         let lowDisk = false
@@ -96,10 +107,9 @@ export default function ConsoleOverviewPage() {
                 if (worstFreeBytes === null || health.diskFreeBytes < worstFreeBytes) {
                     worstFreeBytes = health.diskFreeBytes
                     worstUsedPct = usedPct
+                    worstName = machine.metadata?.displayName || machine.metadata?.host || machine.id
                 }
-                if ((health.diskMinFreeBytes ?? 0) > 0 && health.diskFreeBytes < health.diskMinFreeBytes!) {
-                    lowDisk = true
-                } else if (usedPct >= 95) {
+                if (((health.diskMinFreeBytes ?? 0) > 0 && health.diskFreeBytes < health.diskMinFreeBytes!) || usedPct >= 95) {
                     lowDisk = true
                 }
             }
@@ -108,241 +118,503 @@ export default function ConsoleOverviewPage() {
             (sum, entry) => sum + entry.reclaimableCount,
             0
         )
-        return { onlineCount: online.length, totalCount: machines.length, worstFreeBytes, worstUsedPct, lowDisk, reclaimable }
-    }, [machines, worktreesQuery.data])
+        const pendingDeploys = (deploys.data?.runs ?? []).filter(
+            (run) => run.status === 'ready' || run.status === 'checking' || run.status === 'deploying' || run.status === 'watching'
+        ).length
 
-    const skillMetrics = useMemo(() => {
-        const repos = skillReposQuery.data?.repos ?? []
-        const enabled = repos.filter((r) => r.enabled)
-        const totalSkills = enabled.reduce((sum, r) => sum + r.skillCount, 0)
-        return { repoCount: enabled.length, totalSkills }
-    }, [skillReposQuery.data])
-
-    const deployMetrics = useMemo(() => {
-        const runs = deploys.data?.runs ?? []
-        const activeOrReady = runs.filter((run) => run.status === 'ready' || run.status === 'checking' || run.status === 'deploying' || run.status === 'watching')
-        const openMine = (mineReports.data?.reports ?? []).filter((r) => r.status !== 'closed' && r.status !== 'deployed' && r.status !== 'duplicate' && r.status !== 'not_ours')
-        return {
-            pendingDeploys: activeOrReady.length,
-            openReports: openMine.length
+        if (lowDisk && worstFreeBytes !== null && worstUsedPct !== null) {
+            return {
+                kind: 'disk' as const,
+                target: '/console/machines' as const,
+                message: t('console.dispatch.alert.lowDisk', {
+                    machine: worstName ?? '',
+                    free: formatGiB(worstFreeBytes),
+                    pct: worstUsedPct,
+                    reclaimable,
+                }),
+            }
         }
-    }, [deploys.data, mineReports.data])
-
-    const featuredMapItems = useMemo(() => verifyFeatureMap.slice(0, 3), [])
-    const inboxSummary = useMemo(() => {
-        if (!isPilot) return { total: 0, high: 0, low: 0 }
-        const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
-        const items = buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
-        return {
-            total: items.length,
-            high: items.filter((item) => item.riskLevel === 'high').length,
-            low: items.filter((item) => item.batchAction !== null).length
+        if (pendingDeploys > 0) {
+            return {
+                kind: 'deploy' as const,
+                target: '/console/deploy' as const,
+                message: t('console.dispatch.alert.pendingDeploy', { count: pendingDeploys }),
+            }
         }
-    }, [isPilot, sessions, tasks])
+        if (reclaimable > 0) {
+            return {
+                kind: 'worktrees' as const,
+                target: '/console/machines' as const,
+                message: t('console.dispatch.alert.reclaimable', { count: reclaimable }),
+            }
+        }
+        return null
+    }, [machines, worktreesQuery.data, deploys.data, t])
+
+    const pendingBySession = useMemo(
+        () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
+        [sessions]
+    )
+
+    const allInboxItems = useMemo(
+        () => buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)),
+        [tasks, pendingBySession]
+    )
+
+    const visibleInboxItems = useMemo(
+        () => filterReviewInbox(allInboxItems, filter),
+        [allInboxItems, filter]
+    )
+
+    const highRiskCount = useMemo(
+        () => allInboxItems.filter((item) => item.riskLevel === 'high').length,
+        [allInboxItems]
+    )
+
+    const batchEligible = useMemo(
+        () => visibleInboxItems.filter((item) => item.batchAction !== null),
+        [visibleInboxItems]
+    )
+
+    const projectGroups = useMemo(
+        () => buildProjectOverview(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)),
+        [tasks, pendingBySession]
+    )
+
+    const activeProjectGroups = useMemo(
+        () => projectGroups.filter((group) => group.activeTasks.length > 0),
+        [projectGroups]
+    )
+
+    const displayedProjects = showCompletedProjects || activeProjectGroups.length === 0
+        ? projectGroups
+        : activeProjectGroups
+
+    const totalActiveTaskCount = useMemo(
+        () => activeProjectGroups.reduce((sum, group) => sum + group.activeTasks.length, 0),
+        [activeProjectGroups]
+    )
+
+    const executeItemAction = async (item: InboxItem, action: 'merge' | 'accept') => {
+        if (!api) return
+        if (action === 'merge') {
+            await api.mergeTaskPullRequest(item.task.id, { method: 'squash', deploy: false })
+        } else {
+            await api.acceptTaskHandoff(item.task.id)
+        }
+    }
+
+    const handleSingleAction = async (item: InboxItem, action: 'merge' | 'accept') => {
+        if (!api) return
+        setBusyTaskId(item.task.id)
+        setRowError(null)
+        setBatchResult(null)
+        try {
+            await executeItemAction(item, action)
+            await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            await queryClient.invalidateQueries({ queryKey: queryKeys.taskHandoffs(item.task.id) })
+        } catch (error) {
+            setRowError({ taskId: item.task.id, message: readableError(error) })
+        } finally {
+            setBusyTaskId(null)
+        }
+    }
+
+    const handleBatchLowRisk = async () => {
+        if (!api || batchEligible.length === 0) return
+        setBatchBusy(true)
+        setRowError(null)
+        setBatchResult(null)
+        let succeeded = 0
+        const failed: Array<{ title: string; error: string }> = []
+        for (const item of batchEligible) {
+            if (!item.batchAction) continue
+            try {
+                await executeItemAction(item, item.batchAction)
+                succeeded += 1
+            } catch (error) {
+                failed.push({ title: item.task.title, error: readableError(error) })
+            }
+        }
+        await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+        setBatchResult({ succeeded, failed })
+        setBatchBusy(false)
+    }
+
+    const openTaskSession = (sessionId: string | null) => {
+        if (!sessionId) return
+        void navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId },
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }
 
     return (
         <SettingsPageContent>
-            <div className={`grid grid-cols-2 gap-x-6 gap-y-2 ${isPilot ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`} data-testid="console-kpi-grid">
-                {isPilot ? (
+            {systemAlert ? (
+                <div
+                    role="status"
+                    data-testid="dispatch-system-alert"
+                    className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-[var(--app-accent)] bg-[var(--app-subtle-bg)] px-3.5 py-2.5 text-[13px]"
+                >
+                    <div className="min-w-0 flex-1 text-[var(--app-fg)]">
+                        <span className="font-semibold text-[var(--app-accent)]">{t('console.dispatch.alert.prefix')}</span>
+                        <span className="mx-1.5 text-[var(--app-hint)]">·</span>
+                        <span>{systemAlert.message}</span>
+                    </div>
                     <button
                         type="button"
-                        onClick={() => void navigate({ to: '/console/trust' })}
-                        className="pw-ledger group flex cursor-pointer flex-col py-3 text-left transition-opacity hover:opacity-80"
+                        onClick={() => void navigate({ to: systemAlert.target })}
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
                     >
-                        <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.trust.kpi.acceptance')}</span>
-                        <span className="pw-title mt-auto pt-1.5 tabular-nums text-[var(--app-fg)]">
-                            {formatPercent(trustQuery.data?.handoffs.acceptanceRate)}
-                        </span>
-                        <span className="mt-1 text-[12px] tabular-nums text-[var(--app-hint)]">
-                            {trustQuery.data?.interventions.medianPerTask != null
-                                ? t('console.overview.kpi.trustDetail', { median: trustQuery.data.interventions.medianPerTask })
-                                : t('console.overview.kpi.openTab')}
-                        </span>
+                        {t('console.dispatch.alert.cta')}
                     </button>
+                </div>
+            ) : null}
+
+            <section className="pw-section" data-testid="dispatch-waiting-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                            {t('console.dispatch.waiting.title')}
+                        </h3>
+                        {allInboxItems.length > 0 ? (
+                            <span className={`pw-eyebrow tabular-nums ${highRiskCount > 0 ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
+                                {t('console.dispatch.waiting.count', { count: allInboxItems.length })}
+                            </span>
+                        ) : null}
+                    </div>
+                    {batchEligible.length >= 2 ? (
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={batchBusy || busyTaskId !== null}
+                            onClick={() => void handleBatchLowRisk()}
+                        >
+                            {batchBusy
+                                ? t('console.inbox.batch.running')
+                                : t('console.dispatch.waiting.batchLowRisk', { count: batchEligible.length })}
+                        </Button>
+                    ) : null}
+                </div>
+
+                {allInboxItems.length >= 4 ? (
+                    <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label={t('console.dispatch.waiting.title')}>
+                        {(['all', 'high', 'review', 'mergeable'] as const).map((key) => (
+                            <button
+                                key={key}
+                                type="button"
+                                role="tab"
+                                aria-selected={filter === key}
+                                onClick={() => setFilter(key)}
+                                className={settingsPillClass(filter === key)}
+                            >
+                                {t(`console.inbox.filter.${key}`)}
+                            </button>
+                        ))}
+                    </div>
                 ) : null}
 
-                <button
-                    type="button"
-                    onClick={() => void navigate({ to: '/console/machines' })}
-                    className="pw-ledger group flex cursor-pointer flex-col py-3 text-left transition-opacity hover:opacity-80"
-                >
-                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('console.overview.kpi.machines')}</span>
-                    <span className={`pw-title mt-auto pt-1.5 tabular-nums ${diskMetrics.lowDisk ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}`}>
-                        {diskMetrics.worstUsedPct !== null ? `${diskMetrics.worstUsedPct}%` : `${diskMetrics.onlineCount}/${diskMetrics.totalCount}`}
-                    </span>
-                    <span className="mt-1 text-[12px] tabular-nums text-[var(--app-hint)]">
-                        {diskMetrics.worstFreeBytes !== null
-                            ? t('console.overview.kpi.diskDetail', { free: formatGiB(diskMetrics.worstFreeBytes), reclaimable: diskMetrics.reclaimable })
-                            : t('console.overview.kpi.machinesOnline', { count: diskMetrics.onlineCount })}
-                    </span>
-                </button>
+                {batchResult ? (
+                    <div role="status" className="mt-3 border-l-2 border-[var(--app-fg)] bg-[var(--app-subtle-bg)] px-3 py-2 text-[12.5px]">
+                        <div className="font-medium text-[var(--app-fg)]">
+                            {t('console.inbox.batch.summary', {
+                                succeeded: batchResult.succeeded,
+                                failed: batchResult.failed.length,
+                            })}
+                        </div>
+                        {batchResult.failed.map((entry) => (
+                            <div key={entry.title} className="mt-1 text-[var(--app-accent)]">
+                                {entry.title}: {entry.error}
+                            </div>
+                        ))}
+                    </div>
+                ) : null}
 
-                <button
-                    type="button"
-                    onClick={() => void navigate({ to: '/console/skills' })}
-                    className="pw-ledger group flex cursor-pointer flex-col py-3 text-left transition-opacity hover:opacity-80"
-                >
-                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('settings.skills.title')}</span>
-                    <span className="pw-title mt-auto pt-1.5 tabular-nums text-[var(--app-fg)]">
-                        {skillMetrics.totalSkills}
-                    </span>
-                    <span className="mt-1 text-[12px] tabular-nums text-[var(--app-hint)]">
-                        {t('console.overview.kpi.skillsDetail', { repos: skillMetrics.repoCount })}
-                    </span>
-                </button>
+                <div className="border-b border-[var(--app-border)]">
+                    {tasksLoading ? (
+                        <div className={`${settingsRowClass} text-[13px] text-[var(--app-hint)]`}>
+                            {t('common.loading')}
+                        </div>
+                    ) : visibleInboxItems.length === 0 ? (
+                        <div className={`${settingsRowClass} text-[13.5px] text-[var(--app-hint)]`}>
+                            {t('console.dispatch.waiting.empty')}
+                        </div>
+                    ) : (
+                        visibleInboxItems.map((item) => {
+                            const isBusy = batchBusy || busyTaskId === item.task.id
+                            const errorForRow = rowError?.taskId === item.task.id ? rowError.message : null
+                            return (
+                                <div key={item.task.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <StatusDot column={item.task.column} />
+                                            <button
+                                                type="button"
+                                                disabled={!item.task.currentSessionId}
+                                                onClick={() => openTaskSession(item.task.currentSessionId)}
+                                                className="min-w-0 truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline disabled:cursor-default disabled:no-underline"
+                                            >
+                                                {item.task.title}
+                                            </button>
+                                            {item.tags.slice(0, 2).map((tag) => (
+                                                <span
+                                                    key={tag.key}
+                                                    className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                        tag.red
+                                                            ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                            : item.lane === 'mergeable'
+                                                                ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+                                                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                                    }`}
+                                                >
+                                                    {t(tag.key, tag.params)}
+                                                </span>
+                                            ))}
+                                        </div>
+                                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--app-hint)]">
+                                            <span>{item.repoName}</span>
+                                            {item.openPull ? (
+                                                <>
+                                                    <span>·</span>
+                                                    <span className="font-mono">PR #{item.openPull.number}</span>
+                                                </>
+                                            ) : null}
+                                            {item.task.progress?.text ? (
+                                                <>
+                                                    <span>·</span>
+                                                    <span className="truncate">{item.task.progress.text}</span>
+                                                </>
+                                            ) : null}
+                                        </div>
+                                        {errorForRow ? (
+                                            <p className="mt-1 text-[12px] text-[var(--app-accent)]">{errorForRow}</p>
+                                        ) : null}
+                                    </div>
 
-                <button
-                    type="button"
-                    onClick={() => void navigate({ to: '/console/deploy' })}
-                    className="pw-ledger group flex cursor-pointer flex-col py-3 text-left transition-opacity hover:opacity-80"
-                >
-                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('console.overview.kpi.deploys')}</span>
-                    <span className={`pw-title mt-auto pt-1.5 tabular-nums ${deployMetrics.pendingDeploys > 0 ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}`}>
-                        {deployMetrics.pendingDeploys}
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                        {item.canQuickMerge ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                disabled={isBusy}
+                                                onClick={() => void handleSingleAction(item, 'merge')}
+                                            >
+                                                {t('console.inbox.action.merge')}
+                                            </Button>
+                                        ) : item.canQuickAccept && item.task.handoffSummary && item.task.handoffSummary.decision === null ? (
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                disabled={isBusy}
+                                                onClick={() => void handleSingleAction(item, 'accept')}
+                                            >
+                                                {t('console.inbox.action.accept')}
+                                            </Button>
+                                        ) : null}
+                                        {item.task.currentSessionId ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => openTaskSession(item.task.currentSessionId)}
+                                                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                                            >
+                                                {t('console.dispatch.action.openSession')}
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+                            )
+                        })
+                    )}
+                </div>
+            </section>
+
+            <section className="pw-section" data-testid="dispatch-projects-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                            {t('console.dispatch.projects.title')}
+                        </h3>
+                        <span className="text-[12.5px] text-[var(--app-hint)]">
+                            {t('console.dispatch.projects.summary', {
+                                projects: activeProjectGroups.length,
+                                tasks: totalActiveTaskCount,
+                            })}
+                        </span>
+                    </div>
+                    {projectGroups.length > activeProjectGroups.length && activeProjectGroups.length > 0 ? (
+                        <button
+                            type="button"
+                            onClick={() => setShowCompletedProjects((prev) => !prev)}
+                            className="cursor-pointer whitespace-nowrap text-[12.5px] font-medium text-[var(--app-hint)] underline-offset-4 hover:text-[var(--app-fg)] hover:underline"
+                        >
+                            {showCompletedProjects
+                                ? t('console.dispatch.projects.activeOnly')
+                                : t('console.dispatch.projects.showAll', { count: projectGroups.length })}
+                        </button>
+                    ) : null}
+                </div>
+
+                {tasksLoading ? (
+                    <div className="py-6 text-[13px] text-[var(--app-hint)]">{t('common.loading')}</div>
+                ) : displayedProjects.length === 0 ? (
+                    <div className="border-b border-[var(--app-border)] py-5 text-[13.5px] text-[var(--app-hint)]">
+                        {t('console.dispatch.projects.empty')}
+                    </div>
+                ) : (
+                    <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                        {displayedProjects.map((group) => (
+                            <ProjectOverviewCard
+                                key={group.workdir}
+                                group={group}
+                                expanded={expandedProjects[group.workdir] === true}
+                                onToggleExpand={() =>
+                                    setExpandedProjects((prev) => ({
+                                        ...prev,
+                                        [group.workdir]: !prev[group.workdir],
+                                    }))
+                                }
+                                onOpenSession={openTaskSession}
+                            />
+                        ))}
+                    </div>
+                )}
+            </section>
+        </SettingsPageContent>
+    )
+}
+
+function ProjectOverviewCard(props: {
+    group: ProjectGroup
+    expanded: boolean
+    onToggleExpand: () => void
+    onOpenSession: (sessionId: string | null) => void
+}) {
+    const { t } = useTranslation()
+    const { group, expanded, onToggleExpand, onOpenSession } = props
+    const activeCount = group.activeTasks.length
+    const attentionCount = group.counts.needsYou + group.counts.inReview
+    const barTotal = Math.max(1, activeCount)
+    const visibleTasks = expanded
+        ? group.activeTasks
+        : group.activeTasks.slice(0, MAX_PREVIEW_TASKS_PER_PROJECT)
+    const hiddenCount = Math.max(0, activeCount - visibleTasks.length)
+
+    return (
+        <article className="flex flex-col gap-3 border border-[var(--app-border)] border-t-2 border-t-[var(--app-fg)] bg-[var(--app-bg)] p-4">
+            <div>
+                <div className="flex items-baseline justify-between gap-2">
+                    <h4 className="min-w-0 truncate text-[15px] font-semibold text-[var(--app-fg)]" title={group.name}>
+                        {group.name}
+                    </h4>
+                    <span className="shrink-0 whitespace-nowrap rounded-full border border-[var(--app-border)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--app-fg)]">
+                        {activeCount > 0
+                            ? t('console.dispatch.projects.activeBadge', { count: activeCount })
+                            : t('console.dispatch.projects.doneBadge', { count: group.doneCount })}
                     </span>
-                    <span className="mt-1 text-[12px] tabular-nums text-[var(--app-hint)]">
-                        {t('console.overview.kpi.reportsDetail', { count: deployMetrics.openReports })}
-                    </span>
-                </button>
+                </div>
+                <p className="mt-0.5 truncate font-mono text-[11.5px] text-[var(--app-hint)]" title={group.workdir}>
+                    {group.shortPath}
+                </p>
             </div>
 
-            <SettingsSection title={t('console.overview.section.quickAccess')}>
-                {isPilot && inboxSummary.total > 0 ? (
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/inbox' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <div className="min-w-0">
-                            <div className={`text-[15px] font-medium ${inboxSummary.high > 0 ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}`}>
-                                {t('console.overview.action.reviewInbox', { count: inboxSummary.total })}
-                            </div>
-                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">
-                                {t('console.overview.action.reviewInboxHint', { high: inboxSummary.high, low: inboxSummary.low })}
-                            </div>
-                        </div>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                ) : null}
-
-                {diskMetrics.reclaimable > 0 ? (
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/machines' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <div className="min-w-0">
-                            <div className="text-[15px] font-medium text-[var(--app-accent)]">
-                                {t('console.overview.action.reclaimWorktrees', { count: diskMetrics.reclaimable })}
-                            </div>
-                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">
-                                {t('console.overview.action.reclaimHint')}
-                            </div>
-                        </div>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                ) : null}
-
-                {isOwner ? (
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/usage' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <div className="min-w-0">
-                            <div className="text-[15px] text-[var(--app-fg)]">{t('settings.usage.title')}</div>
-                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('settings.usage.summary')}</div>
-                        </div>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                ) : null}
-
-                <button
-                    type="button"
-                    onClick={() => void navigate({ to: '/console/skills' })}
-                    className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                >
-                    <div className="min-w-0">
-                        <div className="text-[15px] text-[var(--app-fg)]">{t('settings.skills.title')}</div>
-                        <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('settings.skills.summary')}</div>
+            {activeCount > 0 ? (
+                <>
+                    <div className="flex h-1 gap-0.5 bg-[var(--app-subtle-bg)]" aria-hidden="true">
+                        {attentionCount > 0 ? (
+                            <div
+                                className="h-full bg-[var(--app-accent)]"
+                                style={{ width: `${(attentionCount / barTotal) * 100}%` }}
+                            />
+                        ) : null}
+                        {group.counts.working > 0 ? (
+                            <div
+                                className="h-full bg-[var(--app-fg)]"
+                                style={{ width: `${(group.counts.working / barTotal) * 100}%` }}
+                            />
+                        ) : null}
+                        {group.counts.mergeable > 0 ? (
+                            <div
+                                className="h-full bg-[var(--app-badge-success-text)]"
+                                style={{ width: `${(group.counts.mergeable / barTotal) * 100}%` }}
+                            />
+                        ) : null}
+                        {group.counts.parked > 0 ? (
+                            <div
+                                className="h-full bg-[var(--app-border)]"
+                                style={{ width: `${(group.counts.parked / barTotal) * 100}%` }}
+                            />
+                        ) : null}
                     </div>
-                    <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                </button>
 
-                {isPilot && isOwner ? (
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/triggers' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <div className="min-w-0">
-                            <div className="text-[15px] text-[var(--app-fg)]">{t('console.triggers.title')}</div>
-                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('console.triggers.summary')}</div>
-                        </div>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                ) : null}
-
-                {isPilot ? (
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/gardener' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <div className="min-w-0">
-                            <div className="text-[15px] text-[var(--app-fg)]">{t('console.gardener.title')}</div>
-                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('console.gardener.summary')}</div>
-                        </div>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                ) : null}
-
-                <button
-                    type="button"
-                    onClick={() => void navigate({ to: '/console/deploy' })}
-                    className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                >
-                    <div className="min-w-0">
-                        <div className="text-[15px] text-[var(--app-fg)]">{t('console.deploy.title')}</div>
-                        <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('bugReport.settingsSummary')}</div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] tabular-nums text-[var(--app-hint)]">
+                        {attentionCount > 0 ? (
+                            <span>
+                                {t('console.dispatch.stage.attention')}{' '}
+                                <strong className="font-semibold text-[var(--app-accent)]">{attentionCount}</strong>
+                            </span>
+                        ) : null}
+                        {group.counts.working > 0 ? (
+                            <span>
+                                {t('console.dispatch.stage.working')}{' '}
+                                <strong className="font-semibold text-[var(--app-fg)]">{group.counts.working}</strong>
+                            </span>
+                        ) : null}
+                        {group.counts.mergeable > 0 ? (
+                            <span>
+                                {t('console.dispatch.stage.mergeable')}{' '}
+                                <strong className="font-semibold text-[var(--app-badge-success-text)]">{group.counts.mergeable}</strong>
+                            </span>
+                        ) : null}
+                        {group.counts.parked > 0 ? (
+                            <span>
+                                {t('console.dispatch.stage.parked')}{' '}
+                                <strong className="font-semibold text-[var(--app-fg)]">{group.counts.parked}</strong>
+                            </span>
+                        ) : null}
                     </div>
-                    <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                </button>
-            </SettingsSection>
 
-            {isPilot && featuredMapItems.length > 0 ? (
-                <SettingsSection
-                    title={t('console.overview.section.featureMap', { count: verifyFeatureMap.length })}
-                    description={t('console.map.description')}
-                >
-                    {featuredMapItems.map((entry) => (
+                    <div className="flex flex-col border-t border-[var(--app-border)]">
+                        {visibleTasks.map((entry) => (
+                            <button
+                                key={entry.task.id}
+                                type="button"
+                                disabled={!entry.task.currentSessionId}
+                                onClick={() => onOpenSession(entry.task.currentSessionId)}
+                                className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-2 text-left text-[12.5px] transition-colors last:border-b-0 hover:text-[var(--app-link)] disabled:cursor-default"
+                            >
+                                <span className="flex min-w-0 items-center gap-2">
+                                    <StatusDot column={entry.task.column} />
+                                    <span className="truncate text-[var(--app-fg)]">{entry.task.title}</span>
+                                </span>
+                                <span
+                                    className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${laneChipClass(entry.lane)}`}
+                                >
+                                    {t(laneLabelKey(entry.lane))}
+                                </span>
+                            </button>
+                        ))}
+                    </div>
+
+                    {hiddenCount > 0 || expanded ? (
                         <button
-                            key={entry.file}
                             type="button"
-                            onClick={() => void navigate({ to: '/console/map' })}
-                            className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
+                            onClick={onToggleExpand}
+                            className="self-start cursor-pointer text-[12px] font-medium text-[var(--app-hint)] hover:text-[var(--app-fg)]"
                         >
-                            <div className="min-w-0">
-                                <div className="truncate text-[15px] text-[var(--app-fg)]">{entry.title}</div>
-                                <div className="mt-0.5 truncate font-mono text-[12px] text-[var(--app-hint)]">
-                                    {entry.routes.join(', ')}
-                                </div>
-                            </div>
-                            <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
+                            {expanded
+                                ? t('console.dispatch.projects.collapse')
+                                : t('console.dispatch.projects.more', { count: hiddenCount })}
                         </button>
-                    ))}
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: '/console/map' })}
-                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
-                    >
-                        <span className="text-[13px] font-semibold text-[var(--app-fg)]">
-                            {t('console.overview.action.viewAllMap', { count: verifyFeatureMap.length })}
-                        </span>
-                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
-                    </button>
-                </SettingsSection>
-            ) : null}
-        </SettingsPageContent>
+                    ) : null}
+                </>
+            ) : (
+                <p className="border-t border-[var(--app-border)] pt-2.5 text-[12.5px] text-[var(--app-hint)]">
+                    {t('console.dispatch.projects.allDone', { count: group.doneCount })}
+                </p>
+            )}
+        </article>
     )
 }
