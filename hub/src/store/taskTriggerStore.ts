@@ -186,7 +186,7 @@ export class TaskTriggerStore {
         const rows = this.db.prepare(`
             SELECT * FROM task_triggers
             WHERE namespace = ? AND workspace_user_id = ?
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, rowid DESC
         `).all(namespace, workspaceUserId) as DbTaskTriggerRow[]
         return rows.map(toTaskTrigger)
     }
@@ -471,7 +471,7 @@ export class TaskTriggerStore {
         const rows = this.db.prepare(`
             SELECT * FROM task_trigger_events
             WHERE trigger_id IN (${placeholders})
-            ORDER BY created_at DESC
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ?
         `).all(...triggerIds, limit) as DbTaskTriggerEventRow[]
         return rows.map(toStoredEvent)
