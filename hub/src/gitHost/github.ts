@@ -430,3 +430,173 @@ export async function mergePull(
         }
     }
 }
+
+export type GitHubIssueItem = {
+    number: number
+    title: string
+    body: string
+    url: string
+    author: string | null
+    labels: string[]
+    createdAt: number
+    updatedAt: number
+}
+
+type GitHubIssueResponse = {
+    number?: number
+    title?: string
+    body?: string | null
+    html_url?: string
+    user?: { login?: string } | null
+    labels?: Array<string | { name?: string }>
+    created_at?: string
+    updated_at?: string
+    pull_request?: unknown
+}
+
+/**
+ * List open issues carrying `label` for F10 event polling.
+ * GitHub's `/issues` endpoint includes pull requests, so entries with
+ * `pull_request` are stripped out.
+ */
+export async function listLabeledIssues(
+    target: GitHostTarget,
+    label: string,
+    options?: { perPage?: number }
+): Promise<GitHostResult<GitHubIssueItem[]>> {
+    const perPage = Math.max(1, Math.min(50, options?.perPage ?? 30))
+    const query = new URLSearchParams({
+        state: 'open',
+        labels: label,
+        sort: 'updated',
+        direction: 'desc',
+        per_page: String(perPage)
+    })
+    const result = await call<GitHubIssueResponse[]>(
+        repoUrl(target, `/issues?${query.toString()}`),
+        { method: 'GET' },
+        target
+    )
+    if (result.outcome !== 'ok') return result
+    const rows = Array.isArray(result.value) ? result.value : []
+    const issues: GitHubIssueItem[] = []
+    for (const item of rows) {
+        if (item.pull_request !== undefined) continue
+        if (typeof item.number !== 'number' || typeof item.html_url !== 'string') continue
+        const createdAt = item.created_at ? Date.parse(item.created_at) : NaN
+        const updatedAt = item.updated_at ? Date.parse(item.updated_at) : NaN
+        const labels = Array.isArray(item.labels)
+            ? item.labels
+                .map((entry) => (typeof entry === 'string' ? entry : entry?.name ?? ''))
+                .filter((name) => name.length > 0)
+            : []
+        issues.push({
+            number: item.number,
+            title: typeof item.title === 'string' ? item.title : `Issue #${item.number}`,
+            body: typeof item.body === 'string' ? item.body : '',
+            url: item.html_url,
+            author: typeof item.user?.login === 'string' ? item.user.login : null,
+            labels,
+            createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+            updatedAt: Number.isFinite(updatedAt) ? updatedAt : (Number.isFinite(createdAt) ? createdAt : 0)
+        })
+    }
+    return { outcome: 'ok', value: issues }
+}
+
+export type GitHubWorkflowRunItem = {
+    id: number
+    workflowId: number | null
+    workflowName: string
+    headBranch: string
+    headSha: string
+    commitMessage: string | null
+    url: string
+    createdAt: number
+    updatedAt: number
+}
+
+type GitHubWorkflowRunResponse = {
+    id?: number
+    workflow_id?: number
+    name?: string
+    display_title?: string
+    head_branch?: string
+    head_sha?: string
+    head_commit?: { message?: string } | null
+    html_url?: string
+    created_at?: string
+    updated_at?: string
+}
+
+/**
+ * List failed GitHub Actions workflow runs on `branch` for F10 CI-failure polling.
+ */
+export async function listFailedWorkflowRuns(
+    target: GitHostTarget,
+    branch: string,
+    options?: { perPage?: number }
+): Promise<GitHostResult<GitHubWorkflowRunItem[]>> {
+    const perPage = Math.max(1, Math.min(30, options?.perPage ?? 15))
+    const query = new URLSearchParams({
+        branch,
+        status: 'failure',
+        per_page: String(perPage)
+    })
+    const result = await call<{ workflow_runs?: GitHubWorkflowRunResponse[] }>(
+        repoUrl(target, `/actions/runs?${query.toString()}`),
+        { method: 'GET' },
+        target
+    )
+    if (result.outcome !== 'ok') return result
+    const rows = Array.isArray(result.value?.workflow_runs) ? result.value.workflow_runs : []
+    const runs: GitHubWorkflowRunItem[] = []
+    for (const run of rows) {
+        if (typeof run.id !== 'number' || typeof run.html_url !== 'string' || typeof run.head_sha !== 'string') continue
+        const createdAt = run.created_at ? Date.parse(run.created_at) : NaN
+        const updatedAt = run.updated_at ? Date.parse(run.updated_at) : NaN
+        runs.push({
+            id: run.id,
+            workflowId: typeof run.workflow_id === 'number' ? run.workflow_id : null,
+            workflowName: (run.name || run.display_title || 'CI workflow').trim(),
+            headBranch: run.head_branch || branch,
+            headSha: run.head_sha,
+            commitMessage: typeof run.head_commit?.message === 'string'
+                ? run.head_commit.message.split('\n')[0]?.trim() || null
+                : null,
+            url: run.html_url,
+            createdAt: Number.isFinite(createdAt) ? createdAt : 0,
+            updatedAt: Number.isFinite(updatedAt) ? updatedAt : (Number.isFinite(createdAt) ? createdAt : 0)
+        })
+    }
+    return { outcome: 'ok', value: runs }
+}
+
+export type GitHubWorkflowFailedJob = {
+    name: string
+    url: string | null
+}
+
+/**
+ * Advisory lookup of failing jobs inside a workflow run so the triggered card
+ * prompt names which job broke.
+ */
+export async function listWorkflowRunFailedJobs(
+    target: GitHostTarget,
+    runId: number
+): Promise<GitHostResult<GitHubWorkflowFailedJob[]>> {
+    const result = await call<{ jobs?: Array<{ name?: string; conclusion?: string | null; html_url?: string | null }> }>(
+        repoUrl(target, `/actions/runs/${runId}/jobs?per_page=30`),
+        { method: 'GET' },
+        target
+    )
+    if (result.outcome !== 'ok') return result
+    const jobs = Array.isArray(result.value?.jobs) ? result.value.jobs : []
+    const failing = jobs
+        .filter((job) => job.conclusion === 'failure' || job.conclusion === 'timed_out' || job.conclusion === 'cancelled')
+        .map((job) => ({
+            name: job.name || 'job',
+            url: typeof job.html_url === 'string' ? job.html_url : null
+        }))
+    return { outcome: 'ok', value: failing }
+}

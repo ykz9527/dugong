@@ -22,6 +22,8 @@ import type { TaskReviewService } from '../sync/taskReview'
 import type { TaskWorktreeService } from '../sync/taskWorktree'
 import type { TaskWorktreeReaper } from '../sync/taskWorktreeReaper'
 import type { TaskScheduler } from '../sync/taskScheduler'
+import type { TaskTriggerService } from '../sync/taskTriggerService'
+import { getSettingsFile, readSettingsOrThrow } from '../config/settings'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
@@ -59,6 +61,7 @@ import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoute
 import { createAssistantRoutes } from './routes/assistant'
 import { createCorrectionRoutes } from './routes/corrections'
 import { createTrustRoutes } from './routes/trust'
+import { createTaskTriggerRoutes } from './routes/taskTriggers'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -304,6 +307,7 @@ export function createWebApp(options: {
     getTaskWorktree: () => TaskWorktreeService | null
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
+    getTaskTriggers?: () => TaskTriggerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -511,6 +515,15 @@ export function createWebApp(options: {
         store: options.store,
         pilot: activePilot
     }))
+    app.route('/api', createTaskTriggerRoutes({
+        store: options.store,
+        pilot: activePilot,
+        readTokens: async () => {
+            const settings = await readSettingsOrThrow(getSettingsFile(configuration.dataDir))
+            return settings.gitHostTokens
+        },
+        getService: options.getTaskTriggers ?? (() => null)
+    }))
     app.route('/api', createGitHostRoutes(configuration.dataDir))
 
     /**
@@ -654,6 +667,7 @@ export async function startWebServer(options: {
     getTaskWorktree: () => TaskWorktreeService | null
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
+    getTaskTriggers?: () => TaskTriggerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -679,6 +693,7 @@ export async function startWebServer(options: {
         getTaskWorktree: options.getTaskWorktree,
         getTaskWorktreeReaper: options.getTaskWorktreeReaper,
         getTaskScheduler: options.getTaskScheduler,
+        getTaskTriggers: options.getTaskTriggers,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,

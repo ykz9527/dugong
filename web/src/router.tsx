@@ -115,6 +115,7 @@ const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/setting
 const ConsoleLayout = lazyRouteComponent(() => import('@/routes/console/layout'))
 const ConsoleOverviewPage = lazyRouteComponent(() => import('@/routes/console'))
 const ConsoleInboxPage = lazyRouteComponent(() => import('@/routes/console/inbox'))
+const ConsoleTriggersPage = lazyRouteComponent(() => import('@/routes/console/triggers'))
 const ConsoleVerifyMapPage = lazyRouteComponent(() => import('@/routes/console/map'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
 
@@ -1236,6 +1237,12 @@ const consoleSkillsRoute = createRoute({
     component: SettingsSkillsPage,
 })
 
+const consoleTriggersRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'triggers',
+    component: ConsoleTriggersPage,
+})
+
 const consoleMachinesRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'machines',
@@ -1532,6 +1539,7 @@ export const routeTree = rootRoute.addChildren([
         consoleUsageRoute,
         consoleTrustRoute,
         consoleSkillsRoute,
+        consoleTriggersRoute,
         consoleMachinesRoute,
         consoleDeployRoute,
         consoleMapRoute,

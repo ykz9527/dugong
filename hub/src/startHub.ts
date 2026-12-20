@@ -8,6 +8,7 @@ import { AssistantCompaction, readCompactThreshold } from './sync/assistantCompa
 import { NativeNotificationComposer } from './notifications/nativeNotificationComposer'
 import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
+import { TaskTriggerService } from './sync/taskTriggerService'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
 import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
@@ -160,6 +161,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let taskWorktreeReaper: TaskWorktreeReaper | null = null
     let skillRepoService: SkillRepoService | null = null
     let taskScheduler: TaskScheduler | null = null
+    let taskTriggers: TaskTriggerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
     let webServer: BunServer<WebSocketData> | null = null
@@ -581,6 +583,24 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
     taskPrSync.start()
 
+    // dugong 2.0 F10: intranet-safe GitHub polling triggers (pilot only).
+    taskTriggers = new TaskTriggerService({
+        store,
+        pilot,
+        readTokens: async () => {
+            const settings = await readSettingsOrThrow(getSettingsFile(config.dataDir))
+            return settings.gitHostTokens
+        },
+        pickDefaultMachineId: (namespace) => {
+            const engine = syncEngine
+            if (!engine) return null
+            return engine.getOnlineMachinesByNamespace(namespace)[0]?.id ?? null
+        },
+        startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+    })
+    taskTriggers.start()
+
     const fcmConfig = resolveFcmConfig(config)
 
     // Build the optional FCM service early so the native-fallback probe
@@ -747,6 +767,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getTaskWorktree: () => taskWorktree,
         getTaskWorktreeReaper: () => taskWorktreeReaper,
         getTaskScheduler: () => taskScheduler,
+        getTaskTriggers: () => taskTriggers,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
@@ -867,6 +888,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             bugFixer?.stop()
             deployer?.stop()
             taskScheduler?.stop()
+            taskTriggers?.stop()
             taskWorktreeReaper?.stop()
             skillRepoService?.stop()
             taskPrSync?.stop()

@@ -269,6 +269,20 @@ export default function ConsoleOverviewPage() {
                     <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
                 </button>
 
+                {isPilot && isOwner ? (
+                    <button
+                        type="button"
+                        onClick={() => void navigate({ to: '/console/triggers' })}
+                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
+                    >
+                        <div className="min-w-0">
+                            <div className="text-[15px] text-[var(--app-fg)]">{t('console.triggers.title')}</div>
+                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">{t('console.triggers.summary')}</div>
+                        </div>
+                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
+                    </button>
+                ) : null}
+
                 <button
                     type="button"
                     onClick={() => void navigate({ to: '/console/deploy' })}

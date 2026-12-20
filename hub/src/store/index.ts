@@ -24,6 +24,7 @@ import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoRevi
 import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
 import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
+import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
 
 export type {
     NativeDevicePlatform,
@@ -84,8 +85,10 @@ export {
 
 export type { StoredTaskCorrection } from './taskCorrectionStore'
 export { TaskCorrectionStore } from './taskCorrectionStore'
+export type { StoredTaskTriggerEvent } from './taskTriggerStore'
+export { TaskTriggerStore } from './taskTriggerStore'
 
-export const SCHEMA_VERSION: number = 46
+export const SCHEMA_VERSION: number = 47
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -114,7 +117,9 @@ const REQUIRED_TABLES = [
     'task_auto_reviews',
     'task_handoffs',
     'skill_repos',
-    'task_corrections'
+    'task_corrections',
+    'task_triggers',
+    'task_trigger_events'
 ] as const
 
 /**
@@ -365,6 +370,7 @@ export class Store {
     readonly taskHandoffs: TaskHandoffStore
     readonly skillRepos: SkillRepoStore
     readonly taskCorrections: TaskCorrectionStore
+    readonly taskTriggers: TaskTriggerStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -430,6 +436,7 @@ export class Store {
         this.taskHandoffs = new TaskHandoffStore(this.db)
         this.skillRepos = new SkillRepoStore(this.db)
         this.taskCorrections = new TaskCorrectionStore(this.db)
+        this.taskTriggers = new TaskTriggerStore(this.db)
     }
 
     /**
@@ -672,6 +679,7 @@ export class Store {
             43: () => this.migrateFromV43ToV44(),
             44: () => this.migrateFromV44ToV45(),
             45: () => this.migrateFromV45ToV46(),
+            46: () => this.migrateFromV46ToV47(),
         })
 
         if (currentVersion === 0) {
@@ -952,6 +960,7 @@ export class Store {
         this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
         this.db.exec(SKILL_REPO_SCHEMA_SQL)
         this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
+        this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1482,6 +1491,11 @@ export class Store {
     /** v45->v46: pilot correction / lesson ledger (F7 + F12). */
     private migrateFromV45ToV46(): void {
         this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
+    }
+
+    /** v46->v47: external event polling triggers & event dedup ledger (F10). */
+    private migrateFromV46ToV47(): void {
+        this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

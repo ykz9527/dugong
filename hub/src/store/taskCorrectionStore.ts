@@ -156,13 +156,13 @@ export class TaskCorrectionStore {
                 ? this.db.prepare(`
                     SELECT * FROM task_corrections
                     WHERE namespace = ? AND workspace_user_id = ? AND created_at >= ?
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, rowid DESC
                     LIMIT ?
                 `).all(namespace, workspaceUserId, since, limit) as DbTaskCorrectionRow[]
                 : this.db.prepare(`
                     SELECT * FROM task_corrections
                     WHERE namespace = ? AND workspace_user_id = ?
-                    ORDER BY created_at DESC
+                    ORDER BY created_at DESC, rowid DESC
                     LIMIT ?
                 `).all(namespace, workspaceUserId, limit) as DbTaskCorrectionRow[]
             return rows.map(toStoredTaskCorrection)
@@ -171,12 +171,12 @@ export class TaskCorrectionStore {
             ? this.db.prepare(`
                 SELECT * FROM task_corrections
                 WHERE namespace = ? AND workspace_user_id = ? AND created_at >= ?
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, rowid DESC
             `).all(namespace, workspaceUserId, since) as DbTaskCorrectionRow[]
             : this.db.prepare(`
                 SELECT * FROM task_corrections
                 WHERE namespace = ? AND workspace_user_id = ?
-                ORDER BY created_at DESC
+                ORDER BY created_at DESC, rowid DESC
             `).all(namespace, workspaceUserId) as DbTaskCorrectionRow[]
         return rows.map(toStoredTaskCorrection)
     }
