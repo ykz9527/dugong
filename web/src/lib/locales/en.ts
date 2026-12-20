@@ -840,6 +840,17 @@ export default {
   'pwa.update.reload': 'Reload',
   'pwa.update.whyToggle': "Why can't I dismiss this?",
   'pwa.update.whyBody': 'dugong never reloads on its own: an agent may be running, a permission waiting, or a message unsent. An old web build against the current server can break sync and actions, so this stays until you reload. Finish first, then tap Reload.',
+  'routeError.eyebrow': 'View error',
+  'routeError.title': 'This view ran into an error',
+  'routeError.body': 'An unexpected error interrupted this page. Reloading usually clears it.',
+  'routeError.chunk.eyebrow': 'Update detected',
+  'routeError.chunk.reloadingTitle': 'Loading the latest version…',
+  'routeError.chunk.reloadingBody': 'A newer build is live on the server. Reloading this tab now.',
+  'routeError.chunk.title': 'Page assets are out of date',
+  'routeError.chunk.body': 'This module could not be fetched, usually because a newer build was just deployed or the connection dropped. Reload to recover.',
+  'routeError.reload': 'Reload page',
+  'routeError.retry': 'Try again',
+  'routeError.details': 'Technical details',
 
   // Send blocked
   'send.blocked.title': 'Cannot send message',
