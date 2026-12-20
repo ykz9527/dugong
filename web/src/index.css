@@ -1091,11 +1091,35 @@ html {
 }
 
 /*
- * The sidebar can be 300px wide; there the header's icon buttons lose their
- * gaps and half their padding so the row still fits on one line. Unlayered so
- * it beats the buttons' p-1 / gap-1 utilities.
+ * The sidebar can shrink down to 300px; compact the header actions across two
+ * container-query tiers so all core buttons and `+` stay inside the sidebar
+ * border at every width (300px..600px) in both CJK and English locales.
+ * Unlayered so it beats Tailwind's p-1 / gap-1 utilities.
  */
-@container sidebar (width < 320px) {
+@container sidebar (width < 380px) {
+    .pw-sidebar-actions {
+        gap: 2px;
+    }
+
+    .pw-sidebar-actions > :not(:last-child) {
+        padding: 3px;
+    }
+
+    .pw-sidebar-actions > :last-child {
+        margin-left: 2px;
+    }
+}
+
+@container sidebar (width < 330px) {
+    .pw-sidebar-mark {
+        width: 28px;
+        height: 28px;
+    }
+
+    .pw-sidebar-title {
+        font-size: 1.25rem;
+    }
+
     .pw-sidebar-actions {
         gap: 0;
     }
@@ -1104,7 +1128,14 @@ html {
         padding: 2px;
     }
 
+    .pw-sidebar-actions > :not(:last-child) svg {
+        width: 18px;
+        height: 18px;
+    }
+
     .pw-sidebar-actions > :last-child {
+        width: 30px;
+        height: 30px;
         margin-left: 4px;
     }
 }
