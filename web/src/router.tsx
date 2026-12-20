@@ -19,6 +19,8 @@ import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SidebarHeader } from '@/components/SidebarHeader'
+import { RouteErrorFallback } from '@/components/RouteErrorFallback'
+import { recordClientEvent } from '@/lib/errorRing'
 import { GitHubStarButton, GitHubStarIcon, STAR_INVITE_AFTER_MS, StarInvite, firstUseAt } from '@/components/GitHubStar'
 import { useFue } from '@/lib/use-fue'
 import { FueDot } from '@/components/Fue'
@@ -1582,6 +1584,10 @@ export function createAppRouter(history?: RouterHistory) {
         history,
         scrollRestoration: true,
         getScrollRestorationKey,
+        defaultErrorComponent: RouteErrorFallback,
+        defaultOnCatch: (error) => {
+            recordClientEvent('error', error.message || 'Route error', error.stack)
+        },
     })
 }
 

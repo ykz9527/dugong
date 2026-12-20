@@ -844,6 +844,17 @@ export default {
   'pwa.update.reload': '重新加载',
   'pwa.update.whyToggle': '为什么不能关闭此提示？',
   'pwa.update.whyBody': 'dugong 不会自动重新加载：可能有智能体在运行、权限在等待或消息未发送。旧版网页配当前服务器可能导致同步出错、操作失败，所以此提示会一直显示，直到你重新加载。先做完手头的事，再点「重新加载」。',
+  'routeError.eyebrow': '视图异常',
+  'routeError.title': '页面加载出错',
+  'routeError.body': '当前页面遇到了意外错误，刷新页面通常可以恢复。',
+  'routeError.chunk.eyebrow': '版本已更新',
+  'routeError.chunk.reloadingTitle': '正在加载最新版本…',
+  'routeError.chunk.reloadingBody': '检测到服务端已发布新版本，页面即将自动刷新。',
+  'routeError.chunk.title': '页面资源已过期',
+  'routeError.chunk.body': '未能加载该模块，通常是服务端刚发布了新版本或网络暂时中断。刷新页面即可恢复。',
+  'routeError.reload': '刷新页面',
+  'routeError.retry': '重试',
+  'routeError.details': '查看错误详情',
 
   // Send blocked
   'send.blocked.title': '无法发送消息',
