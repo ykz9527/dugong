@@ -190,4 +190,42 @@ describe('MarkCorrectionDialog', () => {
         fireEvent.click(submitBtn)
         await waitFor(() => expect(onApplied).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm-9' })))
     })
+
+    it('pre-selects refining an existing synced skill when recommended and submits skillRepoId + skillName', async () => {
+        const suggestImpl = vi.fn(async () => ({
+            workdir: '/home/kzz/yk',
+            skillRepos: [{ id: 'repo-deck', name: 'deck-toolkit', scope: 'user' as const, writable: true }],
+            skills: [{
+                name: 'slide-review',
+                description: 'Review slide density',
+                repoId: 'repo-deck',
+                repoName: 'deck-toolkit',
+                source: 'personal' as const,
+                relativePath: 'skills/slide-review/SKILL.md'
+            }],
+            suggestion: {
+                target: 'skill' as const,
+                reason: 'Refines existing slide-review workflow',
+                title: 'Cap bullets in slide-review',
+                description: 'Keep slides under 3 bullets.',
+                content: 'Enforce <= 3 bullets per slide in slide-review.',
+                source: 'model' as const,
+                model: 'fast-model',
+                skillAction: 'refine' as const,
+                skillName: 'slide-review',
+                skillRepoId: 'repo-deck'
+            }
+        })) as unknown as ApiClient['suggestCorrection']
+
+        const { applyCorrection } = renderDialog({ suggestImpl, fueStatus: 'acknowledged' })
+        const select = await screen.findByTestId('correction-skill-destination') as HTMLSelectElement
+        expect(select.value).toBe('skill:repo-deck:slide-review')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Create skill refinement card' }))
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            target: 'skill',
+            skillRepoId: 'repo-deck',
+            skillName: 'slide-review'
+        })))
+    })
 })

@@ -1,17 +1,32 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import type { ApplyCorrectionResponse, SuggestCorrectionResponse } from '@hapi/protocol'
 import { createPilot } from '../../pilot'
+import { SkillRepoService } from '../../skills/skillRepoService'
 import { Store } from '../../store'
 import type { SyncEvent } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createCorrectionRoutes } from './corrections'
 
+const tempDirs: string[] = []
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    }
+})
+
 function buildHarness(options?: {
     complete?: Parameters<typeof createCorrectionRoutes>[0]['complete']
+    pilotPaths?: string[]
+    skillRepoService?: SkillRepoService
+    store?: Store
 }) {
-    const store = new Store(':memory:')
-    const pilotUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+    const store = options?.store ?? new Store(':memory:')
+    const pilotUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: options?.pilotPaths ?? ['/home/kzz'] })
     const regularUser = store.workspaceUsers.create({ namespace: 'default', name: 'other', paths: ['/home/other'] })
     const pilot = createPilot(store.workspaceUsers, ['kzz'])
     const published: SyncEvent[] = []
@@ -49,6 +64,7 @@ function buildHarness(options?: {
         store,
         pilot,
         getSyncEngine: () => null,
+        skillRepoService: options?.skillRepoService ?? null,
         publish: (event) => published.push(event),
         complete: options?.complete ?? null
     }))
@@ -207,5 +223,115 @@ describe('correction routes', () => {
         expect(body.task.prompt).toContain(`/sessions/${session.id}`)
         expect(store.tasks.get(body.task.id)?.column).toBe('backlog')
         expect(published.some((event) => event.type === 'task-updated' && event.taskId === body.task.id)).toBe(true)
+    })
+
+    it('surfaces editable personal skills and creates a PR refinement card in the local skill repo checkout', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-corr-skill-'))
+        tempDirs.push(root)
+        const dataDir = join(root, 'data')
+        const workspaceRoot = join(root, 'ws')
+        const deckDir = join(workspaceRoot, 'deck-toolkit')
+        mkdirSync(join(deckDir, 'skills', 'slide-review'), { recursive: true })
+        writeFileSync(
+            join(deckDir, 'skills', 'slide-review', 'SKILL.md'),
+            '---\nname: slide-review\ndescription: Review presentation slides\n---\nCheck density.\n',
+            'utf-8'
+        )
+        const git = (cwd: string, args: string[]) => execFileSync('git', args, { cwd, stdio: 'pipe' })
+        git(deckDir, ['init', '-b', 'main'])
+        git(deckDir, ['config', 'user.email', 'test@example.local'])
+        git(deckDir, ['config', 'user.name', 'Test'])
+        git(deckDir, ['add', '.'])
+        git(deckDir, ['commit', '-m', 'init'])
+        git(deckDir, ['remote', 'add', 'origin', 'https://github.com/ykz9527/deck-toolkit'])
+
+        const store = new Store(':memory:')
+        const skillRepoService = new SkillRepoService(store, dataDir, { syncIntervalMs: 0 })
+        const { app, pilotUser, regularUser, session } = buildHarness({
+            store,
+            skillRepoService,
+            pilotPaths: [workspaceRoot]
+        })
+
+        // Register kzz's personal repo + another user's private repo (must stay isolated).
+        const deckRepo = store.skillRepos.create({
+            namespace: 'default',
+            scope: 'user',
+            workspaceUserId: pilotUser.id,
+            name: 'deck-toolkit',
+            repoUrl: deckDir,
+            branch: 'main'
+        })
+        await skillRepoService.syncRepo(deckRepo)
+
+        const otherRepo = store.skillRepos.create({
+            namespace: 'default',
+            scope: 'user',
+            workspaceUserId: regularUser.id,
+            name: 'other-private',
+            repoUrl: deckDir,
+            branch: 'main'
+        })
+        await skillRepoService.syncRepo(otherRepo)
+
+        // 1. Suggest surfaces only kzz's editable skill repo + skill and matches slide-review.
+        const suggestRes = await app.request('/api/corrections/suggest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                sessionId: session.id,
+                messageText: '以后用 $slide-review 审 PPT 时每页最多 3 个要点'
+            })
+        })
+        expect(suggestRes.status).toBe(200)
+        const suggestBody = await suggestRes.json() as SuggestCorrectionResponse
+        expect(suggestBody.skillRepos?.map((r) => r.name)).toEqual(['deck-toolkit'])
+        expect(suggestBody.skills?.map((s) => `${s.repoName}/${s.name}`)).toEqual(['deck-toolkit/slide-review'])
+        expect(suggestBody.suggestion.target).toBe('skill')
+        expect(suggestBody.suggestion.skillAction).toBe('refine')
+        expect(suggestBody.suggestion.skillName).toBe('slide-review')
+        expect(suggestBody.suggestion.skillRepoId).toBe(deckRepo.id)
+
+        // 2. Apply opens a worktree card directly in deck-toolkit pointing at skills/slide-review/SKILL.md.
+        const applyRes = await app.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                sessionId: session.id,
+                target: 'skill',
+                title: 'Limit bullets in slide-review',
+                description: 'Cap bullets at 3 per slide.',
+                content: 'Add a rule to slide-review enforcing <= 3 bullets per slide.',
+                skillRepoId: deckRepo.id,
+                skillName: 'slide-review'
+            })
+        })
+        expect(applyRes.status).toBe(201)
+        const applyBody = await applyRes.json() as Exclude<ApplyCorrectionResponse, { target: 'memory' }>
+        expect(applyBody.target).toBe('skill')
+        expect(applyBody.task.workdir).toBe(deckDir)
+        expect(applyBody.task.baseRef).toBe('main')
+        expect(applyBody.task.isolation).toBe('worktree')
+        expect(applyBody.task.prompt).toContain('skills/slide-review/SKILL.md')
+        expect(applyBody.task.prompt).toContain('pull request')
+
+        // 3. Cross-user isolation: pilotUser cannot target another user's personal skill repo.
+        const forbiddenRes = await app.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                sessionId: session.id,
+                target: 'skill',
+                title: 'Cross-user attempt',
+                description: 'Should fail',
+                content: 'Should not access otherRepo',
+                skillRepoId: otherRepo.id
+            })
+        })
+        expect(forbiddenRes.status).toBe(404)
+        store.close()
     })
 })

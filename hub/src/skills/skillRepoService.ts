@@ -1,16 +1,19 @@
 import { spawn } from 'node:child_process'
-import { lstat, mkdir, open, readdir, realpath, rm, stat } from 'node:fs/promises'
-import { basename, join, resolve, sep } from 'node:path'
+import { lstat, mkdir, open, readdir, readFile, realpath, rm, stat } from 'node:fs/promises'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
     isOwnedByWorkspaceUser,
     isValidSkillRepoBranch,
     isValidSkillRepoSubdir,
     isValidSkillRepoUrl,
     type CliResolvedSkill,
+    type CorrectionSkillOption,
+    type CorrectionSkillRepoOption,
     type SkillRepo,
     type SyncedSkillEntry
 } from '@hapi/protocol'
-import type { Store } from '../store'
+import { parseGitRemote } from '../gitHost'
+import type { Store, StoredWorkspaceUser } from '../store'
 
 export const MAX_HUB_SKILL_FILE_BYTES = 128 * 1024
 const DEFAULT_GIT_TIMEOUT_MS = 60_000
@@ -21,6 +24,7 @@ type ParsedSkillRecord = {
     description?: string
     body: string
     fileSize: number
+    relativePath: string
 }
 
 export type SkillRepoSyncOutcome = {
@@ -160,18 +164,21 @@ async function scanSkillDirs(scanRoot: string, realRepoRoot: string): Promise<Pa
         }
         if (!await isDirectory(skillDir)) continue
 
-        const file = await readBoundedSkillFile(join(skillDir, 'SKILL.md'), realRepoRoot)
+        const skillFile = join(skillDir, 'SKILL.md')
+        const file = await readBoundedSkillFile(skillFile, realRepoRoot)
         if (!file) continue
         const parsed = parseSkillFrontmatter(file.content)
         const rawName = (parsed.name ?? basename(skillDir)).trim()
         const validName = validateSkillLookupName(rawName)
         if (!validName) continue
+        const relPath = relative(realRepoRoot, skillFile).split(sep).join('/')
 
         results.push({
             name: validName,
             description: parsed.description,
             body: parsed.body,
-            fileSize: file.fileSize
+            fileSize: file.fileSize,
+            relativePath: relPath
         })
     }
 
@@ -253,6 +260,127 @@ async function runGit(args: string[], options: { timeoutMs?: number } = {}): Pro
             }
         })
     })
+}
+
+function normalizeGitRepoSlug(rawUrl: string): string | null {
+    const parsed = parseGitRemote(rawUrl.trim())
+    if (!parsed) return null
+    return `${parsed.host.toLowerCase()}/${parsed.owner.toLowerCase()}/${parsed.repo.toLowerCase()}`
+}
+
+export function normalizePullUrlRepoSlug(pullUrl: string): string | null {
+    try {
+        const parsed = new URL(pullUrl.trim())
+        const segments = parsed.pathname.split('/').filter(Boolean)
+        const pullIndex = segments.indexOf('pull')
+        if (pullIndex >= 2) {
+            const owner = segments.slice(0, pullIndex - 1).join('/')
+            const repo = segments[pullIndex - 1].replace(/\.git$/i, '')
+            return `${parsed.host.toLowerCase()}/${owner.toLowerCase()}/${repo.toLowerCase()}`
+        }
+        const mrDashIndex = segments.indexOf('-')
+        if (mrDashIndex >= 2 && segments[mrDashIndex + 1] === 'merge_requests') {
+            const owner = segments.slice(0, mrDashIndex - 1).join('/')
+            const repo = segments[mrDashIndex - 1].replace(/\.git$/i, '')
+            return `${parsed.host.toLowerCase()}/${owner.toLowerCase()}/${repo.toLowerCase()}`
+        }
+    } catch {
+        return null
+    }
+    return null
+}
+
+async function readOriginUrlFast(repoDir: string): Promise<string | null> {
+    try {
+        const gitPath = join(repoDir, '.git')
+        const info = await lstat(gitPath)
+        // Skip linked worktrees (where .git is a file) so we always attach to the main checkout.
+        if (!info.isDirectory()) return null
+        const configText = await readFile(join(gitPath, 'config'), 'utf-8')
+        let inOrigin = false
+        for (const rawLine of configText.split(/\r?\n/)) {
+            const line = rawLine.trim()
+            if (line.startsWith('[')) {
+                inOrigin = /^\[remote\s+"origin"\]$/i.test(line)
+                continue
+            }
+            if (!inOrigin) continue
+            const match = line.match(/^url\s*=\s*(.+)$/)
+            if (match?.[1]) return match[1].trim()
+        }
+    } catch {
+        return null
+    }
+    return null
+}
+
+/**
+ * Find an existing primary git checkout matching `repoUrl` within `userPaths`
+ * (checking each path directly plus one level of subdirectories under non-git roots).
+ */
+export async function findLocalSkillRepoCheckout(
+    repoUrl: string,
+    userPaths: readonly string[]
+): Promise<string | null> {
+    const trimmed = repoUrl.trim()
+    if (!trimmed) return null
+
+    if (isAbsolute(trimmed)) {
+        const abs = resolve(trimmed)
+        if (await isDirectory(join(abs, '.git')) && isOwnedByWorkspaceUser([abs], userPaths)) {
+            return abs
+        }
+    }
+
+    const targetSlug = normalizeGitRepoSlug(trimmed)
+    if (!targetSlug) return null
+
+    const seen = new Set<string>()
+    const checkCandidate = async (candidate: string): Promise<string | null> => {
+        const normalized = resolve(candidate)
+        if (seen.has(normalized)) return null
+        seen.add(normalized)
+        const origin = await readOriginUrlFast(normalized)
+        if (!origin) return null
+        return normalizeGitRepoSlug(origin) === targetSlug ? normalized : null
+    }
+
+    for (const root of userPaths) {
+        if (!root.trim()) continue
+        const directHit = await checkCandidate(root)
+        if (directHit) return directHit
+    }
+
+    for (const root of userPaths) {
+        if (!root.trim()) continue
+        const normalizedRoot = resolve(root)
+        if (await isDirectory(join(normalizedRoot, '.git'))) continue
+        const entries = await readdir(normalizedRoot, { withFileTypes: true }).catch(() => [])
+        for (const entry of entries) {
+            if (!entry.isDirectory() || entry.name.startsWith('.')) continue
+            const hit = await checkCandidate(join(normalizedRoot, entry.name))
+            if (hit) return hit
+        }
+    }
+
+    return null
+}
+
+/** Find a non-git directory under `userPaths` safe to hold cloned personal skill repos. */
+export async function findSkillCloneRoot(userPaths: readonly string[]): Promise<string | null> {
+    for (const root of userPaths) {
+        if (!root.trim()) continue
+        const normalized = resolve(root)
+        if (!await isDirectory(normalized)) continue
+        const gitEntry = await lstat(join(normalized, '.git')).catch(() => null)
+        if (!gitEntry) return normalized
+    }
+    return null
+}
+
+function safeRepoDirName(name: string, fallbackId: string): string {
+    const slug = name.trim().toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '')
+    return slug || fallbackId
 }
 
 export class SkillRepoService {
@@ -499,6 +627,127 @@ export class SkillRepoService {
         }
 
         return null
+    }
+
+    /**
+     * Lists synced skill repositories & skills that `user` can refine via a PR task.
+     * Personal repos are editable when locally checked out or when a workspace clone root exists;
+     * team repos require an existing local checkout under `user.paths` (avoiding doomed PRs against read-only upstreams).
+     */
+    async listEditableSkillsForUser(
+        namespace: string,
+        user: Pick<StoredWorkspaceUser, 'id' | 'paths'>
+    ): Promise<{ repos: CorrectionSkillRepoOption[]; skills: CorrectionSkillOption[] }> {
+        const enabledRepos = this.store.skillRepos.listForScope(namespace, [user.id])
+            .filter((repo) => repo.enabled)
+        if (enabledRepos.length === 0) {
+            return { repos: [], skills: [] }
+        }
+
+        const cloneRoot = await findSkillCloneRoot(user.paths)
+        const repos: CorrectionSkillRepoOption[] = []
+        const skills: CorrectionSkillOption[] = []
+
+        for (const repo of enabledRepos) {
+            const localCheckout = await findLocalSkillRepoCheckout(repo.repoUrl, user.paths)
+            const writable = Boolean(localCheckout) || (repo.scope === 'user' && Boolean(cloneRoot))
+            if (!writable) continue
+            repos.push({
+                id: repo.id,
+                name: repo.name,
+                scope: repo.scope,
+                writable: true
+            })
+            const records = await this.loadRepoRecords(repo)
+            const source: 'personal' | 'team' = repo.scope === 'user' ? 'personal' : 'team'
+            for (const record of records) {
+                skills.push({
+                    name: record.name,
+                    ...(record.description ? { description: record.description } : {}),
+                    repoId: repo.id,
+                    repoName: repo.name,
+                    source,
+                    relativePath: record.relativePath
+                })
+            }
+        }
+
+        return { repos, skills }
+    }
+
+    async findSkillInRepo(repo: SkillRepo, skillName: string): Promise<CorrectionSkillOption | null> {
+        const validName = validateSkillLookupName(skillName)
+        if (!validName) return null
+        const records = await this.loadRepoRecords(repo)
+        const hit = records.find((record) => record.name === validName)
+        if (!hit) return null
+        return {
+            name: hit.name,
+            ...(hit.description ? { description: hit.description } : {}),
+            repoId: repo.id,
+            repoName: repo.name,
+            source: repo.scope === 'user' ? 'personal' : 'team',
+            relativePath: hit.relativePath
+        }
+    }
+
+    /**
+     * Resolves an editable git working directory inside `user.paths` for `repo`.
+     * Prefers an existing local checkout; for personal repos without one, clones a
+     * full working copy under `<workspaceRoot>/skill-repos/<repo-name>`.
+     */
+    async resolveOrPrepareSkillRepoWorkdir(
+        repo: SkillRepo,
+        user: Pick<StoredWorkspaceUser, 'id' | 'paths'>
+    ): Promise<string> {
+        const existing = await findLocalSkillRepoCheckout(repo.repoUrl, user.paths)
+        if (existing) return existing
+
+        if (repo.scope !== 'user') {
+            throw new Error(`Clone "${repo.name}" into your workspace directory first to open a PR against it`)
+        }
+        const cloneRoot = await findSkillCloneRoot(user.paths)
+        if (!cloneRoot) {
+            throw new Error(`No workspace root directory available to clone "${repo.name}"`)
+        }
+        if (!isValidSkillRepoUrl(repo.repoUrl)) {
+            throw new Error('Invalid repository URL')
+        }
+        const requestedBranch = repo.branch.trim()
+        if (requestedBranch && !isValidSkillRepoBranch(requestedBranch)) {
+            throw new Error('Invalid git branch name')
+        }
+
+        const parentDir = join(cloneRoot, 'skill-repos')
+        const targetDir = join(parentDir, safeRepoDirName(repo.name, repo.id))
+        if (await isDirectory(join(targetDir, '.git'))) {
+            return targetDir
+        }
+        await mkdir(parentDir, { recursive: true })
+        const cloneArgs = requestedBranch
+            ? ['clone', '--branch', requestedBranch, '--', repo.repoUrl, targetDir]
+            : ['clone', '--', repo.repoUrl, targetDir]
+        await runGit(cloneArgs, { timeoutMs: this.gitTimeoutMs })
+        return targetDir
+    }
+
+    /** Re-syncs any enabled skill repositories in `namespace` matching a merged PR URL. */
+    async syncMatchingPullUrl(namespace: string, pullUrl: string): Promise<SkillRepoSyncOutcome[]> {
+        const targetSlug = normalizePullUrlRepoSlug(pullUrl)
+        if (!targetSlug) return []
+        const matching = this.store.skillRepos.listAllEnabled()
+            .filter((repo) => repo.namespace === namespace && normalizeGitRepoSlug(repo.repoUrl) === targetSlug)
+        const outcomes: SkillRepoSyncOutcome[] = []
+        for (const repo of matching) {
+            const outcome = await this.syncRepo(repo)
+            outcomes.push(outcome)
+            if (outcome.ok) {
+                console.log(`[skills] Auto-synced "${repo.name}" (${outcome.skills.length} skills) after PR merge`)
+            } else {
+                console.warn(`[skills] Auto-sync failed for "${repo.name}" after PR merge: ${outcome.error}`)
+            }
+        }
+        return outcomes
     }
 }
 

@@ -503,6 +503,7 @@ export function createWebApp(options: {
         store: options.store,
         pilot: activePilot,
         getSyncEngine: options.getSyncEngine,
+        skillRepoService,
         isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))

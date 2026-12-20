@@ -15,12 +15,15 @@ import {
 import { pickHostMachine } from '../../bugReports/triage'
 import {
     buildCorrectionTaskPrompt,
+    extractInvokedSkillNames,
     suggestCorrection,
     type CorrectionCompleteFn,
-    type CorrectionContextMessage
+    type CorrectionContextMessage,
+    type CorrectionSkillTaskTarget
 } from '../../corrections/suggest'
 import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import type { Pilot } from '../../pilot'
+import type { SkillRepoService } from '../../skills/skillRepoService'
 import {
     AssistantMemoryNameTakenError,
     type Store,
@@ -189,11 +192,12 @@ export function createCorrectionRoutes(options: {
     store: Store
     pilot: Pilot
     getSyncEngine: () => SyncEngine | null
+    skillRepoService?: SkillRepoService | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
     complete?: CorrectionCompleteFn | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getSyncEngine, isReviewing, publish } = options
+    const { store, pilot, getSyncEngine, skillRepoService, isReviewing, publish } = options
     const app = new Hono<WebAppEnv>()
 
     const resolvePilotContext = (
@@ -240,16 +244,28 @@ export function createCorrectionRoutes(options: {
         const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
         const context = loadContextMessages(store, ctx.session.id, parsed.data.messageSeq)
         const complete = options.complete === undefined ? defaultComplete : options.complete
+        const editable = skillRepoService
+            ? await skillRepoService.listEditableSkillsForUser(ctx.namespace, ctx.user)
+            : { repos: [], skills: [] }
+        const invokedSkills = extractInvokedSkillNames(parsed.data.messageText, context)
 
         const suggestion = await suggestCorrection({
             messageText: parsed.data.messageText,
             context,
             workdir,
             taskTitle: ctx.task?.title ?? null,
+            skills: editable.skills,
+            skillRepos: editable.repos,
+            invokedSkills,
             complete
         })
 
-        const response: SuggestCorrectionResponse = { suggestion, workdir }
+        const response: SuggestCorrectionResponse = {
+            suggestion,
+            workdir,
+            ...(editable.repos.length > 0 ? { skillRepos: editable.repos } : {}),
+            ...(editable.skills.length > 0 ? { skills: editable.skills } : {})
+        }
         return c.json(response)
     })
 
@@ -287,7 +303,48 @@ export function createCorrectionRoutes(options: {
             return c.json(response, 201)
         }
 
-        if (!workdir) {
+        let taskWorkdir = workdir
+        let taskBaseRef: string | undefined
+        let skillTarget: CorrectionSkillTaskTarget | null = null
+
+        if (input.target === 'skill' && input.skillRepoId) {
+            if (!skillRepoService) {
+                return c.json({ error: 'Skill repository service is unavailable' }, 503)
+            }
+            const visibleRepos = store.skillRepos.listForScope(ctx.namespace, [ctx.user.id])
+            const repo = visibleRepos.find((candidate) => candidate.id === input.skillRepoId && candidate.enabled)
+            if (!repo) {
+                return c.json({ error: 'Skill repository not found or not accessible for this user' }, 404)
+            }
+            let existingSkill: { name: string; relativePath: string; description?: string } | null = null
+            if (input.skillName) {
+                const found = await skillRepoService.findSkillInRepo(repo, input.skillName)
+                if (!found) {
+                    return c.json({ error: `Skill "${input.skillName}" was not found in "${repo.name}"` }, 400)
+                }
+                existingSkill = {
+                    name: found.name,
+                    relativePath: found.relativePath,
+                    ...(found.description ? { description: found.description } : {})
+                }
+            }
+            try {
+                taskWorkdir = await skillRepoService.resolveOrPrepareSkillRepoWorkdir(repo, ctx.user)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                return c.json({ error: message }, 400)
+            }
+            if (repo.branch.trim()) {
+                taskBaseRef = repo.branch.trim()
+            }
+            skillTarget = {
+                repoName: repo.name,
+                subdir: repo.subdir,
+                existingSkill
+            }
+        }
+
+        if (!taskWorkdir) {
             return c.json({ error: 'No repository directory available to create a learning task' }, 400)
         }
 
@@ -304,14 +361,16 @@ export function createCorrectionRoutes(options: {
             description: input.description,
             content: input.content,
             originalMessage: input.originalMessage,
-            sessionId: ctx.session.id
+            sessionId: ctx.session.id,
+            skillTarget
         })
 
         const created = store.tasks.create({
             namespace: ctx.namespace,
             title: input.title,
             prompt,
-            workdir,
+            workdir: taskWorkdir,
+            ...(taskBaseRef ? { baseRef: taskBaseRef } : {}),
             machineId,
             column: 'backlog',
             isolation: 'worktree',
