@@ -1,6 +1,7 @@
 ---
 id: settings-skills
 routes:
+  - /console/skills
   - /settings/skills
 components:
   - web/src/routes/settings/skills.tsx

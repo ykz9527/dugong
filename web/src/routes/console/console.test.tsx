@@ -1,0 +1,165 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { ApiClient } from '@/api/client'
+import { AppContextProvider } from '@/lib/app-context'
+import { I18nProvider } from '@/lib/i18n-context'
+import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import ConsoleLayout from './layout'
+import ConsoleOverviewPage from './index'
+import ConsoleVerifyMapPage from './map'
+import { getConsoleTab } from './tabs'
+
+const { navigate, locationState } = vi.hoisted(() => ({
+    navigate: vi.fn(),
+    locationState: { pathname: '/console' }
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+    Outlet: () => <div data-testid="console-outlet" />,
+    useNavigate: () => navigate,
+    useLocation: <T,>(opts?: { select?: (loc: { pathname: string }) => T }) =>
+        opts?.select ? opts.select(locationState) : locationState
+}))
+
+afterEach(() => {
+    cleanup()
+    setActiveWorkspaceUserId(null)
+})
+
+function makeToken(ns: string): string {
+    return `x.${btoa(JSON.stringify({ ns }))}.x`
+}
+
+function makeApi(options: { pilot?: boolean } = {}): ApiClient {
+    const pilot = options.pilot ?? true
+    return {
+        getWorkspaceUsers: vi.fn(async () => ({
+            workspaceUsers: [
+                { id: 'u-pilot', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot, createdAt: 1, updatedAt: 1 }
+            ]
+        })),
+        getMachines: vi.fn(async () => ({
+            machines: [
+                {
+                    id: 'm1',
+                    active: true,
+                    metadata: { host: '37.1', displayName: '37.1' },
+                    health: {
+                        diskFreeBytes: 17 * 1024 * 1024 * 1024,
+                        diskTotalBytes: 632 * 1024 * 1024 * 1024,
+                        diskMinFreeBytes: 20 * 1024 * 1024 * 1024
+                    }
+                }
+            ]
+        })),
+        getMachineWorktrees: vi.fn(async () => ({
+            summaries: [{ machineId: 'm1', totalWorktrees: 6, reclaimableCount: 2, autoReclaimableCount: 2 }],
+            retainDays: 7
+        })),
+        getSkillRepos: vi.fn(async () => ({
+            repos: [
+                {
+                    id: 'r1',
+                    scope: 'user',
+                    enabled: true,
+                    name: 'deck-toolkit',
+                    skillCount: 1
+                }
+            ]
+        })),
+        getTrustSummary: vi.fn(async () => ({
+            window: '30d',
+            overview: { tasksTotal: 10, tasksDone: 9, tasksWithPr: 8, prsMerged: 8 },
+            handoffs: { total: 10, accepted: 5, merged: 4, rejected: 1, pending: 0, withEvidence: 9, acceptanceRate: 0.9, evidenceRate: 0.9 },
+            autoReviews: { total: 8, ok: 7, failed: 1, clean: 6, majorFindings: 1, minorFindings: 2, ruleFindings: 0, cleanRate: 0.85 },
+            interventions: { tasksMeasured: 10, medianPerTask: 3, avgPerTask: 3.4 },
+            automation: { reworkTotal: 4, ci: 2, conflict: 1, review: 0, autoreview: 1, escalatedTasks: 0 },
+            byRepo: []
+        })),
+        listBugReports: vi.fn(async () => ({ isAdmin: true, reports: [] })),
+        listDeployRuns: vi.fn(async () => ({ configured: true, runs: [] }))
+    } as unknown as ApiClient
+}
+
+function renderWithProviders(element: React.ReactElement, options: { token?: string; api?: ApiClient } = {}) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const api = options.api ?? makeApi()
+    const token = options.token ?? makeToken('default')
+    return render(
+        <QueryClientProvider client={queryClient}>
+            <AppContextProvider value={{ api, token, baseUrl: 'http://127.0.0.1:3006' }}>
+                <I18nProvider>{element}</I18nProvider>
+            </AppContextProvider>
+        </QueryClientProvider>
+    )
+}
+
+describe('console workspace', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        localStorage.clear()
+        locationState.pathname = '/console'
+    })
+
+    it('matches console sub-routes to their active tab', () => {
+        expect(getConsoleTab('/console').id).toBe('overview')
+        expect(getConsoleTab('/console/').id).toBe('overview')
+        expect(getConsoleTab('/console/usage').id).toBe('usage')
+        expect(getConsoleTab('/console/deploy').id).toBe('deploy')
+        expect(getConsoleTab('/console/map').id).toBe('map')
+    })
+
+    it('renders pilot and owner tabs in ConsoleLayout and switches tabs cleanly', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleLayout />)
+
+        expect(await screen.findByRole('button', { name: 'Feature map' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Trust' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Usage' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
+
+        fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/skills' })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Preferences' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
+    })
+
+    it('hides pilot-only and owner-only tabs for non-pilot tenant users', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleLayout />, {
+            api: makeApi({ pilot: false }),
+            token: makeToken('tenant')
+        })
+
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: 'Usage' })).toBeNull()
+            expect(screen.queryByRole('button', { name: 'Trust' })).toBeNull()
+            expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
+        })
+        expect(screen.getByRole('button', { name: 'Skills' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Machines' })).toBeInTheDocument()
+    })
+
+    it('renders live KPI metrics and reclaim action in ConsoleOverviewPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleOverviewPage />)
+
+        expect(await screen.findByText('90%')).toBeInTheDocument()
+        expect(await screen.findByText('2 finished worktrees ready to reclaim')).toBeInTheDocument()
+        fireEvent.click(screen.getByText('2 finished worktrees ready to reclaim'))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/machines' })
+    })
+
+    it('loads real docs/verify feature map entries and filters them in ConsoleVerifyMapPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleVerifyMapPage />)
+
+        const search = await screen.findByRole('searchbox')
+        fireEvent.change(search, { target: { value: '/console' } })
+        expect(await screen.findByText(/20 · 控制台工作台与验证功能地图/)).toBeInTheDocument()
+        fireEvent.click(screen.getByText(/20 · 控制台工作台与验证功能地图/))
+        expect(screen.getByText('docs/verify/references/features/20-console.md')).toBeInTheDocument()
+    })
+})

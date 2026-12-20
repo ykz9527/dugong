@@ -204,7 +204,7 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                                 type="button"
                                 onClick={() => {
                                     closeBugReport()
-                                    void navigate({ to: '/settings/bug-reports' })
+                                    void navigate({ to: '/console/deploy' })
                                 }}
                             >
                                 {t('bugReport.viewMine')}

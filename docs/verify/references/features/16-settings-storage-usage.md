@@ -2,6 +2,7 @@
 id: settings-storage-usage
 routes:
   - /settings/storage
+  - /console/usage
   - /settings/usage
 components:
   - web/src/routes/settings/storage.tsx

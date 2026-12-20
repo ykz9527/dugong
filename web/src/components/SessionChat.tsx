@@ -1894,7 +1894,7 @@ function SessionChatInner(props: SessionChatProps) {
             <TaskHandoffBanner
                 api={props.api}
                 sessionId={props.session.id}
-                onOpenDeploys={() => void navigate({ to: '/settings/bug-reports' })}
+                onOpenDeploys={() => void navigate({ to: '/console/deploy' })}
             />
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}

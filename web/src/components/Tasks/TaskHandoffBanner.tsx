@@ -361,7 +361,7 @@ export function TaskHandoffBannerInner(props: {
                         ? t('handoff.deployStartedBody')
                         : t('handoff.deploySkippedBody', { error: deployError }),
                     sessionId: '',
-                    url: '/settings/bug-reports',
+                    url: '/console/deploy',
                     durationMs: started ? 6000 : 12000
                 })
             }
