@@ -168,4 +168,23 @@ describe('installScrollRestorationGuard', () => {
         off()
         expect(fresh.setItem).toBe(original)
     })
+
+    it('does not write named marker properties into Storage (survives full quota on reload)', () => {
+        const backing = makeMockStorage()
+        // Real browser Storage invokes setItem (throwing QuotaExceededError when full)
+        // for any unknown string property assignment like storage.__marker = true.
+        const proxy = new Proxy(backing, {
+            set(target, prop, value, receiver) {
+                if (prop === 'setItem') {
+                    return Reflect.set(target, prop, value, receiver)
+                }
+                throw new QuotaExceededError()
+            },
+        })
+
+        const off = installScrollRestorationGuard(proxy)
+        expect(backing._setItem).not.toHaveBeenCalled()
+        expect(Object.keys(backing._store)).toHaveLength(0)
+        off()
+    })
 })

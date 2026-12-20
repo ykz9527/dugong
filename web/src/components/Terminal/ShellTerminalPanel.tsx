@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import { useAppContext } from '@/lib/app-context'
@@ -59,7 +59,7 @@ export function ShellTerminalPanel(props: {
     const { t } = useTranslation()
     const { token, baseUrl } = useAppContext()
     const { sessionId, onClose } = props
-    const terminalId = getShellTerminalId(sessionId)
+    const terminalId = useMemo(() => getShellTerminalId(sessionId), [sessionId])
     const terminalRef = useRef<Terminal | null>(null)
     const pendingOutputRef = useRef<string[]>([])
     const inputDisposableRef = useRef<{ dispose: () => void } | null>(null)
