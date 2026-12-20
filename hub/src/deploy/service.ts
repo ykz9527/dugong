@@ -57,7 +57,7 @@ export type DeployServiceDeps = {
     now?: () => number
 }
 
-export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409; error: string }
+export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409 | 500; error: string }
 
 const DEPLOYED_NOTES: Record<DeployScope, string> = {
     web: '刷新页面后生效',
@@ -65,8 +65,21 @@ const DEPLOYED_NOTES: Record<DeployScope, string> = {
     cli: '新开的会话生效，正在跑的会话重启后生效'
 }
 
+const BUSY_STATUS_LABELS: Partial<Record<StoredDeployRun['status'], string>> = {
+    ready: '待确认部署',
+    checking: '检查中',
+    deploying: '部署中'
+}
+
 function pullsLabel(run: StoredDeployRun): string {
     return run.pulls.map((pull) => `#${pull.number}`).join('、') || '（无 PR）'
+}
+
+function busyDeployError(busy: StoredDeployRun): string {
+    const state = BUSY_STATUS_LABELS[busy.status] ?? busy.status
+    return busy.pulls.length > 0
+        ? `已有一次部署待处理（${pullsLabel(busy)}，${state}）`
+        : `已有一次部署待处理（${state}）`
 }
 
 function firstLine(text: string | null): string {
@@ -139,17 +152,35 @@ export class DeployService {
 
     /** Start a deploy check run for a merged pilot-card PR (same build/test/dry-run gates, admin confirms swap). */
     async startCheckForPull(pull: DeployPull): Promise<DeployActionResult> {
+        const notifySkipped = async (error: string) => {
+            await this.deps.notifyAdmins({
+                title: `#${pull.number} 已合并，未启动部署`,
+                body: `${error}。点开去部署页处理。`,
+                tag: `deploy-skipped-${pull.number}`,
+                data: { type: 'deploy', url: '/settings/bug-reports' }
+            }).catch((err) => console.warn('[deploy] Admin push failed:', err))
+        }
+
         if (!this.matchesPullUrl(pull.url)) {
-            return { ok: false, status: 409, error: '该 PR 不属于当前部署配置对应的仓库' }
+            const error = '该 PR 不属于当前部署配置对应的仓库'
+            await notifySkipped(error)
+            return { ok: false, status: 409, error }
         }
         const { store } = this.deps
         const busy = this.busy()
-        if (busy) return { ok: false, status: 409, error: `已有一次部署在进行（${busy.status}）` }
+        if (busy) {
+            const error = busyDeployError(busy)
+            await notifySkipped(error)
+            return { ok: false, status: 409, error }
+        }
         const run = store.deployRuns.create({ reportIds: [], pulls: [pull] }, this.now())
         console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)} (handoff merge)`)
         const launched = await this.deps.launch(run.id, 'check')
         if (!launched.ok) {
-            store.deployRuns.transition(run.id, ['checking'], 'failed', `没能启动部署进程：${launched.message}`, this.now())
+            const error = `没能启动部署进程：${launched.message}`
+            store.deployRuns.transition(run.id, ['checking'], 'failed', error, this.now())
+            void this.sync()
+            return { ok: false, status: 500, error }
         }
         void this.sync()
         return { ok: true, run: store.deployRuns.get(run.id) ?? run }
@@ -178,7 +209,7 @@ export class DeployService {
     private async discoverNow(manual: boolean): Promise<DeployActionResult> {
         const { store } = this.deps
         const busy = this.busy()
-        if (busy) return { ok: false, status: 409, error: `已有一次部署在进行（${busy.status}）` }
+        if (busy) return { ok: false, status: 409, error: busyDeployError(busy) }
         if (!manual && this.paused()) return { ok: false, status: 409, error: '上次部署回滚了，自动检查已暂停' }
 
         const covered = manual ? new Set<string>() : store.deployRuns.reportIdsInRuns()

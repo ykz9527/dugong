@@ -8,6 +8,7 @@ import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { queryKeys } from '@/lib/query-keys'
+import { useOptionalToast } from '@/lib/toast-context'
 import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -26,6 +27,7 @@ type PostMergeNotice = {
     taskId: string
     text: string
     isError: boolean
+    showDeployLink?: boolean
 }
 
 type PostRejectPrompt = {
@@ -42,8 +44,9 @@ type SecondaryAction = {
 export function TaskHandoffBanner(props: {
     api: ApiClient | null
     sessionId: string
+    onOpenDeploys?: () => void
 }) {
-    const { api, sessionId } = props
+    const { api, sessionId, onOpenDeploys } = props
     const { t } = useTranslation()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { tasks } = useTasks(api, { includeArchived: true })
@@ -98,13 +101,23 @@ export function TaskHandoffBanner(props: {
                         data-testid="task-handoff-merge-notice"
                         className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
                     >
-                        <div className="mx-auto flex w-full max-w-content items-center gap-3 px-4 py-2 text-xs sm:px-6">
+                        <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-2.5 px-4 py-2 text-xs sm:px-6">
                             <span
                                 role={activeMergeNotice.isError ? 'alert' : 'status'}
                                 className={activeMergeNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}
                             >
                                 {activeMergeNotice.text}
                             </span>
+                            {activeMergeNotice.showDeployLink && onOpenDeploys ? (
+                                <button
+                                    type="button"
+                                    data-testid="task-handoff-open-deploys"
+                                    onClick={onOpenDeploys}
+                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
+                                >
+                                    {t('handoff.action.viewDeploys')}
+                                </button>
+                            ) : null}
                             <button
                                 type="button"
                                 onClick={() => setPostMergeNotice(null)}
@@ -158,6 +171,7 @@ export function TaskHandoffBanner(props: {
                 postRejectPrompt={activeRejectPrompt}
                 onDismissRejectPrompt={() => setPostRejectPrompt(null)}
                 onOpenCorrection={openCorrection}
+                onOpenDeploys={onOpenDeploys}
                 onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
                 onRejected={(reason, saveAsRule) => {
                     if (saveAsRule) {
@@ -178,7 +192,8 @@ export function TaskHandoffBannerInner(props: {
     postRejectPrompt?: PostRejectPrompt | null
     onDismissRejectPrompt?: () => void
     onOpenCorrection?: (text: string) => void
-    onMergeNotice?: (notice: { text: string; isError: boolean } | null) => void
+    onOpenDeploys?: () => void
+    onMergeNotice?: (notice: { text: string; isError: boolean; showDeployLink?: boolean } | null) => void
     onRejected?: (reason: string, saveAsRule: boolean) => void
 }) {
     const {
@@ -187,11 +202,13 @@ export function TaskHandoffBannerInner(props: {
         postRejectPrompt,
         onDismissRejectPrompt,
         onOpenCorrection,
+        onOpenDeploys,
         onMergeNotice,
         onRejected
     } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
+    const toast = useOptionalToast()
 
     const handoffsQuery = useQuery({
         queryKey: queryKeys.taskHandoffs(task.id),
@@ -225,7 +242,7 @@ export function TaskHandoffBannerInner(props: {
     const [saveAsRule, setSaveAsRule] = useState(false)
     const [busyAction, setBusyAction] = useState<'accept' | 'reject' | 'merge' | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
-    const [actionNotice, setActionNotice] = useState<string | null>(null)
+    const [actionNotice, setActionNotice] = useState<{ text: string; isError: boolean; showDeployLink?: boolean } | null>(null)
     const [lightboxItem, setLightboxItem] = useState<{ url: string; label: string } | null>(null)
 
     const shouldRender = Boolean(latest || hasOpenPull || latestReview || isAutoReviewing)
@@ -331,11 +348,22 @@ export function TaskHandoffBannerInner(props: {
         try {
             const result = await api.mergeTaskPullRequest(task.id, { method: 'squash', deploy })
             if (deploy && result.deploy) {
-                const notice = result.deploy.started
-                    ? { text: t('handoff.deployStarted'), isError: false }
-                    : { text: t('handoff.deploySkipped', { error: result.deploy.error ?? '' }), isError: true }
-                setActionNotice(notice.text)
+                const started = result.deploy.started
+                const deployError = result.deploy.error ?? ''
+                const notice = started
+                    ? { text: t('handoff.deployStarted'), isError: false, showDeployLink: true }
+                    : { text: t('handoff.deploySkipped', { error: deployError }), isError: true, showDeployLink: true }
+                setActionNotice(notice)
                 onMergeNotice?.(notice)
+                toast?.addToast({
+                    title: started ? t('handoff.deployStartedTitle') : t('handoff.deploySkippedTitle'),
+                    body: started
+                        ? t('handoff.deployStartedBody')
+                        : t('handoff.deploySkippedBody', { error: deployError }),
+                    sessionId: '',
+                    url: '/settings/bug-reports',
+                    durationMs: started ? 6000 : 12000
+                })
             }
             await refreshTaskQueries()
         } catch (error) {
@@ -896,7 +924,24 @@ export function TaskHandoffBannerInner(props: {
                     <p role="alert" className="pb-2.5 text-xs text-[var(--app-accent)]">{actionError}</p>
                 ) : null}
                 {actionNotice ? (
-                    <p role="status" className="pb-2.5 text-xs text-[var(--app-hint)]">{actionNotice}</p>
+                    <div className="flex flex-wrap items-center gap-2.5 pb-2.5 text-xs">
+                        <span
+                            role={actionNotice.isError ? 'alert' : 'status'}
+                            className={actionNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}
+                        >
+                            {actionNotice.text}
+                        </span>
+                        {actionNotice.showDeployLink && onOpenDeploys ? (
+                            <button
+                                type="button"
+                                data-testid="task-handoff-open-deploys"
+                                onClick={onOpenDeploys}
+                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
+                            >
+                                {t('handoff.action.viewDeploys')}
+                            </button>
+                        ) : null}
+                    </div>
                 ) : null}
             </div>
 

@@ -167,4 +167,48 @@ describe('one-tap deploys', () => {
         await service.sync()
         expect(store.deployRuns.get(started.run.id)).toMatchObject({ status: 'failed', error: '检查进程意外结束' })
     })
+
+    it('names the blocking deploy run and notifies admins when startCheckForPull is skipped', async () => {
+        const { store, service, pushes } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
+        const existing = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/36', number: 36, mergeCommit: 'a'.repeat(40) }]
+        }, 1_000_000)
+        store.deployRuns.transition(existing.id, ['checking'], 'ready')
+
+        const result = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/66',
+            number: 66,
+            mergeCommit: 'b'.repeat(40)
+        })
+        expect(result).toEqual({
+            ok: false,
+            status: 409,
+            error: '已有一次部署待处理（#36，待确认部署）'
+        })
+        expect(pushes).toHaveLength(1)
+        expect(pushes[0]).toMatchObject({
+            title: '#66 已合并，未启动部署',
+            body: '已有一次部署待处理（#36，待确认部署）。点开去部署页处理。',
+            data: { type: 'deploy', url: '/settings/bug-reports' }
+        })
+    })
+
+    it('reports launch failure cleanly instead of pretending deploy checks started', async () => {
+        const { service } = setup({
+            repoSlug: 'github.com/ykz9527/dugong',
+            launch: async () => ({ ok: false, message: 'systemd unavailable' })
+        })
+
+        const result = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/66',
+            number: 66,
+            mergeCommit: 'b'.repeat(40)
+        })
+        expect(result).toEqual({
+            ok: false,
+            status: 500,
+            error: '没能启动部署进程：systemd unavailable'
+        })
+    })
 })

@@ -411,6 +411,12 @@ export async function mergePull(
         },
         target
     )
+    if (result.outcome === 'not-found') {
+        return {
+            outcome: 'not-found',
+            message: `GitHub returned 404 for ${target.owner}/${target.repo}#${number} — check that the Hub GitHub token has write/merge permission on this repository`
+        }
+    }
     if (result.outcome !== 'ok') return result
     if (result.value.merged === false) {
         return { outcome: 'rejected', message: result.value.message || 'Pull request was not merged' }
