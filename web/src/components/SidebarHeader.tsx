@@ -16,21 +16,22 @@ export function SidebarHeader(props: {
     const { t } = useTranslation()
 
     return (
-        <div className="@container/sidebar flex items-center gap-2 px-3 pb-1 pt-3">
-            <DugongMark />
-            {/* One line whatever the sidebar width: the actions give way first.
-                No negative tracking — it crowds CJK titles. */}
-            <span className="shrink-0 whitespace-nowrap text-2xl font-medium leading-none text-[var(--app-fg)]">{t('sidebar.title')}</span>
-            {props.attentionCount > 0 ? (
-                <span
-                    key={props.attentionCount}
-                    className="pw-bump shrink-0 self-start text-xs font-semibold tabular-nums text-[var(--app-accent)]"
-                    title={t('sidebar.tasks.attention', { count: props.attentionCount })}
-                >
-                    {props.attentionCount}
-                </span>
-            ) : null}
-            <div className="flex-1" />
+        <div className="pw-sidebar-header @container/sidebar flex min-w-0 items-center gap-1.5 px-3 pb-1 pt-3">
+            <div className="pw-sidebar-brand flex shrink-0 items-center gap-1.5">
+                <DugongMark />
+                {/* One line whatever the sidebar width: the actions give way first.
+                    No negative tracking — it crowds CJK titles. */}
+                <span className="pw-sidebar-title shrink-0 whitespace-nowrap text-2xl font-medium leading-none text-[var(--app-fg)]">{t('sidebar.title')}</span>
+                {props.attentionCount > 0 ? (
+                    <span
+                        key={props.attentionCount}
+                        className="pw-bump shrink-0 self-start text-xs font-semibold tabular-nums text-[var(--app-accent)]"
+                        title={t('sidebar.tasks.attention', { count: props.attentionCount })}
+                    >
+                        {props.attentionCount}
+                    </span>
+                ) : null}
+            </div>
             {props.actions}
         </div>
     )
@@ -47,7 +48,7 @@ export function DugongMark() {
     const fg = { fill: 'var(--app-fg)' }
     const bg = { fill: 'var(--app-bg)' }
     return (
-        <svg aria-hidden="true" viewBox="0 0 128 128" className="h-8 w-8 shrink-0">
+        <svg aria-hidden="true" viewBox="0 0 128 128" className="pw-sidebar-mark h-8 w-8 shrink-0">
             <circle cx="64" cy="64" r="64" style={fg} />
             <g transform="translate(64 64) scale(0.8) translate(-67 -71)">
                 <path d={DUGONG_BODY} style={bg} />

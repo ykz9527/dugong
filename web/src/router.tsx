@@ -291,7 +291,7 @@ function SessionsPage() {
     // report the moment it shows. The dot goes once the form has been opened.
     const bugReportFue = useFue('bug-report')
     const sidebarActions = (
-        <div className="pw-sidebar-actions flex shrink-0 items-center gap-1">
+        <div className="pw-sidebar-actions ml-auto flex shrink-0 items-center gap-1">
             {canBrowse && (
                 <button
                     type="button"
@@ -302,12 +302,13 @@ function SessionsPage() {
                     <FolderOpenIcon className="h-5 w-5" />
                 </button>
             )}
-            {/* The pill where the header has room, a plain icon below
-                that; the narrowest sidebar packs the icons (index.css). */}
-            <GitHubStarButton api={api} onClick={starInvite.dismiss} className="hidden @[380px]/sidebar:flex" />
+            {/* Full pill only with generous width; icon in the mid tier; hidden
+                below 380px (still reachable in Settings -> About) so the core
+                actions and `+` never cross the sidebar divider at 300-379px. */}
+            <GitHubStarButton api={api} onClick={starInvite.dismiss} className="hidden @[450px]/sidebar:flex" />
             <GitHubStarIcon
                 onClick={starInvite.dismiss}
-                className="p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors inline-flex @[380px]/sidebar:hidden"
+                className="p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors hidden @[380px]/sidebar:inline-flex @[450px]/sidebar:hidden"
             />
             {/* The phone's list has the floating button instead. */}
             {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
