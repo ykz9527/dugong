@@ -1,5 +1,6 @@
 export const consoleTabs = [
     { id: 'overview', path: '/console', labelKey: 'console.tab.overview', titleKey: 'console.overview.title' },
+    { id: 'inbox', path: '/console/inbox', labelKey: 'console.tab.inbox', titleKey: 'console.inbox.title', pilotOnly: true },
     { id: 'usage', path: '/console/usage', labelKey: 'console.tab.usage', titleKey: 'settings.usage.title', ownerOnly: true },
     { id: 'trust', path: '/console/trust', labelKey: 'console.tab.trust', titleKey: 'settings.trust.title', pilotOnly: true },
     { id: 'skills', path: '/console/skills', labelKey: 'console.tab.skills', titleKey: 'settings.skills.title' },

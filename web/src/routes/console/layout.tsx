@@ -1,12 +1,15 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { FueDot } from '@/components/Fue'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { useSessions } from '@/hooks/queries/useSessions'
+import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useFue } from '@/lib/use-fue'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
+import { buildReviewInbox } from './inboxScoring'
 import { consoleTabs, getConsoleTab } from './tabs'
 
 function BackIcon() {
@@ -32,6 +35,8 @@ export default function ConsoleLayout() {
     const navigate = useNavigate()
     const pathname = useLocation({ select: (location) => location.pathname })
     const { activeUser } = useActiveWorkspaceUser(api)
+    const { tasks } = useTasks(api, { includeArchived: true })
+    const { sessions } = useSessions(api)
     const consoleFue = useFue('console-workspace')
     const trustFue = useFue('trust-dashboard')
     const skillsFue = useFue('skill-repos')
@@ -48,6 +53,16 @@ export default function ConsoleLayout() {
     const isOwner = getNamespaceFromToken(token) === 'default'
     const isPilot = activeUser?.pilot === true
     const activeTab = getConsoleTab(pathname)
+
+    const inboxSummary = useMemo(() => {
+        if (!isPilot) return { count: 0, hasHighRisk: false }
+        const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
+        const items = buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
+        return {
+            count: items.length,
+            hasHighRisk: items.some((item) => item.riskLevel === 'high')
+        }
+    }, [isPilot, sessions, tasks])
 
     const visibleTabs = consoleTabs.filter((tab) => {
         if ('ownerOnly' in tab && tab.ownerOnly && !isOwner) return false
@@ -97,6 +112,19 @@ export default function ConsoleLayout() {
                                     }`}
                                 >
                                     <span>{t(tab.labelKey)}</span>
+                                    {tab.id === 'inbox' && inboxSummary.count > 0 ? (
+                                        <span
+                                            className={`ml-1.5 tabular-nums ${
+                                                active
+                                                    ? 'opacity-80'
+                                                    : inboxSummary.hasHighRisk
+                                                        ? 'text-[var(--app-accent)]'
+                                                        : 'text-[var(--app-hint)]'
+                                            }`}
+                                        >
+                                            {inboxSummary.count}
+                                        </span>
+                                    ) : null}
                                     {showDot ? <FueDot pulsing className="-right-0.5 -top-0.5" /> : null}
                                 </button>
                             )

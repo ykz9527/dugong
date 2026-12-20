@@ -7,6 +7,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import ConsoleLayout from './layout'
 import ConsoleOverviewPage from './index'
+import ConsoleInboxPage from './inbox'
 import ConsoleVerifyMapPage from './map'
 import { getConsoleTab } from './tabs'
 
@@ -78,7 +79,87 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
             byRepo: []
         })),
         listBugReports: vi.fn(async () => ({ isAdmin: true, reports: [] })),
-        listDeployRuns: vi.fn(async () => ({ configured: true, runs: [] }))
+        listDeployRuns: vi.fn(async () => ({ configured: true, runs: [] })),
+        getTasks: vi.fn(async () => ({
+            tasks: [
+                {
+                    id: 't-red',
+                    namespace: 'default',
+                    title: 'Fix failing CI',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: null,
+                    branch: 'fix/ci',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-red',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: {
+                        url: 'https://github.com/ykz9527/dugong/pull/80',
+                        number: 80,
+                        state: 'open',
+                        title: 'Fix CI',
+                        headBranch: 'fix/ci',
+                        baseBranch: 'main',
+                        isDraft: false,
+                        mergeable: false,
+                        checks: 'failing',
+                        mergeState: 'unstable',
+                        checkedAt: 1
+                    },
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 50,
+                    seq: 1
+                },
+                {
+                    id: 't-green',
+                    namespace: 'default',
+                    title: 'Clean polish PR',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: null,
+                    branch: 'feat/polish',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-green',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: {
+                        url: 'https://github.com/ykz9527/dugong/pull/81',
+                        number: 81,
+                        state: 'open',
+                        title: 'Polish',
+                        headBranch: 'feat/polish',
+                        baseBranch: 'main',
+                        isDraft: false,
+                        mergeable: true,
+                        checks: 'passing',
+                        mergeState: 'clean',
+                        checkedAt: 1
+                    },
+                    handoffSummary: { version: 1, evidenceCount: 2, questionCount: 0, decision: null },
+                    autoReviewSummary: { headSha: 'abc', outcome: 'ok', majors: 0, minors: 0, pending: false },
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 100,
+                    seq: 2
+                }
+            ],
+            counts: {}
+        })),
+        getSessions: vi.fn(async () => ({ sessions: [] })),
+        mergeTaskPullRequest: vi.fn(async () => ({ task: {} })),
+        acceptTaskHandoff: vi.fn(async () => ({ task: {} }))
     } as unknown as ApiClient
 }
 
@@ -105,6 +186,7 @@ describe('console workspace', () => {
     it('matches console sub-routes to their active tab', () => {
         expect(getConsoleTab('/console').id).toBe('overview')
         expect(getConsoleTab('/console/').id).toBe('overview')
+        expect(getConsoleTab('/console/inbox').id).toBe('inbox')
         expect(getConsoleTab('/console/usage').id).toBe('usage')
         expect(getConsoleTab('/console/deploy').id).toBe('deploy')
         expect(getConsoleTab('/console/map').id).toBe('map')
@@ -161,5 +243,24 @@ describe('console workspace', () => {
         expect(await screen.findByText(/20 · 控制台工作台与验证功能地图/)).toBeInTheDocument()
         fireEvent.click(screen.getByText(/20 · 控制台工作台与验证功能地图/))
         expect(screen.getByText('docs/verify/references/features/20-console.md')).toBeInTheDocument()
+    })
+
+    it('ranks high-risk cards above low-risk cards in ConsoleInboxPage and batch-merges low-risk PRs', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        renderWithProviders(<ConsoleInboxPage />, { api })
+
+        const redRow = await screen.findByTestId('inbox-row-t-red')
+        const greenRow = await screen.findByTestId('inbox-row-t-green')
+        expect(redRow.compareDocumentPosition(greenRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+        // High-risk card cannot be batch-selected; low-risk green PR can.
+        fireEvent.click(screen.getByRole('button', { name: 'Select low risk (1)' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Batch process (1)' }))
+
+        await waitFor(() => {
+            expect(api.mergeTaskPullRequest).toHaveBeenCalledWith('t-green', { method: 'squash', deploy: false })
+        })
+        expect(await screen.findByText('Completed 1, failed 0.')).toBeInTheDocument()
     })
 })
