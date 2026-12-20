@@ -112,6 +112,12 @@ import type {
     TaskSchedule,
     TaskScheduleInput,
     TaskScheduleSlot,
+    GardenerConfig,
+    GardenerCreateConfigRequest,
+    GardenerListResponse,
+    GardenerRunResponse,
+    GardenerSpawnCardResponse,
+    GardenerUpdateConfigRequest,
     TaskTrigger,
     TaskTriggerCreateRequest,
     TaskTriggerListResponse,
@@ -2070,6 +2076,45 @@ export class ApiClient {
     async pollTaskTrigger(id: string): Promise<TaskTriggerPollResponse> {
         return await this.request<TaskTriggerPollResponse>(`/api/triggers/${encodeURIComponent(id)}/poll`, {
             method: 'POST'
+        })
+    }
+
+    /** dugong 2.0 F11: pilot-only weekly repository gardener. */
+    async getGardener(workspaceUserId: string): Promise<GardenerListResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<GardenerListResponse>(`/api/gardener?${params.toString()}`)
+    }
+
+    async createGardenerConfig(payload: GardenerCreateConfigRequest): Promise<{ config: GardenerConfig }> {
+        return await this.request<{ config: GardenerConfig }>('/api/gardener/configs', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async updateGardenerConfig(id: string, payload: GardenerUpdateConfigRequest): Promise<{ config: GardenerConfig }> {
+        return await this.request<{ config: GardenerConfig }>(`/api/gardener/configs/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async deleteGardenerConfig(id: string): Promise<{ ok: boolean }> {
+        return await this.request<{ ok: boolean }>(`/api/gardener/configs/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        })
+    }
+
+    async runGardenerScan(id: string): Promise<GardenerRunResponse> {
+        return await this.request<GardenerRunResponse>(`/api/gardener/configs/${encodeURIComponent(id)}/run`, {
+            method: 'POST'
+        })
+    }
+
+    async spawnGardenerCard(reportId: string, findingKey?: string | null): Promise<GardenerSpawnCardResponse> {
+        return await this.request<GardenerSpawnCardResponse>(`/api/gardener/reports/${encodeURIComponent(reportId)}/spawn-card`, {
+            method: 'POST',
+            body: JSON.stringify(findingKey ? { findingKey } : {})
         })
     }
 }

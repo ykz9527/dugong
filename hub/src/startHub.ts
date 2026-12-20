@@ -9,6 +9,7 @@ import { NativeNotificationComposer } from './notifications/nativeNotificationCo
 import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
 import { TaskTriggerService } from './sync/taskTriggerService'
+import { GardenerService } from './gardener/service'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
 import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
@@ -162,6 +163,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let skillRepoService: SkillRepoService | null = null
     let taskScheduler: TaskScheduler | null = null
     let taskTriggers: TaskTriggerService | null = null
+    let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
     let webServer: BunServer<WebSocketData> | null = null
@@ -601,6 +603,19 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
     taskTriggers.start()
 
+    // dugong 2.0 F11: periodic repository hygiene gardener (pilot only).
+    gardenerService = new GardenerService({
+        store,
+        pilot,
+        pickDefaultMachineId: (namespace) => {
+            const engine = syncEngine
+            if (!engine) return null
+            return engine.getOnlineMachinesByNamespace(namespace)[0]?.id ?? null
+        },
+        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+    })
+    gardenerService.start()
+
     const fcmConfig = resolveFcmConfig(config)
 
     // Build the optional FCM service early so the native-fallback probe
@@ -768,6 +783,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getTaskWorktreeReaper: () => taskWorktreeReaper,
         getTaskScheduler: () => taskScheduler,
         getTaskTriggers: () => taskTriggers,
+        getGardenerService: () => gardenerService,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
@@ -889,6 +905,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             deployer?.stop()
             taskScheduler?.stop()
             taskTriggers?.stop()
+            gardenerService?.stop()
             taskWorktreeReaper?.stop()
             skillRepoService?.stop()
             taskPrSync?.stop()

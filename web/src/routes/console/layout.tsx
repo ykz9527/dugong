@@ -41,6 +41,7 @@ export default function ConsoleLayout() {
     const trustFue = useFue('trust-dashboard')
     const skillsFue = useFue('skill-repos')
     const triggersFue = useFue('task-triggers')
+    const gardenerFue = useFue('gardener')
     const mainRef = useRef<HTMLElement>(null)
     usePageEnter(mainRef, pathname)
 
@@ -96,6 +97,7 @@ export default function ConsoleLayout() {
                                 (tab.id === 'trust' && trustFue.status !== 'acknowledged')
                                 || (tab.id === 'skills' && skillsFue.status !== 'acknowledged')
                                 || (tab.id === 'triggers' && triggersFue.status !== 'acknowledged')
+                                || (tab.id === 'gardener' && gardenerFue.status !== 'acknowledged')
                             )
                             return (
                                 <button
@@ -106,6 +108,7 @@ export default function ConsoleLayout() {
                                         if (tab.id === 'trust') trustFue.dismiss()
                                         if (tab.id === 'skills') skillsFue.dismiss()
                                         if (tab.id === 'triggers') triggersFue.dismiss()
+                                        if (tab.id === 'gardener') gardenerFue.dismiss()
                                         void navigate({ to: tab.path })
                                     }}
                                     className={`relative shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[13px] font-semibold transition-colors duration-300 ease-[var(--ease)] ${

@@ -23,6 +23,7 @@ import type { TaskWorktreeService } from '../sync/taskWorktree'
 import type { TaskWorktreeReaper } from '../sync/taskWorktreeReaper'
 import type { TaskScheduler } from '../sync/taskScheduler'
 import type { TaskTriggerService } from '../sync/taskTriggerService'
+import type { GardenerService } from '../gardener/service'
 import { getSettingsFile, readSettingsOrThrow } from '../config/settings'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
 import { createAuthRoutes } from './routes/auth'
@@ -62,6 +63,7 @@ import { createAssistantRoutes } from './routes/assistant'
 import { createCorrectionRoutes } from './routes/corrections'
 import { createTrustRoutes } from './routes/trust'
 import { createTaskTriggerRoutes } from './routes/taskTriggers'
+import { createGardenerRoutes } from './routes/gardener'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -308,6 +310,7 @@ export function createWebApp(options: {
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getTaskTriggers?: () => TaskTriggerService | null
+    getGardenerService?: () => GardenerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -524,6 +527,11 @@ export function createWebApp(options: {
         },
         getService: options.getTaskTriggers ?? (() => null)
     }))
+    app.route('/api', createGardenerRoutes({
+        store: options.store,
+        pilot: activePilot,
+        getService: options.getGardenerService ?? (() => null)
+    }))
     app.route('/api', createGitHostRoutes(configuration.dataDir))
 
     /**
@@ -668,6 +676,7 @@ export async function startWebServer(options: {
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getTaskTriggers?: () => TaskTriggerService | null
+    getGardenerService?: () => GardenerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -694,6 +703,7 @@ export async function startWebServer(options: {
         getTaskWorktreeReaper: options.getTaskWorktreeReaper,
         getTaskScheduler: options.getTaskScheduler,
         getTaskTriggers: options.getTaskTriggers,
+        getGardenerService: options.getGardenerService,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,
