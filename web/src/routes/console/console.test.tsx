@@ -166,6 +166,33 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
             ],
             counts: {}
         })),
+        getTask: vi.fn(async (id: string) => ({
+            task: {
+                id,
+                namespace: 'default',
+                title: 'Blocked without session',
+                prompt: 'Investigate dependency failure',
+                column: 'blocked',
+                machineId: 'm1',
+                workdir: '/home/kzz/dugong',
+                isolation: 'worktree',
+                worktreeName: null,
+                baseRef: null,
+                branch: null,
+                worktreePath: null,
+                spawn: { flavor: 'agy' },
+                currentSessionId: null,
+                lastRunId: null,
+                lastRunStatus: null,
+                lastError: null,
+                pullRequest: null,
+                archivedAt: null,
+                createdAt: 1,
+                updatedAt: 20,
+                seq: 3
+            },
+            runs: []
+        })),
         getSessions: vi.fn(async () => ({ sessions: [] })),
         mergeTaskPullRequest: vi.fn(async () => ({ task: {} })),
         acceptTaskHandoff: vi.fn(async () => ({ task: {} })),
@@ -453,5 +480,56 @@ describe('console workspace', () => {
         await waitFor(() => {
             expect(api.spawnGardenerCard).toHaveBeenCalledWith('rep-1', 'docs:broken-links')
         })
+    })
+
+    it('opens TaskDetailPanel for sessionless blocked tasks in ConsoleDispatchPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        api.getTasks = vi.fn(async () => ({
+            tasks: [
+                {
+                    id: 't-blocked',
+                    namespace: 'default',
+                    title: 'Blocked without session',
+                    column: 'blocked',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: null,
+                    branch: null,
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: null,
+                    lastRunId: null,
+                    lastRunStatus: null,
+                    lastError: null,
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 20,
+                    seq: 3
+                }
+            ],
+            counts: {}
+        })) as unknown as ApiClient['getTasks']
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+
+        const detailsButton = await screen.findByRole('button', { name: 'Details' })
+        fireEvent.click(detailsButton)
+        expect(await screen.findByRole('dialog')).toBeInTheDocument()
+        await waitFor(() => {
+            expect(api.getTask).toHaveBeenCalledWith('t-blocked')
+        })
+    })
+
+    it('localizes gardener finding titles and cancel button in zh-CN', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleGardenerPage />)
+
+        expect(await screen.findByText('仓库文档存在失效相对链接')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '添加巡检仓库' }))
+        expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
     })
 })

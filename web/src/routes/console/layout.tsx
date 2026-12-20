@@ -104,21 +104,21 @@ export default function ConsoleLayout() {
     return (
         <div className="flex h-full min-h-0 flex-col bg-[var(--app-bg)]" data-testid="console-layout">
             <header className="shrink-0 border-b border-[var(--app-border)] bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
-                <div className="flex items-center gap-2 px-3 py-2.5 lg:px-6">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2.5 sm:flex-nowrap lg:px-6">
                     <button
                         type="button"
                         onClick={() => void navigate({ to: '/sessions' })}
                         aria-label={t('common.back')}
-                        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] split:hidden"
+                        className="order-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] split:hidden"
                     >
                         <BackIcon />
                     </button>
-                    <h1 className="mr-1 shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[-0.02em] text-[var(--app-fg)]">
+                    <h1 className="order-1 mr-auto shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[-0.02em] text-[var(--app-fg)] sm:mr-1">
                         {t('console.title')}
                     </h1>
                     <nav
                         aria-label={t('console.title')}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto py-0.5"
+                        className="order-3 flex w-full min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 sm:order-2 sm:w-auto sm:flex-1"
                     >
                         {visibleTabs.map((tab) => {
                             const active = activeTab.id === tab.id
@@ -172,7 +172,7 @@ export default function ConsoleLayout() {
                     <button
                         type="button"
                         onClick={() => void navigate({ to: '/settings' })}
-                        className="pw-ghost-sweep inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)]"
+                        className="pw-ghost-sweep order-2 inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)] sm:order-3"
                     >
                         <GearIcon />
                         <span className="hidden sm:inline">{t('console.preferences')}</span>

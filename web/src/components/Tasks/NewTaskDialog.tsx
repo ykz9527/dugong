@@ -393,7 +393,7 @@ export function NewTaskDialog(props: {
                         ) : null}
 
                         <div className={`flex flex-col gap-1.5 ${isAdopting ? 'hidden' : ''}`}>
-                            <div className="grid grid-cols-2 gap-x-5">
+                            <div className={isolation === 'worktree' ? 'grid grid-cols-2 gap-x-5' : 'grid grid-cols-1'}>
                                 <label className="flex min-w-0 flex-col gap-1.5">
                                     <span className={labelClass}>{t('board.new.isolation')}</span>
                                     <SelectControl
@@ -411,17 +411,18 @@ export function NewTaskDialog(props: {
                                     </SelectControl>
                                 </label>
 
-                                <label className="flex min-w-0 flex-col gap-1.5">
-                                    <span className={labelClass}>{t('board.new.baseRef')}</span>
-                                    <input
-                                        type="text"
-                                        value={baseRef}
-                                        onChange={(event) => setBaseRef(event.target.value)}
-                                        placeholder={t('board.new.baseRefPlaceholder')}
-                                        disabled={isolation !== 'worktree'}
-                                        className={`${fieldClass} disabled:opacity-50`}
-                                    />
-                                </label>
+                                {isolation === 'worktree' ? (
+                                    <label className="flex min-w-0 flex-col gap-1.5">
+                                        <span className={labelClass}>{t('board.new.baseRef')}</span>
+                                        <input
+                                            type="text"
+                                            value={baseRef}
+                                            onChange={(event) => setBaseRef(event.target.value)}
+                                            placeholder={t('board.new.baseRefPlaceholder')}
+                                            className={fieldClass}
+                                        />
+                                    </label>
+                                ) : null}
                             </div>
                             {!manualIsolation && workdir.trim() ? (
                                 <span className="text-[13px] text-[var(--app-hint)]">

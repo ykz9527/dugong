@@ -380,4 +380,15 @@ describe('New task composer', () => {
         expect(await screen.findByRole('dialog', { name: 'New task' })).toBeTruthy()
         expect(screen.queryByRole('alert')).toBeNull()
     })
+
+    it('hides base ref input when isolation is simple and shows it for worktree', async () => {
+        renderComposer(makeApi([]))
+        fireEvent.click(await screen.findByRole('button', { name: 'New task' }))
+
+        expect(screen.queryByLabelText('Base ref')).toBeNull()
+        fireEvent.change(screen.getByLabelText('Isolation'), { target: { value: 'worktree' } })
+        expect(screen.getByLabelText('Base ref')).toBeTruthy()
+        fireEvent.change(screen.getByLabelText('Isolation'), { target: { value: 'simple' } })
+        expect(screen.queryByLabelText('Base ref')).toBeNull()
+    })
 })

@@ -132,5 +132,9 @@ describe('lanes', () => {
         // Non-running cards waiting on CI show CI running rather than stale progress.
         const waitingCi = task({ column: 'review', pullRequest: pull({ checks: 'pending', mergeState: 'unknown' }), progress: withPct })
         expect(noteForTask(waitingCi, 'working')).toEqual({ key: 'lanes.note.ciRunning', red: false })
+
+        // Blocked cards with no PR problem explain why they are in needs-you.
+        const blocked = task({ column: 'blocked' })
+        expect(noteForTask(blocked, 'needs-you')).toEqual({ key: 'console.inbox.tag.blocked', red: true })
     })
 })

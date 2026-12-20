@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { lazy, Suspense, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { readableError } from '@/api/client'
 import { StatusDot } from '@/components/Tasks/StatusDot'
 import type { TaskLane } from '@/components/Tasks/lanes'
+import { useTaskLifecycle } from '@/components/Tasks/useTaskLifecycle'
 import {
     SettingsPageContent,
     settingsPillClass,
@@ -26,6 +27,8 @@ import {
     type InboxItem
 } from './inboxScoring'
 import { buildProjectOverview, type ProjectGroup } from './projectOverview'
+
+const TaskDetailPanel = lazy(() => import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
 
 const BYTES_PER_GIB = 1024 * 1024 * 1024
 const MAX_PREVIEW_TASKS_PER_PROJECT = 4
@@ -78,6 +81,8 @@ export default function ConsoleDispatchPage() {
     const [batchResult, setBatchResult] = useState<BatchResult | null>(null)
     const [showCompletedProjects, setShowCompletedProjects] = useState(false)
     const [expandedProjects, setExpandedProjects] = useState<Record<string, boolean>>({})
+    const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+    const lifecycle = useTaskLifecycle(api)
 
     const worktreesQuery = useQuery({
         queryKey: queryKeys.machineWorktrees,
@@ -241,13 +246,16 @@ export default function ConsoleDispatchPage() {
         setBatchBusy(false)
     }
 
-    const openTaskSession = (sessionId: string | null) => {
-        if (!sessionId) return
-        void navigate({
-            to: '/sessions/$sessionId',
-            params: { sessionId },
-            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-        })
+    const openTaskTarget = (taskId: string, sessionId: string | null) => {
+        if (sessionId) {
+            void navigate({
+                to: '/sessions/$sessionId',
+                params: { sessionId },
+                ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+            })
+            return
+        }
+        setDetailTaskId(taskId)
     }
 
     return (
@@ -353,9 +361,8 @@ export default function ConsoleDispatchPage() {
                                             <StatusDot column={item.task.column} />
                                             <button
                                                 type="button"
-                                                disabled={!item.task.currentSessionId}
-                                                onClick={() => openTaskSession(item.task.currentSessionId)}
-                                                className="min-w-0 truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline disabled:cursor-default disabled:no-underline"
+                                                onClick={() => openTaskTarget(item.task.id, item.task.currentSessionId)}
+                                                className="min-w-0 cursor-pointer truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline"
                                             >
                                                 {item.task.title}
                                             </button>
@@ -414,15 +421,15 @@ export default function ConsoleDispatchPage() {
                                                 {t('console.inbox.action.accept')}
                                             </Button>
                                         ) : null}
-                                        {item.task.currentSessionId ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => openTaskSession(item.task.currentSessionId)}
-                                                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                                            >
-                                                {t('console.dispatch.action.openSession')}
-                                            </button>
-                                        ) : null}
+                                        <button
+                                            type="button"
+                                            onClick={() => openTaskTarget(item.task.id, item.task.currentSessionId)}
+                                            className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                                        >
+                                            {item.task.currentSessionId
+                                                ? t('console.dispatch.action.openSession')
+                                                : t('console.dispatch.action.details')}
+                                        </button>
                                     </div>
                                 </div>
                             )
@@ -476,12 +483,24 @@ export default function ConsoleDispatchPage() {
                                         [group.workdir]: !prev[group.workdir],
                                     }))
                                 }
-                                onOpenSession={openTaskSession}
+                                onOpenTask={openTaskTarget}
                             />
                         ))}
                     </div>
                 )}
             </section>
+
+            {detailTaskId ? (
+                <Suspense fallback={null}>
+                    <TaskDetailPanel
+                        api={api}
+                        taskId={detailTaskId}
+                        lifecycle={lifecycle}
+                        onClose={() => setDetailTaskId(null)}
+                        onNavigate={() => setDetailTaskId(null)}
+                    />
+                </Suspense>
+            ) : null}
         </SettingsPageContent>
     )
 }
@@ -490,10 +509,10 @@ function ProjectOverviewCard(props: {
     group: ProjectGroup
     expanded: boolean
     onToggleExpand: () => void
-    onOpenSession: (sessionId: string | null) => void
+    onOpenTask: (taskId: string, sessionId: string | null) => void
 }) {
     const { t } = useTranslation()
-    const { group, expanded, onToggleExpand, onOpenSession } = props
+    const { group, expanded, onToggleExpand, onOpenTask } = props
     const activeCount = group.activeTasks.length
     const attentionCount = group.counts.needsYou + group.counts.inReview
     const barTotal = Math.max(1, activeCount)
@@ -581,9 +600,8 @@ function ProjectOverviewCard(props: {
                             <button
                                 key={entry.task.id}
                                 type="button"
-                                disabled={!entry.task.currentSessionId}
-                                onClick={() => onOpenSession(entry.task.currentSessionId)}
-                                className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-2 text-left text-[12.5px] transition-colors last:border-b-0 hover:text-[var(--app-link)] disabled:cursor-default"
+                                onClick={() => onOpenTask(entry.task.id, entry.task.currentSessionId)}
+                                className="flex cursor-pointer items-center justify-between gap-2 border-b border-[var(--app-border)] py-2 text-left text-[12.5px] transition-colors last:border-b-0 hover:text-[var(--app-link)]"
                             >
                                 <span className="flex min-w-0 items-center gap-2">
                                     <StatusDot column={entry.task.column} />
