@@ -115,11 +115,11 @@ const SettingsTrustPage = lazyRouteComponent(() => import('@/routes/settings/tru
 const SettingsSkillsPage = lazyRouteComponent(() => import('@/routes/settings/skills'))
 const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/settings/bug-reports'))
 const ConsoleLayout = lazyRouteComponent(() => import('@/routes/console/layout'))
-const ConsoleOverviewPage = lazyRouteComponent(() => import('@/routes/console'))
-const ConsoleInboxPage = lazyRouteComponent(() => import('@/routes/console/inbox'))
+const ConsoleDispatchPage = lazyRouteComponent(() => import('@/routes/console'))
+const ConsoleAutomationPage = lazyRouteComponent(() => import('@/routes/console/automation'))
+const ConsoleKnowledgePage = lazyRouteComponent(() => import('@/routes/console/knowledge'))
 const ConsoleTriggersPage = lazyRouteComponent(() => import('@/routes/console/triggers'))
 const ConsoleGardenerPage = lazyRouteComponent(() => import('@/routes/console/gardener'))
-const ConsoleVerifyMapPage = lazyRouteComponent(() => import('@/routes/console/map'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
 
 function BackIcon(props: { className?: string }) {
@@ -1214,13 +1214,28 @@ const consoleRoute = createRoute({
 const consoleIndexRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: '/',
-    component: ConsoleOverviewPage,
+    component: ConsoleDispatchPage,
 })
 
 const consoleInboxRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'inbox',
-    component: ConsoleInboxPage,
+    beforeLoad: () => {
+        throw redirect({ to: '/console', replace: true })
+    },
+    component: ConsoleDispatchPage,
+})
+
+const consoleAutomationRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'automation',
+    component: ConsoleAutomationPage,
+})
+
+const consoleKnowledgeRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'knowledge',
+    component: ConsoleKnowledgePage,
 })
 
 const consoleUsageRoute = createRoute({
@@ -1244,12 +1259,21 @@ const consoleSkillsRoute = createRoute({
 const consoleTriggersRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'triggers',
+    validateSearch: (search: Record<string, unknown>): { create?: 'github_issue_label' | 'github_ci_failure' } => {
+        const raw = search.create
+        if (raw === 'github_issue_label' || raw === 'github_ci_failure') return { create: raw }
+        return {}
+    },
     component: ConsoleTriggersPage,
 })
 
 const consoleGardenerRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'gardener',
+    validateSearch: (search: Record<string, unknown>): { create?: boolean } => {
+        if (search.create === true || search.create === 'true' || search.create === '1') return { create: true }
+        return {}
+    },
     component: ConsoleGardenerPage,
 })
 
@@ -1265,12 +1289,6 @@ const consoleDeployRoute = createRoute({
     validateSearch: (search: Record<string, unknown>): { report?: string } =>
         typeof search.report === 'string' && search.report ? { report: search.report } : {},
     component: SettingsBugReportsPage,
-})
-
-const consoleMapRoute = createRoute({
-    getParentRoute: () => consoleRoute,
-    path: 'map',
-    component: ConsoleVerifyMapPage,
 })
 
 const sessionsIndexRoute = createRoute({
@@ -1546,6 +1564,8 @@ export const routeTree = rootRoute.addChildren([
     consoleRoute.addChildren([
         consoleIndexRoute,
         consoleInboxRoute,
+        consoleAutomationRoute,
+        consoleKnowledgeRoute,
         consoleUsageRoute,
         consoleTrustRoute,
         consoleSkillsRoute,
@@ -1553,7 +1573,6 @@ export const routeTree = rootRoute.addChildren([
         consoleGardenerRoute,
         consoleMachinesRoute,
         consoleDeployRoute,
-        consoleMapRoute,
     ]),
     browseRoute,
     settingsRoute.addChildren([

@@ -2,15 +2,18 @@ import { useEffect, useMemo, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { FueDot } from '@/components/Fue'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
+import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
+import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useFue } from '@/lib/use-fue'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
 import { buildReviewInbox } from './inboxScoring'
-import { consoleTabs, getConsoleTab } from './tabs'
+import { consoleTabs, getConsoleTab, isConsoleSubTabActive } from './tabs'
 
 function BackIcon() {
     return (
@@ -35,13 +38,13 @@ export default function ConsoleLayout() {
     const navigate = useNavigate()
     const pathname = useLocation({ select: (location) => location.pathname })
     const { activeUser } = useActiveWorkspaceUser(api)
+    const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
+    const reporterId = useBugReporterId()
     const consoleFue = useFue('console-workspace')
-    const trustFue = useFue('trust-dashboard')
-    const skillsFue = useFue('skill-repos')
-    const triggersFue = useFue('task-triggers')
-    const gardenerFue = useFue('gardener')
+    const automationFue = useFue('console-automation')
+    const knowledgeFue = useFue('console-knowledge')
     const mainRef = useRef<HTMLElement>(null)
     usePageEnter(mainRef, pathname)
 
@@ -57,25 +60,51 @@ export default function ConsoleLayout() {
     const activeTab = getConsoleTab(pathname)
 
     const inboxSummary = useMemo(() => {
-        if (!isPilot) return { count: 0, hasHighRisk: false }
         const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
         const items = buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
         return {
             count: items.length,
-            hasHighRisk: items.some((item) => item.riskLevel === 'high')
+            hasHighRisk: items.some((item) => item.riskLevel === 'high'),
         }
-    }, [isPilot, sessions, tasks])
+    }, [sessions, tasks])
+
+    const mineReports = useBugReportList(api, reporterId, 'mine')
+    const isAdmin = mineReports.data?.isAdmin === true
+    const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
+
+    const hasSystemAlert = useMemo(() => {
+        for (const machine of machines) {
+            if (!machine.active) continue
+            const health = machine.health
+            if (health?.diskFreeBytes !== undefined && health?.diskTotalBytes !== undefined && health.diskTotalBytes > 0) {
+                const usedPct = Math.round(((health.diskTotalBytes - health.diskFreeBytes) / health.diskTotalBytes) * 100)
+                if (((health.diskMinFreeBytes ?? 0) > 0 && health.diskFreeBytes < health.diskMinFreeBytes!) || usedPct >= 95) {
+                    return true
+                }
+            }
+        }
+        const activeDeploys = (deploys.data?.runs ?? []).some(
+            (run) => run.status === 'ready' || run.status === 'checking' || run.status === 'deploying' || run.status === 'watching'
+        )
+        return activeDeploys
+    }, [machines, deploys.data])
 
     const visibleTabs = consoleTabs.filter((tab) => {
-        if ('ownerOnly' in tab && tab.ownerOnly && !isOwner) return false
-        if ('pilotOnly' in tab && tab.pilotOnly && !isPilot) return false
+        if (tab.ownerOnly && !isOwner) return false
+        if (tab.pilotOnly && !isPilot) return false
+        return true
+    })
+
+    const visibleSubTabs = (activeTab.subTabs ?? []).filter((sub) => {
+        if (sub.ownerOnly && !isOwner) return false
+        if (sub.pilotOnly && !isPilot) return false
         return true
     })
 
     return (
         <div className="flex h-full min-h-0 flex-col bg-[var(--app-bg)]" data-testid="console-layout">
-            <header className="shrink-0 border-b border-[var(--app-rule)] bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
-                <div className="flex flex-wrap items-center gap-2 px-3 py-2.5 lg:px-6">
+            <header className="shrink-0 border-b border-[var(--app-border)] bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
+                <div className="flex items-center gap-2 px-3 py-2.5 lg:px-6">
                     <button
                         type="button"
                         onClick={() => void navigate({ to: '/sessions' })}
@@ -84,7 +113,7 @@ export default function ConsoleLayout() {
                     >
                         <BackIcon />
                     </button>
-                    <h1 className="mr-1 shrink-0 text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">
+                    <h1 className="mr-1 shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[-0.02em] text-[var(--app-fg)]">
                         {t('console.title')}
                     </h1>
                     <nav
@@ -94,10 +123,8 @@ export default function ConsoleLayout() {
                         {visibleTabs.map((tab) => {
                             const active = activeTab.id === tab.id
                             const showDot = !active && (
-                                (tab.id === 'trust' && trustFue.status !== 'acknowledged')
-                                || (tab.id === 'skills' && skillsFue.status !== 'acknowledged')
-                                || (tab.id === 'triggers' && triggersFue.status !== 'acknowledged')
-                                || (tab.id === 'gardener' && gardenerFue.status !== 'acknowledged')
+                                (tab.id === 'automation' && automationFue.status !== 'acknowledged')
+                                || (tab.id === 'knowledge' && knowledgeFue.status !== 'acknowledged')
                             )
                             return (
                                 <button
@@ -105,20 +132,18 @@ export default function ConsoleLayout() {
                                     type="button"
                                     aria-current={active ? 'page' : undefined}
                                     onClick={() => {
-                                        if (tab.id === 'trust') trustFue.dismiss()
-                                        if (tab.id === 'skills') skillsFue.dismiss()
-                                        if (tab.id === 'triggers') triggersFue.dismiss()
-                                        if (tab.id === 'gardener') gardenerFue.dismiss()
+                                        if (tab.id === 'automation') automationFue.dismiss()
+                                        if (tab.id === 'knowledge') knowledgeFue.dismiss()
                                         void navigate({ to: tab.path })
                                     }}
-                                    className={`relative shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[13px] font-semibold transition-colors duration-300 ease-[var(--ease)] ${
+                                    className={`relative shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-[13px] font-semibold transition-colors duration-300 ease-[var(--ease)] ${
                                         active
                                             ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
                                             : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
                                     }`}
                                 >
                                     <span>{t(tab.labelKey)}</span>
-                                    {tab.id === 'inbox' && inboxSummary.count > 0 ? (
+                                    {tab.id === 'dispatch' && inboxSummary.count > 0 ? (
                                         <span
                                             className={`ml-1.5 tabular-nums ${
                                                 active
@@ -131,6 +156,14 @@ export default function ConsoleLayout() {
                                             {inboxSummary.count}
                                         </span>
                                     ) : null}
+                                    {tab.id === 'system' && hasSystemAlert ? (
+                                        <span
+                                            aria-label={t('console.system.alertBadge')}
+                                            className={`ml-1 font-bold ${active ? 'opacity-90' : 'text-[var(--app-accent)]'}`}
+                                        >
+                                            !
+                                        </span>
+                                    ) : null}
                                     {showDot ? <FueDot pulsing className="-right-0.5 -top-0.5" /> : null}
                                 </button>
                             )
@@ -139,17 +172,51 @@ export default function ConsoleLayout() {
                     <button
                         type="button"
                         onClick={() => void navigate({ to: '/settings' })}
-                        className="pw-ghost-sweep inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)]"
+                        className="pw-ghost-sweep inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)]"
                     >
                         <GearIcon />
-                        <span>{t('console.preferences')}</span>
+                        <span className="hidden sm:inline">{t('console.preferences')}</span>
                     </button>
                 </div>
             </header>
 
-            <main ref={mainRef} className="app-scroll-y min-h-0 flex-1">
-                <div className="mx-auto w-full max-w-[720px] px-4 pb-2 pt-6 lg:px-8 lg:pt-7">
-                    <h2 className="pw-title text-[var(--app-fg)]">{t(activeTab.titleKey)}</h2>
+            <main ref={mainRef} className="app-scroll-y min-h-0 flex-1 [--settings-max-w:920px]">
+                <div className="mx-auto w-full max-w-[920px] px-4 pt-6 lg:px-8 lg:pt-7">
+                    <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--app-rule)] pb-4">
+                        <div className="min-w-0 max-w-[66ch]">
+                            <p className="pw-eyebrow text-[var(--app-hint)]">{t(activeTab.eyebrowKey)}</p>
+                            <h2 className="pw-title mt-1 text-[var(--app-fg)]">{t(activeTab.titleKey)}</h2>
+                            <p className="mt-1.5 text-[13.5px] leading-relaxed text-[var(--app-hint)]">
+                                {t(activeTab.leadKey)}
+                            </p>
+                        </div>
+                        {visibleSubTabs.length > 1 ? (
+                            <div
+                                className="flex shrink-0 flex-wrap items-center gap-1.5"
+                                role="navigation"
+                                aria-label={t(activeTab.titleKey)}
+                            >
+                                {visibleSubTabs.map((sub) => {
+                                    const subActive = isConsoleSubTabActive(pathname, sub)
+                                    return (
+                                        <button
+                                            key={sub.id}
+                                            type="button"
+                                            aria-current={subActive ? 'page' : undefined}
+                                            onClick={() => void navigate({ to: sub.path })}
+                                            className={`shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-semibold transition-colors duration-200 ${
+                                                subActive
+                                                    ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                    : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                            }`}
+                                        >
+                                            {t(sub.labelKey)}
+                                        </button>
+                                    )
+                                })}
+                            </div>
+                        ) : null}
+                    </div>
                 </div>
                 <Outlet />
             </main>

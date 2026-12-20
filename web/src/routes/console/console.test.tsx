@@ -1,16 +1,16 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import ConsoleLayout from './layout'
-import ConsoleOverviewPage from './index'
-import ConsoleInboxPage from './inbox'
+import ConsoleDispatchPage from './index'
+import ConsoleAutomationPage from './automation'
+import ConsoleKnowledgePage from './knowledge'
 import ConsoleTriggersPage from './triggers'
 import ConsoleGardenerPage from './gardener'
-import ConsoleVerifyMapPage from './map'
 import { getConsoleTab } from './tabs'
 
 const { navigate, locationState } = vi.hoisted(() => ({
@@ -302,87 +302,102 @@ describe('console workspace', () => {
         locationState.pathname = '/console'
     })
 
-    it('matches console sub-routes to their active tab', () => {
-        expect(getConsoleTab('/console').id).toBe('overview')
-        expect(getConsoleTab('/console/').id).toBe('overview')
-        expect(getConsoleTab('/console/inbox').id).toBe('inbox')
-        expect(getConsoleTab('/console/triggers').id).toBe('triggers')
-        expect(getConsoleTab('/console/gardener').id).toBe('gardener')
-        expect(getConsoleTab('/console/usage').id).toBe('usage')
-        expect(getConsoleTab('/console/deploy').id).toBe('deploy')
-        expect(getConsoleTab('/console/map').id).toBe('map')
+    it('matches console sub-routes to their parent 4-section tab', () => {
+        expect(getConsoleTab('/console').id).toBe('dispatch')
+        expect(getConsoleTab('/console/').id).toBe('dispatch')
+        expect(getConsoleTab('/console/inbox').id).toBe('dispatch')
+        expect(getConsoleTab('/console/automation').id).toBe('automation')
+        expect(getConsoleTab('/console/triggers').id).toBe('automation')
+        expect(getConsoleTab('/console/gardener').id).toBe('automation')
+        expect(getConsoleTab('/console/knowledge').id).toBe('knowledge')
+        expect(getConsoleTab('/console/skills').id).toBe('knowledge')
+        expect(getConsoleTab('/console/trust').id).toBe('knowledge')
+        expect(getConsoleTab('/console/machines').id).toBe('system')
+        expect(getConsoleTab('/console/usage').id).toBe('system')
+        expect(getConsoleTab('/console/deploy').id).toBe('system')
     })
 
-    it('renders pilot and owner tabs in ConsoleLayout and switches tabs cleanly', async () => {
+    it('renders 4 scenario tabs in ConsoleLayout for pilot users and switches cleanly', async () => {
         setActiveWorkspaceUserId('u-pilot')
         renderWithProviders(<ConsoleLayout />)
 
-        expect(await screen.findByRole('button', { name: 'Feature map' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Trust' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Usage' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Overview' })).toHaveAttribute('aria-current', 'page')
+        expect(await screen.findByRole('button', { name: 'Automation' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /Dispatch/ })).toHaveAttribute('aria-current', 'page')
+        expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: /System/ })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Skills' }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/console/skills' })
+        fireEvent.click(screen.getByRole('button', { name: 'Skills & Lessons' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/knowledge' })
 
         fireEvent.click(screen.getByRole('button', { name: 'Preferences' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
     })
 
-    it('hides pilot-only and owner-only tabs for non-pilot tenant users', async () => {
+    it('hides Automation for non-pilot users and shows System sub-tabs on system routes', async () => {
         setActiveWorkspaceUserId('u-pilot')
+        locationState.pathname = '/console/machines'
         renderWithProviders(<ConsoleLayout />, {
             api: makeApi({ pilot: false }),
             token: makeToken('tenant')
         })
 
         await waitFor(() => {
-            expect(screen.queryByRole('button', { name: 'Usage' })).toBeNull()
-            expect(screen.queryByRole('button', { name: 'Trust' })).toBeNull()
-            expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
+            expect(screen.queryByRole('button', { name: 'Automation' })).toBeNull()
         })
-        expect(screen.getByRole('button', { name: 'Skills' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Machines' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Machines & disk' })).toHaveAttribute('aria-current', 'page')
+        expect(screen.queryByRole('button', { name: 'Model quotas' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Feedback & updates' })).toBeInTheDocument()
     })
 
-    it('renders live KPI metrics and reclaim action in ConsoleOverviewPage', async () => {
-        setActiveWorkspaceUserId('u-pilot')
-        renderWithProviders(<ConsoleOverviewPage />)
-
-        expect(await screen.findByText('90%')).toBeInTheDocument()
-        expect(await screen.findByText('2 finished worktrees ready to reclaim')).toBeInTheDocument()
-        fireEvent.click(screen.getByText('2 finished worktrees ready to reclaim'))
-        expect(navigate).toHaveBeenCalledWith({ to: '/console/machines' })
-    })
-
-    it('loads real docs/verify feature map entries and filters them in ConsoleVerifyMapPage', async () => {
-        setActiveWorkspaceUserId('u-pilot')
-        renderWithProviders(<ConsoleVerifyMapPage />)
-
-        const search = await screen.findByRole('searchbox')
-        fireEvent.change(search, { target: { value: '/console' } })
-        expect(await screen.findByText(/20 · 控制台工作台与验证功能地图/)).toBeInTheDocument()
-        fireEvent.click(screen.getByText(/20 · 控制台工作台与验证功能地图/))
-        expect(screen.getByText('docs/verify/references/features/20-console.md')).toBeInTheDocument()
-    })
-
-    it('ranks high-risk cards above low-risk cards in ConsoleInboxPage and batch-merges low-risk PRs', async () => {
+    it('renders low-disk alert, waiting queue, quick merge, and project panorama in ConsoleDispatchPage', async () => {
         setActiveWorkspaceUserId('u-pilot')
         const api = makeApi()
-        renderWithProviders(<ConsoleInboxPage />, { api })
+        renderWithProviders(<ConsoleDispatchPage />, { api })
 
-        const redRow = await screen.findByTestId('inbox-row-t-red')
-        const greenRow = await screen.findByTestId('inbox-row-t-green')
-        expect(redRow.compareDocumentPosition(greenRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+        expect(await screen.findByTestId('dispatch-system-alert')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: 'Open System →' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/machines' })
 
-        // High-risk card cannot be batch-selected; low-risk green PR can.
-        fireEvent.click(screen.getByRole('button', { name: 'Select low risk (1)' }))
-        fireEvent.click(screen.getByRole('button', { name: 'Batch process (1)' }))
+        const projectsSection = await screen.findByTestId('dispatch-projects-section')
+        const waitingSection = screen.getByTestId('dispatch-waiting-section')
+        expect(projectsSection).toHaveTextContent('dugong')
+        expect(within(waitingSection).getByText('Fix failing CI')).toBeInTheDocument()
+        expect(within(waitingSection).getByText('Clean polish PR')).toBeInTheDocument()
+        expect(within(projectsSection).getByText('Fix failing CI')).toBeInTheDocument()
 
+        fireEvent.click(screen.getByRole('button', { name: 'Merge' }))
         await waitFor(() => {
             expect(api.mergeTaskPullRequest).toHaveBeenCalledWith('t-green', { method: 'squash', deploy: false })
         })
-        expect(await screen.findByText('Completed 1, failed 0.')).toBeInTheDocument()
+    })
+
+    it('renders 3 scenario cards and active rules in ConsoleAutomationPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        renderWithProviders(<ConsoleAutomationPage />, { api })
+
+        expect(await screen.findByText('Auto-triage broken main CI')).toBeInTheDocument()
+        expect(screen.getByText('Start labeled GitHub issues')).toBeInTheDocument()
+        expect(screen.getByText('Weekly repository hygiene scan')).toBeInTheDocument()
+        expect(await screen.findByText(/Weekly hygiene · dugong/)).toBeInTheDocument()
+        expect(screen.getByText(/Issue label watch · ykz9527\/dugong/)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Check now' }))
+        await waitFor(() => {
+            expect(api.pollTaskTrigger).toHaveBeenCalledWith('tr-1')
+        })
+    })
+
+    it('renders skill repos, lesson ledger, and 30d trends in ConsoleKnowledgePage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        renderWithProviders(<ConsoleKnowledgePage />)
+
+        expect(await screen.findByText('deck-toolkit')).toBeInTheDocument()
+        expect(await screen.findByText('90%')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '+ Manage skill repos' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/skills' })
     })
 
     it('lists triggers, polls on demand, creates a new rule, and opens spawned sessions in ConsoleTriggersPage', async () => {

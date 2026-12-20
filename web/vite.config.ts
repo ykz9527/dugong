@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -103,129 +103,6 @@ function brotliAssets(): Plugin {
     }
 }
 
-const VERIFY_FEATURE_MAP_VIRTUAL_ID = 'virtual:verify-feature-map'
-const RESOLVED_VERIFY_FEATURE_MAP_ID = `\0${VERIFY_FEATURE_MAP_VIRTUAL_ID}`
-
-function parseMarkdownSection(content: string, heading: string): string {
-    const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    const startMatch = new RegExp(`^##\\s+${escaped}\\s*$`, 'm').exec(content)
-    if (!startMatch) return ''
-    const rest = content.slice(startMatch.index + startMatch[0].length)
-    const nextMatch = /^##\s+/m.exec(rest)
-    return (nextMatch ? rest.slice(0, nextMatch.index) : rest).trim()
-}
-
-function parseBulletLines(section: string): string[] {
-    return section
-        .split('\n')
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith('- '))
-        .map((line) => line.slice(2).trim())
-        .filter(Boolean)
-}
-
-function loadVerifyFeatureMapPayload(repoRoot: string): string {
-    const featuresDir = resolve(repoRoot, 'docs/verify/references/features')
-    const journeysPath = resolve(repoRoot, 'docs/verify/references/journeys.md')
-    const features: Array<{
-        file: string
-        id: string
-        title: string
-        routes: string[]
-        components: string[]
-        subFeatures: string[]
-        howToReach: string[]
-        howToDrive: string
-        pitfalls: string[]
-    }> = []
-
-    if (existsSync(featuresDir)) {
-        const files = readdirSync(featuresDir).filter((name) => name.endsWith('.md')).sort()
-        for (const file of files) {
-            const raw = readFileSync(join(featuresDir, file), 'utf8')
-            let id = file.replace(/\.md$/, '')
-            const routes: string[] = []
-            const components: string[] = []
-            const fm = /^---\n([\s\S]*?)\n---/.exec(raw)
-            if (fm) {
-                let listKey: 'routes' | 'components' | null = null
-                for (const line of fm[1].split('\n')) {
-                    const trimmed = line.trimEnd()
-                    if (/^id:\s*/.test(trimmed)) {
-                        id = trimmed.replace(/^id:\s*/, '').trim() || id
-                        listKey = null
-                    } else if (/^routes:\s*$/.test(trimmed)) {
-                        listKey = 'routes'
-                    } else if (/^components:\s*$/.test(trimmed)) {
-                        listKey = 'components'
-                    } else if (listKey && /^\s+-\s+/.test(trimmed)) {
-                        const value = trimmed.replace(/^\s+-\s+/, '').trim()
-                        if (value) {
-                            if (listKey === 'routes') routes.push(value)
-                            else components.push(value)
-                        }
-                    } else if (/^[a-zA-Z0-9_-]+:/.test(trimmed)) {
-                        listKey = null
-                    }
-                }
-            }
-            const titleMatch = /^#\s+(.+)$/m.exec(raw)
-            const title = titleMatch ? titleMatch[1].trim() : id
-            features.push({
-                file,
-                id,
-                title,
-                routes,
-                components,
-                subFeatures: parseBulletLines(parseMarkdownSection(raw, '子功能')),
-                howToReach: parseBulletLines(parseMarkdownSection(raw, '怎么到达')),
-                howToDrive: parseMarkdownSection(raw, '怎么驱动'),
-                pitfalls: parseBulletLines(parseMarkdownSection(raw, '哪里容易骗人')),
-            })
-        }
-    }
-
-    const journeys: Array<{ id: string; title: string; summary: string }> = []
-    if (existsSync(journeysPath)) {
-        const raw = readFileSync(journeysPath, 'utf8')
-        const headingRe = /^##\s+(.+)$/gm
-        const headings: Array<{ title: string; start: number; end: number }> = []
-        for (const m of raw.matchAll(headingRe)) {
-            headings.push({ title: m[1].trim(), start: m.index ?? 0, end: (m.index ?? 0) + m[0].length })
-        }
-        for (let i = 0; i < headings.length; i += 1) {
-            const current = headings[i]
-            const nextStart = i + 1 < headings.length ? headings[i + 1].start : raw.length
-            const body = raw.slice(current.end, nextStart).trim()
-            const firstLine = body.split('\n').map((l) => l.trim()).find((l) => l && !l.startsWith('```')) ?? ''
-            journeys.push({
-                id: `journey-${i + 1}`,
-                title: current.title,
-                summary: firstLine.replace(/^[-*]\s+/, ''),
-            })
-        }
-    }
-
-    return `export const verifyFeatureMap = ${JSON.stringify(features)};\nexport const verifyJourneys = ${JSON.stringify(journeys)};\n`
-}
-
-function verifyFeatureMapPlugin(): Plugin {
-    const repoRoot = resolve(__dirname, '..')
-    return {
-        name: 'verify-feature-map',
-        resolveId(id) {
-            if (id === VERIFY_FEATURE_MAP_VIRTUAL_ID) return RESOLVED_VERIFY_FEATURE_MAP_ID
-            return null
-        },
-        load(id) {
-            if (id === RESOLVED_VERIFY_FEATURE_MAP_ID) {
-                return loadVerifyFeatureMapPayload(repoRoot)
-            }
-            return null
-        },
-    }
-}
-
 const base = process.env.VITE_BASE_URL || '/'
 const shareAction = shareTargetPathnameFromBase(base)
 const hubTarget = process.env.VITE_HUB_PROXY || 'http://127.0.0.1:3006'
@@ -294,7 +171,6 @@ export default defineConfig({
     },
     plugins: [
         react(),
-        verifyFeatureMapPlugin(),
         spaFallback(),
         collectPrecachedAssets(),
         brotliAssets(),

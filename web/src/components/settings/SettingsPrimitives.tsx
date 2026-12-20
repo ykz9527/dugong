@@ -64,7 +64,7 @@ export function CheckIcon(props: { className?: string }) {
 
 export function SettingsPageContent(props: { children: ReactNode }) {
     return (
-        <div className="mx-auto w-full max-w-[720px] space-y-9 px-4 pb-10 pt-4 lg:px-8 lg:pt-2">
+        <div className="mx-auto w-full max-w-[var(--settings-max-w,720px)] space-y-9 px-4 pb-10 pt-4 lg:px-8 lg:pt-2">
             {props.children}
         </div>
     )

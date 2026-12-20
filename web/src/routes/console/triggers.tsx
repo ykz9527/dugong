@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useNavigate } from '@tanstack/react-router'
+import { useLocation, useNavigate } from '@tanstack/react-router'
 import {
     CREATABLE_AGENT_FLAVORS,
     TASK_TRIGGER_DEFAULT_BRANCH,
@@ -112,9 +112,24 @@ export default function ConsoleTriggersPage() {
         retry: false
     })
 
-    const [showForm, setShowForm] = useState(false)
+    const searchStr = useLocation({ select: (loc) => (loc as { searchStr?: string }).searchStr ?? '' })
+    const initialCreateKind = useMemo<TaskTriggerKind | null>(() => {
+        const raw = new URLSearchParams(searchStr).get('create')
+        if (raw === 'github_issue_label' || raw === 'github_ci_failure') return raw
+        return null
+    }, [searchStr])
+
+    const [showForm, setShowForm] = useState(() => initialCreateKind !== null)
     const [showAdvanced, setShowAdvanced] = useState(false)
-    const [form, setForm] = useState<TriggerFormState>(DEFAULT_FORM)
+    const [form, setForm] = useState<TriggerFormState>(() =>
+        initialCreateKind ? { ...DEFAULT_FORM, kind: initialCreateKind } : DEFAULT_FORM
+    )
+
+    useEffect(() => {
+        if (!initialCreateKind) return
+        setShowForm(true)
+        setForm((prev) => ({ ...prev, kind: initialCreateKind }))
+    }, [initialCreateKind])
     const [formError, setFormError] = useState<string | null>(null)
     const [busyId, setBusyId] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
