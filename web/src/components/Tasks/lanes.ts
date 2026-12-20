@@ -77,6 +77,7 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     const problem = pull ? pullProblem(pull) : null
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
+    if (lane === 'needs-you' && task.column === 'blocked') return { key: 'console.inbox.tag.blocked', red: true }
     if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
     if (lane === 'working' && task.column === 'running' && task.progress?.text) {
         return {

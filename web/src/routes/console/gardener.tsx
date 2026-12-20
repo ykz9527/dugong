@@ -64,6 +64,22 @@ function shortPathLabel(path: string): string {
     return `…/${parts.slice(-2).join('/')}`
 }
 
+function localizeFindingTitle(
+    finding: GardenerFinding,
+    t: (key: string, params?: Record<string, string | number>) => string
+): string {
+    if (finding.key === 'docs:broken-links') return t('console.gardener.finding.brokenLinks')
+    if (finding.key === 'docs:missing-feature-components') return t('console.gardener.finding.missingComponents')
+    if (finding.key.startsWith('ast_grep:')) {
+        return t('console.gardener.finding.astGrep', { rule: finding.key.slice('ast_grep:'.length) })
+    }
+    if (finding.key === 'worktrees:reclaimable') return t('console.gardener.finding.worktrees')
+    if (finding.key === 'lessons:promote-memories') return t('console.gardener.finding.promoteMemories')
+    if (finding.key === 'lessons:stale-learning-cards') return t('console.gardener.finding.staleLearningCards')
+    if (finding.key === 'stale_tasks:review-blocked') return t('console.gardener.finding.staleTasks')
+    return finding.title
+}
+
 export default function ConsoleGardenerPage() {
     const { api } = useAppContext()
     const { t } = useTranslation()
@@ -608,7 +624,7 @@ export default function ConsoleGardenerPage() {
                                                                             {t(`console.gardener.trend.${finding.trend}`)}
                                                                         </span>
                                                                         <span className="text-[14px] text-[var(--app-fg)]">
-                                                                            {finding.title}
+                                                                            {localizeFindingTitle(finding, t)}
                                                                         </span>
                                                                     </div>
                                                                     <div className="mt-0.5 text-[12px] leading-snug text-[var(--app-hint)]">
