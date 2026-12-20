@@ -349,6 +349,72 @@ describe('computeTrustSummary', () => {
         expect(wAllLate.overview.tasksTotal).toBe(1)
     })
 
+    it('aggregates correction ledger counts, repo-level share, and live task landing status', async () => {
+        const store = new Store(':memory:')
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+        const now = Date.now()
+        const session = store.sessions.getOrCreateSession('tag-rule', { path: '/home/kzz/dugong' }, {}, 'default')
+        const mergedTask = store.tasks.create({
+            namespace: 'default',
+            title: 'Add ast-grep rule',
+            prompt: 'Add rule',
+            workdir: '/home/kzz/dugong',
+            spawn: { flavor: 'agy' },
+            column: 'done',
+            createdAt: now - 10_000
+        })
+        store.tasks.startRun({ taskId: mergedTask.id, namespace: 'default', origin: 'user', sessionId: session.id, column: 'done' })
+        store.tasks.setPullRequest(mergedTask.id, 'default', {
+            url: 'https://github.com/ykz9527/dugong/pull/90',
+            number: 90,
+            state: 'merged',
+            title: 'Add rule',
+            headBranch: 'rule/x',
+            baseBranch: 'main',
+            headSha: 'abc123',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            reviewDecision: 'approved',
+            checkedAt: now
+        })
+
+        store.taskCorrections.record({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            sessionId: session.id,
+            workdir: '/home/kzz/dugong',
+            target: 'lint',
+            title: 'Ban hardcoded hex',
+            description: 'Enforce design tokens',
+            targetLabel: 'rules/ast-grep',
+            createdTaskId: mergedTask.id,
+            createdAt: now - 2_000
+        })
+        store.taskCorrections.record({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            sessionId: session.id,
+            workdir: '/home/kzz/dugong',
+            target: 'memory',
+            title: 'Concise reply',
+            description: 'Keep short',
+            targetLabel: 'repo',
+            createdMemoryId: 'm-1',
+            createdAt: now - 1_000
+        })
+
+        const summary = await computeTrustSummary(store, user, '7d', { now, yieldToEventLoop: false })
+        expect(TrustSummaryResponseSchema.safeParse(summary).success).toBe(true)
+        expect(summary.corrections.total).toBe(2)
+        expect(summary.corrections.byTarget).toEqual({ lint: 1, rule: 0, skill: 0, memory: 1 })
+        expect(summary.corrections.repoLevelRate).toBe(0.5)
+        expect(summary.corrections.landedTasks).toBe(1)
+        expect(summary.corrections.recent).toHaveLength(2)
+        expect(summary.corrections.recent[0]).toMatchObject({ target: 'memory', status: 'saved', createdTaskSessionId: null })
+        expect(summary.corrections.recent[1]).toMatchObject({ target: 'lint', status: 'merged', createdTaskSessionId: session.id, repoName: 'dugong' })
+    })
+
     it('updates cached session turns incrementally and rescans when an earlier queued row is invoked', async () => {
         const store = new Store(':memory:')
         const user = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })

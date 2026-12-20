@@ -293,6 +293,18 @@ export function createCorrectionRoutes(options: {
                 body: input.content,
                 source: { sessionId: ctx.session.id, messageSeq: input.messageSeq ?? null }
             })
+            store.taskCorrections.record({
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                sessionId: ctx.session.id,
+                sourceTaskId: ctx.task?.id ?? null,
+                workdir: useRepoScope ? workdir : null,
+                target: 'memory',
+                title: input.title,
+                description: input.description,
+                targetLabel: useRepoScope ? null : 'user',
+                createdMemoryId: memory.id
+            })
             publish({
                 type: 'assistant-memory-updated',
                 namespace: ctx.namespace,
@@ -380,6 +392,25 @@ export function createCorrectionRoutes(options: {
         if (!task) {
             return c.json({ error: 'Created task could not be serialized' }, 500)
         }
+        const targetLabel = skillTarget
+            ? (skillTarget.existingSkill ? skillTarget.existingSkill.relativePath : (skillTarget.subdir || 'skills'))
+            : input.target === 'rule'
+                ? 'AGENTS.md'
+                : input.target === 'lint'
+                    ? 'rules/ast-grep'
+                    : 'skills'
+        store.taskCorrections.record({
+            namespace: ctx.namespace,
+            workspaceUserId: ctx.user.id,
+            sessionId: ctx.session.id,
+            sourceTaskId: ctx.task?.id ?? null,
+            workdir: taskWorkdir,
+            target: input.target,
+            title: input.title,
+            description: input.description,
+            targetLabel,
+            createdTaskId: created.id
+        })
         publish(buildHydratedTaskUpdatedEvent(store, created, isReviewing))
         const response: ApplyCorrectionResponse = { target: input.target, task }
         return c.json(response, 201)

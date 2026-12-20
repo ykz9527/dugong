@@ -23,6 +23,7 @@ import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoReviewStore'
 import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
 import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
+import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
 
 export type {
     NativeDevicePlatform,
@@ -81,7 +82,10 @@ export {
     WorkGraphValidationError
 } from './workGraph'
 
-export const SCHEMA_VERSION: number = 45
+export type { StoredTaskCorrection } from './taskCorrectionStore'
+export { TaskCorrectionStore } from './taskCorrectionStore'
+
+export const SCHEMA_VERSION: number = 46
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -109,7 +113,8 @@ const REQUIRED_TABLES = [
     'deploy_runs',
     'task_auto_reviews',
     'task_handoffs',
-    'skill_repos'
+    'skill_repos',
+    'task_corrections'
 ] as const
 
 /**
@@ -359,6 +364,7 @@ export class Store {
     readonly taskAutoReviews: TaskAutoReviewStore
     readonly taskHandoffs: TaskHandoffStore
     readonly skillRepos: SkillRepoStore
+    readonly taskCorrections: TaskCorrectionStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -423,6 +429,7 @@ export class Store {
         this.taskAutoReviews = new TaskAutoReviewStore(this.db)
         this.taskHandoffs = new TaskHandoffStore(this.db)
         this.skillRepos = new SkillRepoStore(this.db)
+        this.taskCorrections = new TaskCorrectionStore(this.db)
     }
 
     /**
@@ -664,6 +671,7 @@ export class Store {
             42: () => this.migrateFromV42ToV43(),
             43: () => this.migrateFromV43ToV44(),
             44: () => this.migrateFromV44ToV45(),
+            45: () => this.migrateFromV45ToV46(),
         })
 
         if (currentVersion === 0) {
@@ -943,6 +951,7 @@ export class Store {
         this.db.exec(TASK_AUTO_REVIEW_SCHEMA_SQL)
         this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
         this.db.exec(SKILL_REPO_SCHEMA_SQL)
+        this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1468,6 +1477,11 @@ export class Store {
     /** v44->v45: team and per-user isolated Git skill repositories (F9). */
     private migrateFromV44ToV45(): void {
         this.db.exec(SKILL_REPO_SCHEMA_SQL)
+    }
+
+    /** v45->v46: pilot correction / lesson ledger (F7 + F12). */
+    private migrateFromV45ToV46(): void {
+        this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with
