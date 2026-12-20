@@ -193,6 +193,11 @@ describe('correction routes', () => {
         const secondBody = await second.json() as Extract<ApplyCorrectionResponse, { target: 'memory' }>
         expect(secondBody.memory.name).toBe('先给结论再讲理由 (2)')
         expect(store.assistant.listMemories('default', pilotUser.id)).toHaveLength(2)
+        const ledger = store.taskCorrections.listForUser('default', pilotUser.id)
+        expect(ledger).toHaveLength(2)
+        expect(ledger[0]?.target).toBe('memory')
+        expect(ledger[0]?.targetLabel).toBeNull()
+        expect(ledger[0]?.createdMemoryId).toBe(secondBody.memory.id)
     })
 
     it('creates a backlog worktree task card for lint/rule/skill corrections and strips sandbox/adopted flags', async () => {
@@ -223,6 +228,11 @@ describe('correction routes', () => {
         expect(body.task.prompt).toContain(`/sessions/${session.id}`)
         expect(store.tasks.get(body.task.id)?.column).toBe('backlog')
         expect(published.some((event) => event.type === 'task-updated' && event.taskId === body.task.id)).toBe(true)
+        const ledger = store.taskCorrections.listForUser('default', pilotUser.id)
+        expect(ledger).toHaveLength(1)
+        expect(ledger[0]?.target).toBe('lint')
+        expect(ledger[0]?.targetLabel).toBe('rules/ast-grep')
+        expect(ledger[0]?.createdTaskId).toBe(body.task.id)
     })
 
     it('surfaces editable personal skills and creates a PR refinement card in the local skill repo checkout', async () => {
@@ -316,6 +326,11 @@ describe('correction routes', () => {
         expect(applyBody.task.isolation).toBe('worktree')
         expect(applyBody.task.prompt).toContain('skills/slide-review/SKILL.md')
         expect(applyBody.task.prompt).toContain('pull request')
+        const skillLedger = store.taskCorrections.listForUser('default', pilotUser.id)
+        expect(skillLedger).toHaveLength(1)
+        expect(skillLedger[0]?.target).toBe('skill')
+        expect(skillLedger[0]?.targetLabel).toBe('skills/slide-review/SKILL.md')
+        expect(skillLedger[0]?.createdTaskId).toBe(applyBody.task.id)
 
         // 3. Cross-user isolation: pilotUser cannot target another user's personal skill repo.
         const forbiddenRes = await app.request('/api/corrections/apply', {

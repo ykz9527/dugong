@@ -1,10 +1,11 @@
 import { z } from 'zod'
+import { CorrectionTargetSchema } from './correction'
 
 /**
- * dugong 2.0 F12 trust metrics contract (`docs/dugong-2.0/factory-gap-analysis.md` §2 F12).
+ * dugong 2.0 F12 trust metrics & F7 lesson ledger contract (`docs/dugong-2.0/factory-gap-analysis.md` §2 F7/F12).
  *
- * Computed on demand from existing tables (`tasks`, `task_runs`, `task_handoffs`,
- * `task_auto_reviews`, `task_feedback`, `messages`) with zero schema changes.
+ * Computed on demand from `tasks`, `task_runs`, `task_handoffs`,
+ * `task_auto_reviews`, `task_feedback`, `messages`, and `task_corrections` (v46).
  * Pilot-only: the hub serves these metrics only for workspace users inside
  * `DUGONG_PILOT_USERS`.
  */
@@ -90,6 +91,41 @@ export const TrustRepoSummarySchema = z.object({
 })
 export type TrustRepoSummary = z.infer<typeof TrustRepoSummarySchema>
 
+export const TRUST_CORRECTION_STATUSES = ['saved', 'merged', 'done', 'in_progress', 'open'] as const
+export type TrustCorrectionStatus = typeof TRUST_CORRECTION_STATUSES[number]
+export const TrustCorrectionStatusSchema = z.enum(TRUST_CORRECTION_STATUSES)
+
+export const TrustCorrectionLedgerEntrySchema = z.object({
+    id: z.string(),
+    target: CorrectionTargetSchema,
+    title: z.string(),
+    description: z.string(),
+    targetLabel: z.string().nullable(),
+    workdir: z.string().nullable(),
+    repoName: z.string().nullable(),
+    createdTaskId: z.string().nullable(),
+    createdTaskSessionId: z.string().nullable(),
+    status: TrustCorrectionStatusSchema,
+    createdAt: z.number().int().nonnegative()
+})
+export type TrustCorrectionLedgerEntry = z.infer<typeof TrustCorrectionLedgerEntrySchema>
+
+export const TrustCorrectionsSummarySchema = z.object({
+    total: z.number().int().nonnegative(),
+    byTarget: z.object({
+        lint: z.number().int().nonnegative(),
+        rule: z.number().int().nonnegative(),
+        skill: z.number().int().nonnegative(),
+        memory: z.number().int().nonnegative()
+    }),
+    /** Share of corrections landed in repo rules/skills/lint (`(total - memory) / total`), null when total === 0. */
+    repoLevelRate: z.number().min(0).max(1).nullable(),
+    /** Repo-level learning cards whose PR merged or reached done. */
+    landedTasks: z.number().int().nonnegative(),
+    recent: z.array(TrustCorrectionLedgerEntrySchema)
+})
+export type TrustCorrectionsSummary = z.infer<typeof TrustCorrectionsSummarySchema>
+
 export const TrustSummaryResponseSchema = z.object({
     window: TrustWindowSchema,
     since: z.number().int().nonnegative().nullable(),
@@ -99,6 +135,7 @@ export const TrustSummaryResponseSchema = z.object({
     autoReviews: TrustAutoReviewsSummarySchema,
     automation: TrustAutomationSummarySchema,
     interventions: TrustInterventionsSummarySchema,
-    byRepo: z.array(TrustRepoSummarySchema)
+    byRepo: z.array(TrustRepoSummarySchema),
+    corrections: TrustCorrectionsSummarySchema
 })
 export type TrustSummaryResponse = z.infer<typeof TrustSummaryResponseSchema>

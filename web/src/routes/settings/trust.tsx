@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
 import { TRUST_WINDOWS, type TrustWindow } from '@hapi/protocol'
 import { Button } from '@/components/ui/button'
 import {
+    ArrowRightIcon,
     SettingsPageContent,
     SettingsRow,
     SettingsSection,
@@ -12,6 +14,7 @@ import {
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -28,6 +31,7 @@ function formatNumber(value: number | null): string {
 export default function SettingsTrustPage() {
     const { api } = useAppContext()
     const { t } = useTranslation()
+    const navigate = useNavigate()
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
     const trustFue = useFue('trust-dashboard')
     const [windowRange, setWindowRange] = useState<TrustWindow>('30d')
@@ -277,6 +281,93 @@ export default function SettingsTrustPage() {
                                     </div>
                                 </div>
                             ))
+                        )}
+                    </SettingsSection>
+
+                    <SettingsSection title={t('settings.trust.section.corrections')}>
+                        {data.corrections.total === 0 ? (
+                            <div className={`text-[14px] text-[var(--app-hint)] ${settingsRowClass}`}>
+                                {t('settings.trust.corrections.empty')}
+                            </div>
+                        ) : (
+                            <>
+                                <SettingsRow
+                                    label={t('settings.trust.corrections.summary', {
+                                        total: data.corrections.total,
+                                        repoRate: formatPercent(data.corrections.repoLevelRate),
+                                        landed: data.corrections.landedTasks
+                                    })}
+                                    description={t('settings.trust.corrections.tiers', {
+                                        lint: data.corrections.byTarget.lint,
+                                        skill: data.corrections.byTarget.skill,
+                                        rule: data.corrections.byTarget.rule,
+                                        memory: data.corrections.byTarget.memory
+                                    })}
+                                />
+                                {data.corrections.recent.map((entry, index) => {
+                                    const formattedTargetLabel = entry.target === 'memory' && entry.targetLabel === 'user'
+                                        ? t('settings.trust.corrections.scopeUser')
+                                        : entry.target === 'memory' && entry.targetLabel === 'repo'
+                                            ? null
+                                            : entry.targetLabel
+                                    const metaParts = [entry.repoName, formattedTargetLabel].filter(Boolean).join(' · ')
+                                    const clickable = Boolean(entry.createdTaskSessionId)
+                                    const content = (
+                                        <>
+                                            <div className="min-w-0 flex-1">
+                                                <div className="flex flex-wrap items-center gap-2">
+                                                    <span className="rounded-full border border-[var(--app-border)] px-2 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
+                                                        {t(`correction.target.${entry.target}`)}
+                                                    </span>
+                                                    <span className="truncate text-[15px] text-[var(--app-fg)]">
+                                                        {entry.title}
+                                                    </span>
+                                                </div>
+                                                {metaParts ? (
+                                                    <div className="mt-0.5 truncate font-mono text-[12px] text-[var(--app-hint)]">
+                                                        {metaParts}
+                                                    </div>
+                                                ) : null}
+                                            </div>
+                                            <div className="flex shrink-0 items-center gap-2">
+                                                <span className={`rounded-full border px-2 py-0 text-[10px] font-semibold leading-4 ${
+                                                    entry.status === 'merged' || entry.status === 'done' || entry.status === 'saved'
+                                                        ? 'border-[var(--app-fg)] text-[var(--app-fg)]'
+                                                        : 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                                }`}>
+                                                    {t(`settings.trust.corrections.status.${entry.status}`)}
+                                                </span>
+                                                {clickable ? (
+                                                    <ArrowRightIcon className="h-3.5 w-3.5 text-[var(--app-hint)]" />
+                                                ) : null}
+                                            </div>
+                                        </>
+                                    )
+                                    return clickable && entry.createdTaskSessionId ? (
+                                        <button
+                                            key={entry.id}
+                                            type="button"
+                                            style={{ ['--i' as string]: index }}
+                                            onClick={() => void navigate({
+                                                to: '/sessions/$sessionId',
+                                                params: { sessionId: entry.createdTaskSessionId as string },
+                                                ...PRESERVE_SESSION_SIDEBAR_SCROLL
+                                            })}
+                                            className={`pw-row-fill flex w-full cursor-pointer items-center justify-between gap-3 text-left ${settingsRowClass}`}
+                                        >
+                                            {content}
+                                        </button>
+                                    ) : (
+                                        <div
+                                            key={entry.id}
+                                            style={{ ['--i' as string]: index }}
+                                            className={`flex items-center justify-between gap-3 ${settingsRowClass}`}
+                                        >
+                                            {content}
+                                        </div>
+                                    )
+                                })}
+                            </>
                         )}
                     </SettingsSection>
 

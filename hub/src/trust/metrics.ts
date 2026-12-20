@@ -5,6 +5,9 @@ import {
     type TaskAutoReviewFinding,
     type TrustAutoReviewsSummary,
     type TrustAutomationSummary,
+    type TrustCorrectionLedgerEntry,
+    type TrustCorrectionStatus,
+    type TrustCorrectionsSummary,
     type TrustHandoffsSummary,
     type TrustInterventionsSummary,
     type TrustOverview,
@@ -545,6 +548,76 @@ export async function computeTrustSummary(
         medianInterventions: computeMedian(repo.followups)
     }))
 
+    // 6. Correction / lesson ledger (F7 + F12)
+    const correctionRows = store.taskCorrections.listForUser(user.namespace, user.id, { since })
+    const byTarget = { lint: 0, rule: 0, skill: 0, memory: 0 }
+    let landedTasks = 0
+    const correctionWorkdirs = Array.from(
+        new Set(correctionRows.map((row) => (row.workdir ? assistantRepoKey(row.workdir) : null)).filter((v): v is string => Boolean(v)))
+    )
+    const correctionRepoNames = assignRepoNames(correctionWorkdirs)
+
+    const resolveCorrectionStatus = (row: typeof correctionRows[number]): {
+        status: TrustCorrectionStatus
+        sessionId: string | null
+    } => {
+        if (row.target === 'memory') {
+            return { status: 'saved', sessionId: null }
+        }
+        if (!row.createdTaskId) {
+            return { status: 'open', sessionId: null }
+        }
+        const linked = store.tasks.getByNamespace(row.createdTaskId, user.namespace)
+        if (!linked) {
+            return { status: 'open', sessionId: null }
+        }
+        if (parsePullState(linked) === 'merged') {
+            return { status: 'merged', sessionId: linked.currentSessionId }
+        }
+        if (linked.column === 'done') {
+            return { status: 'done', sessionId: linked.currentSessionId }
+        }
+        if (linked.column === 'running' || linked.column === 'review') {
+            return { status: 'in_progress', sessionId: linked.currentSessionId }
+        }
+        return { status: 'open', sessionId: linked.currentSessionId }
+    }
+
+    const recent: TrustCorrectionLedgerEntry[] = []
+    for (const row of correctionRows) {
+        byTarget[row.target] += 1
+        const resolved = resolveCorrectionStatus(row)
+        if (row.target !== 'memory' && (resolved.status === 'merged' || resolved.status === 'done')) {
+            landedTasks += 1
+        }
+        if (recent.length < 20) {
+            const normalizedWorkdir = row.workdir ? assistantRepoKey(row.workdir) : null
+            recent.push({
+                id: row.id,
+                target: row.target,
+                title: row.title,
+                description: row.description,
+                targetLabel: row.targetLabel,
+                workdir: normalizedWorkdir,
+                repoName: normalizedWorkdir ? (correctionRepoNames.get(normalizedWorkdir) ?? normalizedWorkdir) : null,
+                createdTaskId: row.createdTaskId,
+                createdTaskSessionId: resolved.sessionId,
+                status: resolved.status,
+                createdAt: row.createdAt
+            })
+        }
+    }
+
+    const totalCorrections = correctionRows.length
+    const repoLevelCorrections = totalCorrections - byTarget.memory
+    const corrections: TrustCorrectionsSummary = {
+        total: totalCorrections,
+        byTarget,
+        repoLevelRate: roundRate(repoLevelCorrections, totalCorrections),
+        landedTasks,
+        recent
+    }
+
     return {
         window,
         since,
@@ -554,6 +627,7 @@ export async function computeTrustSummary(
         autoReviews: autoReviewsSummary,
         automation: automationSummary,
         interventions: interventionsSummary,
-        byRepo
+        byRepo,
+        corrections
     }
 }

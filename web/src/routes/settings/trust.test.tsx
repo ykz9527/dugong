@@ -6,12 +6,17 @@ import type { TrustSummaryResponse, WorkspaceUser } from '@hapi/protocol'
 import { I18nProvider } from '@/lib/i18n-context'
 import SettingsTrustPage from './trust'
 
-const { mockState, getTrustSummary } = vi.hoisted(() => ({
+const { mockState, getTrustSummary, navigate } = vi.hoisted(() => ({
     mockState: {
         activeUser: null as WorkspaceUser | null,
         usersLoading: false
     },
-    getTrustSummary: vi.fn()
+    getTrustSummary: vi.fn(),
+    navigate: vi.fn()
+}))
+
+vi.mock('@tanstack/react-router', () => ({
+    useNavigate: () => navigate
 }))
 
 vi.mock('@/lib/app-context', () => ({
@@ -107,6 +112,27 @@ function makeSummary(overrides?: Partial<TrustSummaryResponse>): TrustSummaryRes
                 medianInterventions: 1
             }
         ],
+        corrections: {
+            total: 2,
+            byTarget: { lint: 1, rule: 0, skill: 0, memory: 1 },
+            repoLevelRate: 0.5,
+            landedTasks: 1,
+            recent: [
+                {
+                    id: 'c-1',
+                    target: 'lint',
+                    title: 'Ban hex colors',
+                    description: 'Use tokens',
+                    targetLabel: 'rules/ast-grep',
+                    workdir: '/home/kzz/dugong',
+                    repoName: 'dugong',
+                    createdTaskId: 't-rule-1',
+                    createdTaskSessionId: 's-rule-1',
+                    status: 'merged',
+                    createdAt: 1_702_500_000_000
+                }
+            ]
+        },
         ...overrides
     }
 }
@@ -149,6 +175,13 @@ describe('SettingsTrustPage', () => {
         expect(screen.getByText('avg 1.5 · 6 tasks')).toBeInTheDocument()
         expect(screen.getByText('4/6 PRs merged')).toBeInTheDocument()
         expect(screen.getByText('dugong')).toBeInTheDocument()
+        expect(screen.getByText('2 lessons · 50% repo-level · 1 landed')).toBeInTheDocument()
+        expect(screen.getByText('Ban hex colors')).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: /Ban hex colors/ }))
+        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({
+            to: '/sessions/$sessionId',
+            params: { sessionId: 's-rule-1' }
+        }))
 
         // Visiting directly dismisses the FUE discovery dot.
         expect(localStorage.getItem('hapi.fue.v1.trust-dashboard')).toBe('1')
@@ -170,11 +203,19 @@ describe('SettingsTrustPage', () => {
             autoReviews: { total: 0, ok: 0, failed: 0, clean: 0, withMajor: 0, cleanRate: null, majorFindings: 0, minorFindings: 0, ruleFindings: 0 },
             automation: { reworkTotal: 0, ci: 0, conflict: 0, review: 0, autoreview: 0, escalatedTasks: 0 },
             interventions: { tasksMeasured: 0, totalHumanFollowups: 0, avgPerTask: null, medianPerTask: null },
-            byRepo: []
+            byRepo: [],
+            corrections: {
+                total: 0,
+                byTarget: { lint: 0, rule: 0, skill: 0, memory: 0 },
+                repoLevelRate: null,
+                landedTasks: 0,
+                recent: []
+            }
         }))
         renderPage(<SettingsTrustPage />)
 
         expect(await screen.findByText('No tasks in this window.')).toBeInTheDocument()
+        expect(screen.getByText('No lessons recorded in this window yet. Save one from chat or when sending back a handoff.')).toBeInTheDocument()
         expect(screen.getAllByText('—')).toHaveLength(3)
         expect(screen.queryByText(/NaN|Infinity/)).not.toBeInTheDocument()
 

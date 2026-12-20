@@ -76,7 +76,14 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
             autoReviews: { total: 8, ok: 7, failed: 1, clean: 6, majorFindings: 1, minorFindings: 2, ruleFindings: 0, cleanRate: 0.85 },
             interventions: { tasksMeasured: 10, medianPerTask: 3, avgPerTask: 3.4 },
             automation: { reworkTotal: 4, ci: 2, conflict: 1, review: 0, autoreview: 1, escalatedTasks: 0 },
-            byRepo: []
+            byRepo: [],
+            corrections: {
+                total: 0,
+                byTarget: { lint: 0, rule: 0, skill: 0, memory: 0 },
+                repoLevelRate: null,
+                landedTasks: 0,
+                recent: []
+            }
         })),
         listBugReports: vi.fn(async () => ({ isAdmin: true, reports: [] })),
         listDeployRuns: vi.fn(async () => ({ configured: true, runs: [] })),
