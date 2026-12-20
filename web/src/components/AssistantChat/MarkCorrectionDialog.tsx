@@ -22,6 +22,7 @@ import type { FueStatus } from '@/lib/use-fue'
 export type MarkCorrectionRequest = {
     text: string
     messageSeq?: number | null
+    messageId?: string
 }
 
 function initialSingleLine(text: string, max: number): string {
@@ -52,9 +53,10 @@ export function MarkCorrectionDialog(props: {
     request: MarkCorrectionRequest | null
     fueStatus?: FueStatus
     onDismissFue?: () => void
+    onApplied?: (request: MarkCorrectionRequest) => void
     onClose: () => void
 }) {
-    const { api, workspaceUserId, sessionId, request, fueStatus, onDismissFue, onClose } = props
+    const { api, workspaceUserId, sessionId, request, fueStatus, onDismissFue, onApplied, onClose } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
 
@@ -71,13 +73,19 @@ export function MarkCorrectionDialog(props: {
     const [applied, setApplied] = useState<ApplyCorrectionResponse | null>(null)
     const [undoing, setUndoing] = useState(false)
     const [undone, setUndone] = useState(false)
+    const [edited, setEdited] = useState(false)
 
     // Avoid clobbering manual edits if the user starts editing while the fast model is still running.
     const dirtyRef = useRef(false)
+    const markEdited = () => {
+        dirtyRef.current = true
+        setEdited(true)
+    }
 
     useEffect(() => {
         if (!request) return
         dirtyRef.current = false
+        setEdited(false)
         const trimmed = request.text.trim()
         setTarget('memory')
         setTitle(initialSingleLine(trimmed, 60))
@@ -152,6 +160,7 @@ export function MarkCorrectionDialog(props: {
             })
             setApplied(res)
             onDismissFue?.()
+            onApplied?.(request)
             if (res.target === 'memory') {
                 await queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(workspaceUserId) })
             } else {
@@ -179,7 +188,9 @@ export function MarkCorrectionDialog(props: {
         }
     }
 
+    const waitingForCleanSuggestion = loadingSuggest && !edited
     const canSubmit = !submitting
+        && !waitingForCleanSuggestion
         && title.trim().length > 0
         && description.trim().length > 0
         && content.trim().length > 0
@@ -288,7 +299,7 @@ export function MarkCorrectionDialog(props: {
                                         type="button"
                                         data-testid={`correction-target-${option}`}
                                         onClick={() => {
-                                            dirtyRef.current = true
+                                            markEdited()
                                             setTarget(option)
                                         }}
                                         className={`flex cursor-pointer flex-col items-start gap-0.5 border px-3 py-2 text-left transition-colors duration-300 ${
@@ -358,7 +369,7 @@ export function MarkCorrectionDialog(props: {
                                     maxLength={80}
                                     disabled={submitting}
                                     onChange={(event) => {
-                                        dirtyRef.current = true
+                                        markEdited()
                                         setTitle(event.target.value)
                                     }}
                                     className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
@@ -373,7 +384,7 @@ export function MarkCorrectionDialog(props: {
                                     maxLength={200}
                                     disabled={submitting}
                                     onChange={(event) => {
-                                        dirtyRef.current = true
+                                        markEdited()
                                         setDescription(event.target.value)
                                     }}
                                     className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-xs text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
@@ -388,7 +399,7 @@ export function MarkCorrectionDialog(props: {
                                     maxLength={6000}
                                     disabled={submitting}
                                     onChange={(event) => {
-                                        dirtyRef.current = true
+                                        markEdited()
                                         setContent(event.target.value)
                                     }}
                                     className="mt-1 w-full resize-y border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-xs leading-relaxed text-[var(--app-fg)] focus:border-[var(--app-fg)] focus:outline-none"

@@ -18,6 +18,7 @@ export type MessageHistoryAction = {
 
 type MessageActionsProps = {
     align: 'start' | 'end'
+    className?: string
     copyText?: string
     metadata?: Omit<MessageMetadataProps, 'className'>
     messageElementId?: string
@@ -49,6 +50,7 @@ export function selectThreadIsRunning(state: MessageActionsAuiState): boolean {
 
 export function MessageActions({
     align,
+    className,
     copyText,
     metadata,
     messageElementId,
@@ -116,7 +118,8 @@ export function MessageActions({
             <div
                 className={cn(
                     'happy-message-actions mt-1 flex h-5 items-center gap-1',
-                    align === 'end' ? 'justify-end' : 'justify-start'
+                    align === 'end' ? 'justify-end' : 'justify-start',
+                    className
                 )}
             >
                 {align === 'end' ? <DesktopTimestamp /> : null}

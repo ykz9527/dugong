@@ -8,6 +8,7 @@ import { UserBubbleContent, getUserBubbleClassName, shouldShowMessageStatus } fr
 import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { MessageActions } from '@/components/AssistantChat/messages/MessageActions'
+import { shouldShowCorrectionHint } from '@/components/AssistantChat/correctionDetection'
 import { useTranslation } from '@/lib/use-translation'
 
 export function HappyUserMessage() {
@@ -15,6 +16,8 @@ export function HappyUserMessage() {
     const { t } = useTranslation()
     const role = useAuiState((s) => s.message.role)
     const messageId = useAuiState((s) => s.message.id)
+    const messageIndex = useAuiState((s) => s.message.index ?? 0)
+    const threadLength = useAuiState((s) => s.thread?.messages?.length ?? 0)
     const elementId = getConversationMessageAnchorId(messageId)
     const text = useAuiState((s) => {
         if (s.message.role !== 'user') return ''
@@ -134,6 +137,43 @@ export function HappyUserMessage() {
         )
     }
 
+    const showCorrectionHint = Boolean(
+        hasText
+        && ctx.onMarkCorrection
+        && !ctx.isCorrectionHintDismissed?.(messageId)
+        && shouldShowCorrectionHint({
+            text,
+            messageIndex,
+            threadLength,
+            hasMoreMessages: ctx.hasMoreMessages,
+            status
+        })
+    )
+
+    const messageActions = (
+        <MessageActions
+            align="end"
+            className={showCorrectionHint ? 'mt-0' : undefined}
+            copyText={hasText ? text : undefined}
+            messageElementId={elementId}
+            showFork={showFork}
+            showRewind={showRewind}
+            historyActionPending={ctx.historyActionPending}
+            onFork={showCurrentFork
+                ? () => ctx.onForkConversation!()
+                : showHistoricalFork && localId
+                    ? () => ctx.onForkConversation!(localId)
+                    : undefined}
+            onRewind={showRewind && localId
+                ? () => ctx.onRewindConversation!(localId)
+                : undefined}
+            onMarkCorrection={hasText && ctx.onMarkCorrection
+                ? () => ctx.onMarkCorrection!({ text, messageId })
+                : undefined}
+            showCorrectionFueDot={ctx.correctionFueStatus === 'unseen'}
+        />
+    )
+
     return (
         <MessagePrimitive.Root
             id={elementId}
@@ -161,26 +201,37 @@ export function HappyUserMessage() {
                     </span>
                 ) : null}
             </div>
-            <MessageActions
-                align="end"
-                copyText={hasText ? text : undefined}
-                messageElementId={elementId}
-                showFork={showFork}
-                showRewind={showRewind}
-                historyActionPending={ctx.historyActionPending}
-                onFork={showCurrentFork
-                    ? () => ctx.onForkConversation!()
-                    : showHistoricalFork && localId
-                        ? () => ctx.onForkConversation!(localId)
-                        : undefined}
-                onRewind={showRewind && localId
-                    ? () => ctx.onRewindConversation!(localId)
-                    : undefined}
-                onMarkCorrection={hasText && ctx.onMarkCorrection
-                    ? () => ctx.onMarkCorrection!({ text })
-                    : undefined}
-                showCorrectionFueDot={ctx.correctionFueStatus === 'unseen'}
-            />
+            {showCorrectionHint ? (
+                <div className="mt-1 flex flex-wrap items-center justify-end gap-1.5">
+                    {messageActions}
+                    <span
+                        data-hapi-share-action="true"
+                        data-testid="correction-hint"
+                        className="inline-flex items-center rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] text-xs font-semibold leading-4 text-[var(--app-hint)] transition-colors duration-300 hover:border-[var(--app-fg)]"
+                    >
+                        <button
+                            type="button"
+                            data-testid="correction-hint-action"
+                            onClick={() => ctx.onMarkCorrection!({ text, messageId })}
+                            className="cursor-pointer rounded-l-full py-0.5 pl-2.5 pr-1.5 text-[var(--app-fg)] transition-colors duration-300 hover:text-[var(--app-accent)]"
+                        >
+                            {t('correction.hint.action')}
+                        </button>
+                        {ctx.onDismissCorrectionHint ? (
+                            <button
+                                type="button"
+                                data-testid="correction-hint-dismiss"
+                                title={t('correction.hint.dismiss')}
+                                aria-label={t('correction.hint.dismiss')}
+                                onClick={() => ctx.onDismissCorrectionHint!(messageId)}
+                                className="cursor-pointer rounded-r-full border-l border-[var(--app-border)] px-1.5 py-0.5 text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
+                            >
+                                ×
+                            </button>
+                        ) : null}
+                    </span>
+                </div>
+            ) : messageActions}
         </MessagePrimitive.Root>
     )
 }

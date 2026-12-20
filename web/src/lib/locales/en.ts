@@ -1922,6 +1922,8 @@ export default {
   'assistant.questions.reworkFailed': 'Answer saved, but the assistant could not be told to redo: {error}. Tell it in the chat.',
   'assistant.tool.restored': 'Restored',
   'correction.action': 'Mark as correction',
+  'correction.hint.action': 'Save lesson',
+  'correction.hint.dismiss': 'Dismiss',
   'correction.fueTitle': 'Turn corrections into lasting rules',
   'correction.fueBody': 'Choose whether this belongs in a lint rule, repo rule, skill, or assistant memory. Memory saves at once; code rules open a backlog card.',
   'correction.fueGotIt': 'Got it',

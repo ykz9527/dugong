@@ -23,6 +23,11 @@ import { useTranslation } from '@/lib/use-translation'
 import { CloseIcon } from '@/components/icons'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
+import {
+    correctionHintKey,
+    loadDismissedCorrectionHints,
+    saveDismissedCorrectionHint
+} from '@/components/AssistantChat/correctionDetection'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useFue } from '@/lib/use-fue'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
@@ -1755,11 +1760,18 @@ export function HappyThread(props: {
     )
     const correctionFue = useFue('mark-correction')
     const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
+    const [dismissedCorrectionHints, setDismissedCorrectionHints] = useState<Set<string>>(() => loadDismissedCorrectionHints())
     const canMarkCorrection = activeUser?.pilot === true && props.metadata?.role !== 'assistant'
-    const handleMarkCorrection = useCallback((payload: { text: string }) => {
+    const handleMarkCorrection = useCallback((payload: { text: string; messageId?: string }) => {
         correctionFue.engage()
-        setCorrectionRequest({ text: payload.text })
+        setCorrectionRequest({ text: payload.text, messageId: payload.messageId })
     }, [correctionFue.engage])
+    const handleDismissCorrectionHint = useCallback((messageId: string) => {
+        setDismissedCorrectionHints(saveDismissedCorrectionHint(correctionHintKey(props.sessionId, messageId)))
+    }, [props.sessionId])
+    const isCorrectionHintDismissed = useCallback((messageId: string) => (
+        dismissedCorrectionHints.has(correctionHintKey(props.sessionId, messageId))
+    ), [dismissedCorrectionHints, props.sessionId])
 
     const chatContextValue = useMemo<HappyChatContextValue>(() => ({
                 api: props.api,
@@ -1785,7 +1797,9 @@ export function HappyThread(props: {
                 onRunInTerminal: props.onRunInTerminal,
                 ...(canMarkCorrection ? {
                     onMarkCorrection: handleMarkCorrection,
-                    correctionFueStatus: correctionFue.status
+                    correctionFueStatus: correctionFue.status,
+                    isCorrectionHintDismissed,
+                    onDismissCorrectionHint: handleDismissCorrectionHint
                 } : {})
     }), [
         props.api,
@@ -1812,6 +1826,8 @@ export function HappyThread(props: {
         canMarkCorrection,
         handleMarkCorrection,
         correctionFue.status,
+        isCorrectionHintDismissed,
+        handleDismissCorrectionHint,
     ])
 
     return (
@@ -1912,6 +1928,11 @@ export function HappyThread(props: {
                         request={correctionRequest}
                         fueStatus={correctionFue.status}
                         onDismissFue={correctionFue.dismiss}
+                        onApplied={(appliedRequest) => {
+                            if (appliedRequest.messageId) {
+                                handleDismissCorrectionHint(appliedRequest.messageId)
+                            }
+                        }}
                         onClose={() => setCorrectionRequest(null)}
                     />
                 ) : null}
