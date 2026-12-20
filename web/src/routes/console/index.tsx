@@ -11,11 +11,14 @@ import {
 } from '@/components/settings/SettingsPrimitives'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
+import { useSessions } from '@/hooks/queries/useSessions'
+import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
+import { buildReviewInbox } from './inboxScoring'
 
 const BYTES_PER_GIB = 1024 * 1024 * 1024
 
@@ -35,6 +38,8 @@ export default function ConsoleOverviewPage() {
     const navigate = useNavigate()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { machines } = useMachines(api, true)
+    const { tasks } = useTasks(api, { includeArchived: true })
+    const { sessions } = useSessions(api)
     const reporterId = useBugReporterId()
 
     const isOwner = getNamespaceFromToken(token) === 'default'
@@ -124,6 +129,16 @@ export default function ConsoleOverviewPage() {
     }, [deploys.data, mineReports.data])
 
     const featuredMapItems = useMemo(() => verifyFeatureMap.slice(0, 3), [])
+    const inboxSummary = useMemo(() => {
+        if (!isPilot) return { total: 0, high: 0, low: 0 }
+        const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
+        const items = buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
+        return {
+            total: items.length,
+            high: items.filter((item) => item.riskLevel === 'high').length,
+            low: items.filter((item) => item.batchAction !== null).length
+        }
+    }, [isPilot, sessions, tasks])
 
     return (
         <SettingsPageContent>
@@ -192,6 +207,24 @@ export default function ConsoleOverviewPage() {
             </div>
 
             <SettingsSection title={t('console.overview.section.quickAccess')}>
+                {isPilot && inboxSummary.total > 0 ? (
+                    <button
+                        type="button"
+                        onClick={() => void navigate({ to: '/console/inbox' })}
+                        className={`pw-row-fill group flex w-full cursor-pointer items-center justify-between gap-4 text-left ${settingsRowClass}`}
+                    >
+                        <div className="min-w-0">
+                            <div className={`text-[15px] font-medium ${inboxSummary.high > 0 ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}`}>
+                                {t('console.overview.action.reviewInbox', { count: inboxSummary.total })}
+                            </div>
+                            <div className="mt-0.5 text-[13px] text-[var(--app-hint)]">
+                                {t('console.overview.action.reviewInboxHint', { high: inboxSummary.high, low: inboxSummary.low })}
+                            </div>
+                        </div>
+                        <ArrowRightIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)] transition-colors group-hover:text-[var(--app-fg)]" />
+                    </button>
+                ) : null}
+
                 {diskMetrics.reclaimable > 0 ? (
                     <button
                         type="button"

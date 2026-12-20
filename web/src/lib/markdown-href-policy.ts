@@ -19,6 +19,7 @@ const STATIC_SPA_PATHS = new Set([
     '/share',
     '/sessions',
     '/console',
+    '/console/inbox',
     '/console/usage',
     '/console/trust',
     '/console/skills',
