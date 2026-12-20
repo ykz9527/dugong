@@ -9,6 +9,7 @@ import ConsoleLayout from './layout'
 import ConsoleOverviewPage from './index'
 import ConsoleInboxPage from './inbox'
 import ConsoleTriggersPage from './triggers'
+import ConsoleGardenerPage from './gardener'
 import ConsoleVerifyMapPage from './map'
 import { getConsoleTab } from './tabs'
 
@@ -221,7 +222,63 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
             skippedCount: 0,
             events: [],
             error: null
-        }))
+        })),
+        getGardener: vi.fn(async () => ({
+            configs: [
+                {
+                    id: 'gd-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    name: 'dugong',
+                    workdir: '/srv/dugong',
+                    machineId: 'm1',
+                    spawn: { flavor: 'agy' },
+                    enabled: true,
+                    cadenceDays: 7,
+                    autoCreateCards: false,
+                    lastRunAt: Date.now() - 60_000,
+                    lastError: null,
+                    createdAt: 1,
+                    updatedAt: 1
+                }
+            ],
+            reports: [
+                {
+                    id: 'rep-1',
+                    configId: 'gd-1',
+                    workdir: '/srv/dugong',
+                    status: 'ok',
+                    summary: '1 finding (+1 new, -0 resolved)',
+                    totalFindings: 1,
+                    newFindings: 1,
+                    resolvedFindings: 0,
+                    checks: [
+                        { check: 'ast_grep', status: 'clean', count: 0, detail: null },
+                        { check: 'docs', status: 'issues', count: 1, detail: null }
+                    ],
+                    findings: [
+                        {
+                            key: 'docs:broken-links',
+                            check: 'docs',
+                            severity: 'warning',
+                            trend: 'new',
+                            title: 'Broken relative links in repository guides',
+                            detail: '1 relative markdown link(s) point to missing files.',
+                            count: 1,
+                            samples: ['README.md -> docs/gone.md'],
+                            spawnedTaskId: null,
+                            spawnedSessionId: null
+                        }
+                    ],
+                    createdAt: Date.now() - 60_000
+                }
+            ]
+        })),
+        createGardenerConfig: vi.fn(async () => ({ config: { id: 'gd-new' } })),
+        updateGardenerConfig: vi.fn(async () => ({ config: { id: 'gd-1' } })),
+        deleteGardenerConfig: vi.fn(async () => ({ ok: true })),
+        runGardenerScan: vi.fn(async () => ({ config: { id: 'gd-1' }, report: { id: 'rep-2' }, autoSpawnedTaskId: null })),
+        spawnGardenerCard: vi.fn(async () => ({ task: { id: 'task-clean-1' }, report: { id: 'rep-1' } }))
     } as unknown as ApiClient
 }
 
@@ -250,6 +307,7 @@ describe('console workspace', () => {
         expect(getConsoleTab('/console/').id).toBe('overview')
         expect(getConsoleTab('/console/inbox').id).toBe('inbox')
         expect(getConsoleTab('/console/triggers').id).toBe('triggers')
+        expect(getConsoleTab('/console/gardener').id).toBe('gardener')
         expect(getConsoleTab('/console/usage').id).toBe('usage')
         expect(getConsoleTab('/console/deploy').id).toBe('deploy')
         expect(getConsoleTab('/console/map').id).toBe('map')
@@ -360,6 +418,25 @@ describe('console workspace', () => {
                 label: 'dugong',
                 autoStart: false
             }))
+        })
+    })
+
+    it('renders gardener reports, triggers on-demand scans, and spawns cleanup cards in ConsoleGardenerPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        renderWithProviders(<ConsoleGardenerPage />, { api })
+
+        expect(await screen.findByText('Broken relative links in repository guides')).toBeInTheDocument()
+        expect(screen.getByText('1 total · +1 new · -0 resolved')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Scan now' }))
+        await waitFor(() => {
+            expect(api.runGardenerScan).toHaveBeenCalledWith('gd-1')
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Create card' }))
+        await waitFor(() => {
+            expect(api.spawnGardenerCard).toHaveBeenCalledWith('rep-1', 'docs:broken-links')
         })
     })
 })

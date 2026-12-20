@@ -28,7 +28,7 @@ describe('schema migration v38 to v39', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(47)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(48)
         expect(store.tasks.get(task.id)?.title).toBe('t')
 
         store.taskFeedback.record(task.id, 'ci:abc')

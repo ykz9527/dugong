@@ -25,6 +25,7 @@ import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
 import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
+import { GardenerStore, GARDENER_SCHEMA_SQL } from './gardenerStore'
 
 export type {
     NativeDevicePlatform,
@@ -87,8 +88,9 @@ export type { StoredTaskCorrection } from './taskCorrectionStore'
 export { TaskCorrectionStore } from './taskCorrectionStore'
 export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
+export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
 
-export const SCHEMA_VERSION: number = 47
+export const SCHEMA_VERSION: number = 48
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -119,7 +121,9 @@ const REQUIRED_TABLES = [
     'skill_repos',
     'task_corrections',
     'task_triggers',
-    'task_trigger_events'
+    'task_trigger_events',
+    'gardener_configs',
+    'gardener_reports'
 ] as const
 
 /**
@@ -371,6 +375,7 @@ export class Store {
     readonly skillRepos: SkillRepoStore
     readonly taskCorrections: TaskCorrectionStore
     readonly taskTriggers: TaskTriggerStore
+    readonly gardener: GardenerStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -437,6 +442,7 @@ export class Store {
         this.skillRepos = new SkillRepoStore(this.db)
         this.taskCorrections = new TaskCorrectionStore(this.db)
         this.taskTriggers = new TaskTriggerStore(this.db)
+        this.gardener = new GardenerStore(this.db)
     }
 
     /**
@@ -680,6 +686,7 @@ export class Store {
             44: () => this.migrateFromV44ToV45(),
             45: () => this.migrateFromV45ToV46(),
             46: () => this.migrateFromV46ToV47(),
+            47: () => this.migrateFromV47ToV48(),
         })
 
         if (currentVersion === 0) {
@@ -961,6 +968,7 @@ export class Store {
         this.db.exec(SKILL_REPO_SCHEMA_SQL)
         this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
         this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
+        this.db.exec(GARDENER_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1496,6 +1504,11 @@ export class Store {
     /** v46->v47: external event polling triggers & event dedup ledger (F10). */
     private migrateFromV46ToV47(): void {
         this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
+    }
+
+    /** v47->v48: weekly gardener watch configs & hygiene reports (F11). */
+    private migrateFromV47ToV48(): void {
+        this.db.exec(GARDENER_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

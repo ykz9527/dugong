@@ -1,0 +1,184 @@
+import { Hono, type Context } from 'hono'
+import {
+    CREATABLE_AGENT_FLAVORS,
+    GARDENER_DEFAULT_CADENCE_DAYS,
+    GardenerCreateConfigRequestSchema,
+    GardenerSpawnCardRequestSchema,
+    GardenerUpdateConfigRequestSchema,
+    defaultGardenerName,
+    isOwnedByWorkspaceUser,
+    type GardenerListResponse,
+    type TaskSpawnConfig
+} from '@hapi/protocol'
+import { hydrateGardenerReport, type GardenerService } from '../../gardener/service'
+import type { Pilot } from '../../pilot'
+import { GardenerConfigExistsError, type Store, type StoredWorkspaceUser } from '../../store'
+import type { WebAppEnv } from '../middleware/auth'
+
+/**
+ * dugong 2.0 F11 Weekly Gardener routes.
+ * Strictly pilot-scoped (`pilot.includesUser(user)`), validating that every
+ * watched repository directory belongs to the workspace user's configured paths.
+ */
+
+function sanitizeSpawn(spawn: TaskSpawnConfig | undefined): TaskSpawnConfig {
+    if (!spawn) return { flavor: 'agy' }
+    const { adoptedSessionId: _a, adoptedNativeSessionId: _b, sandbox: _c, ...clean } = spawn
+    if (!(CREATABLE_AGENT_FLAVORS as readonly string[]).includes(clean.flavor)) {
+        return { ...clean, flavor: 'agy' }
+    }
+    return clean
+}
+
+export function createGardenerRoutes(options: {
+    store: Store
+    pilot: Pilot
+    getService: () => GardenerService | null
+}): Hono<WebAppEnv> {
+    const { store, pilot, getService } = options
+    const app = new Hono<WebAppEnv>()
+
+    const requirePilotUser = (
+        c: Context<WebAppEnv>,
+        workspaceUserId: string
+    ): { namespace: string; user: StoredWorkspaceUser } | Response => {
+        const namespace = c.get('namespace')
+        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        if (!user) return c.json({ error: 'Workspace user not found' }, 404)
+        if (!pilot.includesUser(user)) {
+            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+        }
+        return { namespace, user }
+    }
+
+    app.get('/gardener', (c) => {
+        const workspaceUserId = c.req.query('workspaceUser')?.trim()
+        if (!workspaceUserId) {
+            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+        }
+        const ctx = requirePilotUser(c, workspaceUserId)
+        if (ctx instanceof Response) return ctx
+
+        const configs = store.gardener.listForUser(ctx.namespace, ctx.user.id)
+        const reports = store.gardener
+            .listLatestReportsForConfigs(configs.map((cfg) => cfg.id))
+            .map((report) => hydrateGardenerReport(store, ctx.namespace, report))
+        const response: GardenerListResponse = { configs, reports }
+        return c.json(response)
+    })
+
+    app.post('/gardener/configs', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = GardenerCreateConfigRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid gardener config' }, 400)
+        }
+        const input = parsed.data
+        const ctx = requirePilotUser(c, input.workspaceUserId)
+        if (ctx instanceof Response) return ctx
+
+        if (!isOwnedByWorkspaceUser([input.workdir], ctx.user.paths)) {
+            return c.json({ error: 'Repository directory must be inside this workspace user\'s paths' }, 400)
+        }
+
+        try {
+            const config = store.gardener.create({
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                name: input.name?.trim() || defaultGardenerName(input.workdir),
+                workdir: input.workdir,
+                machineId: input.machineId ?? null,
+                spawn: sanitizeSpawn(input.spawn),
+                enabled: input.enabled ?? true,
+                cadenceDays: input.cadenceDays ?? GARDENER_DEFAULT_CADENCE_DAYS,
+                autoCreateCards: input.autoCreateCards ?? false
+            })
+            return c.json({ config }, 201)
+        } catch (error) {
+            if (error instanceof GardenerConfigExistsError) {
+                return c.json({ error: error.message }, 409)
+            }
+            throw error
+        }
+    })
+
+    app.patch('/gardener/configs/:id', async (c) => {
+        const namespace = c.get('namespace')
+        const config = store.gardener.get(c.req.param('id'), namespace)
+        if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
+        if (!user || !pilot.includesUser(user)) {
+            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = GardenerUpdateConfigRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid update' }, 400)
+        }
+        const patch = parsed.data
+        const updated = store.gardener.update(config.id, namespace, {
+            ...(patch.name !== undefined ? { name: patch.name } : {}),
+            ...(patch.machineId !== undefined ? { machineId: patch.machineId } : {}),
+            ...(patch.spawn !== undefined ? { spawn: sanitizeSpawn(patch.spawn) } : {}),
+            ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+            ...(patch.cadenceDays !== undefined ? { cadenceDays: patch.cadenceDays } : {}),
+            ...(patch.autoCreateCards !== undefined ? { autoCreateCards: patch.autoCreateCards } : {})
+        })
+        if (!updated) return c.json({ error: 'Gardener config not found' }, 404)
+        return c.json({ config: updated })
+    })
+
+    app.delete('/gardener/configs/:id', (c) => {
+        const namespace = c.get('namespace')
+        const config = store.gardener.get(c.req.param('id'), namespace)
+        if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
+        if (!user || !pilot.includesUser(user)) {
+            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+        }
+        store.gardener.delete(config.id, namespace)
+        return c.json({ ok: true })
+    })
+
+    app.post('/gardener/configs/:id/run', async (c) => {
+        const namespace = c.get('namespace')
+        const config = store.gardener.get(c.req.param('id'), namespace)
+        if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
+        if (!user || !pilot.includesUser(user)) {
+            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+        }
+        const service = getService()
+        if (!service) return c.json({ error: 'Gardener service is unavailable' }, 503)
+        const result = await service.runScan(config.id, namespace)
+        if (!result) return c.json({ error: 'Gardener config not found' }, 404)
+        return c.json(result)
+    })
+
+    app.post('/gardener/reports/:reportId/spawn-card', async (c) => {
+        const namespace = c.get('namespace')
+        const report = store.gardener.getReport(c.req.param('reportId'), namespace)
+        if (!report) return c.json({ error: 'Gardener report not found' }, 404)
+        const config = store.gardener.get(report.configId, namespace)
+        if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
+        if (!user || !pilot.includesUser(user)) {
+            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+        }
+
+        const rawBody = await c.req.json().catch(() => ({}))
+        const parsed = GardenerSpawnCardRequestSchema.safeParse(rawBody ?? {})
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const service = getService()
+        if (!service) return c.json({ error: 'Gardener service is unavailable' }, 503)
+        const result = service.spawnCleanupCard(report.id, namespace, parsed.data.findingKey)
+        if (result.outcome === 'not-found') return c.json({ error: 'Gardener report not found' }, 404)
+        if (result.outcome === 'empty') return c.json({ error: result.message }, 400)
+        return c.json(result.value, 201)
+    })
+
+    return app
+}
