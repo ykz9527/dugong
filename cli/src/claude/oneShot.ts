@@ -16,9 +16,39 @@ async function* promptInput(prompt: string): AsyncIterable<SDKUserMessage> {
     yield { type: 'user', message: { role: 'user', content: prompt } }
 }
 
+type OneShotResultMessage = {
+    type: string
+    result?: unknown
+    subtype?: unknown
+    is_error?: unknown
+    errors?: unknown
+}
+
 /**
- * One prompt, one answer: Claude Code with every built-in tool and every MCP
- * server off, nothing persisted, in an empty temp directory that is removed
+ * Extract the text payload from an SDK stream message. Returns null for
+ * non-result events and throws when the CLI signals an error result (e.g.
+ * quota exhaustion or execution failure) instead of returning error prose as
+ * a model answer.
+ */
+export function extractOneShotResult(message: OneShotResultMessage): string | null {
+    if (message.type !== 'result') return null
+    const text = typeof message.result === 'string' ? message.result.trim() : ''
+    const subtype = typeof message.subtype === 'string' ? message.subtype : undefined
+    const isError = message.is_error === true || (subtype !== undefined && subtype !== 'success')
+    if (isError) {
+        const errorList = Array.isArray(message.errors)
+            ? message.errors.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0)
+            : []
+        const detail = text || errorList.join('; ') || `One-shot prompt failed (${subtype ?? 'error'})`
+        throw new Error(detail)
+    }
+    if (text) return message.result as string
+    throw new Error(`One-shot prompt returned no text (${subtype ?? 'unknown'})`)
+}
+
+/**
+ * One prompt, one answer: CLI with every built-in tool and every MCP server
+ * off, nothing persisted, in an empty temp directory that is removed
  * afterwards. The prompt may carry untrusted text (a bug report); without
  * tools there is nothing it can make the model do but write text.
  */
@@ -39,12 +69,10 @@ export async function runClaudeOneShot(opts: { system: string; prompt: string; m
             }
         })
         for await (const message of run) {
-            if (message.type !== 'result') continue
-            const { result, subtype } = message as { result?: unknown; subtype?: string }
-            if (typeof result === 'string' && result.trim()) return result
-            throw new Error(`Claude returned no text (${subtype ?? 'unknown'})`)
+            const text = extractOneShotResult(message)
+            if (text !== null) return text
         }
-        throw new Error('Claude exited without a result')
+        throw new Error('One-shot prompt exited without a result')
     } catch (error) {
         if (abortController.signal.aborted) throw new Error('One-shot prompt timed out')
         throw error

@@ -41,6 +41,25 @@ export const AUTO_REVIEW_ROUND_PREFIX = 'autoreview:'
 export const AUTO_REVIEW_LIMIT_KEY = 'autoreview-limit'
 const UNAVAILABLE_BACKOFF_MS = 10 * 60_000
 const MAX_COMBINED_FINDINGS = 12
+const MAX_UNAVAILABLE_BANNER_CHARS = 400
+const PROVIDER_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
+    /\byou(?:'ve| have)\s+hit\s+your\b[\s\S]{0,60}\blimit\b/i,
+    /\busage\s+limit\s+(?:reached|exceeded)\b/i,
+    /\b(?:weekly|daily|hourly|session)\s+limit\b[\s\S]{0,60}\b(?:resets?|reached|exceeded)\b/i,
+    /\b(?:rate[_ ]?limit(?:ed)?\s+(?:exceeded|reached|hit|error)|too\s+many\s+requests|http\s*429|quota\s+exceeded|insufficient_quota|credit\s+balance\s+is\s+too\s+low|overloaded_error)\b/i,
+    /\b(?:not\s+logged\s+in|please\s+(?:log\s?in|sign\s?in)|authentication\s+failed|invalid\s+api\s+key|oauth\s+token\s+(?:expired|invalid|not\s+found))\b/i
+]
+
+/**
+ * Detects short plain-text quota, rate-limit, or authentication banners
+ * returned as text instead of an RPC error so review can fall back to another
+ * flavor instead of recording a permanent failed review.
+ */
+export function isProviderUnavailableReply(text: string): boolean {
+    const trimmed = text.trim()
+    if (!trimmed || trimmed.length > MAX_UNAVAILABLE_BANNER_CHARS) return false
+    return PROVIDER_UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(trimmed))
+}
 
 /** Merge deterministic rule hits with model findings: deduplicate, keep major first. */
 export function mergeReviewFindings(
@@ -203,6 +222,18 @@ export class TaskAutoReviewService {
                     throw error
                 }
                 candidateAnswer = parseAutoReview(candidateText)
+                if (!candidateAnswer && isProviderUnavailableReply(candidateText)) {
+                    unavailable = true
+                    this.flavorPausedUntil.set(target.flavor, now() + UNAVAILABLE_BACKOFF_MS)
+                    const reason = candidateText.trim().slice(0, 160)
+                    const next = activeTargets[idx + 1]
+                    if (next) {
+                        this.log(`review of ${task.id} with ${target.flavor}/${target.model} unavailable (${reason}); falling back to ${next.flavor}/${next.model}`)
+                    } else {
+                        this.log(`review of ${task.id} postponed: ${reason}`)
+                    }
+                    break
+                }
             }
             if (!unavailable) {
                 usedTarget = target

@@ -180,6 +180,7 @@ export function TaskSwitcher(props: {
             key={task.id}
             index={index}
             task={task}
+            isPilotLane={lane !== undefined}
             note={lane ? noteForTask(task, lane) : null}
             badge={lane ? badgeForTask(task, lane) : null}
             selected={
@@ -323,7 +324,9 @@ export function TaskSwitcher(props: {
 function TaskSwitcherRow(props: {
     index: number
     task: TaskSummary
-    /** Pilot lanes only: what the card is doing about its PR. */
+    /** True when rendered inside a 2.0 pilot lane (column changes move to the detail panel). */
+    isPilotLane?: boolean
+    /** Pilot lanes only: what the card is doing about its PR or self-reported progress. */
     note?: TaskLaneNote | null
     /** Pilot lanes only: compact evidence count pill. */
     badge?: TaskLaneBadge | null
@@ -338,11 +341,12 @@ function TaskSwitcherRow(props: {
     const { t } = useTranslation()
     const { task } = props
     const isArchived = task.archivedAt !== null
+    const hasMetaRow = Boolean(props.badge || props.note)
 
     // Ledger rows: a hairline above each, a grey wash rising on hover. The open
     // task is the one solid black bar in the list, drawn by the gliding
     // highlight in TaskSwitcher so it moves between rows instead of blinking.
-    const rowClass = `group/row relative z-[1] flex w-full min-w-0 items-center gap-1.5 pr-3 transition-colors duration-300 ${
+    const rowClass = `group/row relative z-[1] flex w-full min-w-0 items-start gap-1.5 pr-3 transition-colors duration-300 ${
         isArchived ? 'opacity-70' : ''
     } ${props.selected
         ? 'text-[var(--app-highlight-fg)]'
@@ -352,56 +356,81 @@ function TaskSwitcherRow(props: {
     // take their place at the row's end, on the row's own hover fill; the open
     // row and touch screens always show them.
     const rowControls = props.selected
-        ? 'flex shrink-0 items-center gap-1.5'
-        : 'flex shrink-0 items-center gap-1.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/row:flex [@media(hover:hover)]:group-focus-within/row:flex'
-    const linkClass = 'flex min-w-0 flex-1 items-center gap-2.5 py-2.5 pl-3 text-left text-[15px]'
+        ? 'flex min-h-[22px] shrink-0 items-center gap-1.5 pt-2.5'
+        : 'flex min-h-[22px] shrink-0 items-center gap-1.5 pt-2.5 [@media(hover:hover)]:hidden [@media(hover:hover)]:group-hover/row:flex [@media(hover:hover)]:group-focus-within/row:flex'
+    const linkClass = 'flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden py-2.5 pl-3 text-left text-[15px]'
     const muted = props.selected ? 'text-current opacity-70 hover:opacity-100' : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'
     const hot = task.column === 'review' || task.column === 'blocked'
 
     const body = (
         <>
-            {/* On the black bar a black dot would vanish; it takes the text colour. */}
-            <StatusDot column={task.column} className={props.selected && !hot ? '!bg-current' : ''} />
-            <span className="min-w-0 flex-1 truncate">{task.title}</span>
-            {props.schedule ? (
-                <span
-                    role="img"
-                    aria-label={t('board.schedule.title')}
-                    title={`${props.schedule.cron} (${props.schedule.tz})`}
-                    className={`shrink-0 ${props.schedule.enabled ? 'opacity-70' : 'opacity-30'}`}
-                >
-                    <ScheduleClockIcon className="h-3.5 w-3.5" />
-                </span>
-            ) : null}
-            {props.badge ? (
-                <span className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
-                    props.selected
-                        ? 'border-current opacity-75'
-                        : 'border-[var(--app-border)] text-[var(--app-hint)] [@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'
-                }`}>
-                    {t(props.badge.key, props.badge.params)}
-                </span>
-            ) : null}
-            {props.note ? (() => {
-                const label = 'text' in props.note ? props.note.text : t(props.note.key)
-                return (
-                    // Gives way to the row controls on hover, like the title's end.
+            <span className="flex min-w-0 items-center gap-2.5">
+                {/* On the black bar a black dot would vanish; it takes the text colour. */}
+                <StatusDot column={task.column} className={props.selected && !hot ? '!bg-current' : ''} />
+                <span className="min-w-0 flex-1 truncate">{task.title}</span>
+                {props.schedule ? (
                     <span
-                        title={label}
-                        className={`max-w-[11rem] shrink-0 truncate text-xs font-semibold tabular-nums ${
-                            props.selected ? 'opacity-70' : props.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'
-                        } ${props.selected ? '' : '[@media(hover:hover)]:group-hover/row:hidden [@media(hover:hover)]:group-focus-within/row:hidden'}`}
+                        role="img"
+                        aria-label={t('board.schedule.title')}
+                        title={`${props.schedule.cron} (${props.schedule.tz})`}
+                        className={`shrink-0 ${props.schedule.enabled ? 'opacity-70' : 'opacity-30'}`}
                     >
-                        {label}
+                        <ScheduleClockIcon className="h-3.5 w-3.5" />
                     </span>
-                )
-            })() : null}
-            {props.pendingCount > 0 ? (
+                ) : null}
+                {props.pendingCount > 0 ? (
+                    <span
+                        className="shrink-0 text-xs font-semibold tabular-nums text-[var(--app-accent)]"
+                        title={t('board.card.answerMany', { count: props.pendingCount })}
+                    >
+                        {props.pendingCount}
+                    </span>
+                ) : null}
+            </span>
+            {hasMetaRow ? (
                 <span
-                    className="shrink-0 text-xs font-semibold tabular-nums text-[var(--app-accent)]"
-                    title={t('board.card.answerMany', { count: props.pendingCount })}
+                    data-testid="task-row-meta"
+                    className="flex min-w-0 items-center gap-2 pl-4 text-xs leading-4"
                 >
-                    {props.pendingCount}
+                    {props.badge ? (
+                        <span className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
+                            props.selected
+                                ? 'border-current opacity-75'
+                                : 'border-[var(--app-border)] text-[var(--app-hint)]'
+                        }`}>
+                            {t(props.badge.key, props.badge.params)}
+                        </span>
+                    ) : null}
+                    {props.note ? (() => {
+                        const label = 'text' in props.note ? props.note.text : t(props.note.key)
+                        const percent = 'percent' in props.note ? props.note.percent : undefined
+                        const fullTitle = percent != null ? `${label} · ${percent}%` : label
+                        return (
+                            <>
+                                <span
+                                    title={fullTitle}
+                                    className={`min-w-0 flex-1 truncate ${
+                                        props.selected
+                                            ? 'opacity-75'
+                                            : props.note.red
+                                                ? 'font-semibold text-[var(--app-accent)]'
+                                                : 'text-[var(--app-hint)]'
+                                    }`}
+                                >
+                                    {label}
+                                </span>
+                                {percent != null ? (
+                                    <span
+                                        className={`shrink-0 font-semibold tabular-nums ${
+                                            props.selected ? 'opacity-85' : 'text-[var(--app-hint)]'
+                                        }`}
+                                    >
+                                        {percent}%
+                                    </span>
+                                ) : null}
+                            </>
+                        )
+                    })() : null}
                 </span>
             ) : null}
         </>
@@ -442,9 +471,10 @@ function TaskSwitcherRow(props: {
         >
             {link}
             <div className={rowControls}>
-                {/* An archived task has to be restored before it can move; the
-                    panel is where that happens. */}
-                {!isArchived ? (
+                {/* Classic column view keeps inline column switching; pilot lanes
+                    group by lane rather than column, so column changes live in
+                    the detail panel. Archived tasks must be restored first. */}
+                {!isArchived && !props.isPilotLane ? (
                     <TaskColumnSelect
                         column={task.column}
                         disabled={props.isBusy}

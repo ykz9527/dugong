@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import type { OneShotPromptFlavor, TaskAutoReviewFinding, TaskPullRequest, TaskSpawnConfig } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
-import { AUTO_REVIEW_REWORK_LIMIT, AutoReviewUnavailableError, TaskAutoReviewService } from './taskAutoReview'
-import { DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR } from './taskAutoReviewPrompt'
+import { AUTO_REVIEW_REWORK_LIMIT, AutoReviewUnavailableError, isProviderUnavailableReply, TaskAutoReviewService } from './taskAutoReview'
+import { DEFAULT_AUTO_REVIEW_MODEL_BY_FLAVOR, FALLBACK_AGY_REVIEW_MODEL } from './taskAutoReviewPrompt'
 
 const PULL: TaskPullRequest = {
     url: 'https://github.com/acme/widget/pull/7', number: 7, state: 'open', title: 'Fix it', headBranch: 'b', baseBranch: 'main',
@@ -243,6 +243,29 @@ describe('TaskAutoReviewService', () => {
         await service.consider(task, PULL)
         expect(calls).toHaveLength(2)
         expect(store.taskAutoReviews.get(task.id, PULL.headSha as string)?.outcome).toBe('failed')
+    })
+
+    it('treats plain-text quota limit replies as flavor unavailability and falls back immediately', async () => {
+        expect(isProviderUnavailableReply("You've hit your weekly limit · resets Dec 21, 6am (America/Los_Angeles)")).toBe(true)
+        expect(isProviderUnavailableReply('I found a bug: this endpoint has no rate limit check.')).toBe(false)
+
+        const { store, service, calls, state, card } = setup()
+        state.reply = ({ flavor }) => (
+            flavor === 'claude'
+                ? "You've hit your weekly limit · resets Dec 21, 6am (America/Los_Angeles)"
+                : answer('minor')
+        )
+        const agyTask = card('review', { flavor: 'agy', model: 'gemini-4-neon-xhigh' })
+
+        await service.consider(agyTask, PULL)
+        expect(calls.map((c) => `${c.flavor}/${c.model}`)).toEqual([
+            'claude/opus',
+            `agy/${FALLBACK_AGY_REVIEW_MODEL}`
+        ])
+        const stored = store.taskAutoReviews.get(agyTask.id, PULL.headSha as string)
+        expect(stored?.outcome).toBe('ok')
+        expect(stored?.model).toBe(FALLBACK_AGY_REVIEW_MODEL)
+        expect(stored?.findings).toHaveLength(1)
     })
 
     it(`stops sending back after ${AUTO_REVIEW_REWORK_LIMIT} rounds, says so once, and a clean review resets it`, async () => {
