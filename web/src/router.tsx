@@ -112,6 +112,9 @@ const SettingsUsagePage = lazyRouteComponent(() => import('@/routes/settings/usa
 const SettingsTrustPage = lazyRouteComponent(() => import('@/routes/settings/trust'))
 const SettingsSkillsPage = lazyRouteComponent(() => import('@/routes/settings/skills'))
 const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/settings/bug-reports'))
+const ConsoleLayout = lazyRouteComponent(() => import('@/routes/console/layout'))
+const ConsoleOverviewPage = lazyRouteComponent(() => import('@/routes/console'))
+const ConsoleVerifyMapPage = lazyRouteComponent(() => import('@/routes/console/map'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
 
 function BackIcon(props: { className?: string }) {
@@ -172,6 +175,29 @@ function FolderOpenIcon(props: { className?: string }) {
     )
 }
 
+function ConsoleIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+            aria-hidden="true"
+        >
+            <rect x="3" y="3" width="7" height="9" />
+            <rect x="14" y="3" width="7" height="5" />
+            <rect x="14" y="12" width="7" height="9" />
+            <rect x="3" y="16" width="7" height="5" />
+        </svg>
+    )
+}
+
 function SettingsIcon(props: { className?: string }) {
     return (
         <svg
@@ -211,6 +237,14 @@ function SessionsPage() {
     )
     const sessionMatch = matchRoute({ to: '/sessions/$sessionId', fuzzy: true })
     const selectedSessionId = sessionMatch && sessionMatch.sessionId !== 'new' ? sessionMatch.sessionId : null
+    const lastSessionIdRef = useRef<string | null>(null)
+    useEffect(() => {
+        if (selectedSessionId) {
+            lastSessionIdRef.current = selectedSessionId
+        }
+    }, [selectedSessionId])
+    const isConsole = pathname === '/console' || pathname.startsWith('/console/')
+    const consoleFue = useFue('console-workspace')
     const selectedSession = useMemo(
         () => selectedSessionId ? sessions.find((session) => session.id === selectedSessionId) ?? null : null,
         [selectedSessionId, sessions]
@@ -286,6 +320,33 @@ function SessionsPage() {
             >
                 <BugReportIcon className="h-5 w-5" />
                 {bugReportFue.status !== 'acknowledged' ? <FueDot pulsing /> : null}
+            </button>
+            <button
+                type="button"
+                onClick={() => {
+                    consoleFue.dismiss()
+                    if (isConsole) {
+                        const backSessionId = lastSessionIdRef.current
+                        if (backSessionId) {
+                            void navigate({ to: '/sessions/$sessionId', params: { sessionId: backSessionId }, ...PRESERVE_SESSION_SIDEBAR_SCROLL })
+                        } else {
+                            void navigate({ to: '/sessions' })
+                        }
+                        return
+                    }
+                    void navigate({ to: '/console' })
+                }}
+                aria-pressed={isConsole}
+                className={`relative p-1 rounded-full transition-colors ${
+                    isConsole
+                        ? 'bg-[var(--app-fg)] text-[var(--app-bg)]'
+                        : 'text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
+                }`}
+                title={t('console.title')}
+                aria-label={t('console.title')}
+            >
+                <ConsoleIcon className="h-5 w-5" />
+                {!isConsole && consoleFue.status !== 'acknowledged' ? <FueDot pulsing /> : null}
             </button>
             <button
                 type="button"
@@ -1110,8 +1171,12 @@ function BrowsePage() {
     )
 }
 
+function RootRouteApp() {
+    return <App workspaceLayout={SessionsPage} />
+}
+
 const rootRoute = createRootRoute({
-    component: App,
+    component: RootRouteApp,
 })
 
 const indexRoute = createRoute({
@@ -1131,7 +1196,57 @@ const indexRoute = createRoute({
 const sessionsRoute = createRoute({
     getParentRoute: () => rootRoute,
     path: '/sessions',
-    component: SessionsPage,
+    component: Outlet,
+})
+
+const consoleRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/console',
+    component: ConsoleLayout,
+})
+
+const consoleIndexRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: '/',
+    component: ConsoleOverviewPage,
+})
+
+const consoleUsageRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'usage',
+    component: SettingsUsagePage,
+})
+
+const consoleTrustRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'trust',
+    component: SettingsTrustPage,
+})
+
+const consoleSkillsRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'skills',
+    component: SettingsSkillsPage,
+})
+
+const consoleMachinesRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'machines',
+    component: SettingsMachinesPage,
+})
+
+const consoleDeployRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'deploy',
+    validateSearch: (search: Record<string, unknown>): { report?: string } =>
+        typeof search.report === 'string' && search.report ? { report: search.report } : {},
+    component: SettingsBugReportsPage,
+})
+
+const consoleMapRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'map',
+    component: ConsoleVerifyMapPage,
 })
 
 const sessionsIndexRoute = createRoute({
@@ -1318,6 +1433,9 @@ const settingsVoiceAdvancedRoute = createRoute({
 const settingsMachinesRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'machines',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/machines', replace: true })
+    },
     component: SettingsMachinesPage,
 })
 
@@ -1342,18 +1460,27 @@ const settingsStorageRoute = createRoute({
 const settingsUsageRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'usage',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/usage', replace: true })
+    },
     component: SettingsUsagePage,
 })
 
 const settingsTrustRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'trust',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/trust', replace: true })
+    },
     component: SettingsTrustPage,
 })
 
 const settingsSkillsRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'skills',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/skills', replace: true })
+    },
     component: SettingsSkillsPage,
 })
 
@@ -1363,6 +1490,9 @@ const settingsBugReportsRoute = createRoute({
     // `report`: open this one (a push about it was tapped).
     validateSearch: (search: Record<string, unknown>): { report?: string } =>
         typeof search.report === 'string' && search.report ? { report: search.report } : {},
+    beforeLoad: ({ search }) => {
+        throw redirect({ to: '/console/deploy', search, replace: true })
+    },
     component: SettingsBugReportsPage,
 })
 
@@ -1388,6 +1518,15 @@ export const routeTree = rootRoute.addChildren([
             sessionFilesRoute,
             sessionFileRoute,
         ]),
+    ]),
+    consoleRoute.addChildren([
+        consoleIndexRoute,
+        consoleUsageRoute,
+        consoleTrustRoute,
+        consoleSkillsRoute,
+        consoleMachinesRoute,
+        consoleDeployRoute,
+        consoleMapRoute,
     ]),
     browseRoute,
     settingsRoute.addChildren([

@@ -1,6 +1,7 @@
 ---
 id: settings-bug-reports
 routes:
+  - /console/deploy
   - /settings/bug-reports
 components:
   - web/src/routes/settings/bug-reports.tsx

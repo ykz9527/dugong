@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import { Outlet, useLocation, useMatchRoute, useRouter } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import { getTelegramWebApp, isTelegramApp } from '@/hooks/useTelegram'
@@ -52,17 +52,17 @@ function withPwaBanner(content: ReactNode) {
     )
 }
 
-export function App() {
+export function App(props: { workspaceLayout?: ComponentType } = {}) {
     return (
         <ToastProvider>
             <PwaUpdateProvider>
-                <AppInner />
+                <AppInner workspaceLayout={props.workspaceLayout} />
             </PwaUpdateProvider>
         </ToastProvider>
     )
 }
 
-function AppInner() {
+function AppInner(props: { workspaceLayout?: ComponentType }) {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
     const { authSource, isLoading: isAuthSourceLoading, setAccessToken } = useAuthSource(baseUrl)
@@ -491,6 +491,12 @@ function AppInner() {
         )
     }
 
+    const inWorkspace = pathname === '/sessions'
+        || pathname.startsWith('/sessions/')
+        || pathname === '/console'
+        || pathname.startsWith('/console/')
+    const WorkspaceLayout = props.workspaceLayout
+
     return (
         <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
             <VoiceProvider>
@@ -510,7 +516,7 @@ function AppInner() {
                 />
                 <RunnerVersionSkewBanner />
                 <div className="h-full min-h-0 flex flex-col">
-                    <Outlet />
+                    {inWorkspace && WorkspaceLayout ? <WorkspaceLayout /> : <Outlet />}
                 </div>
                 <ToastContainer />
                 <InstallPrompt />

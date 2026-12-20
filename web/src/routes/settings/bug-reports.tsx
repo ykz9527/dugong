@@ -16,7 +16,7 @@ export default function SettingsBugReportsPage() {
     const isAdmin = mine.data?.isAdmin === true
     const all = useBugReportList(isAdmin ? api : null, reporterId, 'all')
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
-    const { report: openReportId } = useSearch({ from: '/settings/bug-reports' })
+    const { report: openReportId } = useSearch({ strict: false }) as { report?: string }
 
     return (
         <SettingsPageContent>

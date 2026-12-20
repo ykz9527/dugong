@@ -55,8 +55,9 @@ export function extractRoutesFromRouterSource(source: string): string[] {
         const body = match[2]
         const parentMatch = /getParentRoute\s*:\s*\(\s*\)\s*=>\s*(\w+)/.exec(body)
         const pathMatch = /\bpath\s*:\s*['"]([^'"]+)['"]/.exec(body)
-        if (!parentMatch || !pathMatch) continue
-        nodes.set(varName, { parent: parentMatch[1], path: pathMatch[1] })
+        const idMatch = /\bid\s*:\s*['"]([^'"]+)['"]/.exec(body)
+        if (!parentMatch || (!pathMatch && !idMatch)) continue
+        nodes.set(varName, { parent: parentMatch[1], path: pathMatch ? pathMatch[1] : '' })
     }
 
     const resolvePath = (varName: string, depth = 0): string | null => {
@@ -66,6 +67,9 @@ export function extractRoutesFromRouterSource(source: string): string[] {
         if (!node) return null
         const parentPath = resolvePath(node.parent, depth + 1)
         if (parentPath === null) return null
+        if (node.path === '') {
+            return parentPath
+        }
         if (node.path === '/') {
             return parentPath || '/'
         }
@@ -76,7 +80,8 @@ export function extractRoutesFromRouterSource(source: string): string[] {
     }
 
     const out = new Set<string>()
-    for (const varName of nodes.keys()) {
+    for (const [varName, node] of nodes.entries()) {
+        if (node.path === '') continue
         const full = resolvePath(varName)
         if (full) out.add(normalizeRoutePath(full))
     }

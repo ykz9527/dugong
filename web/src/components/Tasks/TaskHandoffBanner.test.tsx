@@ -327,7 +327,7 @@ describe('TaskHandoffBanner', () => {
             expect.objectContaining({
                 title: 'Merged — deploy not started',
                 body: 'Deploy checks paused. Click to manage deploys.',
-                url: '/settings/bug-reports'
+                url: '/console/deploy'
             })
         ])
 

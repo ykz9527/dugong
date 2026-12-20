@@ -1,6 +1,7 @@
 ---
 id: settings-trust
 routes:
+  - /console/trust
   - /settings/trust
 components:
   - web/src/routes/settings/trust.tsx

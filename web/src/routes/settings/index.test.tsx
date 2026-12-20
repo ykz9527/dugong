@@ -226,10 +226,14 @@ describe('responsive settings pages', () => {
         expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
     })
 
-    it('navigates from the hub to a category route', () => {
+    it('navigates from the hub to a category route and to Console', () => {
         renderPage(<SettingsHubPage />)
+        expect(screen.getByText('Preferences')).toBeInTheDocument()
+        expect(screen.getByText('System & connections')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: /General/ }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings/general' })
+        fireEvent.click(screen.getByRole('button', { name: /Open Console/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console' })
     })
 
     it('hides Hub storage from tenant namespaces', () => {

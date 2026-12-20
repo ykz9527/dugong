@@ -1,6 +1,7 @@
 ---
 id: settings-machines
 routes:
+  - /console/machines
   - /settings/machines
 components:
   - web/src/routes/settings/machines.tsx

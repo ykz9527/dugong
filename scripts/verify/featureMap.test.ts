@@ -7,14 +7,14 @@ import {
 } from './featureMap'
 
 describe('verification feature map', () => {
-    it('covers every route in web/src/router.tsx with 19 complete feature docs and 5 journeys', () => {
+    it('covers every route in web/src/router.tsx with 20 complete feature docs and 5 journeys', () => {
         const result = checkFeatureMapIntegrity()
         expect(result.errors).toEqual([])
         expect(result.ok).toBe(true)
-        expect(result.featureCount).toBe(19)
+        expect(result.featureCount).toBe(20)
         expect(result.journeyCount).toBeGreaterThanOrEqual(5)
         expect(result.uncoveredRoutes).toEqual([])
-        expect(result.routerRoutes.length).toBeGreaterThanOrEqual(20)
+        expect(result.routerRoutes.length).toBeGreaterThanOrEqual(25)
     })
 
     it('detects missing fixed sections in a feature doc', () => {
