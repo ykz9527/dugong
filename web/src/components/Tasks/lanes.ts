@@ -29,10 +29,10 @@ export type TaskLane = typeof TASK_LANES[number]
 
 export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
 
-/** A short status after the title: what the card is doing about its PR or its self-reported progress. */
+/** A short status beneath the title: what the card is doing about its PR or its self-reported progress. */
 export type TaskLaneNote =
     | { key: string; red: boolean }
-    | { text: string; red: false }
+    | { text: string; percent?: number; red: false }
 
 export function formatTaskProgress(progress: TaskProgress): string {
     return progress.percent != null
@@ -79,7 +79,11 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     if (lane === 'needs-you' && problem) return { key: `lanes.note.problem.${problem}`, red: true }
     if (task.autoReviewSummary?.pending) return { key: 'lanes.note.autoReviewing', red: false }
     if (lane === 'working' && task.column === 'running' && task.progress?.text) {
-        return { text: formatTaskProgress(task.progress), red: false }
+        return {
+            text: task.progress.text,
+            ...(task.progress.percent != null ? { percent: task.progress.percent } : {}),
+            red: false
+        }
     }
     if (lane === 'working' && pull?.checks === 'pending') return { key: 'lanes.note.ciRunning', red: false }
     if (lane === 'mergeable') {

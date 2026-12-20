@@ -120,7 +120,10 @@ describe('lanes', () => {
         expect(formatTaskProgress(textOnly)).toBe('Reproducing issue')
 
         const running = task({ column: 'running', progress: withPct })
-        expect(noteForTask(running, 'working')).toEqual({ text: 'Writing unit tests · 60%', red: false })
+        expect(noteForTask(running, 'working')).toEqual({ text: 'Writing unit tests', percent: 60, red: false })
+
+        const runningTextOnly = task({ column: 'running', progress: textOnly })
+        expect(noteForTask(runningTextOnly, 'working')).toEqual({ text: 'Reproducing issue', red: false })
 
         // PR problems still explain why a working card is running when CI is red.
         const fixingCi = task({ column: 'running', pullRequest: pull({ checks: 'failing', mergeState: 'unstable' }), progress: withPct })

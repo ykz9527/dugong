@@ -17,9 +17,9 @@ components:
 - 侧栏顶栏：应用标志、`Tasks` 标题、待关注角标计数（`countAttentionTasks`）、目录浏览入口（有 `workspaceRoots` 时出现）、Star 按钮、助理开关、问题报告图标、设置图标、新建卡 `+` 按钮。
 - 工作区用户选择器（`WorkspaceUserPicker`）：按目录前缀筛选任务与会话。
 - 分组视图：
-  - 试点用户（`WorkspaceUser.pilot === true`）：按 4 条泳道分组（`Needs you` / `In review` / `Working` / `Ready to merge` + `Done`），每行附状态小字（`CI failing`、`CI running`、`Fixing CI`、`CI passed`、`Queued` 等）。
-  - 非试点用户与 `Everyone`：保持经典 6 列分组（`Blocked`、`Review`、`Running`、`Ready`、`Backlog`、`Done`）。
-- 归档折叠区与行内快速改列选择器。
+  - 试点用户（`WorkspaceUser.pilot === true`）：按泳道分组（`Needs you` / `In review` / `Working` / `Ready to merge` + 默认折叠的 `Parked` + `Done`）。有进度或 PR/证据状态的卡自动拆成两行（第一行标题 + 行尾 `ⓘ` 详情按钮，第二行与标题左对齐展示完整状态/进度及右对齐百分比）；无状态小字的卡保持单行；泳道视图中行内不再显示旧列下拉框，改列统一在 `ⓘ` 详情面板内操作。
+  - 非试点用户与 `Everyone`：保持经典 6 列分组（`Blocked`、`Review`、`Running`、`Ready`、`Backlog`、`Done`）与行内快速改列选择器。
+- 归档折叠区。
 
 ## 怎么到达
 

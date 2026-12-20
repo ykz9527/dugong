@@ -154,6 +154,38 @@ describe('dugong 2.0 lanes', () => {
 
         expect(await screen.findByText('Open parked card')).toBeTruthy()
     })
+
+    it('renders progress on a second line and hides inline column select in pilot lanes', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([
+            makeTask({
+                id: 'prog',
+                column: 'running',
+                title: 'Run eval',
+                currentSessionId: 's-prog',
+                progress: { text: 'Running constraint evaluation (0/241)', percent: 20, updatedAt: 10 }
+            }),
+            makeTask({
+                id: 'plain',
+                column: 'running',
+                title: 'Plain working card',
+                currentSessionId: 's-plain'
+            })
+        ])
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        renderSwitcher(api, 's-prog')
+
+        const progRow = await findRow('Run eval')
+        const meta = within(progRow).getByTestId('task-row-meta')
+        expect(within(meta).getByText('Running constraint evaluation (0/241)')).toBeTruthy()
+        expect(within(meta).getByText('20%')).toBeTruthy()
+        expect(within(progRow).queryByRole('combobox')).toBeNull()
+        expect(within(progRow).getByRole('button', { name: 'Details' })).toBeTruthy()
+
+        const plainRow = await findRow('Plain working card')
+        expect(within(plainRow).queryByTestId('task-row-meta')).toBeNull()
+        expect(within(plainRow).queryByRole('combobox')).toBeNull()
+    })
 })
 
 describe('groupTasksForSwitcher', () => {
