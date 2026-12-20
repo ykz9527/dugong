@@ -42,9 +42,11 @@ export type HappyChatContextValue = {
     loadOlderMessagesPreservingScroll: () => Promise<OlderHistoryLoadResult>
     /** Type a command at the session's shell prompt; absent when there is no live shell. */
     onRunInTerminal?: (command: string) => void
-    /** Pilot-only "mark as correction" handler for regular user messages. */
-    onMarkCorrection?: (payload: { text: string }) => void
+    /** Pilot-only "save lesson / mark as correction" handler for regular user messages. */
+    onMarkCorrection?: (payload: { text: string; messageId?: string }) => void
     correctionFueStatus?: FueStatus
+    isCorrectionHintDismissed?: (messageId: string) => boolean
+    onDismissCorrectionHint?: (messageId: string) => void
 }
 
 const HappyChatContext = createContext<HappyChatContextValue | null>(null)

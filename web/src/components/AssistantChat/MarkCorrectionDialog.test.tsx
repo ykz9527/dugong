@@ -15,6 +15,7 @@ function renderDialog(options: {
     applyImpl?: ApiClient['applyCorrection']
     deleteMemoryImpl?: ApiClient['deleteAssistantMemory']
     fueStatus?: 'unseen' | 'engaging' | 'acknowledged'
+    onApplied?: (req: { text: string; messageSeq?: number | null; messageId?: string }) => void
 } = {}) {
     const suggestCorrection = options.suggestImpl ?? vi.fn(async () => ({
         workdir: '/home/kzz/dugong',
@@ -81,6 +82,7 @@ function renderDialog(options: {
     })
     const deleteAssistantMemory = options.deleteMemoryImpl ?? vi.fn(async () => {})
     const onDismissFue = vi.fn()
+    const onApplied = options.onApplied ?? vi.fn()
     const onClose = vi.fn()
 
     const api = {
@@ -97,16 +99,17 @@ function renderDialog(options: {
                     api={api}
                     workspaceUserId="u-kzz"
                     sessionId="s-1"
-                    request={{ text: 'Do not write rgba in components; use DESIGN.md tokens.' }}
+                    request={{ text: 'Do not write rgba in components; use DESIGN.md tokens.', messageId: 'm-9' }}
                     fueStatus={options.fueStatus ?? 'engaging'}
                     onDismissFue={onDismissFue}
+                    onApplied={onApplied}
                     onClose={onClose}
                 />
             </I18nProvider>
         </QueryClientProvider>
     )
 
-    return { ...result, suggestCorrection, applyCorrection, deleteAssistantMemory, onDismissFue, onClose }
+    return { ...result, suggestCorrection, applyCorrection, deleteAssistantMemory, onDismissFue, onApplied, onClose }
 }
 
 describe('MarkCorrectionDialog', () => {
@@ -150,5 +153,33 @@ describe('MarkCorrectionDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
         await waitFor(() => expect(deleteAssistantMemory).toHaveBeenCalledWith('mem-1'))
         await waitFor(() => expect(screen.getByText('Memory removed.')).toBeTruthy())
+    })
+
+    it('holds submit while fast model denoises unless user edits manually, and notifies onApplied', async () => {
+        let resolveSuggest!: (value: Awaited<ReturnType<ApiClient['suggestCorrection']>>) => void
+        const suggestImpl = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient['suggestCorrection']>>>((resolve) => {
+            resolveSuggest = resolve
+        })) as unknown as ApiClient['suggestCorrection']
+
+        const { onApplied } = renderDialog({ suggestImpl, fueStatus: 'acknowledged' })
+        const submitBtn = screen.getByRole('button', { name: 'Save to memory' }) as HTMLButtonElement
+        expect(submitBtn.disabled).toBe(true)
+
+        resolveSuggest({
+            workdir: '/home/kzz/yk',
+            suggestion: {
+                target: 'memory',
+                reason: 'Workspace preference for experiment outputs.',
+                title: 'Store experiment outputs under /mnt',
+                description: 'Keep /home/fdse/yk untouched; write outputs to /mnt/yk-pro-taskflow/.',
+                content: 'Write experiment outputs to /mnt/yk-pro-taskflow/ instead of editing /home/fdse/yk.',
+                source: 'model',
+                model: 'fast-model'
+            }
+        })
+
+        await waitFor(() => expect(submitBtn.disabled).toBe(false))
+        fireEvent.click(submitBtn)
+        await waitFor(() => expect(onApplied).toHaveBeenCalledWith(expect.objectContaining({ messageId: 'm-9' })))
     })
 })
