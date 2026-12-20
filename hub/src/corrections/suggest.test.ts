@@ -98,5 +98,79 @@ describe('correction classifier helpers', () => {
         expect(lintPrompt).toContain('rules/ast-grep/')
         expect(lintPrompt).toContain('Original user message:')
         expect(lintPrompt).toContain('/sessions/sess-123')
+
+        const refinePrompt = buildCorrectionTaskPrompt({
+            target: 'skill',
+            title: 'Keep slide bullet points concise',
+            description: 'Cap slide bullets at 3 per slide.',
+            content: 'Update slide-review to reject slides with more than 3 bullets.',
+            sessionId: 'sess-456',
+            skillTarget: {
+                repoName: 'deck-toolkit',
+                existingSkill: {
+                    name: 'slide-review',
+                    relativePath: 'skills/slide-review/SKILL.md'
+                }
+            }
+        })
+        expect(refinePrompt).toContain('Refine existing skill "slide-review" in "deck-toolkit"')
+        expect(refinePrompt).toContain('skills/slide-review/SKILL.md')
+        expect(refinePrompt).toContain('pull request')
+    })
+
+    it('recommends refining existing synced skills, validates model picks, and matches invoked $skills on fallback', () => {
+        const skillRepos = [{ id: 'repo-deck', name: 'deck-toolkit', scope: 'user' as const, writable: true }]
+        const skills = [{
+            name: 'slide-review',
+            description: 'Review deck layout and density',
+            repoId: 'repo-deck',
+            repoName: 'deck-toolkit',
+            source: 'personal' as const,
+            relativePath: 'skills/slide-review/SKILL.md'
+        }]
+
+        const validModelPick = parseCorrectionSuggestion(
+            JSON.stringify({
+                target: 'skill',
+                reason: 'Improves existing slide-review workflow',
+                title: 'Limit slide bullet points',
+                description: 'Max 3 bullets per slide.',
+                content: 'Enforce <= 3 bullets per slide in slide-review.',
+                skillAction: 'refine',
+                skillName: 'slide-review',
+                skillRepoId: 'repo-deck'
+            }),
+            'fast-model',
+            { skills, skillRepos }
+        )
+        expect(validModelPick?.skillAction).toBe('refine')
+        expect(validModelPick?.skillName).toBe('slide-review')
+        expect(validModelPick?.skillRepoId).toBe('repo-deck')
+
+        const hallucinatedPick = parseCorrectionSuggestion(
+            JSON.stringify({
+                target: 'skill',
+                reason: 'Skill update',
+                title: 'Update unknown skill',
+                description: 'Unknown skill.',
+                content: 'Body',
+                skillAction: 'refine',
+                skillName: 'nonexistent-skill',
+                skillRepoId: 'repo-unknown'
+            }),
+            'fast-model',
+            { skills, skillRepos }
+        )
+        expect(hallucinatedPick?.skillName).toBeUndefined()
+        expect(hallucinatedPick?.skillRepoId).toBeUndefined()
+
+        const fallbackFromInvoked = buildFallbackCorrectionSuggestion(
+            '以后每页最多放 3 个要点，不要太密',
+            { skills, skillRepos, invokedSkills: ['slide-review'] }
+        )
+        expect(fallbackFromInvoked.target).toBe('skill')
+        expect(fallbackFromInvoked.skillAction).toBe('refine')
+        expect(fallbackFromInvoked.skillName).toBe('slide-review')
+        expect(fallbackFromInvoked.skillRepoId).toBe('repo-deck')
     })
 })

@@ -31,6 +31,24 @@ export const SuggestCorrectionRequestSchema = z.object({
 })
 export type SuggestCorrectionRequest = z.infer<typeof SuggestCorrectionRequestSchema>
 
+export const CorrectionSkillOptionSchema = z.object({
+    name: z.string().min(1),
+    description: z.string().optional(),
+    repoId: z.string().min(1),
+    repoName: z.string().min(1),
+    source: z.enum(['personal', 'team']),
+    relativePath: z.string().min(1)
+})
+export type CorrectionSkillOption = z.infer<typeof CorrectionSkillOptionSchema>
+
+export const CorrectionSkillRepoOptionSchema = z.object({
+    id: z.string().min(1),
+    name: z.string().min(1),
+    scope: z.enum(['user', 'team']),
+    writable: z.boolean()
+})
+export type CorrectionSkillRepoOption = z.infer<typeof CorrectionSkillRepoOptionSchema>
+
 export const CorrectionSuggestionSchema = z.object({
     target: CorrectionTargetSchema,
     reason: z.string().max(400),
@@ -38,13 +56,18 @@ export const CorrectionSuggestionSchema = z.object({
     description: singleLineDescriptionField,
     content: z.string().trim().min(1).max(CORRECTION_CONTENT_MAX_LENGTH),
     source: z.enum(['model', 'fallback']),
-    model: z.string().nullable()
+    model: z.string().nullable(),
+    skillAction: z.enum(['refine', 'create']).nullable().optional(),
+    skillName: z.string().trim().min(1).max(128).nullable().optional(),
+    skillRepoId: z.string().trim().min(1).nullable().optional()
 })
 export type CorrectionSuggestion = z.infer<typeof CorrectionSuggestionSchema>
 
 export type SuggestCorrectionResponse = {
     suggestion: CorrectionSuggestion
     workdir: string | null
+    skillRepos?: CorrectionSkillRepoOption[]
+    skills?: CorrectionSkillOption[]
 }
 
 export const ApplyCorrectionRequestSchema = z.object({
@@ -56,7 +79,9 @@ export const ApplyCorrectionRequestSchema = z.object({
     content: z.string().trim().min(1).max(CORRECTION_CONTENT_MAX_LENGTH),
     originalMessage: z.string().trim().min(1).max(CORRECTION_MESSAGE_MAX_LENGTH).optional(),
     messageSeq: z.number().int().positive().nullable().optional(),
-    memoryScope: z.enum(['repo', 'user']).optional()
+    memoryScope: z.enum(['repo', 'user']).optional(),
+    skillRepoId: z.string().trim().min(1).nullable().optional(),
+    skillName: z.string().trim().min(1).max(128).nullable().optional()
 })
 export type ApplyCorrectionRequest = z.infer<typeof ApplyCorrectionRequestSchema>
 

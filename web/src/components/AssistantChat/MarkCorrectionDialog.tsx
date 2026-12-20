@@ -3,6 +3,8 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
     CORRECTION_TARGETS,
     type ApplyCorrectionResponse,
+    type CorrectionSkillOption,
+    type CorrectionSkillRepoOption,
     type CorrectionSuggestion,
     type CorrectionTarget
 } from '@hapi/protocol'
@@ -37,6 +39,26 @@ function basenameOfPath(path: string): string {
     return parts[parts.length - 1] || trimmed
 }
 
+function encodeSkillDestination(skillRepoId?: string | null, skillName?: string | null): string {
+    if (!skillRepoId) return ''
+    return skillName ? `skill:${skillRepoId}:${skillName}` : `repo:${skillRepoId}`
+}
+
+function decodeSkillDestination(value: string): { skillRepoId: string | null; skillName: string | null } {
+    if (value.startsWith('skill:')) {
+        const rest = value.slice('skill:'.length)
+        const sepIdx = rest.indexOf(':')
+        if (sepIdx > 0 && sepIdx < rest.length - 1) {
+            return { skillRepoId: rest.slice(0, sepIdx), skillName: rest.slice(sepIdx + 1) }
+        }
+    }
+    if (value.startsWith('repo:')) {
+        const repoId = value.slice('repo:'.length)
+        if (repoId) return { skillRepoId: repoId, skillName: null }
+    }
+    return { skillRepoId: null, skillName: null }
+}
+
 /**
  * dugong 2.0 "mark as correction" modal (`docs/dugong-2.0/frontend-changes.html` §5).
  *
@@ -66,6 +88,9 @@ export function MarkCorrectionDialog(props: {
     const [content, setContent] = useState('')
     const [memoryScope, setMemoryScope] = useState<'repo' | 'user'>('repo')
     const [workdir, setWorkdir] = useState<string | null>(null)
+    const [skillRepos, setSkillRepos] = useState<CorrectionSkillRepoOption[]>([])
+    const [skills, setSkills] = useState<CorrectionSkillOption[]>([])
+    const [skillDest, setSkillDest] = useState('')
     const [suggestion, setSuggestion] = useState<CorrectionSuggestion | null>(null)
     const [loadingSuggest, setLoadingSuggest] = useState(false)
     const [submitting, setSubmitting] = useState(false)
@@ -95,6 +120,9 @@ export function MarkCorrectionDialog(props: {
         setContent(trimmed)
         setMemoryScope('repo')
         setWorkdir(null)
+        setSkillRepos([])
+        setSkills([])
+        setSkillDest('')
         setSuggestion(null)
         setError(null)
         setApplied(null)
@@ -110,7 +138,11 @@ export function MarkCorrectionDialog(props: {
             messageSeq: request.messageSeq ?? null
         }).then((res) => {
             if (cancelled) return
+            const nextRepos = res.skillRepos ?? []
+            const nextSkills = res.skills ?? []
             setWorkdir(res.workdir)
+            setSkillRepos(nextRepos)
+            setSkills(nextSkills)
             setSuggestion(res.suggestion)
             if (!res.workdir) setMemoryScope('user')
             if (res.suggestion.source === 'fallback') {
@@ -121,6 +153,13 @@ export function MarkCorrectionDialog(props: {
                 setTitle(res.suggestion.title)
                 setDescription(res.suggestion.description)
                 setContent(res.suggestion.content)
+                const suggestedDest = encodeSkillDestination(res.suggestion.skillRepoId, res.suggestion.skillName)
+                if (suggestedDest) {
+                    setSkillDest(suggestedDest)
+                } else {
+                    const defaultPersonalRepo = nextRepos.find((r) => r.writable && r.scope === 'user')
+                    setSkillDest(defaultPersonalRepo ? encodeSkillDestination(defaultPersonalRepo.id, null) : '')
+                }
             }
         }).catch(() => {
             if (cancelled) return
@@ -150,6 +189,8 @@ export function MarkCorrectionDialog(props: {
         const cleanContent = content.trim()
         if (!cleanTitle || !cleanDesc || !cleanContent) return
 
+        const parsedSkillDest = target === 'skill' ? decodeSkillDestination(skillDest) : { skillRepoId: null, skillName: null }
+
         setSubmitting(true)
         setError(null)
         try {
@@ -162,7 +203,9 @@ export function MarkCorrectionDialog(props: {
                 content: cleanContent,
                 originalMessage: request.text.trim(),
                 messageSeq: request.messageSeq ?? null,
-                ...(target === 'memory' ? { memoryScope } : {})
+                ...(target === 'memory' ? { memoryScope } : {}),
+                ...(parsedSkillDest.skillRepoId ? { skillRepoId: parsedSkillDest.skillRepoId } : {}),
+                ...(parsedSkillDest.skillName ? { skillName: parsedSkillDest.skillName } : {})
             })
             setApplied(res)
             onDismissFue?.()
@@ -310,6 +353,53 @@ export function MarkCorrectionDialog(props: {
                                 )
                             })}
                         </div>
+
+                        {/* Skill destination picker when saving to Skill tier and synced repos exist */}
+                        {target === 'skill' && (skillRepos.length > 0 || skills.length > 0) ? (
+                            <label className="flex flex-wrap items-center gap-2 text-xs">
+                                <span className="shrink-0 font-semibold text-[var(--app-hint)]">
+                                    {t('correction.skill.destination')}
+                                </span>
+                                <select
+                                    data-testid="correction-skill-destination"
+                                    value={skillDest}
+                                    disabled={submitting}
+                                    onChange={(event) => {
+                                        markEdited()
+                                        setSkillDest(event.target.value)
+                                    }}
+                                    className="min-w-0 flex-1 cursor-pointer border-0 border-b border-[var(--app-rule)] bg-[var(--app-bg)] py-1 text-xs font-medium text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
+                                >
+                                    {skills.length > 0 ? (
+                                        <optgroup label={t('correction.skill.groupRefine')}>
+                                            {skills.map((skill) => {
+                                                const value = encodeSkillDestination(skill.repoId, skill.name)
+                                                return (
+                                                    <option key={value} value={value}>
+                                                        {t('correction.skill.refineOption', { repo: skill.repoName, name: skill.name })}
+                                                    </option>
+                                                )
+                                            })}
+                                        </optgroup>
+                                    ) : null}
+                                    <optgroup label={t('correction.skill.groupCreate')}>
+                                        {skillRepos.map((repo) => {
+                                            const value = encodeSkillDestination(repo.id, null)
+                                            return (
+                                                <option key={value} value={value}>
+                                                    {t('correction.skill.createInRepoOption', { repo: repo.name })}
+                                                </option>
+                                            )
+                                        })}
+                                        {workdir ? (
+                                            <option value="">
+                                                {t('correction.skill.createInCurrentOption', { repo: basenameOfPath(workdir) })}
+                                            </option>
+                                        ) : null}
+                                    </optgroup>
+                                </select>
+                            </label>
+                        ) : null}
 
                         {/* One-line rationale + scope summary */}
                         {loadingSuggest ? (
@@ -461,7 +551,9 @@ export function MarkCorrectionDialog(props: {
                                         ? t('correction.submit.saving')
                                         : target === 'memory'
                                             ? t('correction.submit.memory')
-                                            : t('correction.submit.card')}
+                                            : target === 'skill' && decodeSkillDestination(skillDest).skillName
+                                                ? t('correction.submit.refineSkill')
+                                                : t('correction.submit.card')}
                                 </button>
                             </div>
                         </div>

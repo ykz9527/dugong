@@ -11,7 +11,7 @@ import type { WebAppEnv } from '../web/middleware/auth'
 import { createCliSkillRoutes } from '../web/routes/cliSkills'
 import { createSessionsRoutes } from '../web/routes/sessions'
 import { createSkillRepoRoutes } from '../web/routes/skillRepos'
-import { SkillRepoService } from './skillRepoService'
+import { SkillRepoService, normalizePullUrlRepoSlug, scanCheckoutForSkills } from './skillRepoService'
 
 const tempDirs: string[] = []
 
@@ -337,6 +337,49 @@ describe('SkillRepoService + team/personal isolation (F9)', () => {
         expect(body.repo.branch).toBe('master')
         expect(body.repo.skillCount).toBe(1)
         expect(body.skills.map((s) => s.name)).toEqual(['deploy'])
+        store.close()
+    })
+
+    it('matches merged PR URLs to skill repos and auto-syncs updated skills', async () => {
+        expect(normalizePullUrlRepoSlug('https://github.com/ykz9527/deck-toolkit/pull/12')).toBe('github.com/ykz9527/deck-toolkit')
+        expect(normalizePullUrlRepoSlug('https://gitlab.example.com/org/skills/-/merge_requests/7')).toBe('gitlab.example.com/org/skills')
+
+        const dataDir = makeTempDir('dugong-skill-autosync-data-')
+        const repoDir = initSkillGitRepo({
+            'skills/slide-review/SKILL.md': '---\nname: slide-review\ndescription: v1\n---\nOld body'
+        })
+        const store = new Store(':memory:')
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+        const service = new SkillRepoService(store, dataDir, { syncIntervalMs: 0 })
+
+        // Seed repo pointing at a remote URL and verify PR-merge slug matching triggers syncRepo:
+        const repo = store.skillRepos.create({
+            namespace: 'default',
+            scope: 'user',
+            workspaceUserId: user.id,
+            name: 'deck-toolkit',
+            repoUrl: 'https://github.com/ykz9527/deck-toolkit.git',
+            branch: 'main'
+        })
+        const syncedIds: string[] = []
+        const originalSyncRepo = service.syncRepo.bind(service)
+        service.syncRepo = async (targetRepo) => {
+            syncedIds.push(targetRepo.id)
+            return { repo: targetRepo, skills: [], ok: true, error: null }
+        }
+
+        const matched = await service.syncMatchingPullUrl('default', 'https://github.com/ykz9527/deck-toolkit/pull/5')
+        expect(matched).toHaveLength(1)
+        expect(syncedIds).toEqual([repo.id])
+
+        const unmatched = await service.syncMatchingPullUrl('default', 'https://github.com/ykz9527/dugong/pull/70')
+        expect(unmatched).toHaveLength(0)
+        expect(syncedIds).toEqual([repo.id])
+
+        // Verify scanCheckoutForSkills captures relativePath cleanly for SKILL.md refinement.
+        service.syncRepo = originalSyncRepo
+        const records = await scanCheckoutForSkills(repoDir, null)
+        expect(records[0]?.relativePath).toBe('skills/slide-review/SKILL.md')
         store.close()
     })
 })

@@ -64,6 +64,8 @@ export type TaskReviewDeps = {
      *  takes effect without a hub restart. */
     readTokens: () => Promise<Record<string, string> | undefined>
     onTaskChanged?: (task: StoredTask) => void
+    /** Fired once when a task's PR transitions into `merged` (in-app merge or external forge merge). */
+    onPullMerged?: (namespace: string, pull: TaskPullRequest) => void
 }
 
 /**
@@ -375,6 +377,9 @@ export class TaskReviewService {
         // Polling refreshes every open PR every 30 s; telling every browser
         // each time when only `checkedAt` moved would be pure noise.
         if (updated && !samePullExceptCheckedAt(previous, pull)) this.deps.onTaskChanged?.(updated)
+        if (pull.state === 'merged' && previous?.state !== 'merged') {
+            this.deps.onPullMerged?.(namespace, pull)
+        }
         return pull
     }
 }
