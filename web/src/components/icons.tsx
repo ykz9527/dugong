@@ -85,6 +85,14 @@ export function MoreHorizontalIcon(props: IconProps) {
     )
 }
 
+export function BookmarkIcon(props: IconProps) {
+    return createIcon(
+        <path d="M6 4h12v17l-6-4-6 4V4z" />,
+        props,
+        2
+    )
+}
+
 export function ForkIcon(props: IconProps) {
     return createIcon(
         <>

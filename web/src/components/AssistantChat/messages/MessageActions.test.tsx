@@ -433,7 +433,7 @@ describe('MessageActions', () => {
         expect(onRewind).toHaveBeenCalledTimes(1)
     })
 
-    it('tucks Mark as correction inside the More actions overflow menu on user messages', () => {
+    it('renders a direct one-click bookmark button for saving a lesson on user messages', () => {
         const onMarkCorrection = vi.fn()
         renderActions({
             align: 'end',
@@ -441,12 +441,11 @@ describe('MessageActions', () => {
             onMarkCorrection
         })
 
-        const moreButton = screen.getByTestId('message-more-actions-button')
-        expect(moreButton).toHaveAttribute('aria-label', 'More actions')
-        expect(moreButton.className).toBe(MESSAGE_ACTION_BUTTON_CLASS)
-        const correctionItem = screen.getByTestId('mark-correction-button')
-        expect(correctionItem.parentElement).not.toBe(document.querySelector('.happy-message-actions'))
-        fireEvent.click(correctionItem)
+        const lessonButton = screen.getByTestId('mark-correction-button')
+        expect(lessonButton).toHaveAttribute('aria-label', 'Mark as correction')
+        expect(lessonButton.className).toBe(MESSAGE_ACTION_BUTTON_CLASS)
+        expect(lessonButton.closest('.happy-message-actions')).toBeTruthy()
+        fireEvent.click(lessonButton)
         expect(onMarkCorrection).toHaveBeenCalledTimes(1)
     })
 })

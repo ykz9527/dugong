@@ -74,6 +74,7 @@ export function MarkCorrectionDialog(props: {
     const [undoing, setUndoing] = useState(false)
     const [undone, setUndone] = useState(false)
     const [edited, setEdited] = useState(false)
+    const [editorOpen, setEditorOpen] = useState(false)
 
     // Avoid clobbering manual edits if the user starts editing while the fast model is still running.
     const dirtyRef = useRef(false)
@@ -86,6 +87,7 @@ export function MarkCorrectionDialog(props: {
         if (!request) return
         dirtyRef.current = false
         setEdited(false)
+        setEditorOpen(false)
         const trimmed = request.text.trim()
         setTarget('memory')
         setTitle(initialSingleLine(trimmed, 60))
@@ -111,6 +113,9 @@ export function MarkCorrectionDialog(props: {
             setWorkdir(res.workdir)
             setSuggestion(res.suggestion)
             if (!res.workdir) setMemoryScope('user')
+            if (res.suggestion.source === 'fallback') {
+                setEditorOpen(true)
+            }
             if (!dirtyRef.current) {
                 setTarget(res.suggestion.target)
                 setTitle(res.suggestion.title)
@@ -119,6 +124,7 @@ export function MarkCorrectionDialog(props: {
             }
         }).catch(() => {
             if (cancelled) return
+            setEditorOpen(true)
             setSuggestion({
                 target: 'memory',
                 reason: '',
@@ -195,12 +201,18 @@ export function MarkCorrectionDialog(props: {
         && description.trim().length > 0
         && content.trim().length > 0
 
+    const scopeLabel = target === 'memory' && workdir
+        ? memoryScope === 'repo'
+            ? t('correction.scope.repo', { repo: basenameOfPath(workdir) })
+            : t('correction.scope.user')
+        : null
+
     return (
         <Dialog open={request !== null} onOpenChange={(open) => { if (!open && !submitting) onClose() }}>
-            <DialogContent className="max-w-xl" data-testid="mark-correction-dialog">
+            <DialogContent className="max-w-lg" data-testid="mark-correction-dialog">
                 <DialogHeader>
                     <DialogTitle>{t('correction.dialog.title')}</DialogTitle>
-                    <DialogDescription>{t('correction.dialog.subtitle')}</DialogDescription>
+                    <DialogDescription className="sr-only">{t('correction.dialog.subtitle')}</DialogDescription>
                 </DialogHeader>
 
                 {fueStatus === 'engaging' && onDismissFue ? (
@@ -261,35 +273,14 @@ export function MarkCorrectionDialog(props: {
                     </div>
                 ) : (
                     <form
-                        className="mt-4 space-y-4"
+                        className="mt-3 space-y-3"
                         onSubmit={(event) => {
                             event.preventDefault()
                             void handleSubmit()
                         }}
                     >
-                        {/* Classifier status / reason */}
-                        {loadingSuggest ? (
-                            <div className="flex items-center gap-2 text-xs text-[var(--app-hint)]">
-                                <Spinner size="sm" label={null} className="text-current" />
-                                <span>{t('correction.dialog.classifying')}</span>
-                            </div>
-                        ) : suggestion?.source === 'model' ? (
-                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-                                {suggestion.model ? (
-                                    <span className="font-semibold text-[var(--app-fg)]">
-                                        {t('correction.dialog.recommendedBy', { model: suggestion.model })}
-                                    </span>
-                                ) : null}
-                                {suggestion.reason ? (
-                                    <span className="text-[var(--app-hint)]">{suggestion.reason}</span>
-                                ) : null}
-                            </div>
-                        ) : suggestion?.source === 'fallback' ? (
-                            <p className="text-xs text-[var(--app-hint)]">{t('correction.dialog.fallbackHint')}</p>
-                        ) : null}
-
-                        {/* 4-tier selector */}
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                        {/* Compact single-row 4-tier pill selector */}
+                        <div className="flex flex-wrap items-center gap-1.5">
                             {CORRECTION_TARGETS.map((option) => {
                                 const selected = target === option
                                 const isRecommended = suggestion?.source === 'model' && suggestion.target === option
@@ -298,139 +289,181 @@ export function MarkCorrectionDialog(props: {
                                         key={option}
                                         type="button"
                                         data-testid={`correction-target-${option}`}
+                                        title={t(`correction.target.${option}Hint`)}
                                         onClick={() => {
                                             markEdited()
                                             setTarget(option)
                                         }}
-                                        className={`flex cursor-pointer flex-col items-start gap-0.5 border px-3 py-2 text-left transition-colors duration-300 ${
+                                        className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors duration-300 ${
                                             selected
                                                 ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                                : 'border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
+                                                : 'border-[var(--app-border)] bg-[var(--app-bg)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
                                         }`}
                                     >
-                                        <span className="flex w-full items-center gap-1.5 text-xs font-semibold">
-                                            <span>{t(`correction.target.${option}`)}</span>
-                                            {isRecommended ? (
-                                                <span
-                                                    className={`ml-auto rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
-                                                        selected
-                                                            ? 'border-[var(--app-bg)] text-[var(--app-bg)]'
-                                                            : 'border-[var(--app-accent)] text-[var(--app-accent)]'
-                                                    }`}
-                                                >
-                                                    {t('correction.dialog.recommended')}
-                                                </span>
-                                            ) : null}
-                                        </span>
-                                        <span className={`text-[11px] ${selected ? 'opacity-80' : 'text-[var(--app-hint)]'}`}>
-                                            {t(`correction.target.${option}Hint`)}
-                                        </span>
+                                        <span>{t(`correction.target.${option}`)}</span>
+                                        {isRecommended ? (
+                                            <span className={selected ? 'opacity-80' : 'text-[var(--app-accent)]'}>
+                                                · {t('correction.dialog.recommended')}
+                                            </span>
+                                        ) : null}
                                     </button>
                                 )
                             })}
                         </div>
 
-                        {/* Memory scope toggle when target === memory and workdir exists */}
-                        {target === 'memory' && workdir ? (
-                            <div className="flex flex-wrap items-center gap-2 text-xs">
-                                <span className="text-[var(--app-hint)]">{t('correction.field.scope')}</span>
-                                <button
-                                    type="button"
-                                    onClick={() => setMemoryScope('repo')}
-                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
-                                        memoryScope === 'repo'
-                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
-                                    }`}
-                                >
-                                    {t('correction.scope.repo', { repo: basenameOfPath(workdir) })}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setMemoryScope('user')}
-                                    className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
-                                        memoryScope === 'user'
-                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
-                                    }`}
-                                >
-                                    {t('correction.scope.user')}
-                                </button>
+                        {/* One-line rationale + scope summary */}
+                        {loadingSuggest ? (
+                            <div className="flex items-center gap-2 text-xs text-[var(--app-hint)]">
+                                <Spinner size="sm" label={null} className="text-current" />
+                                <span>{t('correction.dialog.classifying')}</span>
                             </div>
-                        ) : null}
+                        ) : suggestion?.source === 'model' ? (
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-[var(--app-hint)]">
+                                {suggestion.reason ? <span>{suggestion.reason}</span> : null}
+                                {suggestion.model ? (
+                                    <span className="font-medium text-[var(--app-fg)]">
+                                        {t('correction.dialog.recommendedBy', { model: suggestion.model })}
+                                    </span>
+                                ) : null}
+                                {scopeLabel ? (
+                                    <span>· {scopeLabel}</span>
+                                ) : null}
+                            </div>
+                        ) : suggestion?.source === 'fallback' ? (
+                            <p className="text-xs text-[var(--app-hint)]">{t('correction.dialog.fallbackHint')}</p>
+                        ) : (
+                            <p className="text-xs text-[var(--app-hint)]">{t(`correction.target.${target}Hint`)}</p>
+                        )}
 
-                        {/* Editable title / description / content */}
-                        <div className="space-y-3">
-                            <label className="block">
-                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.title')}</span>
-                                <input
-                                    type="text"
-                                    value={title}
-                                    maxLength={80}
-                                    disabled={submitting}
-                                    onChange={(event) => {
-                                        markEdited()
-                                        setTitle(event.target.value)
-                                    }}
-                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
-                                />
-                            </label>
+                        {/* Clean preview card by default; full fields behind "+ Edit" toggle */}
+                        {!editorOpen ? (
+                            <div
+                                data-testid="correction-preview"
+                                className="border-l-2 border-[var(--app-fg)] bg-[var(--app-subtle-bg)] px-3.5 py-2.5"
+                            >
+                                {waitingForCleanSuggestion ? (
+                                    <p className="text-xs text-[var(--app-hint)]">{t('correction.dialog.distilling')}</p>
+                                ) : (
+                                    <>
+                                        <div className="text-[13px] font-semibold text-[var(--app-fg)]">{title}</div>
+                                        <p className="mt-1 max-h-40 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-[var(--app-hint)]">
+                                            {content}
+                                        </p>
+                                    </>
+                                )}
+                            </div>
+                        ) : (
+                            <div data-testid="correction-editor" className="space-y-3 border-t border-[var(--app-border)] pt-3">
+                                {target === 'memory' && workdir ? (
+                                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                                        <span className="text-[var(--app-hint)]">{t('correction.field.scope')}</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setMemoryScope('repo')}
+                                            className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
+                                                memoryScope === 'repo'
+                                                    ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                    : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                            }`}
+                                        >
+                                            {t('correction.scope.repo', { repo: basenameOfPath(workdir) })}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setMemoryScope('user')}
+                                            className={`cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition-colors duration-300 ${
+                                                memoryScope === 'user'
+                                                    ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                    : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                            }`}
+                                        >
+                                            {t('correction.scope.user')}
+                                        </button>
+                                    </div>
+                                ) : null}
 
-                            <label className="block">
-                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.description')}</span>
-                                <input
-                                    type="text"
-                                    value={description}
-                                    maxLength={200}
-                                    disabled={submitting}
-                                    onChange={(event) => {
-                                        markEdited()
-                                        setDescription(event.target.value)
-                                    }}
-                                    className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-xs text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
-                                />
-                            </label>
+                                <label className="block">
+                                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.title')}</span>
+                                    <input
+                                        type="text"
+                                        value={title}
+                                        maxLength={80}
+                                        disabled={submitting}
+                                        onChange={(event) => {
+                                            markEdited()
+                                            setTitle(event.target.value)
+                                        }}
+                                        className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-sm text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
+                                    />
+                                </label>
 
-                            <label className="block">
-                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.content')}</span>
-                                <textarea
-                                    rows={4}
-                                    value={content}
-                                    maxLength={6000}
-                                    disabled={submitting}
-                                    onChange={(event) => {
-                                        markEdited()
-                                        setContent(event.target.value)
-                                    }}
-                                    className="mt-1 w-full resize-y border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-xs leading-relaxed text-[var(--app-fg)] focus:border-[var(--app-fg)] focus:outline-none"
-                                />
-                            </label>
-                        </div>
+                                <label className="block">
+                                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.description')}</span>
+                                    <input
+                                        type="text"
+                                        value={description}
+                                        maxLength={200}
+                                        disabled={submitting}
+                                        onChange={(event) => {
+                                            markEdited()
+                                            setDescription(event.target.value)
+                                        }}
+                                        className="mt-1 w-full border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-xs text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
+                                    />
+                                </label>
+
+                                <label className="block">
+                                    <span className="pw-eyebrow text-[var(--app-hint)]">{t('correction.field.content')}</span>
+                                    <textarea
+                                        rows={4}
+                                        value={content}
+                                        maxLength={6000}
+                                        disabled={submitting}
+                                        onChange={(event) => {
+                                            markEdited()
+                                            setContent(event.target.value)
+                                        }}
+                                        className="mt-1 w-full resize-y border border-[var(--app-border)] bg-[var(--app-bg)] p-2 text-xs leading-relaxed text-[var(--app-fg)] focus:border-[var(--app-fg)] focus:outline-none"
+                                    />
+                                </label>
+                            </div>
+                        )}
 
                         {error ? (
                             <p role="alert" className="text-xs text-[var(--app-accent)]">{error}</p>
                         ) : null}
 
-                        <div className="flex items-center justify-end gap-2 border-t border-[var(--app-border)] pt-3">
+                        <div className="flex items-center justify-between gap-2 border-t border-[var(--app-border)] pt-3">
                             <button
                                 type="button"
+                                data-testid="correction-toggle-editor"
                                 disabled={submitting}
-                                onClick={onClose}
-                                className="cursor-pointer px-3 py-1.5 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                onClick={() => setEditorOpen((open) => !open)}
+                                className="cursor-pointer text-xs font-semibold text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] disabled:opacity-50"
                             >
-                                {t('button.cancel')}
+                                {editorOpen ? t('correction.dialog.hideEditor') : t('correction.dialog.editDetails')}
                             </button>
-                            <button
-                                type="submit"
-                                disabled={!canSubmit}
-                                className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-4 py-1.5 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                            >
-                                {submitting
-                                    ? t('correction.submit.saving')
-                                    : target === 'memory'
-                                        ? t('correction.submit.memory')
-                                        : t('correction.submit.card')}
-                            </button>
+                            <div className="flex items-center gap-2">
+                                <button
+                                    type="button"
+                                    disabled={submitting}
+                                    onClick={onClose}
+                                    className="cursor-pointer px-3 py-1.5 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                >
+                                    {t('button.cancel')}
+                                </button>
+                                <button
+                                    type="submit"
+                                    disabled={!canSubmit}
+                                    className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-4 py-1.5 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                                >
+                                    {submitting
+                                        ? t('correction.submit.saving')
+                                        : target === 'memory'
+                                            ? t('correction.submit.memory')
+                                            : t('correction.submit.card')}
+                                </button>
+                            </div>
                         </div>
                     </form>
                 )}
