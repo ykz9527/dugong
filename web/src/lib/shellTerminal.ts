@@ -26,22 +26,48 @@ export function getShellTerminalId(sessionId: string): string {
     const key = STORAGE_PREFIX + sessionId
     let id: string | null = null
     try {
-        id = storage ? storage.getItem(key) : idsWithoutStorage.get(sessionId) ?? null
+        id = storage?.getItem(key) ?? null
     } catch {
-        id = idsWithoutStorage.get(sessionId) ?? null
+        id = null
     }
     if (id) {
+        idsWithoutStorage.delete(sessionId)
         return id
     }
 
+    const fallback = idsWithoutStorage.get(sessionId)
+    if (fallback) {
+        // Retry persisting in case quota freed up; if it succeeds, drop the
+        // in-memory fallback so sessionStorage stays the single source of truth.
+        try {
+            if (storage) {
+                storage.setItem(key, fallback)
+                idsWithoutStorage.delete(sessionId)
+            }
+        } catch {
+            // Still full or blocked: keep returning the same in-memory id.
+        }
+        return fallback
+    }
+
     id = `term-${sessionId}-${randomId()}`
-    idsWithoutStorage.set(sessionId, id)
     try {
-        storage?.setItem(key, id)
+        if (storage) {
+            storage.setItem(key, id)
+        } else {
+            idsWithoutStorage.set(sessionId, id)
+        }
     } catch {
-        // Storage full or blocked: the in-memory id still holds for this page.
+        // Storage full (QuotaExceededError) or blocked: keep the generated id
+        // in memory so re-renders and reopens in this page reuse the same shell.
+        idsWithoutStorage.set(sessionId, id)
     }
     return id
+}
+
+/** Test helper: clear in-memory fallback ids (sessionStorage cleared separately). */
+export function resetShellTerminalFallbackIdsForTests(): void {
+    idsWithoutStorage.clear()
 }
 
 // A command handed to the shell from elsewhere ("Run in terminal" on a tool

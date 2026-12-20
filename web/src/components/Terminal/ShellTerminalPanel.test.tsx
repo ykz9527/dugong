@@ -1,13 +1,15 @@
 import { StrictMode, useEffect } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { render } from '@testing-library/react'
 import { I18nProvider } from '@/lib/i18n-context'
+import { resetShellTerminalFallbackIdsForTests } from '@/lib/shellTerminal'
 import { ShellTerminalPanel } from './ShellTerminalPanel'
 
 const connectMock = vi.fn()
 const writeMock = vi.fn()
 const resizeMock = vi.fn()
 const disconnectMock = vi.fn()
+const capturedTerminalIds: string[] = []
 let registeredOutputHandler: ((data: string) => void) | null = null
 
 vi.mock('@/lib/app-context', () => ({
@@ -19,17 +21,20 @@ vi.mock('@/lib/app-context', () => ({
 }))
 
 vi.mock('@/hooks/useTerminalSocket', () => ({
-    useTerminalSocket: () => ({
-        state: { status: 'connected' as const },
-        connect: connectMock,
-        write: writeMock,
-        resize: resizeMock,
-        disconnect: disconnectMock,
-        onOutput: (handler: (data: string) => void) => {
-            registeredOutputHandler = handler
-        },
-        onExit: vi.fn()
-    })
+    useTerminalSocket: (opts: { terminalId: string }) => {
+        capturedTerminalIds.push(opts.terminalId)
+        return {
+            state: { status: 'connected' as const },
+            connect: connectMock,
+            write: writeMock,
+            resize: resizeMock,
+            disconnect: disconnectMock,
+            onOutput: (handler: (data: string) => void) => {
+                registeredOutputHandler = handler
+            },
+            onExit: vi.fn()
+        }
+    }
 }))
 
 const written: string[] = []
@@ -61,10 +66,17 @@ vi.mock('@/components/Terminal/TerminalView', () => ({
 describe('ShellTerminalPanel', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+        window.sessionStorage.clear()
+        resetShellTerminalFallbackIdsForTests()
+        capturedTerminalIds.length = 0
         written.length = 0
         registeredOutputHandler = null
         deferMount = false
         triggerMount = null
+    })
+
+    afterEach(() => {
+        vi.restoreAllMocks()
     })
 
     it('reconnects after StrictMode effect cleanup instead of staying disconnected', () => {
@@ -96,5 +108,32 @@ describe('ShellTerminalPanel', () => {
 
         triggerMount?.()
         expect(written).toEqual(['prompt$ '])
+    })
+
+    it('keeps a stable terminalId across re-renders and reopens when sessionStorage is full', () => {
+        const storageProto = Object.getPrototypeOf(window.sessionStorage) as Storage
+        vi.spyOn(storageProto, 'setItem').mockImplementation(() => {
+            throw new DOMException('QuotaExceededError', 'QuotaExceededError')
+        })
+
+        const view = render(
+            <I18nProvider>
+                <ShellTerminalPanel sessionId="session-quota" cwd="/tmp/work" onClose={vi.fn()} />
+            </I18nProvider>
+        )
+        view.rerender(
+            <I18nProvider>
+                <ShellTerminalPanel sessionId="session-quota" cwd="/tmp/work-2" onClose={vi.fn()} />
+            </I18nProvider>
+        )
+        view.unmount()
+        render(
+            <I18nProvider>
+                <ShellTerminalPanel sessionId="session-quota" cwd="/tmp/work" onClose={vi.fn()} />
+            </I18nProvider>
+        )
+
+        expect(capturedTerminalIds.length).toBeGreaterThanOrEqual(3)
+        expect(new Set(capturedTerminalIds).size).toBe(1)
     })
 })

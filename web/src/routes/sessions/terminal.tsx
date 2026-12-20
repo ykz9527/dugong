@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useParams } from '@tanstack/react-router'
 import type { Terminal } from '@xterm/xterm'
@@ -249,7 +249,7 @@ export default function TerminalPage() {
     const terminalSupported = isRemoteTerminalSupported(session?.metadata)
     // This tab's shell for the session (see lib/shellTerminal.ts): leaving the
     // page or reloading reattaches to it, and the hub replays its scrollback.
-    const terminalId = getShellTerminalId(sessionId)
+    const terminalId = useMemo(() => getShellTerminalId(sessionId), [sessionId])
     const terminalRef = useRef<Terminal | null>(null)
     const pendingOutputRef = useRef<string[]>([])
     const commandInputRef = useRef<HTMLTextAreaElement | null>(null)
