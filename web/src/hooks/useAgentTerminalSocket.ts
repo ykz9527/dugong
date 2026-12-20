@@ -94,8 +94,9 @@ export function useAgentTerminalSocket(options: UseAgentTerminalSocketOptions): 
             // Connect over WebSocket first so terminal traffic bypasses the
             // browser's 6-connection HTTP/1.1 per-origin pool (shared with SSE
             // event streams on LAN) and skips polling handshake round-trips;
-            // still falls back to polling if WebSockets are blocked.
+            // tryAllTransports enables actual fallback to polling if WebSocket fails.
             transports: ['websocket', 'polling'],
+            tryAllTransports: true,
             rememberUpgrade: true,
             autoConnect: false
         })

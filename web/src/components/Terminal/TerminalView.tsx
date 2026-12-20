@@ -2,7 +2,6 @@ import { useEffect, useRef } from 'react'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
-import { CanvasAddon } from '@xterm/addon-canvas'
 import '@xterm/xterm/css/xterm.css'
 import { ensureBuiltinFontLoaded, getFontProvider } from '@/lib/terminalFont'
 import { getInitialTerminalFontSize } from '@/hooks/useTerminalFontSize'
@@ -48,10 +47,16 @@ export function TerminalView(props: {
         if (!container) return
 
         const abortController = new AbortController()
+        let fitRafId: number | null = null
+        let fontRafId: number | null = null
 
         const fontProvider = getFontProvider()
         const fontSize = getInitialTerminalFontSize()
         const { background, foreground, selectionBackground } = resolveThemeColors()
+        // Use xterm v6's built-in DOM renderer (matching AgentTerminalView):
+        // @xterm/addon-canvas was deprecated/removed for xterm 6 and relies on
+        // xterm 5 private internals plus 2D canvas texture-atlas paths that can
+        // fail or leave a blank canvas across browser/GPU environments.
         const terminal = new Terminal({
             cursorBlink: true,
             disableStdin: props.disableStdin ?? false,
@@ -69,20 +74,52 @@ export function TerminalView(props: {
 
         const fitAddon = new FitAddon()
         const webLinksAddon = new WebLinksAddon()
-        const canvasAddon = new CanvasAddon()
         terminal.loadAddon(fitAddon)
         terminal.loadAddon(webLinksAddon)
-        terminal.loadAddon(canvasAddon)
         terminal.open(container)
         terminalRef.current = terminal
 
-        const observer = new ResizeObserver(() => {
-            requestAnimationFrame(() => {
-                fitAddon.fit()
-                onResizeRef.current?.(terminal.cols, terminal.rows)
+        const fitAndNotify = () => {
+            if (abortController.signal.aborted) return
+            const rect = container.getBoundingClientRect()
+            if (rect.width <= 0 || rect.height <= 0) return
+            fitAddon.fit()
+            onResizeRef.current?.(terminal.cols, terminal.rows)
+        }
+
+        const scheduleFit = () => {
+            if (abortController.signal.aborted) return
+            if (fitRafId !== null) {
+                cancelAnimationFrame(fitRafId)
+            }
+            fitRafId = requestAnimationFrame(() => {
+                fitRafId = null
+                fitAndNotify()
             })
+        }
+
+        const observer = new ResizeObserver(() => {
+            scheduleFit()
         })
         observer.observe(container)
+
+        const syncTheme = () => {
+            if (abortController.signal.aborted) return
+            const next = resolveThemeColors()
+            terminal.options.theme = {
+                background: next.background,
+                foreground: next.foreground,
+                cursor: next.foreground,
+                selectionBackground: next.selectionBackground
+            }
+        }
+
+        const themeObserver = new MutationObserver(syncTheme)
+        themeObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['data-theme', 'data-color-theme', 'style']
+        })
+        window.addEventListener('hapi-color-theme-change', syncTheme)
 
         const refreshFont = (forceRemeasure = false) => {
             if (abortController.signal.aborted) return
@@ -90,14 +127,17 @@ export function TerminalView(props: {
 
             if (forceRemeasure && terminal.options.fontFamily === nextFamily) {
                 terminal.options.fontFamily = `${nextFamily}, "__hapi_font_refresh__"`
-                requestAnimationFrame(() => {
+                if (fontRafId !== null) {
+                    cancelAnimationFrame(fontRafId)
+                }
+                fontRafId = requestAnimationFrame(() => {
+                    fontRafId = null
                     if (abortController.signal.aborted) return
                     terminal.options.fontFamily = nextFamily
                     if (terminal.rows > 0) {
                         terminal.refresh(0, terminal.rows - 1)
                     }
-                    fitAddon.fit()
-                    onResizeRef.current?.(terminal.cols, terminal.rows)
+                    fitAndNotify()
                 })
                 return
             }
@@ -106,8 +146,7 @@ export function TerminalView(props: {
             if (terminal.rows > 0) {
                 terminal.refresh(0, terminal.rows - 1)
             }
-            fitAddon.fit()
-            onResizeRef.current?.(terminal.cols, terminal.rows)
+            fitAndNotify()
         }
 
         void ensureBuiltinFontLoaded().then(loaded => {
@@ -117,18 +156,24 @@ export function TerminalView(props: {
 
         // Cleanup on abort
         abortController.signal.addEventListener('abort', () => {
+            if (fitRafId !== null) {
+                cancelAnimationFrame(fitRafId)
+                fitRafId = null
+            }
+            if (fontRafId !== null) {
+                cancelAnimationFrame(fontRafId)
+                fontRafId = null
+            }
             observer.disconnect()
+            themeObserver.disconnect()
+            window.removeEventListener('hapi-color-theme-change', syncTheme)
             fitAddon.dispose()
             webLinksAddon.dispose()
-            canvasAddon.dispose()
             terminal.dispose()
             terminalRef.current = null
         })
 
-        requestAnimationFrame(() => {
-            fitAddon.fit()
-            onResizeRef.current?.(terminal.cols, terminal.rows)
-        })
+        scheduleFit()
         onMountRef.current?.(terminal)
 
         return () => abortController.abort()

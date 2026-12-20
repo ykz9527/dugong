@@ -67,11 +67,12 @@ describe('useAgentTerminalSocket subscribe gating', () => {
         lastManagerOptions = null
     })
 
-    it('prefers websocket transport before polling so LAN HTTP/1.1 SSE pools do not block terminals', () => {
+    it('prefers websocket transport before polling with tryAllTransports enabled for polling fallback', () => {
         const { result } = renderHook(() => useAgentTerminalSocket(options))
 
         act(() => result.current.connect())
         expect(lastManagerOptions?.transports).toEqual(['websocket', 'polling'])
+        expect(lastManagerOptions?.tryAllTransports).toBe(true)
     })
 
     it('does NOT subscribe on connect when the viewer never asked (hidden mount)', () => {

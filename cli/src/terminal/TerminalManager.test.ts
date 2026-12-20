@@ -163,4 +163,46 @@ describe('TerminalManager Windows support', () => {
         manager.create('terminal-1', 120, 30, { skipReplay: true })
         expect(outputs).toEqual([])
     })
+
+    it('nudges rows by 1 and restores on same-size empty-buffer reattach so shells repaint', () => {
+        vi.useFakeTimers()
+        try {
+            const terminal = {
+                write: vi.fn(),
+                resize: vi.fn(),
+                close: vi.fn()
+            } as unknown as Bun.Terminal
+
+            const proc = {
+                terminal,
+                killed: false,
+                exitCode: null,
+                signalCode: null,
+                kill: vi.fn()
+            } as unknown as Bun.Subprocess
+
+            globalWithBun.Bun = { spawn: vi.fn(() => proc) }
+
+            const manager = new TerminalManager({
+                sessionId: 'session-1',
+                getSessionPath: () => 'C:\\workspace\\project',
+                onReady: () => {},
+                onOutput: () => {},
+                onExit: () => {},
+                onError: () => {},
+                idleTimeoutMs: 0
+            })
+
+            manager.create('terminal-empty', 100, 24)
+            // Reattach at identical size with empty outputBuffer (e.g. hub restart before output)
+            manager.create('terminal-empty', 100, 24)
+            expect(terminal.resize).toHaveBeenCalledWith(100, 23)
+
+            vi.advanceTimersByTime(60)
+            expect(terminal.resize).toHaveBeenLastCalledWith(100, 24)
+            manager.closeAll()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
 })

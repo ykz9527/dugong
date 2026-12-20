@@ -28,12 +28,117 @@ export type TerminalHandlersDeps = {
     terminalRegistry: TerminalRegistry
     maxTerminalsPerSocket: number
     maxTerminalsPerSession: number
+    /** Wait before sending a SIGWINCH resize nudge when reattaching with no buffer. 0 disables. */
+    repaintNudgeDelayMs?: number
+    /** Delay between nudged size and restoring the requested size. */
+    repaintRestoreDelayMs?: number
+}
+
+const DEFAULT_REPAINT_NUDGE_DELAY_MS = 250
+const DEFAULT_REPAINT_RESTORE_DELAY_MS = 50
+
+type PendingRepaintNudge = {
+    cols: number
+    rows: number
+    baselineOutputCount: number
+    nudgeTimer: ReturnType<typeof setTimeout> | null
+    restoreTimer: ReturnType<typeof setTimeout> | null
 }
 
 export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalHandlersDeps): void {
-    const { io, getSession, terminalRegistry, maxTerminalsPerSocket, maxTerminalsPerSession } = deps
+    const {
+        io,
+        getSession,
+        terminalRegistry,
+        maxTerminalsPerSocket,
+        maxTerminalsPerSession,
+        repaintNudgeDelayMs = DEFAULT_REPAINT_NUDGE_DELAY_MS,
+        repaintRestoreDelayMs = DEFAULT_REPAINT_RESTORE_DELAY_MS
+    } = deps
     const cliNamespace = io.of('/cli')
     const namespace = typeof socket.data.namespace === 'string' ? socket.data.namespace : null
+    const pendingRepaints = new Map<string, PendingRepaintNudge>()
+
+    const cancelPendingRepaint = (terminalId: string, cancelRestore = true): void => {
+        const pending = pendingRepaints.get(terminalId)
+        if (!pending) {
+            return
+        }
+        if (pending.nudgeTimer) {
+            clearTimeout(pending.nudgeTimer)
+            pending.nudgeTimer = null
+        }
+        if (cancelRestore && pending.restoreTimer) {
+            clearTimeout(pending.restoreTimer)
+            pending.restoreTimer = null
+        }
+        if (!pending.nudgeTimer && !pending.restoreTimer) {
+            pendingRepaints.delete(terminalId)
+        }
+    }
+
+    const scheduleRepaintIfSilent = (
+        entry: TerminalRegistryEntry,
+        cols: number,
+        rows: number
+    ): void => {
+        cancelPendingRepaint(entry.terminalId, true)
+        if (repaintNudgeDelayMs <= 0) {
+            return
+        }
+        const pending: PendingRepaintNudge = {
+            cols,
+            rows,
+            baselineOutputCount: entry.outputCount,
+            nudgeTimer: null,
+            restoreTimer: null
+        }
+        pending.nudgeTimer = setTimeout(() => {
+            pending.nudgeTimer = null
+            const current = terminalRegistry.get(entry.terminalId)
+            if (!current || current !== entry || current.outputCount > pending.baselineOutputCount) {
+                pendingRepaints.delete(entry.terminalId)
+                return
+            }
+            const cliSocket = cliNamespace.sockets.get(current.cliSocketId)
+            if (!cliSocket || cliSocket.data.namespace !== namespace) {
+                pendingRepaints.delete(entry.terminalId)
+                return
+            }
+            // A pre-replay CLI (started before CLI scrollback buffering) or an
+            // empty-buffer shell hits an unchanged resize on reattach, which is
+            // a kernel TIOCSWINSZ no-op. Nudging rows by 1 delivers SIGWINCH so
+            // interactive shells/TUIs repaint their prompt instead of staying blank.
+            const nudgedRows = rows > 1 ? rows - 1 : rows + 1
+            cliSocket.emit('terminal:resize', {
+                sessionId: current.sessionId,
+                terminalId: current.terminalId,
+                cols,
+                rows: nudgedRows
+            })
+            pending.restoreTimer = setTimeout(() => {
+                pending.restoreTimer = null
+                pendingRepaints.delete(entry.terminalId)
+                const latest = terminalRegistry.get(entry.terminalId)
+                if (!latest || latest !== entry) {
+                    return
+                }
+                const latestCli = cliNamespace.sockets.get(latest.cliSocketId)
+                if (!latestCli || latestCli.data.namespace !== namespace) {
+                    return
+                }
+                latestCli.emit('terminal:resize', {
+                    sessionId: latest.sessionId,
+                    terminalId: latest.terminalId,
+                    cols,
+                    rows
+                })
+            }, repaintRestoreDelayMs)
+            pending.restoreTimer.unref?.()
+        }, repaintNudgeDelayMs)
+        pending.nudgeTimer.unref?.()
+        pendingRepaints.set(entry.terminalId, pending)
+    }
 
     const emitTerminalError = (terminalId: string, message: string) => {
         socket.emit('terminal:error', { terminalId, message })
@@ -165,7 +270,10 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         // whose socket reconnects with the same terminalId still sees the
         // accumulated output. It is bounded to 256KB per terminal.
         if (buffered && shouldReplayBuffer) {
+            cancelPendingRepaint(terminalId, true)
             socket.emit('terminal:output', { terminalId, data: buffered })
+        } else if (!buffered && shouldReplayBuffer) {
+            scheduleRepaintIfSilent(entry, cols, rows)
         }
     })
 
@@ -181,6 +289,7 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
             return
         }
 
+        cancelPendingRepaint(terminalId, false)
         const cliSocket = resolveCliSocket(entry, true)
         if (!cliSocket) {
             return
@@ -205,6 +314,18 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
             return
         }
 
+        const pendingRepaint = pendingRepaints.get(terminalId)
+        // A same-size resize before the nudge fires (e.g. font load re-fit) is
+        // a TIOCSWINSZ no-op and must not suppress the pending SIGWINCH nudge.
+        const isSameSizeNoopBeforeNudge = Boolean(
+            pendingRepaint
+            && pendingRepaint.nudgeTimer !== null
+            && pendingRepaint.cols === cols
+            && pendingRepaint.rows === rows
+        )
+        if (!isSameSizeNoopBeforeNudge) {
+            cancelPendingRepaint(terminalId, true)
+        }
         const cliSocket = resolveCliSocket(entry, true)
         if (!cliSocket) {
             return
@@ -230,6 +351,7 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
             return
         }
 
+        cancelPendingRepaint(terminalId, true)
         terminalRegistry.remove(terminalId)
         emitCloseToCli(entry)
     })
@@ -347,6 +469,9 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     })
 
     socket.on('disconnect', () => {
+        for (const terminalId of Array.from(pendingRepaints.keys())) {
+            cancelPendingRepaint(terminalId, true)
+        }
         // Socket.IO reconnects with a new socket id. Keep the PTY and its
         // scrollback alive until the normal idle timeout; terminal:create with
         // the same terminal id will rebind it to the replacement socket.

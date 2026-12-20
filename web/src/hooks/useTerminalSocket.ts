@@ -34,6 +34,12 @@ type TerminalErrorPayload = {
     message: string
 }
 
+const MAX_PENDING_OUTPUT_CHARS = 256 * 1024
+const CLI_RECONNECT_ERROR = 'CLI is not connected for this session.'
+const SESSION_INACTIVE_ERROR = 'Session is inactive or unavailable.'
+// Cover CLI's Socket.IO reconnectionDelayMax (5s + jitter) after hub restarts.
+const CLI_RECONNECT_RETRY_DELAYS_MS = [500, 1000, 1500, 2000, 2500] as const
+
 export function useTerminalSocket(options: UseTerminalSocketOptions): {
     state: TerminalConnectionState
     connect: (cols: number, rows: number) => void
@@ -45,13 +51,25 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
 } {
     const [state, setState] = useState<TerminalConnectionState>({ status: 'idle' })
     const socketRef = useRef<Socket | null>(null)
-    const outputHandlerRef = useRef<(data: string) => void>(() => {})
+    const outputHandlerRef = useRef<((data: string) => void) | null>(null)
+    const pendingOutputRef = useRef<string>('')
     const exitHandlerRef = useRef<(code: number | null, signal: string | null) => void>(() => {})
+    const cliRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const cliRetryAttemptRef = useRef(0)
+    const hadConnectedRef = useRef(false)
     const sessionIdRef = useRef(options.sessionId)
     const terminalIdRef = useRef(options.terminalId)
     const tokenRef = useRef(options.token)
     const baseUrlRef = useRef(options.baseUrl)
     const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null)
+
+    const clearCliRetry = useCallback(() => {
+        if (cliRetryTimerRef.current) {
+            clearTimeout(cliRetryTimerRef.current)
+            cliRetryTimerRef.current = null
+        }
+        cliRetryAttemptRef.current = 0
+    }, [])
 
     useEffect(() => {
         sessionIdRef.current = options.sessionId
@@ -94,6 +112,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     }, [])
 
     const connect = useCallback((cols: number, rows: number) => {
+        clearCliRetry()
         lastSizeRef.current = { cols, rows }
         const token = tokenRef.current
         const sessionId = sessionIdRef.current
@@ -125,8 +144,9 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             // Connect over WebSocket first so terminal traffic bypasses the
             // browser's 6-connection HTTP/1.1 per-origin pool (shared with SSE
             // event streams on LAN) and skips polling handshake round-trips;
-            // still falls back to polling if WebSockets are blocked.
+            // tryAllTransports enables actual fallback to polling if WebSocket fails.
             transports: ['websocket', 'polling'],
+            tryAllTransports: true,
             rememberUpgrade: true,
             autoConnect: false
         })
@@ -138,6 +158,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         setState({ status: 'connecting' })
 
         socket.on('connect', () => {
+            clearCliRetry()
             const size = lastSizeRef.current ?? { cols, rows }
             setState({ status: 'connecting' })
             emitCreate(socket, size)
@@ -147,6 +168,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             if (!isCurrentTerminal(payload.terminalId)) {
                 return
             }
+            hadConnectedRef.current = true
+            clearCliRetry()
             setState({ status: 'connected' })
         })
 
@@ -154,13 +177,22 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             if (!isCurrentTerminal(payload.terminalId)) {
                 return
             }
-            outputHandlerRef.current(payload.data)
+            const handler = outputHandlerRef.current
+            if (handler) {
+                handler(payload.data)
+                return
+            }
+            const next = pendingOutputRef.current + payload.data
+            pendingOutputRef.current = next.length > MAX_PENDING_OUTPUT_CHARS
+                ? next.slice(next.length - MAX_PENDING_OUTPUT_CHARS)
+                : next
         })
 
         socket.on('terminal:exit', (payload: TerminalExitPayload) => {
             if (!isCurrentTerminal(payload.terminalId)) {
                 return
             }
+            clearCliRetry()
             exitHandlerRef.current(payload.code, payload.signal)
             setErrorState('Terminal exited.')
         })
@@ -169,15 +201,44 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             if (!isCurrentTerminal(payload.terminalId)) {
                 return
             }
+            // After a hub restart the browser socket often reconnects a moment
+            // before the session's CLI socket rejoins and marks the session
+            // active again. Retry transient reconnect errors briefly before
+            // surfacing a permanent error.
+            const isTransientReconnectError = payload.message === CLI_RECONNECT_ERROR
+                || (payload.message === SESSION_INACTIVE_ERROR && hadConnectedRef.current)
+            if (
+                isTransientReconnectError
+                && socket.connected
+                && cliRetryAttemptRef.current < CLI_RECONNECT_RETRY_DELAYS_MS.length
+            ) {
+                const delayMs = CLI_RECONNECT_RETRY_DELAYS_MS[cliRetryAttemptRef.current]
+                cliRetryAttemptRef.current += 1
+                if (cliRetryTimerRef.current) {
+                    clearTimeout(cliRetryTimerRef.current)
+                }
+                setState({ status: 'connecting' })
+                cliRetryTimerRef.current = setTimeout(() => {
+                    cliRetryTimerRef.current = null
+                    if (socketRef.current === socket && socket.connected) {
+                        const size = lastSizeRef.current ?? { cols, rows }
+                        emitCreate(socket, size)
+                    }
+                }, delayMs)
+                return
+            }
+            clearCliRetry()
             setErrorState(payload.message)
         })
 
         socket.on('connect_error', (error) => {
+            clearCliRetry()
             const message = error instanceof Error ? error.message : 'Connection error'
             setErrorState(message)
         })
 
         socket.on('disconnect', (reason) => {
+            clearCliRetry()
             if (reason === 'io client disconnect') {
                 setState({ status: 'idle' })
                 return
@@ -186,7 +247,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         })
 
         socket.connect()
-    }, [emitCreate, setErrorState, isCurrentTerminal])
+    }, [clearCliRetry, emitCreate, setErrorState, isCurrentTerminal])
 
     const write = useCallback((data: string) => {
         const socket = socketRef.current
@@ -206,6 +267,9 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     }, [])
 
     const disconnect = useCallback(() => {
+        clearCliRetry()
+        hadConnectedRef.current = false
+        pendingOutputRef.current = ''
         const socket = socketRef.current
         if (!socket) {
             return
@@ -214,10 +278,15 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         socket.disconnect()
         socketRef.current = null
         setState({ status: 'idle' })
-    }, [])
+    }, [clearCliRetry])
 
     const onOutput = useCallback((handler: (data: string) => void) => {
         outputHandlerRef.current = handler
+        if (pendingOutputRef.current) {
+            const buffered = pendingOutputRef.current
+            pendingOutputRef.current = ''
+            handler(buffered)
+        }
     }, [])
 
     const onExit = useCallback((handler: (code: number | null, signal: string | null) => void) => {

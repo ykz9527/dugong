@@ -79,6 +79,8 @@ function createHarness(options?: {
     sessionNamespace?: string
     maxTerminalsPerSocket?: number
     maxTerminalsPerSession?: number
+    repaintNudgeDelayMs?: number
+    repaintRestoreDelayMs?: number
 }): Harness {
     const io = new FakeServer()
     const terminalSocket = new FakeSocket('terminal-socket')
@@ -94,7 +96,9 @@ function createHarness(options?: {
         }),
         terminalRegistry,
         maxTerminalsPerSocket: options?.maxTerminalsPerSocket ?? 4,
-        maxTerminalsPerSession: options?.maxTerminalsPerSession ?? 4
+        maxTerminalsPerSession: options?.maxTerminalsPerSession ?? 4,
+        repaintNudgeDelayMs: options?.repaintNudgeDelayMs,
+        repaintRestoreDelayMs: options?.repaintRestoreDelayMs
     })
 
     return { io, terminalSocket, cliNamespace, terminalRegistry }
@@ -316,7 +320,7 @@ describe('terminal socket handlers', () => {
 
     it('requests CLI scrollback replay when hub has no buffer for a reattaching terminal', () => {
         clearUserTerminalBuffer('session-1', 'terminal-after-restart')
-        const { terminalSocket, cliNamespace } = createHarness()
+        const { terminalSocket, cliNamespace } = createHarness({ repaintNudgeDelayMs: 0 })
         const cliSocket = new FakeSocket('cli-socket-1')
         connectCliSocket(cliNamespace, cliSocket, 'session-1')
 
@@ -333,6 +337,131 @@ describe('terminal socket handlers', () => {
             cols: 120,
             rows: 30
         })
+    })
+
+    it('nudges CLI resize to trigger SIGWINCH repaint when reattached terminal stays silent', async () => {
+        clearUserTerminalBuffer('session-1', 'terminal-silent-old-cli')
+        const { terminalSocket, cliNamespace } = createHarness({
+            repaintNudgeDelayMs: 20,
+            repaintRestoreDelayMs: 15
+        })
+        const cliSocket = new FakeSocket('cli-socket-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-1')
+
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-silent-old-cli',
+            cols: 100,
+            rows: 24
+        })
+
+        await Bun.sleep(60)
+        const resizes = cliSocket.emitted
+            .filter((entry) => entry.event === 'terminal:resize')
+            .map((entry) => entry.data)
+        expect(resizes).toEqual([
+            { sessionId: 'session-1', terminalId: 'terminal-silent-old-cli', cols: 100, rows: 23 },
+            { sessionId: 'session-1', terminalId: 'terminal-silent-old-cli', cols: 100, rows: 24 }
+        ])
+    })
+
+    it('skips SIGWINCH repaint nudge when CLI already emitted output', async () => {
+        clearUserTerminalBuffer('session-1', 'terminal-with-output')
+        const { terminalSocket, cliNamespace, terminalRegistry } = createHarness({
+            repaintNudgeDelayMs: 25,
+            repaintRestoreDelayMs: 15
+        })
+        const cliSocket = new FakeSocket('cli-socket-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-1')
+
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-with-output',
+            cols: 100,
+            rows: 24
+        })
+        terminalRegistry.noteOutput('terminal-with-output')
+
+        await Bun.sleep(60)
+        const resizes = cliSocket.emitted.filter((entry) => entry.event === 'terminal:resize')
+        expect(resizes).toHaveLength(0)
+    })
+
+    it('preserves pending SIGWINCH nudge across a same-size resize but cancels on a real size change', async () => {
+        clearUserTerminalBuffer('session-1', 'terminal-same-size-resize')
+        const { terminalSocket, cliNamespace } = createHarness({
+            repaintNudgeDelayMs: 25,
+            repaintRestoreDelayMs: 15
+        })
+        const cliSocket = new FakeSocket('cli-socket-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-1')
+
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-same-size-resize',
+            cols: 100,
+            rows: 24
+        })
+        // Same-size no-op resize (e.g. font-load re-fit) must not cancel the nudge.
+        terminalSocket.trigger('terminal:resize', {
+            terminalId: 'terminal-same-size-resize',
+            cols: 100,
+            rows: 24
+        })
+
+        await Bun.sleep(65)
+        const resizes = cliSocket.emitted
+            .filter((entry) => entry.event === 'terminal:resize')
+            .map((entry) => entry.data)
+        expect(resizes).toEqual([
+            { sessionId: 'session-1', terminalId: 'terminal-same-size-resize', cols: 100, rows: 24 },
+            { sessionId: 'session-1', terminalId: 'terminal-same-size-resize', cols: 100, rows: 23 },
+            { sessionId: 'session-1', terminalId: 'terminal-same-size-resize', cols: 100, rows: 24 }
+        ])
+
+        // A changed-size resize delivers its own SIGWINCH and cancels any pending nudge.
+        clearUserTerminalBuffer('session-1', 'terminal-real-resize')
+        cliSocket.emitted.length = 0
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-real-resize',
+            cols: 100,
+            rows: 24
+        })
+        terminalSocket.trigger('terminal:resize', {
+            terminalId: 'terminal-real-resize',
+            cols: 110,
+            rows: 26
+        })
+        await Bun.sleep(65)
+        const realResizes = cliSocket.emitted
+            .filter((entry) => entry.event === 'terminal:resize')
+            .map((entry) => entry.data)
+        expect(realResizes).toEqual([
+            { sessionId: 'session-1', terminalId: 'terminal-real-resize', cols: 110, rows: 26 }
+        ])
+    })
+
+    it('cancels pending SIGWINCH repaint nudge on disconnect', async () => {
+        clearUserTerminalBuffer('session-1', 'terminal-cancel-nudge')
+        const { terminalSocket, cliNamespace } = createHarness({
+            repaintNudgeDelayMs: 25,
+            repaintRestoreDelayMs: 15
+        })
+        const cliSocket = new FakeSocket('cli-socket-1')
+        connectCliSocket(cliNamespace, cliSocket, 'session-1')
+
+        terminalSocket.trigger('terminal:create', {
+            sessionId: 'session-1',
+            terminalId: 'terminal-cancel-nudge',
+            cols: 100,
+            rows: 24
+        })
+        terminalSocket.trigger('disconnect')
+
+        await Bun.sleep(60)
+        const resizes = cliSocket.emitted.filter((entry) => entry.event === 'terminal:resize')
+        expect(resizes).toHaveLength(0)
     })
 
     it('joins terminal socket to session room on create', () => {

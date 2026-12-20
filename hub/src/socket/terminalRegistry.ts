@@ -4,6 +4,7 @@ export type TerminalRegistryEntry = {
     socketId: string
     cliSocketId: string
     idleTimer: ReturnType<typeof setTimeout> | null
+    outputCount: number
 }
 
 type TerminalRegistryOptions = {
@@ -52,7 +53,8 @@ export class TerminalRegistry {
             sessionId,
             socketId,
             cliSocketId,
-            idleTimer: null
+            idleTimer: null,
+            outputCount: 0
         }
 
         this.terminals.set(terminalId, entry)
@@ -69,6 +71,15 @@ export class TerminalRegistry {
         if (!entry) {
             return
         }
+        this.scheduleIdle(entry)
+    }
+
+    noteOutput(terminalId: string): void {
+        const entry = this.terminals.get(terminalId)
+        if (!entry) {
+            return
+        }
+        entry.outputCount += 1
         this.scheduleIdle(entry)
     }
 
