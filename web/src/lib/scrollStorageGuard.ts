@@ -4,11 +4,7 @@ const STORAGE_KEY = storageKey
 
 const TARGET_ENTRIES_AFTER_PRUNE = 50
 
-const GUARD_MARKER = '__hapiScrollRestorationGuard'
-
-interface GuardedStorage extends Storage {
-    [GUARD_MARKER]?: true
-}
+const guardedStorages = new WeakSet<Storage>()
 
 function hardResetScrollRestorationPersistedState(storage: Storage): void {
     try {
@@ -27,21 +23,24 @@ function hardResetScrollRestorationPersistedState(storage: Storage): void {
  * Upstream >=1.145.6 also wraps setItem with try-catch, so this guard is an
  * additional safety net that proactively keeps the cache small.
  */
-export function installScrollRestorationGuard(
-    storage: Storage = typeof window !== 'undefined' ? window.sessionStorage : undefined as unknown as Storage,
-): () => void {
-    if (!storage) {
+export function installScrollRestorationGuard(storage?: Storage): () => void {
+    let target = storage
+    if (!target) {
+        try {
+            target = typeof window !== 'undefined' ? window.sessionStorage : undefined
+        } catch {
+            return () => {}
+        }
+    }
+    if (!target || guardedStorages.has(target)) {
         return () => {}
     }
-    const guarded = storage as GuardedStorage
-    if (guarded[GUARD_MARKER]) {
-        return () => {}
-    }
-    const originalSetItem = storage.setItem
+    const resolved = target
+    const originalSetItem = resolved.setItem
 
     const wrappedSetItem = (key: string, value: string): void => {
         try {
-            originalSetItem.call(storage, key, value)
+            originalSetItem.call(resolved, key, value)
             return
         } catch (err) {
             if (key !== STORAGE_KEY) {
@@ -62,21 +61,25 @@ export function installScrollRestorationGuard(
             }
             trimmed = JSON.stringify(next)
         } catch {
-            hardResetScrollRestorationPersistedState(storage)
+            hardResetScrollRestorationPersistedState(resolved)
             return
         }
         try {
-            originalSetItem.call(storage, key, trimmed)
+            originalSetItem.call(resolved, key, trimmed)
         } catch {
-            hardResetScrollRestorationPersistedState(storage)
+            hardResetScrollRestorationPersistedState(resolved)
         }
     }
-    storage.setItem = wrappedSetItem
-    guarded[GUARD_MARKER] = true
+    try {
+        resolved.setItem = wrappedSetItem
+    } catch {
+        return () => {}
+    }
+    guardedStorages.add(resolved)
     return () => {
-        if (storage.setItem === wrappedSetItem) {
-            storage.setItem = originalSetItem
-            delete guarded[GUARD_MARKER]
+        if (resolved.setItem === wrappedSetItem) {
+            resolved.setItem = originalSetItem
+            guardedStorages.delete(resolved)
         }
     }
 }
