@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { createPull, findPullByHead, getPull, rateLimitRetryAt, rollUpChecks, rollUpReviews } from './github'
+import { createPull, findPullByHead, getPull, mergePull, rateLimitRetryAt, rollUpChecks, rollUpReviews } from './github'
 import type { GitHostTarget } from './types'
 
 const TARGET: GitHostTarget = {
@@ -279,5 +279,14 @@ describe('rate limits', () => {
         })) as unknown as typeof fetch
         const result = await getPull(TARGET, 42)
         expect(result).toEqual({ outcome: 'rate-limited', message: 'API rate limit exceeded', retryAt: 2_000_000_000_000 })
+    })
+
+    it('explains possible token permission mismatch when mergePull receives 404', async () => {
+        stubFetch([['/pulls/66/merge', { status: 404, body: { message: 'Not Found' } }]])
+        const result = await mergePull(TARGET, 66, { method: 'squash', sha: 'abc123' })
+        expect(result).toEqual({
+            outcome: 'not-found',
+            message: 'GitHub returned 404 for acme/widget#66 — check that the Hub GitHub token has write/merge permission on this repository'
+        })
     })
 })

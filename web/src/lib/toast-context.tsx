@@ -9,9 +9,13 @@ export type Toast = {
     url: string
 }
 
+export type ToastInput = Omit<Toast, 'id'> & {
+    durationMs?: number
+}
+
 export type ToastContextValue = {
     toasts: Toast[]
-    addToast: (toast: Omit<Toast, 'id'>) => void
+    addToast: (toast: ToastInput) => void
     removeToast: (id: string) => void
 }
 
@@ -44,12 +48,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         }
     }, [])
 
-    const addToast = useCallback((toast: Omit<Toast, 'id'>) => {
+    const addToast = useCallback((toast: ToastInput) => {
+        const { durationMs, ...fields } = toast
         const id = createToastId()
-        setToasts((prev) => [...prev, { id, ...toast }])
+        setToasts((prev) => [...prev, { id, ...fields }])
         const timer = setTimeout(() => {
             removeToast(id)
-        }, TOAST_DURATION_MS)
+        }, durationMs ?? TOAST_DURATION_MS)
         timersRef.current.set(id, timer)
     }, [removeToast])
 
@@ -66,8 +71,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     )
 }
 
+export function useOptionalToast(): ToastContextValue | null {
+    return useContext(ToastContext)
+}
+
 export function useToast(): ToastContextValue {
-    const ctx = useContext(ToastContext)
+    const ctx = useOptionalToast()
     if (!ctx) {
         throw new Error('useToast must be used within ToastProvider')
     }

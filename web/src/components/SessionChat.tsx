@@ -1891,7 +1891,11 @@ function SessionChatInner(props: SessionChatProps) {
 
             <CursorMigrationBanner metadata={props.session.metadata} />
 
-            <TaskHandoffBanner api={props.api} sessionId={props.session.id} />
+            <TaskHandoffBanner
+                api={props.api}
+                sessionId={props.session.id}
+                onOpenDeploys={() => void navigate({ to: '/settings/bug-reports' })}
+            />
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 

@@ -5,8 +5,15 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { TaskAutoReview, TaskHandoff, TaskPullRequest, TaskSummary, WorkspaceUser } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
+import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { TaskHandoffBanner } from './TaskHandoffBanner'
+
+function ToastRecorder(props: { onChange: (toasts: Toast[]) => void }) {
+    const { toasts } = useToast()
+    props.onChange(toasts)
+    return null
+}
 
 afterEach(() => {
     cleanup()
@@ -140,14 +147,27 @@ function renderBanner(options: {
     } as unknown as ApiClient
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onOpenDeploys = vi.fn()
+    let latestToasts: Toast[] = []
     const result = render(
         <QueryClientProvider client={client}>
             <I18nProvider>
-                <TaskHandoffBanner api={api} sessionId="s-1" />
+                <ToastProvider>
+                    <ToastRecorder onChange={(next) => { latestToasts = next }} />
+                    <TaskHandoffBanner api={api} sessionId="s-1" onOpenDeploys={onOpenDeploys} />
+                </ToastProvider>
             </I18nProvider>
         </QueryClientProvider>
     )
-    return { ...result, client, acceptTaskHandoff, rejectTaskHandoff, mergeTaskPullRequest }
+    return {
+        ...result,
+        client,
+        acceptTaskHandoff,
+        rejectTaskHandoff,
+        mergeTaskPullRequest,
+        onOpenDeploys,
+        getToasts: () => latestToasts
+    }
 }
 
 describe('TaskHandoffBanner', () => {
@@ -289,7 +309,7 @@ describe('TaskHandoffBanner', () => {
             }
         })
 
-        renderBanner({
+        const { onOpenDeploys, getToasts } = renderBanner({
             overrides: {
                 getTasks: getTasks as unknown as ApiClient['getTasks'],
                 mergeTaskPullRequest: mergeTaskPullRequest as unknown as ApiClient['mergeTaskPullRequest']
@@ -303,6 +323,16 @@ describe('TaskHandoffBanner', () => {
         await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
         expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy()
         expect(screen.getByText('Merged. Deploy not started: Deploy checks paused')).toBeTruthy()
+        expect(getToasts()).toEqual([
+            expect.objectContaining({
+                title: 'Merged — deploy not started',
+                body: 'Deploy checks paused. Click to manage deploys.',
+                url: '/settings/bug-reports'
+            })
+        ])
+
+        fireEvent.click(screen.getByTestId('task-handoff-open-deploys'))
+        expect(onOpenDeploys).toHaveBeenCalledTimes(1)
 
         fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
         expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull()
