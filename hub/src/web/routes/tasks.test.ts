@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import { Store } from '../../store'
 import type { StoredTask } from '../../store'
-import type { SyncEngine } from '../../sync/syncEngine'
+import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import {
     TaskOrchestrator,
     type SpawnTaskSessionInput,
@@ -78,7 +78,7 @@ function fakeEngine(): SyncEngine {
     } as unknown as SyncEngine
 }
 
-function createApp(namespace = 'default'): Hono<WebAppEnv> {
+function createApp(namespace = 'default', publish?: (event: SyncEvent) => void): Hono<WebAppEnv> {
     const instance = new Hono<WebAppEnv>()
     instance.use('*', async (c, next) => {
         c.set('namespace', namespace)
@@ -90,7 +90,8 @@ function createApp(namespace = 'default'): Hono<WebAppEnv> {
         getSyncEngine: () => fakeEngine(),
         getTaskOrchestrator: () => orchestrator,
         getTaskReview: () => review,
-        getTaskWorktree: () => worktreeService
+        getTaskWorktree: () => worktreeService,
+        publish
     }))
     return instance
 }
@@ -1234,5 +1235,74 @@ describe('workspace user scoping', () => {
 
         const response = await otherNamespace.request(`/api/tasks?workspaceUser=${kai.id}`)
         expect(response.status).toBe(404)
+    })
+})
+
+describe('task REST mutations broadcast task-updated over SSE', () => {
+    it('publishes task-updated for create, patch, move, archive, unarchive, and delete', async () => {
+        const published: SyncEvent[] = []
+        const liveApp = createApp('default', (event) => published.push(event))
+
+        const createdRes = await liveApp.request('/api/tasks', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                title: 'Draft card',
+                prompt: 'Investigate live sidebar updates',
+                workdir: '/repo',
+                machineId: KNOWN_MACHINE,
+                spawn: { flavor: 'claude' }
+            })
+        })
+        expect(createdRes.status).toBe(201)
+        const { task: created } = await createdRes.json() as { task: { id: string } }
+        expect(published).toHaveLength(1)
+        expect(published[0]).toMatchObject({ type: 'task-updated', taskId: created.id, namespace: 'default' })
+
+        const patchedRes = await liveApp.request(`/api/tasks/${created.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ title: 'Renamed card' })
+        })
+        expect(patchedRes.status).toBe(200)
+        expect(published).toHaveLength(2)
+        expect((published[1] as { data?: { title?: string } }).data?.title).toBe('Renamed card')
+
+        const movedRes = await liveApp.request(`/api/tasks/${created.id}/move`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ column: 'done' })
+        })
+        expect(movedRes.status).toBe(200)
+        expect(published).toHaveLength(3)
+        expect((published[2] as { data?: { column?: string } }).data?.column).toBe('done')
+
+        const archivedRes = await liveApp.request(`/api/tasks/${created.id}/archive`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+        })
+        expect(archivedRes.status).toBe(200)
+        expect(published).toHaveLength(4)
+        expect((published[3] as { data?: { archivedAt?: number | null } }).data?.archivedAt).not.toBeNull()
+
+        const unarchivedRes = await liveApp.request(`/api/tasks/${created.id}/unarchive`, {
+            method: 'POST'
+        })
+        expect(unarchivedRes.status).toBe(200)
+        expect(published).toHaveLength(5)
+        expect((published[4] as { data?: { archivedAt?: number | null } }).data?.archivedAt).toBeNull()
+
+        const deletedRes = await liveApp.request(`/api/tasks/${created.id}`, {
+            method: 'DELETE'
+        })
+        expect(deletedRes.status).toBe(200)
+        expect(published).toHaveLength(6)
+        expect(published[5]).toEqual({
+            type: 'task-updated',
+            taskId: created.id,
+            namespace: 'default',
+            data: null
+        })
     })
 })

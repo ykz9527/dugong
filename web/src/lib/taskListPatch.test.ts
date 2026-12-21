@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { QueryClient } from '@tanstack/react-query'
 import type { Task } from '@hapi/protocol'
 import type { TaskListResponse } from '@hapi/protocol/apiTypes'
+import { setActiveWorkspaceRoots, setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { queryKeys } from '@/lib/query-keys'
 import { applyTaskUpdateToLists } from './taskListPatch'
 
@@ -42,6 +43,11 @@ function seed(client: QueryClient, key: readonly unknown[], tasks: Task[]) {
     client.setQueryData<TaskListResponse>(key, { tasks, counts })
 }
 
+afterEach(() => {
+    setActiveWorkspaceUserId(null)
+    setActiveWorkspaceRoots(null)
+})
+
 describe('applyTaskUpdateToLists', () => {
     it('patches a listed card in place and keeps hub order and counts', () => {
         const client = new QueryClient()
@@ -67,6 +73,46 @@ describe('applyTaskUpdateToLists', () => {
         expect(client.getQueryData<TaskListResponse>(liveKey)?.tasks).toEqual([])
         expect(client.getQueryData<TaskListResponse>(archivedKey)?.tasks.map((t) => t.archivedAt)).toEqual([7])
         expect(client.getQueryData<TaskListResponse>(archivedKey)?.counts).toEqual({ ready: 0 })
+    })
+
+    it('removes a deleted card in place when data is null', () => {
+        const client = new QueryClient()
+        seed(client, archivedKey, [task({ id: 'a', column: 'review' }), task({ id: 'b', column: 'running' })])
+
+        const stale = applyTaskUpdateToLists(client, null, 'a')
+
+        expect(stale).toEqual([])
+        const list = client.getQueryData<TaskListResponse>(archivedKey)
+        expect(list?.tasks.map((t) => t.id)).toEqual(['b'])
+        expect(list?.counts).toEqual({ review: 0, running: 1 })
+    })
+
+    it('ignores strictly older seq patches while applying equal-seq summary refreshes', () => {
+        const client = new QueryClient()
+        seed(client, liveKey, [task({ id: 'a', column: 'running', seq: 5, updatedAt: 50 })])
+
+        applyTaskUpdateToLists(client, task({ id: 'a', column: 'review', seq: 4, updatedAt: 40 }))
+        expect(client.getQueryData<TaskListResponse>(liveKey)?.tasks[0]?.column).toBe('running')
+
+        applyTaskUpdateToLists(client, task({
+            id: 'a',
+            column: 'running',
+            seq: 5,
+            updatedAt: 50,
+            autoReviewSummary: { headSha: 'abc', outcome: 'ok', majors: 0, minors: 1, pending: false }
+        }))
+        expect(client.getQueryData<TaskListResponse>(liveKey)?.tasks[0]?.autoReviewSummary?.minors).toBe(1)
+    })
+
+    it('skips refetching an active user list for a foreign-workspace task, but refetches for an owned new task', () => {
+        const client = new QueryClient()
+        const userKey = queryKeys.taskList('all:any:archived:user-1')
+        seed(client, userKey, [task({ id: 'a', workdir: '/home/kzz/app' })])
+        setActiveWorkspaceUserId('user-1')
+        setActiveWorkspaceRoots(['/home/kzz'])
+
+        expect(applyTaskUpdateToLists(client, task({ id: 'foreign', workdir: '/home/other/repo' }))).toEqual([])
+        expect(applyTaskUpdateToLists(client, task({ id: 'mine', workdir: '/home/kzz/new-repo' }))).toEqual([userKey])
     })
 
     it('leaves lists without the card, and malformed events, to a refetch', () => {

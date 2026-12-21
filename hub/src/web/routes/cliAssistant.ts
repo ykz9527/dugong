@@ -19,9 +19,9 @@ import {
     type StoredTask,
     type StoredWorkspaceUser
 } from '../../store'
+import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
-import { toTaskUpdatedEvent } from '../../sync/taskOrchestrator'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import { cliAuth, type CliEnv } from './cli'
 
@@ -53,9 +53,10 @@ export function createCliAssistantRoutes(options: {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
 }): Hono<CliEnv> {
-    const { store, getSyncEngine, getTaskOrchestrator, publish } = options
+    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish } = options
     const app = new Hono<CliEnv>()
     app.use('*', cliAuth)
 
@@ -296,7 +297,7 @@ export function createCliAssistantRoutes(options: {
         if (!parsed.success) return c.json({ error: 'Invalid column' }, 400)
         const moved = store.tasks.move(task.id, caller.session.namespace, parsed.data.column)
         if (!moved) return c.json({ error: 'Task not found' }, 404)
-        publish(toTaskUpdatedEvent(moved))
+        publish(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
         return c.json({ task: moved })
     })
 
