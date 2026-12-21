@@ -134,9 +134,8 @@ describe('MARKDOWN_PLUGINS — GFM strikethrough', () => {
 })
 
 describe('MARKDOWN_PLUGINS — currency prose vs KaTeX', () => {
-    // Regression: prose with multiple "$N" amounts must NOT be eaten by KaTeX.
-    // remarkMath is configured with `singleDollarTextMath: false` so single
-    // dollar signs are treated as literal text, matching GitHub markdown.
+    // Regression: prose with multiple "$N" amounts must NOT be eaten by KaTeX,
+    // while genuine TeX math ($...$, $$...$$, \(...\), \[...\]) renders visually.
 
     it('does not render single-$ currency amounts as KaTeX math', () => {
         const md = "The plan is $200/mo and the bill is $80 — total $400 saved."
@@ -164,5 +163,43 @@ describe('MARKDOWN_PLUGINS — currency prose vs KaTeX', () => {
         const md = "Before\n\n$$\nE = mc^2\n$$\n\nAfter"
         const html = render(md)
         expect(html).toContain('class="katex"')
+    })
+
+    it('renders inline single-$ TeX math while keeping currency prose literal', () => {
+        const md = 'The energy $E = mc^2$ and sum $\\sum_{i=1}^n x_i$ are inline formulas.'
+        const html = render(md)
+        expect(html).toContain('class="katex"')
+        expect(html).not.toContain('$E = mc^2$')
+        expect(html).not.toContain('$\\sum_{i=1}^n x_i$')
+    })
+
+    it('renders inline single-$ TeX math adjacent to CJK characters', () => {
+        const md = '已知公式$a^2 + b^2 = c^2$成立，且变量$x_i$非负。'
+        const html = render(md)
+        expect(html).toContain('class="katex"')
+        expect(html).not.toContain('$a^2 + b^2 = c^2$')
+        expect(html).not.toContain('$x_i$')
+    })
+
+    it('renders LaTeX \\(...\\) inline and \\[...\\] display delimiters', () => {
+        const inlineHtml = render('Let \\(f(x) = x^2 + 1\\) for all real numbers.')
+        expect(inlineHtml).toContain('class="katex"')
+        expect(inlineHtml).not.toContain('f(x) = x^2 + 1)')
+
+        const blockHtml = render('Consider:\n\\[\n\\int_0^1 x^2 \\, dx = \\frac{1}{3}\n\\]')
+        expect(blockHtml).toContain('class="katex-display"')
+        expect(blockHtml).toContain('class="katex"')
+
+        const singleLineBlockHtml = render('\\[\\alpha + \\beta = \\gamma\\]')
+        expect(singleLineBlockHtml).toContain('class="katex-display"')
+    })
+
+    it('renders single-line $$...$$ as display math and multiline $$ with content on opening line', () => {
+        const singleLine = render('$$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$$')
+        expect(singleLine).toContain('class="katex-display"')
+
+        const multiLineOpening = render('$$ \\begin{aligned}\na &= b + c \\\\\nd &= e + f\n\\end{aligned} $$')
+        expect(multiLineOpening).toContain('class="katex-display"')
+        expect(multiLineOpening).not.toContain('katex-error')
     })
 })
