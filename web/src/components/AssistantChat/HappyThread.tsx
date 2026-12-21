@@ -56,6 +56,8 @@ type PendingScrollRestore = {
     scrollTop: number
     scrollHeight: number
     targetHistoryVersion: number | null
+    /** Initial screen was underfilled at the bottom: stay pinned to the bottom after backfill. */
+    pinToBottom: boolean
 }
 
 type HistoryLoadSource = 'coverage' | 'user' | 'consumer'
@@ -334,6 +336,26 @@ export function shouldLoadOlderForViewport(params: {
     }
     return params.sentinelBottom >= params.viewportTop - preloadMarginPx
         && params.sentinelTop <= params.viewportTop + preloadMarginPx
+}
+
+export function isViewportUnderfilled(params: {
+    scrollHeight: number
+    clientHeight: number
+}): boolean {
+    return params.clientHeight > 0 && params.scrollHeight <= params.clientHeight + 1
+}
+
+/**
+ * Overflowing sessions wait for the initial scroll-to-bottom settle window so
+ * layout shifts don't trigger a false top-edge load. An underfilled viewport
+ * has nothing to scroll yet — backfill immediately instead of stalling 1.8s.
+ */
+export function shouldDeferCoverageForSettling(params: {
+    isSettling: boolean
+    scrollHeight: number
+    clientHeight: number
+}): boolean {
+    return params.isSettling && !isViewportUnderfilled(params)
 }
 
 export function getHistoryCoverageRetryDelay(deadline: number, now: number): number {
@@ -1270,7 +1292,18 @@ export function HappyThread(props: {
 
     useEffect(() => {
         return () => {
-            historyLoaderRef.current.runId += 1
+            if (historyLoaderRef.current.phase !== 'idle') {
+                onCancelLoadMoreRef.current()
+            }
+            isLoadingMoreRef.current = false
+            pendingScrollRef.current = null
+            historyLoaderRef.current = {
+                runId: historyLoaderRef.current.runId + 1,
+                phase: 'idle',
+                source: null,
+                failureCount: 0,
+                autoPaused: false
+            }
             clearInitialScrollTimers()
             clearCoverageCheckTimer()
             clearFailureRetryTimer()
@@ -1366,15 +1399,23 @@ export function HappyThread(props: {
             return
         }
 
+        const underfilledAtBottom = state.source === 'coverage'
+            && atBottomRef.current
+            && autoScrollEnabledRef.current
+            && isViewportUnderfilled(viewport)
+
         clearFailureRetryTimer()
         pendingScrollRef.current = {
             runId,
             anchors: captureScrollAnchors(viewport),
             scrollTop: viewport.scrollTop,
             scrollHeight: viewport.scrollHeight,
-            targetHistoryVersion: null
+            targetHistoryVersion: null,
+            pinToBottom: underfilledAtBottom
         }
-        autoScrollEnabledRef.current = false
+        if (!underfilledAtBottom) {
+            autoScrollEnabledRef.current = false
+        }
         historyLoaderRef.current = { ...state, phase: 'loading' }
 
         void (async () => {
@@ -1475,7 +1516,15 @@ export function HappyThread(props: {
             if (state.autoPaused) {
                 return Promise.resolve('terminal-stop')
             }
-            if (isInitialScrollSettling() || !needsViewportCoverage()) {
+            const viewport = viewportRef.current
+            const deferForSettling = viewport
+                ? shouldDeferCoverageForSettling({
+                    isSettling: isInitialScrollSettling(),
+                    scrollHeight: viewport.scrollHeight,
+                    clientHeight: viewport.clientHeight
+                })
+                : isInitialScrollSettling()
+            if (deferForSettling || !needsViewportCoverage()) {
                 return Promise.resolve('transient-stop')
             }
         } else {
@@ -1579,7 +1628,15 @@ export function HappyThread(props: {
         if (!needsViewportCoverage()) {
             return
         }
-        if (isInitialScrollSettling()) {
+        const viewport = viewportRef.current
+        const deferForSettling = viewport
+            ? shouldDeferCoverageForSettling({
+                isSettling: isInitialScrollSettling(),
+                scrollHeight: viewport.scrollHeight,
+                clientHeight: viewport.clientHeight
+            })
+            : isInitialScrollSettling()
+        if (deferForSettling) {
             scheduleCoverageAfterSettling()
             return
         }
@@ -1616,7 +1673,15 @@ export function HappyThread(props: {
             // a scroll event. Submit demand through the same controller; an
             // in-flight load, backoff, or paused run remains exclusive.
             if (!pendingScrollRef.current && needsViewportCoverage()) {
-                if (isInitialScrollSettling()) {
+                const viewport = viewportRef.current
+                const deferForSettling = viewport
+                    ? shouldDeferCoverageForSettling({
+                        isSettling: isInitialScrollSettling(),
+                        scrollHeight: viewport.scrollHeight,
+                        clientHeight: viewport.clientHeight
+                    })
+                    : isInitialScrollSettling()
+                if (deferForSettling) {
                     scheduleCoverageAfterSettling()
                 } else {
                     void requestOlderRef.current('coverage')
@@ -1645,10 +1710,15 @@ export function HappyThread(props: {
             ) {
                 return
             }
-            const restoredByAnchor = restoreScrollAnchors(viewport, pending.anchors)
-            if (!restoredByAnchor) {
-                const delta = viewport.scrollHeight - pending.scrollHeight
-                viewport.scrollTop = pending.scrollTop + delta
+            if (pending.pinToBottom && atBottomRef.current && autoScrollEnabledRef.current) {
+                scrollToBottomInstant()
+                autoScrollEnabledRef.current = true
+            } else {
+                const restoredByAnchor = restoreScrollAnchors(viewport, pending.anchors)
+                if (!restoredByAnchor) {
+                    const delta = viewport.scrollHeight - pending.scrollHeight
+                    viewport.scrollTop = pending.scrollTop + delta
+                }
             }
             const loaderState = historyLoaderRef.current
             if (loaderState.runId !== pending.runId || loaderState.phase !== 'awaiting-render') {

@@ -47,10 +47,10 @@ const OLDER_LOAD_WINDOW_SIZE = 800
 const TURN_WINDOW_CAP = 3000
 const PAGE_SIZE = 200
 // Opening a session used to wait for the newest 200 rows (up to ~1 MB with
-// tool output and screenshots, 15s+ through the relay) though the first
-// screen shows a dozen. Open on the newest 15; older rows page in behind
-// them (viewport coverage, scrolling up) as before.
-const LATEST_PAGE_SIZE = 15
+// tool output and screenshots, 15s+ through the relay). Open on the newest 30
+// so a tool-heavy final turn still leaves room for context; if the viewport is
+// still short, HappyThread backfills older rows immediately without waiting.
+const LATEST_PAGE_SIZE = 30
 
 export type MessagePosition = {
     at: number

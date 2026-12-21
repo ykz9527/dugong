@@ -1,8 +1,9 @@
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { PropsWithChildren } from 'react'
+import { StrictMode, type PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import type { OlderLoadOutcome } from '@/lib/message-window-store'
 
 vi.mock('@/hooks/queries/useMachines', () => ({
     useMachines: () => ({ machines: [] })
@@ -235,5 +236,191 @@ describe('explicit tail scrolling', () => {
         viewport.scrollTop = 870
         fireEvent.scroll(viewport)
         expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+    })
+})
+
+describe('underfilled initial viewport backfill', () => {
+    it('backfills immediately without waiting 1.8s and keeps the viewport pinned to the bottom', async () => {
+        let viewportScrollHeight = 240
+        const viewportClientHeight = 660
+        const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+        const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportClientHeight : 0
+            }
+        })
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportScrollHeight : 0
+            }
+        })
+
+        try {
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } }
+            })
+            const onViewModeChange = vi.fn()
+            let resolveLoad!: (value: OlderLoadOutcome) => void
+            let capturedOnBeforeApply: ((historyVersion: number) => boolean) | undefined
+            const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+                capturedOnBeforeApply = onBeforeApply
+                return new Promise<OlderLoadOutcome>((resolve) => {
+                    resolveLoad = resolve
+                })
+            })
+
+            const renderWithState = (historyVersion: number, hasMoreMessages: boolean) => (
+                <QueryClientProvider client={queryClient}>
+                    <I18nProvider>
+                        <HappyThread
+                            api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                            session={{ metadata: {} } as Session}
+                            sessionId="underfilled-session"
+                            metadata={null}
+                            disabled={false}
+                            onRefresh={vi.fn()}
+                            onViewModeChange={onViewModeChange}
+                            isSyncingTail={false}
+                            messagesWarning={null}
+                            hasMoreMessages={hasMoreMessages}
+                            isLoadingMoreMessages={false}
+                            onLoadMore={onLoadMore}
+                            onCancelLoadMore={vi.fn()}
+                            unseenCount={0}
+                            rawMessagesCount={30}
+                            normalizedMessagesCount={1}
+                            messagesVersion={1 + historyVersion}
+                            historyVersion={historyVersion}
+                            forceScrollToken={0}
+                            outlineOpen={false}
+                            outlineItems={[]}
+                            onOutlineOpenChange={vi.fn()}
+                        />
+                    </I18nProvider>
+                </QueryClientProvider>
+            )
+
+            const result = render(renderWithState(0, true))
+            const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')!
+
+            // Must fire immediately on mount without waiting for the 1800ms settling window.
+            expect(onLoadMore).toHaveBeenCalledTimes(1)
+
+            // Apply the older page (viewport grows past clientHeight).
+            expect(capturedOnBeforeApply?.(1)).toBe(true)
+            viewportScrollHeight = 1_400
+            await act(async () => {
+                resolveLoad({ kind: 'applied', historyVersion: 1, hasMore: false, addedRenderableCount: 40 })
+                await Promise.resolve()
+            })
+            result.rerender(renderWithState(1, false))
+
+            // Stay pinned to the bottom (1400 - 660 = 740), not anchored to the top of the short turn.
+            expect(viewport.scrollTop).toBe(740)
+            expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+        } finally {
+            if (origClientHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+            }
+            if (origScrollHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+            }
+        }
+    })
+
+    it('cancels an active older-page load on unmount so StrictMode remounts complete backfill', async () => {
+        const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+        const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? 660 : 0
+            }
+        })
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? 240 : 0
+            }
+        })
+
+        try {
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } }
+            })
+            // Simulate external message-window-store isLoadingMore busy flag.
+            let storeLoadingMore = false
+            const callbacks: Array<((historyVersion: number) => boolean) | undefined> = []
+            const onCancelLoadMore = vi.fn(() => {
+                storeLoadingMore = false
+            })
+            const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+                if (storeLoadingMore) {
+                    return Promise.resolve<OlderLoadOutcome>({ kind: 'stopped', reason: 'busy' })
+                }
+                storeLoadingMore = true
+                callbacks.push(onBeforeApply)
+                return new Promise<OlderLoadOutcome>(() => {})
+            })
+
+            render(
+                <StrictMode>
+                    <QueryClientProvider client={queryClient}>
+                        <I18nProvider>
+                            <HappyThread
+                                api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                                session={{ metadata: {} } as Session}
+                                sessionId="strict-underfilled-session"
+                                metadata={null}
+                                disabled={false}
+                                onRefresh={vi.fn()}
+                                onViewModeChange={vi.fn()}
+                                isSyncingTail={false}
+                                messagesWarning={null}
+                                hasMoreMessages={true}
+                                isLoadingMoreMessages={false}
+                                onLoadMore={onLoadMore}
+                                onCancelLoadMore={onCancelLoadMore}
+                                unseenCount={0}
+                                rawMessagesCount={30}
+                                normalizedMessagesCount={1}
+                                messagesVersion={1}
+                                historyVersion={0}
+                                forceScrollToken={0}
+                                outlineOpen={false}
+                                outlineItems={[]}
+                                onOutlineOpenChange={vi.fn()}
+                            />
+                        </I18nProvider>
+                    </QueryClientProvider>
+                </StrictMode>
+            )
+
+            // StrictMode mount 1 -> cleanup cancels mount 1 -> mount 2 starts cleanly without hitting 'busy'.
+            expect(onCancelLoadMore).toHaveBeenCalledTimes(1)
+            expect(onLoadMore).toHaveBeenCalledTimes(2)
+            expect(callbacks).toHaveLength(2)
+            // Mount 1's callback is invalidated; mount 2's callback is accepted.
+            expect(callbacks[0]?.(1)).toBe(false)
+            expect(callbacks[1]?.(1)).toBe(true)
+        } finally {
+            if (origClientHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+            }
+            if (origScrollHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+            }
+        }
     })
 })
