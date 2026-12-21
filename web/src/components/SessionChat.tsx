@@ -1887,6 +1887,13 @@ function SessionChatInner(props: SessionChatProps) {
                         }),
                     )
                 }}
+                onSessionHandedOff={async (newSessionId) => {
+                    await navigate({
+                        to: '/sessions/$sessionId',
+                        params: { sessionId: newSessionId },
+                        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                    })
+                }}
             />
 
             <CursorMigrationBanner metadata={props.session.metadata} />

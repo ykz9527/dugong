@@ -53,6 +53,8 @@ export type {
     PiThinkingLevelMap,
     SlashCommand,
     SlashCommandsResponse,
+    SessionHandoffRequest,
+    SessionHandoffResponse,
     SessionResponse,
     SessionTitleSuggestionResponse,
     SessionsResponse,

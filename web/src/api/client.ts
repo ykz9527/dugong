@@ -36,6 +36,8 @@ import type {
     VisibilityPayload,
     HapiSessionExportResponse,
     HubHealthResponse,
+    SessionHandoffRequest,
+    SessionHandoffResponse,
     SessionResponse,
     SessionTitleSuggestionResponse,
     SessionsResponse
@@ -981,6 +983,16 @@ export class ApiClient {
             {
                 method: 'POST',
                 body: JSON.stringify(messageLocalId ? { messageLocalId } : {})
+            }
+        )
+    }
+
+    async handoffSession(sessionId: string, payload: SessionHandoffRequest): Promise<SessionHandoffResponse> {
+        return await this.request<SessionHandoffResponse>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/handoff`,
+            {
+                method: 'POST',
+                body: JSON.stringify(payload)
             }
         )
     }

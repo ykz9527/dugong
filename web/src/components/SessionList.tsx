@@ -7,6 +7,7 @@ import { usePlatform } from '@/hooks/usePlatform'
 import { useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
+import { SessionHandoffDialog } from '@/components/SessionHandoffDialog'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { CopyIcon, CheckIcon } from '@/components/icons'
@@ -949,6 +950,7 @@ function SessionItem(props: {
     const [menuOpen, setMenuOpen] = useState(false)
     const [menuAnchorPoint, setMenuAnchorPoint] = useState<{ x: number; y: number }>({ x: 0, y: 0 })
     const [renameOpen, setRenameOpen] = useState(false)
+    const [handoffOpen, setHandoffOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
     const [deleteOpen, setDeleteOpen] = useState(false)
@@ -1081,6 +1083,9 @@ function SessionItem(props: {
                 sessionGlobalPinned={Boolean(s.globalPinned)}
                 onSetPinMode={(mode) => void handleSetPinMode(mode)}
                 onRename={() => setRenameOpen(true)}
+                onHandOff={api && s.metadata?.path
+                    ? () => setHandoffOpen(true)
+                    : undefined}
                 onExport={() => setExportOpen(true)}
                 onMarkUnread={() => markSessionUnread(s.id, s.updatedAt)}
                 onArchive={() => setArchiveOpen(true)}
@@ -1123,6 +1128,16 @@ function SessionItem(props: {
                     onClose={() => setExportOpen(false)}
                     sessionId={s.id}
                     api={api}
+                />
+            ) : null}
+
+            {handoffOpen ? (
+                <SessionHandoffDialog
+                    isOpen={true}
+                    onClose={() => setHandoffOpen(false)}
+                    session={s}
+                    api={api}
+                    onSuccess={(newSessionId) => onSelect(newSessionId)}
                 />
             ) : null}
 

@@ -493,6 +493,13 @@ export default function FilesPage() {
                         }),
                     )
                 }}
+                onSessionHandedOff={async (newSessionId) => {
+                    await navigate({
+                        to: '/sessions/$sessionId',
+                        params: { sessionId: newSessionId },
+                        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                    })
+                }}
             />
 
             <div className="bg-[var(--app-bg)]">

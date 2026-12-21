@@ -17,6 +17,7 @@ import {
     SessionCollaborationModeRequestSchema,
     SessionCopilotAgentModeRequestSchema,
     SessionEffortRequestSchema,
+    SessionHandoffRequestSchema,
     SessionModelReasoningEffortRequestSchema,
     SessionServiceTierRequestSchema,
     SessionModelRequestSchema,
@@ -702,6 +703,61 @@ export function createSessionsRoutes(
             return c.json({ error: result.message }, 409)
         }
         return c.json({ sessionId: result.sessionId })
+    })
+
+    app.post('/sessions/:id/handoff', async (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const body = await c.req.json().catch(() => null)
+        const parsed = SessionHandoffRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body' }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        const result = await engine.handoffSession(
+            sessionResult.sessionId,
+            namespace,
+            parsed.data,
+            {
+                onSessionReady: ({ sessionId, title, permissionMode }) => {
+                    getTaskOrchestrator()?.adoptSession(sessionId, {
+                        namespace,
+                        title,
+                        prompt: parsed.data.instruction?.trim() || title,
+                        permissionMode,
+                        origin: 'user'
+                    })
+                }
+            }
+        )
+        if (result.type === 'error') {
+            const status = result.code === 'session_not_found' || result.code === 'machine_not_found'
+                ? 404
+                : result.code === 'access_denied' || result.code === 'machine_access_denied'
+                    ? 403
+                    : result.code === 'no_machine_online'
+                        ? 503
+                        : result.code === 'spawn_failed' || result.code === 'delivery_failed'
+                            ? 502
+                            : 400
+            return c.json({ error: result.message, code: result.code }, status)
+        }
+
+        return c.json({
+            sessionId: result.sessionId,
+            includedMessages: result.includedMessages,
+            totalMessages: result.totalMessages,
+            truncated: result.truncated
+        })
     })
 
     app.post('/sessions/:id/btw', async (c) => {

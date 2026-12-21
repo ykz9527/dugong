@@ -1192,6 +1192,8 @@ export class TaskOrchestrator {
         options?: {
             namespace?: string
             title?: string
+            /** Explicit task description; overrides firstUserText when adopting a handed-off session. */
+            prompt?: string
             permissionMode?: PermissionMode
             column?: TaskColumn
             origin?: 'user' | 'reconcile'
@@ -1250,7 +1252,7 @@ export class TaskOrchestrator {
             title,
             // Never delivered — an adopted task starts by resuming, not by
             // being told what to do. Kept as the task's description.
-            prompt: opening ?? title,
+            prompt: options?.prompt ?? opening ?? title,
             workdir: metadata.path,
             machineId,
             // The conversation is anchored to the directory it already ran

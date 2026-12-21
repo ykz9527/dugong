@@ -7,12 +7,22 @@
  * - No E2E encryption; data is stored as JSON in SQLite
  */
 
-import { isKnownFlavor, isSteeringSupportedForSession, type LocalResumeTarget, type ResumableSession, type SessionEndReason } from '@hapi/protocol'
+import {
+    CREATABLE_AGENT_FLAVORS,
+    getDefaultPermissionModeForFlavor,
+    getPermissionModesForFlavor,
+    isKnownFlavor,
+    isPermissionModeAllowedForFlavor,
+    isSteeringSupportedForSession,
+    type LocalResumeTarget,
+    type ResumableSession,
+    type SessionEndReason
+} from '@hapi/protocol'
 import {
     cliBinaryUpdatedOnDisk,
     isMachineCapabilitySkewed,
 } from '@hapi/protocol/runnerCapabilities'
-import type { AbortChunkedUploadResponse, AgyTranscriptCursor, ClaudeModelsResponse, ClaudeTranscriptCursor, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MachineCreateDirectoryResponse, MessageDeliveryMode, UserTurn, MessagesResponse, QueuedStateResponse, RemoveWorktreeRequest, RemoveWorktreeResponse, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
+import type { AbortChunkedUploadResponse, AgyTranscriptCursor, ClaudeModelsResponse, ClaudeTranscriptCursor, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MachineCreateDirectoryResponse, MessageDeliveryMode, UserTurn, MessagesResponse, QueuedStateResponse, RemoveWorktreeRequest, RemoveWorktreeResponse, SessionHandoffRequest, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import type { SessionProgress, SessionProgressReport, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
 import { unwrapRoleWrappedRecordEnvelope, type BackgroundTaskCounts } from '@hapi/protocol/messages'
@@ -30,6 +40,7 @@ import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
 import { selectForkTranscriptPrefix } from './forkTranscript'
+import { buildSessionHandoffPrompt } from './sessionHandoff'
 import {
     RpcGateway,
     RpcTargetMissingError,
@@ -125,6 +136,35 @@ export type ClearOpencodeSessionResult =
 export type CursorChatStoreStatusResult =
     | { type: 'success'; status: CursorChatStoreStatus }
     | { type: 'error'; message: string; code: 'session_not_found' | 'access_denied' | 'resume_unavailable' | 'no_machine_online' | 'probe_failed' }
+
+export type HandoffSessionErrorCode =
+    | 'session_not_found'
+    | 'access_denied'
+    | 'unsupported_session'
+    | 'invalid_agent'
+    | 'invalid_permission_mode'
+    | 'missing_directory'
+    | 'machine_not_found'
+    | 'machine_access_denied'
+    | 'no_machine_online'
+    | 'spawn_failed'
+    | 'delivery_failed'
+
+export type HandoffSessionResult =
+    | {
+        type: 'success'
+        sessionId: string
+        title: string
+        includedMessages: number
+        totalMessages: number
+        truncated: boolean
+        permissionMode?: PermissionMode
+    }
+    | {
+        type: 'error'
+        code: HandoffSessionErrorCode
+        message: string
+    }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -1705,6 +1745,201 @@ export class SyncEngine {
                 }
             }
             return { type: 'error', message: error instanceof Error ? error.message : String(error) }
+        }
+    }
+
+    private isSessionSocketAttached(sessionId: string): boolean {
+        return (this.io.of('/cli')?.adapter?.rooms?.get(`session:${sessionId}`)?.size ?? 0) > 0
+    }
+
+    private async waitForSessionSocketAttached(
+        sessionId: string,
+        timeoutMs: number = 10_000,
+        pollMs: number = 25
+    ): Promise<boolean> {
+        if (this.isSessionSocketAttached(sessionId)) return true
+        if (timeoutMs <= 0) return false
+        const deadline = Date.now() + timeoutMs
+        while (!this.isSessionSocketAttached(sessionId)) {
+            if (Date.now() >= deadline) return false
+            await new Promise((resolve) => setTimeout(resolve, pollMs))
+        }
+        return true
+    }
+
+    /**
+     * Export a source session's transcript and hand it over to a fresh agent
+     * session (same flavor or a different flavor) in the same working directory.
+     */
+    async handoffSession(
+        sessionId: string,
+        namespace: string,
+        input: SessionHandoffRequest,
+        options?: {
+            attachTimeoutMs?: number
+            onSessionReady?: (info: {
+                sessionId: string
+                title: string
+                permissionMode?: PermissionMode
+            }) => void
+        }
+    ): Promise<HandoffSessionResult> {
+        const access = this.resolveSessionAccess(sessionId, namespace)
+        if (!access.ok) {
+            return {
+                type: 'error',
+                code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found',
+                message: access.reason === 'access-denied' ? 'Session access denied' : 'Session not found'
+            }
+        }
+        const source = access.session
+        if (source.metadata?.role === 'assistant') {
+            return {
+                type: 'error',
+                code: 'unsupported_session',
+                message: 'Assistant sessions cannot be handed off'
+            }
+        }
+        if (!CREATABLE_AGENT_FLAVORS.includes(input.agent)) {
+            return {
+                type: 'error',
+                code: 'invalid_agent',
+                message: `Agent "${input.agent}" cannot be launched for hand-off`
+            }
+        }
+
+        const allowedModes = getPermissionModesForFlavor(input.agent)
+        let effectivePermissionMode: PermissionMode | undefined
+        if (input.permissionMode !== undefined) {
+            if (allowedModes.length > 0 && !isPermissionModeAllowedForFlavor(input.permissionMode, input.agent)) {
+                return {
+                    type: 'error',
+                    code: 'invalid_permission_mode',
+                    message: `Permission mode "${input.permissionMode}" is not valid for ${input.agent}`
+                }
+            }
+            effectivePermissionMode = allowedModes.length > 0 ? input.permissionMode : undefined
+        } else if (allowedModes.length > 0) {
+            effectivePermissionMode = source.metadata?.flavor === input.agent
+                && source.permissionMode !== undefined
+                && isPermissionModeAllowedForFlavor(source.permissionMode, input.agent)
+                ? source.permissionMode
+                : getDefaultPermissionModeForFlavor(input.agent)
+        }
+
+        const directory = source.metadata?.sandbox
+            ? source.metadata?.path?.trim()
+            : (input.directory?.trim() || source.metadata?.path?.trim())
+        if (!directory) {
+            return {
+                type: 'error',
+                code: 'missing_directory',
+                message: 'Source session has no working directory'
+            }
+        }
+
+        let targetMachine: Machine | null = null
+        if (input.machineId) {
+            const candidate = this.getMachine(input.machineId)
+            if (!candidate) {
+                return { type: 'error', code: 'machine_not_found', message: 'Machine not found' }
+            }
+            if (candidate.namespace !== namespace) {
+                return { type: 'error', code: 'machine_access_denied', message: 'Machine access denied' }
+            }
+            if (!candidate.active) {
+                return { type: 'error', code: 'no_machine_online', message: 'Selected machine is offline' }
+            }
+            targetMachine = candidate
+        } else {
+            targetMachine = this.resolveOnlineMachineForSession(source, namespace)
+            if (!targetMachine) {
+                return {
+                    type: 'error',
+                    code: 'no_machine_online',
+                    message: 'No online machine available for this session'
+                }
+            }
+        }
+
+        const messages = this.store.messages.getAllMessages(sessionId)
+        const scratchlist = this.store.scratchlist.list(sessionId)
+        const built = buildSessionHandoffPrompt({
+            session: source,
+            messages,
+            scratchlist,
+            targetAgent: input.agent,
+            directory,
+            instruction: input.instruction,
+            maxTranscriptChars: input.maxTranscriptChars,
+            includeToolSummary: input.includeToolSummary,
+            includeScratchlist: input.includeScratchlist
+        })
+
+        const spawned = await this.spawnSession(
+            targetMachine.id,
+            directory,
+            input.agent,
+            input.model,
+            input.modelReasoningEffort,
+            undefined,
+            'simple',
+            undefined,
+            undefined,
+            input.effort,
+            effectivePermissionMode,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            source.metadata?.sandbox ? { sandbox: source.metadata.sandbox } : undefined
+        )
+        if (spawned.type !== 'success') {
+            return {
+                type: 'error',
+                code: 'spawn_failed',
+                message: spawned.message || 'Failed to launch target agent session'
+            }
+        }
+
+        // Wait for the spawned CLI socket to join its session room before emitting
+        // the handover prompt; otherwise the first emit can be lost.
+        await this.waitForSessionSocketAttached(spawned.sessionId, options?.attachTimeoutMs ?? 10_000)
+
+        try {
+            await this.renameSession(spawned.sessionId, built.title)
+        } catch {
+            // Naming is cosmetic; never fail a live handover over it.
+        }
+
+        options?.onSessionReady?.({
+            sessionId: spawned.sessionId,
+            title: built.title,
+            permissionMode: effectivePermissionMode
+        })
+
+        try {
+            await this.sendMessage(spawned.sessionId, {
+                text: built.prompt,
+                sentFrom: 'webapp'
+            })
+        } catch (error) {
+            return {
+                type: 'error',
+                code: 'delivery_failed',
+                message: error instanceof Error ? error.message : 'Failed to deliver hand-off transcript'
+            }
+        }
+
+        return {
+            type: 'success',
+            sessionId: spawned.sessionId,
+            title: built.title,
+            includedMessages: built.includedMessages,
+            totalMessages: built.totalMessages,
+            truncated: built.truncated,
+            permissionMode: effectivePermissionMode
         }
     }
 
