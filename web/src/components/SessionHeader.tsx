@@ -7,6 +7,7 @@ import { isTelegramApp } from '@/hooks/useTelegram'
 import { sessionModelMutationKey, useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { SessionActionMenu } from '@/components/SessionActionMenu'
 import { SessionExportDialog } from '@/components/SessionExportDialog'
+import { SessionHandoffDialog } from '@/components/SessionHandoffDialog'
 import { openBugReport } from '@/lib/bugReportOpener'
 import { RenameSessionDialog } from '@/components/RenameSessionDialog'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -181,6 +182,7 @@ export function SessionHeader(props: {
     reopenHint?: string
     onSessionDeleted?: () => void
     onSessionReopened?: (newSessionId: string) => void | Promise<void>
+    onSessionHandedOff?: (newSessionId: string) => void | Promise<void>
 }) {
     const { t, locale } = useTranslation()
     const queryClient = useQueryClient()
@@ -267,6 +269,7 @@ export function SessionHeader(props: {
     const menuId = useId()
     const menuAnchorRef = useRef<HTMLButtonElement | null>(null)
     const [renameOpen, setRenameOpen] = useState(false)
+    const [handoffOpen, setHandoffOpen] = useState(false)
     const [exportOpen, setExportOpen] = useState(false)
     const [archiveOpen, setArchiveOpen] = useState(false)
     const [deleteOpen, setDeleteOpen] = useState(false)
@@ -608,6 +611,9 @@ export function SessionHeader(props: {
                 onRename={() => setRenameOpen(true)}
                 onMarkUnread={() => markSessionUnread(session.id, session.updatedAt)}
                 onSetPinMode={api ? (mode) => void handleSetPinMode(mode) : undefined}
+                onHandOff={api && session.metadata?.path && session.metadata?.role !== 'assistant'
+                    ? () => setHandoffOpen(true)
+                    : undefined}
                 onExport={() => setExportOpen(true)}
                 onReportBug={() => openBugReport({ sessionId: session.id })}
                 onSyncCodex={api && codexSessionId && !session.active ? handleSyncCodex : undefined}
@@ -651,6 +657,16 @@ export function SessionHeader(props: {
                 sessionId={session.id}
                 api={api}
             />
+
+            {handoffOpen ? (
+                <SessionHandoffDialog
+                    isOpen={true}
+                    onClose={() => setHandoffOpen(false)}
+                    session={session}
+                    api={api}
+                    onSuccess={props.onSessionHandedOff ?? onSessionReopened}
+                />
+            ) : null}
 
             <ConfirmDialog
                 isOpen={archiveOpen}

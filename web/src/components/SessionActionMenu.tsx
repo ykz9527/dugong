@@ -25,6 +25,7 @@ type SessionActionMenuProps = {
     sessionPinned?: boolean
     sessionGlobalPinned?: boolean
     onSetPinMode?: (mode: 'none' | 'project' | 'global') => void
+    onHandOff?: () => void
     onExport?: () => void
     onReportBug?: () => void
     onMarkUnread?: () => void
@@ -129,6 +130,28 @@ function DownloadIcon(props: { className?: string }) {
     )
 }
 
+function HandOffIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+        >
+            <path d="m17 2 4 4-4 4" />
+            <path d="M3 11v-1a4 4 0 0 1 4-4h14" />
+            <path d="m7 22-4-4 4-4" />
+            <path d="M21 13v1a4 4 0 0 1-4 4H3" />
+        </svg>
+    )
+}
+
 function ReopenIcon(props: { className?: string }) {
     return (
         <svg
@@ -213,6 +236,7 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
         sessionPinned = false,
         sessionGlobalPinned = false,
         onSetPinMode,
+        onHandOff,
         onExport,
         onReportBug,
         onMarkUnread,
@@ -265,6 +289,11 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
     const handleReportBug = () => {
         onClose()
         onReportBug?.()
+    }
+
+    const handleHandOff = () => {
+        onClose()
+        onHandOff?.()
     }
 
     const handleExport = () => {
@@ -454,6 +483,18 @@ export function SessionActionMenu(props: SessionActionMenuProps) {
                             {t(sessionGlobalPinned ? 'session.action.unpinGlobal' : 'session.action.pinGlobal')}
                         </button>
                     </>
+                ) : null}
+
+                {onHandOff ? (
+                    <button
+                        type="button"
+                        role="menuitem"
+                        className={baseItemClassName}
+                        onClick={handleHandOff}
+                    >
+                        <HandOffIcon className="h-[18px] w-[18px] shrink-0 text-[var(--app-hint)]" />
+                        {t('session.action.handoff')}
+                    </button>
                 ) : null}
 
                 {onExport ? (

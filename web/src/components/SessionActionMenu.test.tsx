@@ -287,6 +287,24 @@ describe('SessionActionMenu - Pi sync action', () => {
     })
 })
 
+describe('SessionActionMenu - Hand off action', () => {
+    it('renders, fires, and closes Hand off to agent when a handler is provided', () => {
+        const onHandOff = vi.fn()
+        const onClose = vi.fn()
+        renderMenu({ onHandOff, onClose })
+
+        fireEvent.click(screen.getByRole('menuitem', { name: /Hand off to agent/ }))
+
+        expect(onHandOff).toHaveBeenCalledOnce()
+        expect(onClose).toHaveBeenCalledOnce()
+    })
+
+    it('hides Hand off to agent when no handler is provided', () => {
+        renderMenu({ onHandOff: undefined })
+        expect(screen.queryByRole('menuitem', { name: /Hand off to agent/ })).toBeNull()
+    })
+})
+
 describe('SessionActionMenu - Copy reference action', () => {
     it('renders the Copy reference item', () => {
         renderMenu()

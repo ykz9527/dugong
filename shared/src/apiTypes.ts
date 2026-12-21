@@ -837,6 +837,29 @@ export type ForkConversationResponse = {
     sessionId: string
 }
 
+export const SessionHandoffRequestSchema = z.object({
+    agent: AgentFlavorSchema,
+    model: z.string().trim().min(1).optional(),
+    effort: z.string().trim().min(1).optional(),
+    modelReasoningEffort: z.string().trim().min(1).optional(),
+    permissionMode: PermissionModeSchema.optional(),
+    instruction: z.string().max(16_000).optional(),
+    machineId: z.string().trim().min(1).optional(),
+    directory: z.string().trim().min(1).optional(),
+    maxTranscriptChars: z.number().int().min(4_000).max(200_000).optional(),
+    includeToolSummary: z.boolean().optional(),
+    includeScratchlist: z.boolean().optional()
+})
+
+export type SessionHandoffRequest = z.infer<typeof SessionHandoffRequestSchema>
+
+export type SessionHandoffResponse = {
+    sessionId: string
+    includedMessages: number
+    totalMessages: number
+    truncated: boolean
+}
+
 export const RewindConversationRequestSchema = z.object({
     messageLocalId: z.string().min(1)
 })

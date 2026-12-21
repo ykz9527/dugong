@@ -68,6 +68,7 @@ function createApp(session: Session, opts?: {
     getCursorChatStoreStatus?: SyncEngine['getCursorChatStoreStatus']
     listCodexModelsForSession?: SyncEngine['listCodexModelsForSession']
     forkConversation?: SyncEngine['forkConversation']
+    handoffSession?: SyncEngine['handoffSession']
     rewindConversation?: SyncEngine['rewindConversation']
     askSideQuestion?: SyncEngine['askSideQuestion']
     suggestSessionTitle?: SyncEngine['suggestSessionTitle']
@@ -165,6 +166,14 @@ function createApp(session: Session, opts?: {
             commands: []
         })),
         forkConversation: opts?.forkConversation ?? (async () => ({ type: 'success', sessionId: 'child-1' })),
+        handoffSession: opts?.handoffSession ?? (async () => ({
+            type: 'success',
+            sessionId: 'handoff-1',
+            title: 'Session → Claude',
+            includedMessages: 4,
+            totalMessages: 4,
+            truncated: false
+        })),
         rewindConversation: opts?.rewindConversation ?? (async () => ({ type: 'success' })),
         askSideQuestion: opts?.askSideQuestion ?? (async () => ({ answer: 'ok' })),
         suggestSessionTitle: opts?.suggestSessionTitle ?? (async () => 'Generated title'),
@@ -1466,6 +1475,82 @@ describe('sessions routes', () => {
         expect(response.status).toBe(200)
         expect(await response.json()).toEqual({ sessionId: 'forked-child' })
         expect(calls).toEqual([{ sessionId: 'session-1', namespace: 'default', messageLocalId: undefined }])
+    })
+
+    it('hands off an inactive session to another agent via POST /sessions/:id/handoff', async () => {
+        const calls: Array<{ sessionId: string; namespace: string; body: unknown }> = []
+        const session = createSession({
+            active: false,
+            metadata: { path: '/tmp/project', host: 'localhost', flavor: 'codex' }
+        })
+        const { app } = createApp(session, {
+            handoffSession: async (sessionId, namespace, input) => {
+                calls.push({ sessionId, namespace, body: input })
+                return {
+                    type: 'success',
+                    sessionId: 'handoff-child',
+                    title: 'Project → Antigravity',
+                    includedMessages: 12,
+                    totalMessages: 15,
+                    truncated: true
+                }
+            }
+        })
+
+        const response = await app.request('/api/sessions/session-1/handoff', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                agent: 'agy',
+                permissionMode: 'always-proceed',
+                instruction: 'Continue the refactor'
+            })
+        })
+
+        expect(response.status).toBe(200)
+        expect(await response.json()).toEqual({
+            sessionId: 'handoff-child',
+            includedMessages: 12,
+            totalMessages: 15,
+            truncated: true
+        })
+        expect(calls).toEqual([{
+            sessionId: 'session-1',
+            namespace: 'default',
+            body: {
+                agent: 'agy',
+                permissionMode: 'always-proceed',
+                instruction: 'Continue the refactor'
+            }
+        }])
+    })
+
+    it('maps handoff errors to HTTP statuses on POST /sessions/:id/handoff', async () => {
+        const { app } = createApp(createSession(), {
+            handoffSession: async () => ({
+                type: 'error',
+                code: 'no_machine_online',
+                message: 'No online machine available for this session'
+            })
+        })
+
+        const invalidRes = await app.request('/api/sessions/session-1/handoff', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({})
+        })
+        expect(invalidRes.status).toBe(400)
+
+        const offlineRes = await app.request('/api/sessions/session-1/handoff', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ agent: 'claude' })
+        })
+        expect(offlineRes.status).toBe(503)
+        expect(await offlineRes.json()).toEqual({
+            error: 'No online machine available for this session',
+            code: 'no_machine_online'
+        })
     })
 
     it('passes the no-answer code of a failed /btw on to the web', async () => {
