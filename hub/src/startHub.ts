@@ -436,6 +436,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         worktree: taskWorktree,
         getOnlineMachineIds: (namespace) =>
             syncEngine?.getOnlineMachinesByNamespace(namespace).map((machine) => machine.id) ?? [],
+        retireSession: async (task) => {
+            if (!task.currentSessionId) return
+            if (syncEngine?.getSession(task.currentSessionId)?.active === true) {
+                await syncEngine.archiveSession(task.currentSessionId).catch(() => {})
+            }
+            await taskOrchestrator?.retireSession(task)
+        },
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
     taskWorktreeReaper.start()

@@ -62,10 +62,15 @@ export function createMachinesRoutes(
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
+        if (parsed.data.force && (!parsed.data.taskIds || parsed.data.taskIds.length === 0)) {
+            return c.json({ error: 'force cleanup requires explicit taskIds' }, 400)
+        }
 
         const namespace = c.get('namespace')
         const result = await reaper.reclaimForMachine(machineId, namespace, {
-            includeRecent: parsed.data.includeRecent ?? true
+            includeRecent: parsed.data.includeRecent ?? true,
+            ...(parsed.data.taskIds ? { taskIds: parsed.data.taskIds } : {}),
+            ...(parsed.data.force ? { force: true } : {})
         })
         const summary = reaper.summarizeMachine(machineId, namespace)
         return c.json({ result, summary })

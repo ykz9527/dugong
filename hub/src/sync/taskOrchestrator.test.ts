@@ -701,6 +701,26 @@ describe('startTask', () => {
         expect(store.tasks.get(task.id)?.branch).toBe('hapi-original')
     })
 
+    it('does not resurrect a reclaimed worktreePath when keepalives arrive for a done or archived task', async () => {
+        const task = makeTask()
+        orchestrator.start()
+        sessions.set('sess-1', {
+            id: 'sess-1', namespace: 'default', active: true,
+            worktree: { branch: 'dugong-1212-fa66', worktreePath: '/wt/1212-fa66' }
+        })
+        await orchestrator.startTask(task.id, 'default')
+        const activeRun = store.tasks.getActiveRun(task.id)!
+        store.tasks.finishRun(activeRun.id, { status: 'orphaned', column: 'done' })
+        // Reaper clears the reclaimed worktree path on the finished task.
+        store.tasks.update(task.id, 'default', { worktreePath: null })
+        expect(store.tasks.get(task.id)?.worktreePath).toBeNull()
+
+        // A lingering CLI process keeps emitting keepalive session-updated events.
+        emit({ type: 'session-updated', sessionId: 'sess-1' })
+
+        expect(store.tasks.get(task.id)?.worktreePath).toBeNull()
+    })
+
     it('passes simple isolation through untouched', async () => {
         const task = makeTask({ isolation: 'simple' })
         await orchestrator.startTask(task.id, 'default')

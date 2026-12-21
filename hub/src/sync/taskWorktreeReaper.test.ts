@@ -135,6 +135,86 @@ describe('TaskWorktreeReaper (F15)', () => {
         expect(manual.removed).toBe(1)
         expect(manual.skippedDirty).toBe(1)
         expect(manual.skippedUnmerged).toBe(1)
+        expect(manual.skippedItems).toHaveLength(2)
+        expect(manual.skippedItems).toContainEqual(expect.objectContaining({ taskId: dirtyCard.id, reason: 'dirty', changedFiles: 2 }))
+        expect(manual.skippedItems).toContainEqual(expect.objectContaining({ taskId: unmergedCard.id, reason: 'unmerged' }))
         expect(store.tasks.get(recentMerged.id)?.worktreePath).toBeNull()
+    })
+
+    it('retires lingering sessions on removed/missing worktrees and supports explicit forced cleanup for selected finished tasks only', async () => {
+        const store = new Store(':memory:')
+        const dirtyCard = store.tasks.create({
+            namespace: 'default',
+            title: 'dirty-done',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(dirtyCard.id, 'default', { branch: 'dugong-dirty', worktreePath: '/wt/dirty' })
+        store.sessions.getOrCreateSession('sess-dirty', { path: '/wt/dirty', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'sess-dirty')
+        const started = store.tasks.startRun({
+            taskId: dirtyCard.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-dirty',
+            column: 'running'
+        })
+        if (started.outcome === 'started') {
+            store.tasks.finishRun(started.run.id, { status: 'succeeded', column: 'done' })
+        }
+
+        const activeCard = store.tasks.create({
+            namespace: 'default',
+            title: 'active-running',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'running',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(activeCard.id, 'default', { branch: 'dugong-active', worktreePath: '/wt/active' })
+
+        const retired: string[] = []
+        const seenOptions: Array<{ taskId: string; force?: boolean; keepUnmerged?: boolean }> = []
+        const reaper = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            retireSession: async (task) => {
+                retired.push(task.id)
+            },
+            worktree: {
+                teardown: async (task, options): Promise<WorktreeTeardownResult> => {
+                    seenOptions.push({ taskId: task.id, force: options?.force, keepUnmerged: options?.keepUnmerged })
+                    if (options?.force) {
+                        return { outcome: 'removed', branch: 'kept-unmerged' }
+                    }
+                    return { outcome: 'dirty', changedFiles: 3 }
+                }
+            },
+            log: () => {}
+        })
+
+        // Broad force without taskIds is ignored (stays safe) and does not retire skipped sessions.
+        const ignoredBroadForce = await reaper.reclaimForMachine('m1', 'default', { includeRecent: true, force: true })
+        expect(ignoredBroadForce.removed).toBe(0)
+        expect(ignoredBroadForce.skippedDirty).toBe(1)
+        expect(retired).toEqual([])
+        expect(seenOptions[0]).toEqual({ taskId: dirtyCard.id, force: false, keepUnmerged: true })
+
+        // Explicit taskIds with force: true reclaims dirty finished task, retires its idle session, and ignores active running cards.
+        const forced = await reaper.reclaimForMachine('m1', 'default', {
+            includeRecent: true,
+            taskIds: [dirtyCard.id, activeCard.id],
+            force: true
+        })
+        expect(forced.scanned).toBe(1)
+        expect(forced.removed).toBe(1)
+        expect(forced.skippedItems).toEqual([])
+        expect(seenOptions[1]).toEqual({ taskId: dirtyCard.id, force: true, keepUnmerged: false })
+        expect(retired).toEqual([dirtyCard.id])
+        expect(store.tasks.get(dirtyCard.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(activeCard.id)?.worktreePath).toBe('/wt/active')
     })
 })

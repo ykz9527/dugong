@@ -219,4 +219,64 @@ describe('SettingsMachinesPage', () => {
         await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenCalledWith('machine-1', { includeRecent: true }))
         expect(await screen.findByText('Removed 1, kept 1 (dirty or unmerged).')).toBeTruthy()
     })
+
+    it('lists skipped dirty/unmerged worktrees and lets the user confirm forced removal of selected items', async () => {
+        getMachineWorktreesMock.mockResolvedValue({
+            summaries: [{ machineId: 'machine-1', totalWorktrees: 4, reclaimableCount: 2, autoReclaimableCount: 2 }],
+            retainDays: 7
+        })
+        cleanupMachineWorktreesMock
+            .mockResolvedValueOnce({
+                result: {
+                    scanned: 2,
+                    removed: 0,
+                    prunedMissing: 0,
+                    skippedDirty: 1,
+                    skippedUnmerged: 1,
+                    skippedOther: 0,
+                    errors: 0,
+                    skippedItems: [
+                        { taskId: 't-dirty', title: 'Old dirty task', branch: 'dugong-dirty', worktreePath: '/srv/repo-worktrees/dirty', reason: 'dirty', changedFiles: 3 },
+                        { taskId: 't-unmerged', title: 'Old squash-merged task', branch: 'dugong-merged', worktreePath: '/srv/repo-worktrees/merged', reason: 'unmerged' }
+                    ]
+                },
+                summary: { machineId: 'machine-1', totalWorktrees: 4, reclaimableCount: 2, autoReclaimableCount: 2 }
+            })
+            .mockResolvedValueOnce({
+                result: {
+                    scanned: 1,
+                    removed: 1,
+                    prunedMissing: 0,
+                    skippedDirty: 0,
+                    skippedUnmerged: 0,
+                    skippedOther: 0,
+                    errors: 0,
+                    skippedItems: []
+                },
+                summary: { machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 1, autoReclaimableCount: 1 }
+            })
+
+        renderPage()
+        fireEvent.click(await screen.findByRole('button', { name: 'Clean up worktrees' }))
+
+        expect(await screen.findByText('Old dirty task')).toBeTruthy()
+        expect(screen.getByText('3 uncommitted file(s)')).toBeTruthy()
+        expect(screen.getByText('Old squash-merged task')).toBeTruthy()
+        expect(screen.getByText('Branch unmerged')).toBeTruthy()
+
+        // Force button stays disabled until at least one skipped worktree is selected.
+        expect((screen.getByRole('button', { name: 'Force remove selected (0)' }) as HTMLButtonElement).disabled).toBe(true)
+
+        fireEvent.click(screen.getByLabelText(/Old squash-merged task/))
+        fireEvent.click(screen.getByRole('button', { name: 'Force remove selected (1)' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm remove (1)' }))
+
+        await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenLastCalledWith('machine-1', {
+            includeRecent: true,
+            taskIds: ['t-unmerged'],
+            force: true
+        }))
+        await waitFor(() => expect(screen.queryByText('Old squash-merged task')).toBeNull())
+        expect(screen.getByText('Old dirty task')).toBeTruthy()
+    })
 })

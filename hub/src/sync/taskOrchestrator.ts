@@ -845,6 +845,12 @@ export class TaskOrchestrator {
         if (!resolved) return null
 
         const { task, runId } = resolved
+        // A finished or archived task with no active run must not have a
+        // reclaimed `worktreePath` resurrected by keepalive heartbeats from an
+        // idle lingering CLI session.
+        if (runId === null && (task.column === 'done' || task.archivedAt !== null)) {
+            return task
+        }
         const worktree = this.deps.getSession(sessionId)?.worktree
         if (!worktree?.branch && !worktree?.worktreePath) return task
 
