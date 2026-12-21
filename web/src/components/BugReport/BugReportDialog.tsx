@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from 'react'
-import { useNavigate } from '@tanstack/react-router'
 import {
     BUG_REPORT_MAX_SCREENSHOT_BYTES,
     BUG_REPORT_MAX_SCREENSHOTS,
@@ -19,7 +18,7 @@ import { useCreateBugReport } from '@/hooks/queries/useBugReports'
 import { useSession } from '@/hooks/queries/useSession'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
-import { closeBugReport, setStoredReporterId, useBugReportRequest, useStoredReporterId } from '@/lib/bugReportOpener'
+import { closeBugReport, openBugReportDetail, setStoredReporterId, useBugReportRequest, useStoredReporterId } from '@/lib/bugReportOpener'
 import { buildClientContext } from '@/lib/errorRing'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
@@ -59,7 +58,6 @@ function errorKey(error: unknown): string {
  */
 export function BugReportDialog(props: { api: ApiClient | null }) {
     const { t } = useTranslation()
-    const navigate = useNavigate()
     const request = useBugReportRequest()
     const activeUserId = useActiveWorkspaceUserId()
     const storedReporterId = useStoredReporterId()
@@ -203,11 +201,12 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
                             <Button
                                 type="button"
                                 onClick={() => {
+                                    const reportId = filed.id
                                     closeBugReport()
-                                    void navigate({ to: '/console/deploy' })
+                                    openBugReportDetail(reportId)
                                 }}
                             >
-                                {t('bugReport.viewMine')}
+                                {t('bugReport.viewDetail')}
                             </Button>
                         </div>
                     </div>

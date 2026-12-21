@@ -92,7 +92,7 @@ describe('bug report admin parsing and resolution', () => {
         const kzz = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
         store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
         const { pushes, sender } = createPushRecorder()
-        const payload: PushPayload = { title: '部署 #11？', body: '检查通过', data: { type: 'deploy', url: '/settings/bug-reports' } }
+        const payload: PushPayload = { title: '部署 #11？', body: '检查通过', data: { type: 'deploy', url: '/console/reports' } }
 
         await notifyBugAdmins(store, sender, null, payload)
         expect(pushes).toEqual([])
@@ -143,7 +143,7 @@ describe('bug report notification routing', () => {
                 tag: `bug-report-admin-${report.id}`,
                 data: {
                     type: 'bug-report-admin',
-                    url: `/settings/bug-reports?report=${encodeURIComponent(report.id)}`
+                    url: `/console/reports?report=${encodeURIComponent(report.id)}`
                 }
             }
         })
@@ -222,8 +222,8 @@ describe('bug report notification routing', () => {
             source: 'system'
         })
         expect(pushes.map((p) => [p.userId, p.payload.title, p.payload.data?.url])).toEqual([
-            [lee.id, '已部署，刷新页面', `/settings/bug-reports?report=${encodeURIComponent(orig.id)}`],
-            [lr.id, '已部署，刷新页面', `/settings/bug-reports?report=${encodeURIComponent(dup.id)}`]
+            [lee.id, '已部署，刷新页面', `/sessions?report=${encodeURIComponent(orig.id)}`],
+            [lr.id, '已部署，刷新页面', `/sessions?report=${encodeURIComponent(dup.id)}`]
         ])
         expect(pushes[0]?.payload.body).toContain('刷新页面后生效')
     })
@@ -358,7 +358,7 @@ describe('bug report notification routing', () => {
         expect(pushes).toHaveLength(1)
         expect(pushes[0]?.userId).toBe(kzz.id)
         expect(pushes[0]?.payload.body).toContain('提交人：lr（37.2）')
-        expect(pushes[0]?.payload.data?.url).toBe(`/settings/bug-reports?report=${encodeURIComponent(centerReport.id)}`)
+        expect(pushes[0]?.payload.data?.url).toBe(`/console/reports?report=${encodeURIComponent(centerReport.id)}`)
     })
 
     it('handles triage errors, config_or_usage, and null/unmatched DUGONG_BUG_ADMINS cleanly', async () => {

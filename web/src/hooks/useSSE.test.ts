@@ -644,10 +644,34 @@ describe('task-updated SSE sync and reconnect resync', () => {
         vi.unstubAllGlobals()
     })
 
-    it('resyncs tasks alongside sessions on non-resumed SSE reconnects', () => {
+    it('resyncs tasks and bug reports alongside sessions on non-resumed SSE reconnects', () => {
         expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.sessions)
         expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(['session'])
         expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.tasks)
+        expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.bugReports)
+    })
+
+    it('invalidates bug-report queries immediately on bug-reports-updated SSE events', () => {
+        vi.useFakeTimers()
+        try {
+            const queryClient = new QueryClient()
+            const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+            const { unmount } = renderUseSSE({ queryClient })
+            const source = FakeEventSource.instances[0]!
+            act(() => {
+                source.simulateOpen()
+                source.simulateMessage({
+                    type: 'bug-reports-updated',
+                    namespace: 'default',
+                    reportId: 'rep-1'
+                })
+                vi.advanceTimersByTime(32)
+            })
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.bugReports })
+            unmount()
+        } finally {
+            vi.useRealTimers()
+        }
     })
 
     it('patches cached task lists immediately on task-updated move and delete events', () => {

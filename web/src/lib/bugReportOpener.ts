@@ -51,6 +51,41 @@ export function useBugReportRequest(): BugReportRequest | null {
     )
 }
 
+export type BugReportDetailRequest = {
+    reportId: string
+    nonce: number
+}
+
+let currentDetail: BugReportDetailRequest | null = null
+let detailNonce = 0
+const detailListeners = new Set<() => void>()
+
+function emitDetail(): void {
+    for (const listener of detailListeners) listener()
+}
+
+export function openBugReportDetail(reportId: string): void {
+    detailNonce += 1
+    currentDetail = { reportId, nonce: detailNonce }
+    emitDetail()
+}
+
+export function closeBugReportDetail(): void {
+    currentDetail = null
+    emitDetail()
+}
+
+export function useBugReportDetailRequest(): BugReportDetailRequest | null {
+    return useSyncExternalStore(
+        (listener) => {
+            detailListeners.add(listener)
+            return () => detailListeners.delete(listener)
+        },
+        () => currentDetail,
+        () => null
+    )
+}
+
 /**
  * Who files reports from this device when no workspace user is selected.
  * Kept apart from the selected user on purpose: picking a lens filters the

@@ -18,32 +18,20 @@ import { useAddBugReportEvent, useBugReport, useReplyToBugReport, useUpdateBugRe
 import { formatMessageTimestamp } from '@/chat/presentation'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
+import {
+    extractPullNumber,
+    getBugReportStatusTone,
+    isBugReportReporterAttention,
+    isBugReportSettled,
+    type BugReportPerspective
+} from './bugReportStatus'
 
-type Tone = { dot: string; text: string }
-
-const HOT: Tone = { dot: 'bg-[var(--app-accent)]', text: 'text-[var(--app-accent)]' }
-const LIVE: Tone = { dot: 'bg-[var(--app-fg)] animate-pulse', text: 'text-[var(--app-hint)]' }
-const READY: Tone = { dot: 'bg-[var(--app-fg)]', text: 'text-[var(--app-hint)]' }
-const QUIET: Tone = { dot: 'bg-[var(--p-grey-3)]', text: 'text-[var(--app-hint)]' }
-
-/** The three tones of DESIGN.md §2.3: red wants a human, black is live, grey is over. */
-const STATUS_TONES: Record<BugReportStatus, Tone> = {
-    received: READY,
-    queued: READY,
-    triaging: LIVE,
-    needs_info: HOT,
-    needs_human: HOT,
-    reproducing: LIVE,
-    fixing: LIVE,
-    cannot_reproduce: HOT,
-    awaiting_deploy: HOT,
-    deployed: QUIET,
-    closed: QUIET,
-    not_ours: QUIET,
-    duplicate: QUIET
-}
-
-function Screenshot(props: { api: ApiClient | null; reportId: string; index: number; workspaceUserId: string | null }) {
+export function BugReportScreenshot(props: {
+    api: ApiClient | null
+    reportId: string
+    index: number
+    workspaceUserId: string | null
+}) {
     const { t } = useTranslation()
     const [url, setUrl] = useState<string | null>(null)
     useEffect(() => {
@@ -67,7 +55,13 @@ function Screenshot(props: { api: ApiClient | null; reportId: string; index: num
     return <ImageAttachmentTile previewUrl={url} name={name} galleryId={`bug-report-${props.reportId}`} />
 }
 
-function AdminControls(props: { api: ApiClient | null; reportId: string; status: BugReportStatus; workspaceUserId: string | null }) {
+function AdminControls(props: {
+    api: ApiClient | null
+    reportId: string
+    status: BugReportStatus
+    workspaceUserId: string | null
+    onOpenDeploys?: () => void
+}) {
     const { t } = useTranslation()
     const addEvent = useAddBugReportEvent(props.api, props.reportId)
     const [status, setStatus] = useState<BugReportStatus>(props.status)
@@ -101,17 +95,22 @@ function AdminControls(props: { api: ApiClient | null; reportId: string; status:
                 </select>
             </label>
             <label className="flex flex-col gap-1.5">
-                <span className={settingsFieldLabelClass}>{t('bugReport.noteLabel')}</span>
+                <span className={settingsFieldLabelClass}>{t('bugReport.adminNoteLabel')}</span>
                 <input
                     value={note}
                     onChange={(event) => setNote(event.target.value)}
-                    placeholder={t('bugReport.notePlaceholder')}
+                    placeholder={t('bugReport.adminNotePlaceholder')}
                     className={settingsFieldClass}
                 />
             </label>
             {addEvent.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{t('bugReport.updateError')}</div> : null}
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
                 <Button type="submit" size="sm" disabled={!changed || addEvent.isPending}>{t('button.save')}</Button>
+                {props.status === 'awaiting_deploy' && props.onOpenDeploys ? (
+                    <Button type="button" size="sm" variant="outline" onClick={props.onOpenDeploys}>
+                        {t('bugReport.goDeploy')}
+                    </Button>
+                ) : null}
             </div>
         </form>
     )
@@ -203,10 +202,16 @@ function TriageBlock(props: { api: ApiClient | null; report: BugReport; workspac
     )
 }
 
-function ReplyBox(props: { api: ApiClient | null; reportId: string; workspaceUserId: string | null }) {
+export function BugReportReplyBox(props: {
+    api: ApiClient | null
+    reportId: string
+    status: BugReportStatus
+    workspaceUserId: string | null
+}) {
     const { t } = useTranslation()
     const reply = useReplyToBugReport(props.api, props.reportId)
     const [text, setText] = useState('')
+    const urgent = isBugReportReporterAttention(props.status)
     return (
         <form
             className="flex flex-col gap-3"
@@ -218,11 +223,13 @@ function ReplyBox(props: { api: ApiClient | null; reportId: string; workspaceUse
             }}
         >
             <label className="flex flex-col gap-1.5">
-                <span className={settingsFieldLabelClass}>{t('bugReport.replyLabel')}</span>
+                <span className={urgent ? 'pw-eyebrow text-[var(--app-accent)]' : settingsFieldLabelClass}>
+                    {urgent ? t('bugReport.replyLabel') : t('bugReport.followUpLabel')}
+                </span>
                 <input
                     value={text}
                     onChange={(event) => setText(event.target.value)}
-                    placeholder={t('bugReport.replyPlaceholder')}
+                    placeholder={urgent ? t('bugReport.replyPlaceholder') : t('bugReport.followUpPlaceholder')}
                     className={settingsFieldClass}
                 />
             </label>
@@ -234,21 +241,28 @@ function ReplyBox(props: { api: ApiClient | null; reportId: string; workspaceUse
     )
 }
 
-function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUserId: string | null; isAdmin: boolean; isReporter: boolean }) {
+export function BugReportDetailBody(props: {
+    api: ApiClient | null
+    report: BugReport
+    workspaceUserId: string | null
+    isAdmin: boolean
+    isReporter: boolean
+    showAdminControls?: boolean
+    onOpenDeploys?: () => void
+    onNavigateSession?: () => void
+}) {
     const { t } = useTranslation()
-    const { data: report, isLoading, isError } = useBugReport(props.api, props.id, props.workspaceUserId)
     const [showContext, setShowContext] = useState(false)
-
-    if (isLoading) return <div className="py-3 text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
-    if (isError || !report) return <div className="py-3 text-[13px] text-[var(--app-accent)]">{t('bugReport.loadError')}</div>
+    const { report } = props
+    const showAdminControls = props.showAdminControls ?? props.isAdmin
 
     return (
-        <div className="flex flex-col gap-4 pb-4 pl-[1.125rem] pt-1">
-            <p className="whitespace-pre-wrap text-[15px] text-[var(--app-fg)]">{report.text}</p>
+        <div className="flex flex-col gap-4">
+            <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.6] text-[var(--app-fg)]">{report.text}</p>
             {report.screenshotCount > 0 ? (
                 <div className="flex flex-wrap gap-2">
                     {Array.from({ length: report.screenshotCount }, (_, index) => (
-                        <Screenshot key={index} api={props.api} reportId={report.id} index={index} workspaceUserId={props.workspaceUserId} />
+                        <BugReportScreenshot key={index} api={props.api} reportId={report.id} index={index} workspaceUserId={props.workspaceUserId} />
                     ))}
                 </div>
             ) : null}
@@ -256,7 +270,7 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                 {report.events.map((event) => (
                     <li key={event.id} className="flex gap-3 text-[13px]">
                         <span className="shrink-0 whitespace-nowrap tabular-nums text-[var(--app-hint)]">{formatMessageTimestamp(new Date(event.at))}</span>
-                        <span className="min-w-0 text-[var(--app-fg)]">
+                        <span className="min-w-0 break-words text-[var(--app-fg)]">
                             {event.status ? t(`bugReport.status.${event.status}`) : event.kind === 'reply' ? t('bugReport.replied') : null}
                             {event.note ? <span className="whitespace-pre-wrap">{event.status || event.kind === 'reply' ? ' · ' : ''}{event.note}</span> : null}
                             {event.actorName ? <span className="text-[var(--app-hint)]"> · {event.actorName}</span> : null}
@@ -267,7 +281,12 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
             {props.isAdmin && report.fix ? (
                 <p className="flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
                     {report.fix.sessionId ? (
-                        <Link to="/sessions/$sessionId" params={{ sessionId: report.fix.sessionId }} className="pw-underline text-[var(--app-fg)]">
+                        <Link
+                            to="/sessions/$sessionId"
+                            params={{ sessionId: report.fix.sessionId }}
+                            onClick={props.onNavigateSession}
+                            className="pw-underline text-[var(--app-fg)]"
+                        >
                             {t('bugReport.fixCard')}
                         </Link>
                     ) : (
@@ -276,22 +295,34 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
                     {report.fix.pullRequestUrl ? (
                         <a href={report.fix.pullRequestUrl} target="_blank" rel="noreferrer" className="pw-underline text-[var(--app-fg)]">
                             {t('bugReport.pullRequest')}
+                            {extractPullNumber(report.fix.pullRequestUrl) ? ` ${extractPullNumber(report.fix.pullRequestUrl)}` : ''}
                         </a>
                     ) : null}
                 </p>
             ) : null}
-            {props.isReporter && report.status === 'needs_info' ? (
-                <ReplyBox api={props.api} reportId={report.id} workspaceUserId={props.workspaceUserId} />
+            {props.isReporter && !isBugReportSettled(report.status) ? (
+                <BugReportReplyBox
+                    api={props.api}
+                    reportId={report.id}
+                    status={report.status}
+                    workspaceUserId={props.workspaceUserId}
+                />
             ) : null}
-            {props.isAdmin && report.forwarding !== null ? (
+            {showAdminControls && report.forwarding !== null ? (
                 <p className="text-[13px] text-[var(--app-hint)]">{t('bugReport.handledOnCenter')}</p>
             ) : null}
-            {props.isAdmin ? (
+            {showAdminControls ? (
                 <>
                     {report.forwarding === null ? (
                         <>
                             <TriageBlock api={props.api} report={report} workspaceUserId={props.workspaceUserId} />
-                            <AdminControls api={props.api} reportId={report.id} status={report.status} workspaceUserId={props.workspaceUserId} />
+                            <AdminControls
+                                api={props.api}
+                                reportId={report.id}
+                                status={report.status}
+                                workspaceUserId={props.workspaceUserId}
+                                onOpenDeploys={props.onOpenDeploys}
+                            />
                         </>
                     ) : null}
                     <div>
@@ -316,6 +347,34 @@ function BugReportDetail(props: { api: ApiClient | null; id: string; workspaceUs
     )
 }
 
+function BugReportDetail(props: {
+    api: ApiClient | null
+    id: string
+    workspaceUserId: string | null
+    isAdmin: boolean
+    isReporter: boolean
+    onOpenDeploys?: () => void
+}) {
+    const { t } = useTranslation()
+    const { data: report, isLoading, isError } = useBugReport(props.api, props.id, props.workspaceUserId)
+
+    if (isLoading) return <div className="py-3 pl-[1.125rem] text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
+    if (isError || !report) return <div className="py-3 pl-[1.125rem] text-[13px] text-[var(--app-accent)]">{t('bugReport.loadError')}</div>
+
+    return (
+        <div className="pb-4 pl-[1.125rem] pt-1">
+            <BugReportDetailBody
+                api={props.api}
+                report={report}
+                workspaceUserId={props.workspaceUserId}
+                isAdmin={props.isAdmin}
+                isReporter={props.isReporter}
+                onOpenDeploys={props.onOpenDeploys}
+            />
+        </div>
+    )
+}
+
 export function BugReportList(props: {
     api: ApiClient | null
     reports: BugReportSummary[]
@@ -323,8 +382,12 @@ export function BugReportList(props: {
     isAdmin: boolean
     /** Admin view: show who filed it and on which hub. */
     showReporter?: boolean
+    /** Controls which statuses highlight red; defaults to admin when showReporter is true. */
+    toneRole?: BugReportPerspective
     /** Open this report and scroll to it (from a push). */
     openId?: string
+    /** Optional action invoked from an `awaiting_deploy` detail row to jump to deploys. */
+    onOpenDeploys?: () => void
     emptyText: string
 }) {
     const { t } = useTranslation()
@@ -334,8 +397,11 @@ export function BugReportList(props: {
     useEffect(() => {
         if (!props.openId || !present) return
         setOpenId(props.openId)
-        requestAnimationFrame(() => openRowRef.current?.scrollIntoView({ block: 'start' }))
+        const frame = requestAnimationFrame(() => openRowRef.current?.scrollIntoView?.({ block: 'start' }))
+        return () => cancelAnimationFrame(frame)
     }, [props.openId, present])
+
+    const perspective: BugReportPerspective = props.toneRole ?? (props.showReporter ? 'admin' : 'reporter')
 
     if (props.reports.length === 0) {
         return <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{props.emptyText}</div>
@@ -345,7 +411,11 @@ export function BugReportList(props: {
         <ul>
             {props.reports.map((report, index) => {
                 const open = openId === report.id
-                const tone = STATUS_TONES[report.status]
+                const tone = getBugReportStatusTone(report.status, perspective)
+                const pullNumber = props.showReporter ? extractPullNumber(report.fixPullRequestUrl) : null
+                const isOwnReport = !props.showReporter || (
+                    props.workspaceUserId !== null && report.reporterId === props.workspaceUserId
+                )
                 return (
                     <li key={report.id} ref={open ? openRowRef : undefined} className="pw-ledger scroll-mt-4" style={{ '--i': index } as CSSProperties}>
                         <button
@@ -358,8 +428,26 @@ export function BugReportList(props: {
                             <span className="min-w-0 flex-1">
                                 <span className="block truncate text-[15px] text-[var(--app-fg)]">{report.text}</span>
                                 {props.showReporter ? (
-                                    <span className="mt-0.5 block truncate text-xs text-[var(--app-hint)]">
-                                        {report.reporterName ?? t('bugReport.anonymous')} · {report.sourceHub} · {report.namespace}
+                                    <span className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-[var(--app-hint)]">
+                                        <span className="truncate">
+                                            {report.reporterName ?? t('bugReport.anonymous')} · {report.sourceHub} · {report.namespace}
+                                        </span>
+                                        {report.triageClassification ? (
+                                            <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--app-border)] px-1.5 py-0 text-[11px] font-medium text-[var(--app-fg)]">
+                                                {t(`bugReport.class.${report.triageClassification}`)}
+                                                {report.triageSeverity ? ` · ${report.triageSeverity}` : ''}
+                                            </span>
+                                        ) : null}
+                                        {report.triageError ? (
+                                            <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--app-accent)] px-1.5 py-0 text-[11px] font-medium text-[var(--app-accent)]">
+                                                {t('bugReport.triageFailedTag')}
+                                            </span>
+                                        ) : null}
+                                        {pullNumber ? (
+                                            <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--app-border)] px-1.5 py-0 font-mono text-[11px] font-medium text-[var(--app-fg)]">
+                                                PR {pullNumber}
+                                            </span>
+                                        ) : null}
                                     </span>
                                 ) : null}
                             </span>
@@ -369,12 +457,21 @@ export function BugReportList(props: {
                                         ? t('bugReport.waitingForward')
                                         : t(`bugReport.status.${report.status}`)}
                                 </span>
-                                <span className="block text-[var(--app-hint)]" title={new Date(report.createdAt).toLocaleString()}>{formatRelativeTime(report.createdAt, t)}</span>
+                                <span className="block text-[var(--app-hint)]" title={new Date(report.createdAt).toLocaleString()}>
+                                    {formatRelativeTime(report.updatedAt || report.createdAt, t)}
+                                </span>
                             </span>
                             <span className="pw-plus text-[var(--app-fg)]" data-open={open || undefined} aria-hidden="true" />
                         </button>
                         {open ? (
-                            <BugReportDetail api={props.api} id={report.id} workspaceUserId={props.workspaceUserId} isAdmin={props.isAdmin} isReporter={!props.showReporter} />
+                            <BugReportDetail
+                                api={props.api}
+                                id={report.id}
+                                workspaceUserId={props.workspaceUserId}
+                                isAdmin={props.isAdmin}
+                                isReporter={isOwnReport}
+                                onOpenDeploys={props.onOpenDeploys}
+                            />
                         ) : null}
                     </li>
                 )

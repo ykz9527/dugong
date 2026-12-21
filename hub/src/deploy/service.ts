@@ -52,6 +52,8 @@ export type DeployServiceDeps = {
     /** Remove the build a run left behind. */
     cleanup: (run: StoredDeployRun) => Promise<void>
     onReportUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
+    /** Optional hook when any deploy run is created or changes state (drives SSE refresh). */
+    onChanged?: () => void
     notifyAdmins: (payload: PushPayload) => Promise<void>
     sendToTask: (taskId: string, text: string) => Promise<void>
     now?: () => number
@@ -157,7 +159,7 @@ export class DeployService {
                 title: `#${pull.number} 已合并，未启动部署`,
                 body: `${error}。点开去部署页处理。`,
                 tag: `deploy-skipped-${pull.number}`,
-                data: { type: 'deploy', url: '/settings/bug-reports' }
+                data: { type: 'deploy', url: '/console/reports' }
             }).catch((err) => console.warn('[deploy] Admin push failed:', err))
         }
 
@@ -179,9 +181,11 @@ export class DeployService {
         if (!launched.ok) {
             const error = `没能启动部署进程：${launched.message}`
             store.deployRuns.transition(run.id, ['checking'], 'failed', error, this.now())
+            this.deps.onChanged?.()
             void this.sync()
             return { ok: false, status: 500, error }
         }
+        this.deps.onChanged?.()
         void this.sync()
         return { ok: true, run: store.deployRuns.get(run.id) ?? run }
     }
@@ -232,6 +236,7 @@ export class DeployService {
         if (!launched.ok) {
             store.deployRuns.transition(run.id, ['checking'], 'failed', `没能启动部署进程：${launched.message}`, this.now())
         }
+        this.deps.onChanged?.()
         void this.sync()
         return { ok: true, run: store.deployRuns.get(run.id) ?? run }
     }
@@ -249,6 +254,7 @@ export class DeployService {
         if (!launched.ok) {
             store.deployRuns.transition(runId, ['deploying'], 'ready', `没能启动部署进程：${launched.message}`, this.now())
         }
+        this.deps.onChanged?.()
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
@@ -262,6 +268,7 @@ export class DeployService {
         }
         await this.deps.cleanup(run).catch((error) => console.warn('[deploy] Cleanup failed:', error))
         store.deployRuns.markNotified(runId, 'cancelled')
+        this.deps.onChanged?.()
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
@@ -293,6 +300,7 @@ export class DeployService {
     private async syncNow(): Promise<void> {
         const { store } = this.deps
         const now = this.now()
+        let changed = false
         for (const run of store.deployRuns.listRecent(10)) {
             if (!DEPLOY_RUN_ACTIVE.includes(run.status) || now - run.updatedAt < STALE_MS) continue
             const phase: DeployPhase = run.status === 'checking' ? 'check' : 'deploy'
@@ -300,11 +308,14 @@ export class DeployService {
             console.warn(`[deploy] Run ${run.id} stopped without finishing`)
             store.deployRuns.transition(run.id, [run.status], 'failed',
                 phase === 'check' ? '检查进程意外结束' : '部署进程意外结束，程序可能已经换了一半，需要人工检查', now)
+            changed = true
         }
         for (const run of store.deployRuns.listUnnotified()) {
             await this.act(run)
             store.deployRuns.markNotified(run.id, run.status)
+            changed = true
         }
+        if (changed) this.deps.onChanged?.()
     }
 
     private reportsOf(run: StoredDeployRun): StoredBugReport[] {
@@ -330,7 +341,7 @@ export class DeployService {
             title,
             body,
             tag: `deploy-${run.id}`,
-            data: { type: 'deploy', url: '/settings/bug-reports' }
+            data: { type: 'deploy', url: '/console/reports' }
         }).catch((error) => console.warn('[deploy] Admin push failed:', error))
 
         switch (run.status) {

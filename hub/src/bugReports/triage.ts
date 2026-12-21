@@ -295,6 +295,8 @@ export type BugTriageServiceOptions = {
     store: Store
     backend: TriageBackend
     onUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
+    /** Optional lightweight hook fired when triage starts (drives SSE refresh without triggering push). */
+    onChanged?: (report: StoredBugReport) => void
     now?: () => number
 }
 
@@ -388,7 +390,8 @@ export class BugTriageService {
         }
 
         if (report.status !== 'triaging') {
-            store.bugReports.addEvent(report.id, { status: 'triaging', actorName: TRIAGE_ACTOR }, now)
+            const triaging = store.bugReports.addEvent(report.id, { status: 'triaging', actorName: TRIAGE_ACTOR }, now)
+            if (triaging) this.options.onChanged?.(triaging)
         }
         const events = store.bugReports.listEvents(report.id)
         const replies = events.filter((event) => event.kind === 'reply' && event.note).map((event) => event.note as string)

@@ -1,4 +1,4 @@
-export type ConsoleTabId = 'dispatch' | 'automation' | 'knowledge' | 'system'
+export type ConsoleTabId = 'dispatch' | 'reports' | 'automation' | 'knowledge' | 'system'
 
 export interface ConsoleSubTab {
     id: string
@@ -17,6 +17,7 @@ export interface ConsoleTab {
     leadKey: string
     pilotOnly?: boolean
     ownerOnly?: boolean
+    adminOnly?: boolean
     /** Route prefixes that highlight this top-level section. */
     matchPaths: readonly string[]
     subTabs?: readonly ConsoleSubTab[]
@@ -31,6 +32,16 @@ export const consoleTabs: readonly ConsoleTab[] = [
         titleKey: 'console.dispatch.title',
         leadKey: 'console.dispatch.lead',
         matchPaths: ['/console', '/console/inbox'],
+    },
+    {
+        id: 'reports',
+        path: '/console/reports',
+        labelKey: 'console.tab.reports',
+        eyebrowKey: 'console.reports.eyebrow',
+        titleKey: 'console.reports.title',
+        leadKey: 'console.reports.lead',
+        adminOnly: true,
+        matchPaths: ['/console/reports', '/console/deploy'],
     },
     {
         id: 'automation',
@@ -68,11 +79,10 @@ export const consoleTabs: readonly ConsoleTab[] = [
         eyebrowKey: 'console.system.eyebrow',
         titleKey: 'console.system.title',
         leadKey: 'console.system.lead',
-        matchPaths: ['/console/system', '/console/machines', '/console/usage', '/console/deploy'],
+        matchPaths: ['/console/system', '/console/machines', '/console/usage'],
         subTabs: [
             { id: 'machines', path: '/console/machines', labelKey: 'console.system.sub.machines' },
             { id: 'usage', path: '/console/usage', labelKey: 'console.system.sub.usage', ownerOnly: true },
-            { id: 'deploy', path: '/console/deploy', labelKey: 'console.system.sub.deploy' },
         ],
     },
 ]

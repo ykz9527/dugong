@@ -432,4 +432,166 @@ describe('TaskSwitcher', () => {
         await screen.findByText('Parser work')
         expect(screen.queryByRole('button', { name: /New task/ })).toBeNull()
     })
+
+    it('hides the My reports section when the user has not filed any reports', async () => {
+        const api = makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'review', currentSessionId: 'sess-a' })])
+        api.getBugReports = vi.fn(async () => ({ isAdmin: false, reports: [] })) as unknown as ApiClient['getBugReports']
+        renderSwitcher(api)
+
+        await screen.findByText('Parser work')
+        expect(screen.queryByTestId('sidebar-bug-reports')).toBeNull()
+    })
+
+    it('shows active reports directly in the sidebar, highlights only reply-needed items red, and opens the detail drawer', async () => {
+        setActiveWorkspaceUserId('u-lee')
+        const api = makeApi([
+            makeTask({ id: 'a', title: 'Parser work', column: 'running', currentSessionId: 'sess-a' }),
+            makeTask({ id: 'd', title: 'Old task', column: 'done', currentSessionId: 'sess-d' })
+        ])
+        api.getBugReports = vi.fn(async () => ({
+            isAdmin: false,
+            reports: [
+                {
+                    id: 'rep-info',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Send button stuck spinning',
+                    status: 'needs_info',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 10,
+                    updatedAt: 30
+                },
+                {
+                    id: 'rep-human',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Add LaTeX formula preview',
+                    status: 'needs_human',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 5,
+                    updatedAt: 20
+                },
+                {
+                    id: 'rep-done',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Fixed dark mode contrast',
+                    status: 'deployed',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 10
+                }
+            ]
+        })) as unknown as ApiClient['getBugReports']
+        api.getBugReport = vi.fn(async (id: string) => ({
+            report: {
+                id,
+                namespace: 'default',
+                sourceHub: '37.1',
+                forwarding: null,
+                reporterId: 'u-lee',
+                reporterName: 'lee',
+                text: 'Send button stuck spinning',
+                status: 'needs_info',
+                sessionId: null,
+                taskId: null,
+                screenshotCount: 0,
+                createdAt: 10,
+                updatedAt: 30,
+                events: [
+                    { id: 'e1', at: 10, kind: 'created', status: 'received', note: null, actorName: 'lee' },
+                    { id: 'e2', at: 20, kind: 'status', status: 'needs_info', note: 'Which page were you on?', actorName: '自动分诊' }
+                ],
+                context: null,
+                triage: null,
+                fix: null
+            }
+        })) as unknown as ApiClient['getBugReport']
+        api.replyToBugReport = vi.fn(async () => ({ report: {} })) as unknown as ApiClient['replyToBugReport']
+
+        renderSwitcher(api)
+
+        const section = await screen.findByTestId('sidebar-bug-reports')
+        expect(within(section).getByText('Send button stuck spinning')).toBeTruthy()
+        expect(within(section).getByText('Add LaTeX formula preview')).toBeTruthy()
+        // Settled report stays tucked behind a quiet toggle until expanded.
+        expect(within(section).queryByText('Fixed dark mode contrast')).toBeNull()
+
+        // Active reports sit before Done so history does not bury them.
+        const doneHeading = screen.getByRole('heading', { name: /Done/ })
+        expect(section.compareDocumentPosition(doneHeading) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+        // Heading is red because needs_info awaits reporter reply; row itself has no colored wash.
+        const heading = within(section).getByRole('heading', { name: /My reports/ })
+        expect(heading.className).toContain('text-[var(--app-accent)]')
+        const needsHumanRow = within(section).getByText('Add LaTeX formula preview').closest('button') as HTMLElement
+        expect(needsHumanRow.className).not.toContain('accent')
+        expect(within(needsHumanRow).getByText('Waiting for an admin').className).not.toContain('accent')
+
+        // Clicking opens the slide-over detail drawer and allows submitting a reply.
+        fireEvent.click(within(section).getByText('Send button stuck spinning'))
+        const drawer = await screen.findByTestId('bug-report-detail-panel')
+        expect(await within(drawer).findByText(/Which page were you on/)).toBeTruthy()
+
+        const input = within(drawer).getByPlaceholderText('Answer the question above')
+        fireEvent.change(input, { target: { value: 'On the session chat page' } })
+        fireEvent.click(within(drawer).getByRole('button', { name: 'Send' }))
+        await waitFor(() => {
+            expect(api.replyToBugReport).toHaveBeenCalledWith('rep-info', {
+                workspaceUserId: 'u-lee',
+                text: 'On the session chat page'
+            })
+        })
+        setActiveWorkspaceUserId(null)
+    })
+
+    it('collapses My reports by default when only settled reports exist', async () => {
+        const api = makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'running', currentSessionId: 'sess-a' })])
+        api.getBugReports = vi.fn(async () => ({
+            isAdmin: false,
+            reports: [
+                {
+                    id: 'rep-done',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: null,
+                    reporterName: 'lee',
+                    text: 'Old resolved issue',
+                    status: 'deployed',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 10
+                }
+            ]
+        })) as unknown as ApiClient['getBugReports']
+
+        renderSwitcher(api)
+
+        const section = await screen.findByTestId('sidebar-bug-reports')
+        const toggle = within(section).getByRole('button', { name: /My reports/ })
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('Old resolved issue')).toBeNull()
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByText('Old resolved issue')).toBeTruthy()
+    })
 })

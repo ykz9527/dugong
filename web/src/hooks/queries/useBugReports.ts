@@ -7,10 +7,10 @@ export function useBugReportList(api: ApiClient | null, workspaceUserId: string 
     return useQuery<BugReportListResponse>({
         queryKey: queryKeys.bugReportList(scope, workspaceUserId),
         queryFn: async () => {
-            if (!api) throw new Error('API unavailable')
+            if (!api?.getBugReports) throw new Error('API unavailable')
             return await api.getBugReports({ workspaceUserId, all: scope === 'all' })
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api?.getBugReports),
         refetchOnWindowFocus: true
     })
 }
@@ -19,10 +19,10 @@ export function useBugReport(api: ApiClient | null, id: string | null, workspace
     return useQuery<BugReport>({
         queryKey: queryKeys.bugReport(id ?? '', workspaceUserId),
         queryFn: async () => {
-            if (!api || !id) throw new Error('API unavailable')
+            if (!api?.getBugReport || !id) throw new Error('API unavailable')
             return (await api.getBugReport(id, workspaceUserId)).report
         },
-        enabled: Boolean(api && id)
+        enabled: Boolean(api?.getBugReport && id)
     })
 }
 
@@ -75,10 +75,10 @@ export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | n
     return useQuery<DeployRunListResponse>({
         queryKey: queryKeys.deployRuns(workspaceUserId),
         queryFn: async () => {
-            if (!api) throw new Error('API unavailable')
+            if (!api?.getDeployRuns) throw new Error('API unavailable')
             return await api.getDeployRuns(workspaceUserId)
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api?.getDeployRuns),
         refetchOnWindowFocus: true,
         refetchInterval: (query) => query.state.data?.runs.some((run) => DEPLOY_RUN_ACTIVE.includes(run.status)) ? 5000 : false
     })

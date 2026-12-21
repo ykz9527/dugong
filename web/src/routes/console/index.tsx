@@ -2,6 +2,15 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { readableError } from '@/api/client'
+import { BugReportList } from '@/components/BugReport/BugReportList'
+import { DeployRunList } from '@/components/BugReport/DeployRunList'
+import {
+    countAttentionDeployRuns,
+    countInProgressDeployRuns,
+    isBugReportSettled,
+    sortAdminBugReports,
+    summarizeAdminBugReports
+} from '@/components/BugReport/bugReportStatus'
 import { StatusDot } from '@/components/Tasks/StatusDot'
 import type { TaskLane } from '@/components/Tasks/lanes'
 import { useTaskLifecycle } from '@/components/Tasks/useTaskLifecycle'
@@ -97,7 +106,23 @@ export default function ConsoleDispatchPage() {
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
     const isAdmin = mineReports.data?.isAdmin === true
+    const allReports = useBugReportList(isAdmin ? api : null, reporterId, 'all')
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
+
+    const adminReportsSummary = useMemo(
+        () => summarizeAdminBugReports(allReports.data?.reports ?? []),
+        [allReports.data?.reports]
+    )
+
+    const activeAdminReports = useMemo(
+        () => sortAdminBugReports((allReports.data?.reports ?? []).filter((report) => !isBugReportSettled(report.status))),
+        [allReports.data?.reports]
+    )
+
+    const deployRuns = deploys.data?.runs ?? []
+    const attentionDeployCount = useMemo(() => countAttentionDeployRuns(deployRuns), [deployRuns])
+    const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
+    const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
     const systemAlert = useMemo(() => {
         const online = machines.filter((m) => m.active)
@@ -123,14 +148,12 @@ export default function ConsoleDispatchPage() {
             (sum, entry) => sum + entry.reclaimableCount,
             0
         )
-        const pendingDeploys = (deploys.data?.runs ?? []).filter(
-            (run) => run.status === 'ready' || run.status === 'checking' || run.status === 'deploying' || run.status === 'watching'
-        ).length
 
         if (lowDisk && worstFreeBytes !== null && worstUsedPct !== null) {
             return {
                 kind: 'disk' as const,
                 target: '/console/machines' as const,
+                ctaKey: 'console.dispatch.alert.cta' as const,
                 message: t('console.dispatch.alert.lowDisk', {
                     machine: worstName ?? '',
                     free: formatGiB(worstFreeBytes),
@@ -139,22 +162,38 @@ export default function ConsoleDispatchPage() {
                 }),
             }
         }
-        if (pendingDeploys > 0) {
+        if (isAdmin && (adminReportsSummary.attention > 0 || pendingDeploys > 0)) {
+            const deployNeedCount = adminReportsSummary.awaitingDeploy + attentionDeployCount
+            let message: string
+            if (adminReportsSummary.needsHuman > 0 && deployNeedCount > 0) {
+                message = t('console.dispatch.alert.reportsBoth', {
+                    needsHuman: adminReportsSummary.needsHuman,
+                    deploy: deployNeedCount,
+                })
+            } else if (adminReportsSummary.needsHuman > 0) {
+                message = t('console.dispatch.alert.reportsNeedsHuman', { count: adminReportsSummary.needsHuman })
+            } else if (adminReportsSummary.awaitingDeploy > 0) {
+                message = t('console.dispatch.alert.reportsAwaitingDeploy', { count: adminReportsSummary.awaitingDeploy })
+            } else {
+                message = t('console.dispatch.alert.pendingDeploy', { count: pendingDeploys })
+            }
             return {
-                kind: 'deploy' as const,
-                target: '/console/deploy' as const,
-                message: t('console.dispatch.alert.pendingDeploy', { count: pendingDeploys }),
+                kind: 'reports' as const,
+                target: '/console/reports' as const,
+                ctaKey: 'console.dispatch.alert.reportsCta' as const,
+                message,
             }
         }
         if (reclaimable > 0) {
             return {
                 kind: 'worktrees' as const,
                 target: '/console/machines' as const,
+                ctaKey: 'console.dispatch.alert.cta' as const,
                 message: t('console.dispatch.alert.reclaimable', { count: reclaimable }),
             }
         }
         return null
-    }, [machines, worktreesQuery.data, deploys.data, t])
+    }, [machines, worktreesQuery.data, isAdmin, adminReportsSummary, attentionDeployCount, pendingDeploys, t])
 
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
@@ -276,7 +315,7 @@ export default function ConsoleDispatchPage() {
                         onClick={() => void navigate({ to: systemAlert.target })}
                         className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
                     >
-                        {t('console.dispatch.alert.cta')}
+                        {t(systemAlert.ctaKey)}
                     </button>
                 </div>
             ) : null}
@@ -437,6 +476,70 @@ export default function ConsoleDispatchPage() {
                     )}
                 </div>
             </section>
+
+            {isAdmin && allReports.data && (allReports.data.reports.length > 0 || pendingDeploys > 0) ? (
+                <section className="pw-section" data-testid="dispatch-reports-section">
+                    <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
+                        <div className="flex flex-wrap items-baseline gap-2.5">
+                            <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                                {t('console.dispatch.reports.title')}
+                            </h3>
+                            <div className="flex flex-wrap items-baseline gap-2 text-[12px] tabular-nums">
+                                {adminReportsSummary.needsHuman > 0 ? (
+                                    <span className="font-semibold text-[var(--app-accent)]">
+                                        {t('console.dispatch.reports.needsHuman', { count: adminReportsSummary.needsHuman })}
+                                    </span>
+                                ) : null}
+                                {adminReportsSummary.awaitingDeploy > 0 ? (
+                                    <span className="font-semibold text-[var(--app-accent)]">
+                                        {t('console.dispatch.reports.awaitingDeploy', { count: adminReportsSummary.awaitingDeploy })}
+                                    </span>
+                                ) : null}
+                                {adminReportsSummary.inProgress > 0 ? (
+                                    <span className="font-medium text-[var(--app-fg)]">
+                                        {t('console.dispatch.reports.inProgress', { count: adminReportsSummary.inProgress })}
+                                    </span>
+                                ) : null}
+                                {adminReportsSummary.waitingReporter > 0 ? (
+                                    <span className="text-[var(--app-hint)]">
+                                        {t('console.dispatch.reports.waitingReporter', { count: adminReportsSummary.waitingReporter })}
+                                    </span>
+                                ) : null}
+                            </div>
+                        </div>
+                        <button
+                            type="button"
+                            onClick={() => void navigate({ to: '/console/reports' })}
+                            className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                        >
+                            {t('console.dispatch.reports.openAll')}
+                        </button>
+                    </div>
+
+                    {deploys.data?.configured && pendingDeploys > 0 ? (
+                        <div className="mt-3">
+                            <DeployRunList api={api} workspaceUserId={reporterId} />
+                        </div>
+                    ) : null}
+
+                    {activeAdminReports.length > 0 ? (
+                        <BugReportList
+                            api={api}
+                            reports={activeAdminReports}
+                            workspaceUserId={reporterId}
+                            isAdmin
+                            showReporter
+                            toneRole="admin"
+                            onOpenDeploys={deploys.data?.configured ? () => void navigate({ to: '/console/reports' }) : undefined}
+                            emptyText={t('console.dispatch.reports.emptyActive')}
+                        />
+                    ) : (
+                        <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">
+                            {t('console.dispatch.reports.allSettled', { total: adminReportsSummary.total })}
+                        </div>
+                    )}
+                </section>
+            ) : null}
 
             <section className="pw-section" data-testid="dispatch-projects-section">
                 <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">

@@ -190,7 +190,7 @@ describe('one-tap deploys', () => {
         expect(pushes[0]).toMatchObject({
             title: '#66 已合并，未启动部署',
             body: '已有一次部署待处理（#36，待确认部署）。点开去部署页处理。',
-            data: { type: 'deploy', url: '/settings/bug-reports' }
+            data: { type: 'deploy', url: '/console/reports' }
         })
     })
 
