@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
+import {
+    countAttentionDeployRuns,
+    countInProgressDeployRuns,
+    summarizeAdminBugReports
+} from '@/components/BugReport/bugReportStatus'
 import { FueDot } from '@/components/Fue'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
@@ -70,7 +75,20 @@ export default function ConsoleLayout() {
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
     const isAdmin = mineReports.data?.isAdmin === true
+    const allReports = useBugReportList(isAdmin ? api : null, reporterId, 'all')
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
+
+    const reportsBadge = useMemo(() => {
+        if (!isAdmin) return { attentionCount: 0, activeCount: 0 }
+        const summary = summarizeAdminBugReports(allReports.data?.reports ?? [])
+        const deployRuns = deploys.data?.runs ?? []
+        const deployAttention = countAttentionDeployRuns(deployRuns)
+        const deployInProgress = countInProgressDeployRuns(deployRuns)
+        return {
+            attentionCount: summary.attention + deployAttention,
+            activeCount: summary.active + deployAttention + deployInProgress,
+        }
+    }, [isAdmin, allReports.data, deploys.data])
 
     const hasSystemAlert = useMemo(() => {
         for (const machine of machines) {
@@ -83,13 +101,11 @@ export default function ConsoleLayout() {
                 }
             }
         }
-        const activeDeploys = (deploys.data?.runs ?? []).some(
-            (run) => run.status === 'ready' || run.status === 'checking' || run.status === 'deploying' || run.status === 'watching'
-        )
-        return activeDeploys
-    }, [machines, deploys.data])
+        return false
+    }, [machines])
 
     const visibleTabs = consoleTabs.filter((tab) => {
+        if (tab.adminOnly && !isAdmin) return false
         if (tab.ownerOnly && !isOwner) return false
         if (tab.pilotOnly && !isPilot) return false
         return true
@@ -154,6 +170,25 @@ export default function ConsoleLayout() {
                                             }`}
                                         >
                                             {inboxSummary.count}
+                                        </span>
+                                    ) : null}
+                                    {tab.id === 'reports' && reportsBadge.attentionCount > 0 ? (
+                                        <span
+                                            data-testid="console-reports-tab-badge"
+                                            className={`ml-1.5 tabular-nums ${
+                                                active ? 'opacity-85' : 'text-[var(--app-accent)]'
+                                            }`}
+                                        >
+                                            {reportsBadge.attentionCount}
+                                        </span>
+                                    ) : tab.id === 'reports' && reportsBadge.activeCount > 0 ? (
+                                        <span
+                                            data-testid="console-reports-tab-badge"
+                                            className={`ml-1.5 tabular-nums ${
+                                                active ? 'opacity-80' : 'text-[var(--app-hint)]'
+                                            }`}
+                                        >
+                                            {reportsBadge.activeCount}
                                         </span>
                                     ) : null}
                                     {tab.id === 'system' && hasSystemAlert ? (

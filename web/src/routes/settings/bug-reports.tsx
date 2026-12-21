@@ -1,69 +1,63 @@
-import { useSearch } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { BugReportList } from '@/components/BugReport/BugReportList'
-import { DeployRunList } from '@/components/BugReport/DeployRunList'
 import { SettingsPageContent, SettingsSection } from '@/components/settings/SettingsPrimitives'
-import { Button } from '@/components/ui/button'
-import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
+import { useBugReportList } from '@/hooks/queries/useBugReports'
 import { useAppContext } from '@/lib/app-context'
-import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
+import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useTranslation } from '@/lib/use-translation'
 
+/**
+ * Legacy compatibility landing route for historical `/settings/bug-reports?report=...`
+ * bookmarks and Web Push notifications:
+ * - Admins redirect to `/console/reports` (preserving `?report=`).
+ * - Regular reporters redirect to `/sessions` (preserving `?report=` so the
+ *   sidebar detail drawer opens immediately).
+ */
 export default function SettingsBugReportsPage() {
     const { t } = useTranslation()
     const { api } = useAppContext()
+    const navigate = useNavigate()
     const reporterId = useBugReporterId()
     const mine = useBugReportList(api, reporterId, 'mine')
-    const isAdmin = mine.data?.isAdmin === true
-    const all = useBugReportList(isAdmin ? api : null, reporterId, 'all')
-    const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
     const { report: openReportId } = useSearch({ strict: false }) as { report?: string }
+    const isAdmin = mine.data?.isAdmin
+    const redirectedRef = useRef<string | null>(null)
 
-    return (
-        <SettingsPageContent>
-            <div>
-                <Button type="button" size="sm" onClick={() => openBugReport()}>{t('bugReport.title')}</Button>
-            </div>
+    useEffect(() => {
+        if (isAdmin === undefined) return
+        const target = isAdmin ? '/console/reports' : '/sessions'
+        const key = `${target}|${openReportId ?? ''}`
+        if (redirectedRef.current === key) return
+        redirectedRef.current = key
+        void navigate({
+            to: target,
+            search: openReportId ? { report: openReportId } : {},
+            replace: true
+        })
+    }, [isAdmin, navigate, openReportId])
 
-            <SettingsSection title={t('bugReport.mine')}>
-                {mine.isError ? (
+    if (mine.isError) {
+        return (
+            <SettingsPageContent>
+                <SettingsSection title={t('bugReport.mine')}>
                     <div className="pw-ledger py-3 text-[13px] text-[var(--app-accent)]">{t('bugReport.loadError')}</div>
-                ) : mine.data ? (
                     <BugReportList
                         api={api}
-                        reports={mine.data.reports}
+                        reports={[]}
                         workspaceUserId={reporterId}
-                        isAdmin={isAdmin}
+                        isAdmin={false}
                         openId={openReportId}
                         emptyText={t('bugReport.emptyMine')}
                     />
-                ) : (
-                    <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
-                )}
-            </SettingsSection>
-
-            {isAdmin && deploys.data?.configured ? (
-                <SettingsSection title={t('deploy.section')}>
-                    <DeployRunList api={api} workspaceUserId={reporterId} />
                 </SettingsSection>
-            ) : null}
+            </SettingsPageContent>
+        )
+    }
 
-            {isAdmin ? (
-                <SettingsSection title={t('bugReport.all')}>
-                    {all.data ? (
-                        <BugReportList
-                            api={api}
-                            reports={all.data.reports}
-                            workspaceUserId={reporterId}
-                            isAdmin
-                            showReporter
-                            openId={mine.data?.reports.some((report) => report.id === openReportId) ? undefined : openReportId}
-                            emptyText={t('bugReport.emptyAll')}
-                        />
-                    ) : (
-                        <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
-                    )}
-                </SettingsSection>
-            ) : null}
+    return (
+        <SettingsPageContent>
+            <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
         </SettingsPageContent>
     )
 }

@@ -33,6 +33,7 @@ function setup(admins: string[] | null, retriage?: (id: string) => void) {
     const store = new Store(':memory:')
     const ring = new LogRing()
     const updates: BugReportUpdate[] = []
+    const changedIds: string[] = []
     const app = new Hono<WebAppEnv>()
     app.use('*', createAuthMiddleware(JWT_SECRET))
     app.route('/api', createBugReportRoutes({
@@ -43,9 +44,10 @@ function setup(admins: string[] | null, retriage?: (id: string) => void) {
         admins,
         ring,
         retriage,
-        onUpdated: (_report, update) => updates.push(update)
+        onUpdated: (_report, update) => updates.push(update),
+        onChanged: (row) => changedIds.push(row.id)
     }))
-    return { app, store, ring, updates }
+    return { app, store, ring, updates, changedIds }
 }
 
 function report(overrides: Partial<CreateBugReportRequest> = {}): CreateBugReportRequest {
@@ -196,5 +198,38 @@ describe('bug report routes', () => {
         expect(rerun.status).toBe(200)
         expect(retriaged).toEqual([filed.id, filed.id])
         expect(store.bugReports.get(filed.id)?.triage).toBeNull()
+    })
+
+    it('includes admin triage/fix metadata only in admin list responses and fires onChanged on mutations', async () => {
+        const { app, store, changedIds } = setup(['Kai'])
+        const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const lee = store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
+        const h = await headers('default')
+
+        const created = await app.request('/api/bug-reports', {
+            method: 'POST', headers: h, body: JSON.stringify(report({ workspaceUserId: lee.id }))
+        })
+        const { report: filed } = await created.json() as BugReportResponse
+        expect(changedIds).toContain(filed.id)
+
+        store.bugReports.setTriage(filed.id, {
+            classification: 'feature_request', severity: null, summary: 'Support LaTeX',
+            knownIssue: null, duplicateOf: null, by: 'model', at: 1, error: null
+        })
+        store.bugReports.setFix(filed.id, {
+            taskId: 't-fix', startedAt: 2, cannotReproduce: 0,
+            pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/99'
+        })
+
+        const reporterList = await (await app.request(`/api/bug-reports?workspaceUser=${lee.id}`, { headers: h })).json() as BugReportListResponse
+        expect(reporterList.reports[0]?.triageClassification).toBeUndefined()
+        expect(reporterList.reports[0]?.fixPullRequestUrl).toBeUndefined()
+
+        const adminList = await (await app.request(`/api/bug-reports?scope=all&workspaceUser=${kai.id}`, { headers: h })).json() as BugReportListResponse
+        expect(adminList.reports[0]).toMatchObject({
+            triageClassification: 'feature_request',
+            triageSummary: 'Support LaTeX',
+            fixPullRequestUrl: 'https://github.com/ykz9527/dugong/pull/99'
+        })
     })
 })

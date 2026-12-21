@@ -143,7 +143,7 @@ describe('forwarding to the center hub', () => {
         expect(edge.store.bugReports.get(report.id)?.status).toBe('fixing')
         expect(edge.store.bugReports.listEvents(report.id).map((e) => e.kind)).toEqual(['created', 'status', 'note'])
         expect(pushes).toHaveLength(1)
-        expect(pushes[0]).toMatchObject({ user: lr.id, payload: { title: '正在修', data: { url: `/settings/bug-reports?report=${report.id}` } } })
+        expect(pushes[0]).toMatchObject({ user: lr.id, payload: { title: '正在修', data: { url: `/sessions?report=${report.id}` } } })
         expect(pushes[0]?.payload.body).toContain('已定位')
 
         // Nothing new: no second push.
@@ -222,7 +222,7 @@ describe('forwarding to the center hub', () => {
             user: kzz.id,
             payload: {
                 title: '新功能建议待判断',
-                data: { type: 'bug-report-admin', url: `/settings/bug-reports?report=${centerId}` }
+                data: { type: 'bug-report-admin', url: `/console/reports?report=${centerId}` }
             }
         })
         expect(centerPushes[0]?.payload.body).toContain('提交人：lr（37.2）')
@@ -271,7 +271,7 @@ describe('forwarding to the center hub', () => {
             user: lr.id,
             payload: {
                 title: '已部署，刷新页面',
-                data: { type: 'bug-report', url: `/settings/bug-reports?report=${edgeReport.id}` }
+                data: { type: 'bug-report', url: `/sessions?report=${edgeReport.id}` }
             }
         })
         expect(edgePushes[0]?.payload.body).toContain('刷新页面后生效')

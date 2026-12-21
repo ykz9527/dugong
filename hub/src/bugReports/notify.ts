@@ -143,8 +143,12 @@ function extractPullNumber(url: string | null | undefined): string | null {
     return match ? `#${match[1]}` : null
 }
 
-function reportUrl(reportId: string): string {
-    return `/settings/bug-reports?report=${encodeURIComponent(reportId)}`
+export function reporterReportUrl(reportId: string): string {
+    return `/sessions?report=${encodeURIComponent(reportId)}`
+}
+
+export function adminReportUrl(reportId: string): string {
+    return `/console/reports?report=${encodeURIComponent(reportId)}`
 }
 
 export function shouldNotifyReporter(update: BugReportUpdate): boolean {
@@ -168,7 +172,7 @@ export function buildBugReportPush(report: StoredBugReport, update: BugReportUpd
         tag: `bug-report-${report.id}`,
         data: {
             type: 'bug-report',
-            url: reportUrl(report.id)
+            url: reporterReportUrl(report.id)
         }
     }
 }
@@ -218,7 +222,7 @@ export function buildAdminBugReportPush(report: StoredBugReport, update: BugRepo
         tag: `bug-report-admin-${report.id}`,
         data: {
             type: 'bug-report-admin',
-            url: reportUrl(report.id)
+            url: adminReportUrl(report.id)
         }
     }
 }

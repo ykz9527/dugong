@@ -4,11 +4,15 @@ import type { TaskColumn, TaskSchedule, TaskSummary } from '@hapi/protocol'
 import { taskNeedsAttention } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
+import { SidebarBugReports } from '@/components/BugReport/SidebarBugReports'
+import { isBugReportSettled } from '@/components/BugReport/bugReportStatus'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
+import { useBugReportList } from '@/hooks/queries/useBugReports'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
+import { useBugReporterId } from '@/lib/bugReportOpener'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
@@ -19,6 +23,7 @@ import { useTaskLifecycle } from './useTaskLifecycle'
 // Opened from a row's info button; it carries the schedule editor (cronstrue)
 // and run history, which the list itself never needs.
 const TaskDetailPanel = lazy(() => import('./TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
+const BugReportDetailPanel = lazy(() => import('@/components/BugReport/BugReportDetailPanel').then((m) => ({ default: m.BugReportDetailPanel })))
 
 /**
  * The task list in the sidebar.
@@ -106,6 +111,10 @@ export function countAttentionTasks(
 export function TaskSwitcher(props: {
     api: ApiClient | null
     selectedSessionId: string | null
+    /** Deep-linked report id (e.g. from a Web Push opening `/sessions?report=<id>`). */
+    openReportId?: string | null
+    /** Called when closing a deep-linked report drawer so the route can clear `?report=`. */
+    onCloseReport?: () => void
     /** Called after a row navigates, so an overlay host can close itself. */
     onNavigate?: () => void
 }) {
@@ -123,6 +132,14 @@ export function TaskSwitcher(props: {
     const scheduleByTask = useTaskSchedules(props.api)
     // dugong 2.0 pilot: lanes by what each card needs, instead of columns.
     const { activeUser } = useActiveWorkspaceUser(props.api)
+    const reporterId = useBugReporterId()
+    const mineBugReportsQuery = useBugReportList(props.api, reporterId, 'mine')
+    const mineBugReports = mineBugReportsQuery.data?.reports ?? []
+    const isBugAdmin = mineBugReportsQuery.data?.isAdmin === true
+    const hasActiveBugReports = useMemo(
+        () => mineBugReports.some((report) => !isBugReportSettled(report.status)),
+        [mineBugReports]
+    )
     const lanes = activeUser?.pilot === true
     const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane?: TaskLane }> => {
         if (!lanes) {
@@ -152,6 +169,17 @@ export function TaskSwitcher(props: {
     const [showArchived, setShowArchived] = useState(false)
     const [showParked, setShowParked] = useState(false)
     const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+    const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
+    const detailReportId = selectedReportId ?? props.openReportId ?? null
+
+    const activeTaskGroups = useMemo(
+        () => groups.filter((group) => group.key !== 'done' && group.key !== 'parked'),
+        [groups]
+    )
+    const quietTaskGroups = useMemo(
+        () => groups.filter((group) => group.key === 'done' || group.key === 'parked'),
+        [groups]
+    )
 
     const listError = error ?? actions.error
     const listRef = useRef<HTMLDivElement>(null)
@@ -253,20 +281,37 @@ export function TaskSwitcher(props: {
                         <p className="px-2 py-3 text-xs text-[var(--app-hint)]">{t('board.loading')}</p>
                     ) : null}
 
-                    {!error && !isLoading && groups.length === 0 ? (
+                    {!error && !isLoading && groups.length === 0 && mineBugReports.length === 0 ? (
                         <div className="px-2 py-6 text-center text-xs text-[var(--app-hint)]">
                             <p>{t('sidebar.tasks.empty')}</p>
                             <p className="mt-1">{t('sidebar.tasks.emptyHint')}</p>
                         </div>
                     ) : null}
 
-                    {groups.map((group) => {
+                    {activeTaskGroups.map((group) => (
+                        <section key={group.key} className="flex flex-col">
+                            {/* Grouped lists are skimmed by heading, so the
+                                heading carries the column's tone. */}
+                            <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
+                                <span>{group.label}</span>
+                                <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
+                            </h3>
+                            {group.tasks.map((task, index) => renderRow(task, index, group.lane))}
+                        </section>
+                    ))}
+
+                    {hasActiveBugReports ? (
+                        <SidebarBugReports
+                            reports={mineBugReports}
+                            onSelectReport={setSelectedReportId}
+                        />
+                    ) : null}
+
+                    {quietTaskGroups.map((group) => {
                         const collapsible = group.lane === 'parked'
                         const expanded = !collapsible || showParked
                         return (
                             <section key={group.key} className="flex flex-col">
-                                {/* Grouped lists are skimmed by heading, so the
-                                    heading carries the column's tone. */}
                                 {collapsible ? (
                                     <h3 className={`pw-eyebrow px-3 pb-2 pt-5 ${group.textClass}`}>
                                         <button
@@ -291,6 +336,13 @@ export function TaskSwitcher(props: {
                         )
                     })}
 
+                    {!hasActiveBugReports && mineBugReports.length > 0 ? (
+                        <SidebarBugReports
+                            reports={mineBugReports}
+                            onSelectReport={setSelectedReportId}
+                        />
+                    ) : null}
+
                     {showArchived && archived.length > 0 ? (
                         <section className="flex flex-col">
                             <h3 className="pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 text-[var(--app-hint)]">
@@ -313,6 +365,21 @@ export function TaskSwitcher(props: {
                         onNavigate={() => {
                             setDetailTaskId(null)
                             props.onNavigate?.()
+                        }}
+                    />
+                </Suspense>
+            ) : null}
+
+            {detailReportId ? (
+                <Suspense fallback={null}>
+                    <BugReportDetailPanel
+                        api={props.api}
+                        reportId={detailReportId}
+                        workspaceUserId={reporterId}
+                        isAdmin={isBugAdmin}
+                        onClose={() => {
+                            setSelectedReportId(null)
+                            if (props.openReportId) props.onCloseReport?.()
                         }}
                     />
                 </Suspense>

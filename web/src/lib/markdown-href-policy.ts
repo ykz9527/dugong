@@ -20,6 +20,7 @@ const STATIC_SPA_PATHS = new Set([
     '/sessions',
     '/console',
     '/console/inbox',
+    '/console/reports',
     '/console/automation',
     '/console/knowledge',
     '/console/triggers',

@@ -64,6 +64,10 @@ export type BugReportRoutesOptions = {
     forwarding?: boolean
     onFiled?: (report: StoredBugReport) => void
     onUpdated?: (report: StoredBugReport, update: BugReportUpdate) => void
+    /** Optional hook fired on any bug report mutation (filed, reply, triage edit, event) for live SSE refresh. */
+    onChanged?: (report: StoredBugReport) => void
+    /** Optional hook fired on manual deploy action success for live SSE refresh. */
+    onDeployChanged?: () => void
     /** Run triage on this report (this hub owns its reports). */
     retriage?: (reportId: string) => void
     /** Forwarding hub: pass the reporter's reply on to the center. */
@@ -105,7 +109,7 @@ export function applyReply(
     return reopened
 }
 
-function toSummary(row: StoredBugReport): BugReportSummary {
+function toSummary(row: StoredBugReport, includeAdminMeta = false): BugReportSummary {
     return {
         id: row.id,
         namespace: row.namespace,
@@ -119,7 +123,14 @@ function toSummary(row: StoredBugReport): BugReportSummary {
         taskId: row.taskId,
         screenshotCount: row.screenshots.length,
         createdAt: row.createdAt,
-        updatedAt: row.updatedAt
+        updatedAt: row.updatedAt,
+        ...(includeAdminMeta ? {
+            triageClassification: row.triage?.classification ?? null,
+            triageSeverity: row.triage?.severity ?? null,
+            triageSummary: row.triage?.summary ?? null,
+            triageError: row.triage?.error ?? null,
+            fixPullRequestUrl: row.fix?.pullRequestUrl ?? null
+        } : {})
     }
 }
 
@@ -144,7 +155,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         viewer.isAdmin || (row.namespace === viewer.namespace && row.originId === null && row.reporterId === (viewer.user?.id ?? null))
 
     const toReport = (row: StoredBugReport, withContext: boolean): BugReport => ({
-        ...toSummary(row),
+        ...toSummary(row, withContext),
         events: store.bugReports.listEvents(row.id),
         context: withContext ? row.context : null,
         triage: withContext ? row.triage : null,
@@ -216,6 +227,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
 
         console.log(`[bugReports] Report ${row.id} filed in ${row.namespace}`)
         options.onFiled?.(row)
+        options.onChanged?.(row)
         const response: BugReportResponse = { report: toReport(row, viewer.isAdmin) }
         return c.json(response, 201)
     })
@@ -225,7 +237,10 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         const rows = c.req.query('scope') === 'all' && viewer.isAdmin
             ? store.bugReports.listAll()
             : store.bugReports.listByReporter(viewer.namespace, viewer.user?.id ?? null)
-        const response: BugReportListResponse = { reports: rows.map(toSummary), isAdmin: viewer.isAdmin }
+        const response: BugReportListResponse = {
+            reports: rows.map((row) => toSummary(row, viewer.isAdmin)),
+            isAdmin: viewer.isAdmin
+        }
         return c.json(response)
     })
 
@@ -248,6 +263,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         const result = await action(deployer, c.req.param('id') ?? '')
         if (!result.ok) return c.json({ error: result.error }, result.status)
         console.log(`[deploy] ${viewer.user?.name ?? 'admin'}: ${c.req.path.split('/').pop()} ${result.run.id}`)
+        options.onDeployChanged?.()
         const response: DeployRunResponse = { run: toDeployRun(result.run) }
         return c.json(response)
     }
@@ -351,6 +367,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         if (!updated) {
             return c.json({ error: 'Bug report not found' }, 404)
         }
+        options.onChanged?.(updated)
         const response: BugReportResponse = { report: toReport(updated, viewer.isAdmin) }
         return c.json(response)
     })
@@ -377,6 +394,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             store.bugReports.clearTriage(row.id)
             const reset = store.bugReports.addEvent(row.id, { status: 'received', actorName })
             options.retriage?.(row.id)
+            options.onChanged?.(reset ?? row)
             return c.json({ report: toReport(reset ?? row, true) } satisfies BugReportResponse)
         }
         const classification = parsed.data.classification ?? row.triage?.classification ?? null
@@ -401,6 +419,8 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
                 source: 'admin',
                 actorUserId: viewer.user?.id ?? null
             })
+        } else {
+            options.onChanged?.(updated)
         }
         return c.json({ report: toReport(updated, true) } satisfies BugReportResponse)
     })
@@ -414,6 +434,7 @@ export type BugReportIntakeRoutesOptions = {
     /** `DUGONG_BUG_INTAKE_TOKEN`; null: this hub is not a center. */
     token: string | null
     onFiled?: (report: StoredBugReport) => void
+    onChanged?: (report: StoredBugReport) => void
     retriage?: (reportId: string) => void
     relayToFix?: (report: StoredBugReport, text: string) => void
 }
@@ -490,6 +511,7 @@ export function createBugReportIntakeRoutes(options: BugReportIntakeRoutesOption
         }
         console.log(`[bugReports] Report ${row.id} forwarded from ${row.sourceHub}`)
         options.onFiled?.(row)
+        options.onChanged?.(row)
         const response: BugReportIntakeResponse = { id: row.id }
         return c.json(response, 201)
     })
@@ -506,7 +528,8 @@ export function createBugReportIntakeRoutes(options: BugReportIntakeRoutesOption
         if (!row || row.originId === null) {
             return c.json({ error: 'Bug report not found' }, 404)
         }
-        applyReply(store, row, parsed.data.text, parsed.data.actorName, parsed.data.eventId, options.retriage, options.relayToFix)
+        const updated = applyReply(store, row, parsed.data.text, parsed.data.actorName, parsed.data.eventId, options.retriage, options.relayToFix)
+        if (updated) options.onChanged?.(updated)
         return c.json({ ok: true })
     })
 

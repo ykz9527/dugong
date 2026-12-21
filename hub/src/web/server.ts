@@ -294,7 +294,7 @@ function missingAsset(c: Context): Response {
 
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
-export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer'> & {
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'onChanged' | 'onDeployChanged' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer'> & {
     /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
     intakeToken: string | null
     /** Fix cards, when `DUGONG_BUGFIX_REPO` is set. */
@@ -425,6 +425,7 @@ export function createWebApp(options: {
         dataDir: configuration.dataDir,
         token: options.bugReports?.intakeToken ?? null,
         onFiled: options.bugReports?.onFiled,
+        onChanged: options.bugReports?.onChanged,
         retriage: options.bugReports?.retriage,
         relayToFix: options.bugReports?.relayToFix
     }))
@@ -497,6 +498,8 @@ export function createWebApp(options: {
         forwarding: options.bugReports?.forwarding,
         onFiled: options.bugReports?.onFiled,
         onUpdated: options.bugReports?.onUpdated,
+        onChanged: options.bugReports?.onChanged,
+        onDeployChanged: options.bugReports?.onDeployChanged,
         retriage: options.bugReports?.retriage,
         forwardReply: options.bugReports?.forwardReply,
         relayToFix: options.bugReports?.relayToFix,

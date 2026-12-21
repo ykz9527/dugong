@@ -7,22 +7,41 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import ConsoleLayout from './layout'
 import ConsoleDispatchPage from './index'
+import ConsoleReportsPage from './reports'
 import ConsoleAutomationPage from './automation'
 import ConsoleKnowledgePage from './knowledge'
 import ConsoleTriggersPage from './triggers'
 import ConsoleGardenerPage from './gardener'
 import { getConsoleTab } from './tabs'
 
-const { navigate, locationState } = vi.hoisted(() => ({
+const { navigate, locationState, searchState } = vi.hoisted(() => ({
     navigate: vi.fn(),
-    locationState: { pathname: '/console' }
+    locationState: { pathname: '/console' },
+    searchState: {} as { report?: string }
 }))
 
 vi.mock('@tanstack/react-router', () => ({
     Outlet: () => <div data-testid="console-outlet" />,
+    Link: ({ children, to, params, search, ...rest }: {
+        children: React.ReactNode
+        to: string
+        params?: { sessionId?: string }
+        search?: { report?: string }
+    }) => (
+        <a
+            href={params?.sessionId ? `/sessions/${params.sessionId}` : search?.report ? `${to}?report=${search.report}` : to}
+            {...rest}
+        >
+            {children}
+        </a>
+    ),
+    Navigate: ({ to, search }: { to: string; search?: Record<string, unknown> }) => (
+        <div data-testid="mock-navigate" data-to={to} data-search={JSON.stringify(search ?? {})} />
+    ),
     useNavigate: () => navigate,
     useLocation: <T,>(opts?: { select?: (loc: { pathname: string }) => T }) =>
-        opts?.select ? opts.select(locationState) : locationState
+        opts?.select ? opts.select(locationState) : locationState,
+    useSearch: () => searchState
 }))
 
 afterEach(() => {
@@ -34,8 +53,10 @@ function makeToken(ns: string): string {
     return `x.${btoa(JSON.stringify({ ns }))}.x`
 }
 
-function makeApi(options: { pilot?: boolean } = {}): ApiClient {
+function makeApi(options: { pilot?: boolean; isAdmin?: boolean; lowDisk?: boolean } = {}): ApiClient {
     const pilot = options.pilot ?? true
+    const isAdmin = options.isAdmin ?? true
+    const lowDisk = options.lowDisk ?? true
     return {
         getWorkspaceUsers: vi.fn(async () => ({
             workspaceUsers: [
@@ -49,7 +70,7 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
                     active: true,
                     metadata: { host: '37.1', displayName: '37.1' },
                     health: {
-                        diskFreeBytes: 17 * 1024 * 1024 * 1024,
+                        diskFreeBytes: (lowDisk ? 17 : 200) * 1024 * 1024 * 1024,
                         diskTotalBytes: 632 * 1024 * 1024 * 1024,
                         diskMinFreeBytes: 20 * 1024 * 1024 * 1024
                     }
@@ -87,8 +108,42 @@ function makeApi(options: { pilot?: boolean } = {}): ApiClient {
                 recent: []
             }
         })),
-        listBugReports: vi.fn(async () => ({ isAdmin: true, reports: [] })),
-        listDeployRuns: vi.fn(async () => ({ configured: true, runs: [] })),
+        getBugReports: vi.fn(async () => ({ isAdmin, reports: [] })),
+        getBugReport: vi.fn(async (id: string) => ({
+            report: {
+                id,
+                namespace: 'default',
+                sourceHub: '37.1',
+                forwarding: null,
+                reporterId: 'u-lee',
+                reporterName: 'lee',
+                text: 'Support LaTeX rendering',
+                status: 'needs_human',
+                sessionId: null,
+                taskId: null,
+                screenshotCount: 0,
+                createdAt: 1,
+                updatedAt: 2,
+                events: [{ id: 'ev-1', at: 1, kind: 'created', status: 'received', note: null, actorName: 'lee' }],
+                context: { route: '/sessions' },
+                triage: {
+                    classification: 'feature_request',
+                    severity: null,
+                    summary: 'LaTeX rendering request',
+                    knownIssue: null,
+                    duplicateOf: null,
+                    by: 'model',
+                    at: 2,
+                    error: null
+                },
+                fix: null
+            }
+        })),
+        addBugReportEvent: vi.fn(async () => ({ report: {} })),
+        updateBugReportTriage: vi.fn(async () => ({ report: {} })),
+        replyToBugReport: vi.fn(async () => ({ report: {} })),
+        getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [] })),
+        deployAction: vi.fn(async () => ({ run: {} })),
         getTasks: vi.fn(async () => ({
             tasks: [
                 {
@@ -327,12 +382,15 @@ describe('console workspace', () => {
         vi.clearAllMocks()
         localStorage.clear()
         locationState.pathname = '/console'
+        delete searchState.report
     })
 
-    it('matches console sub-routes to their parent 4-section tab', () => {
+    it('matches console sub-routes to their parent section tab', () => {
         expect(getConsoleTab('/console').id).toBe('dispatch')
         expect(getConsoleTab('/console/').id).toBe('dispatch')
         expect(getConsoleTab('/console/inbox').id).toBe('dispatch')
+        expect(getConsoleTab('/console/reports').id).toBe('reports')
+        expect(getConsoleTab('/console/deploy').id).toBe('reports')
         expect(getConsoleTab('/console/automation').id).toBe('automation')
         expect(getConsoleTab('/console/triggers').id).toBe('automation')
         expect(getConsoleTab('/console/gardener').id).toBe('automation')
@@ -341,18 +399,60 @@ describe('console workspace', () => {
         expect(getConsoleTab('/console/trust').id).toBe('knowledge')
         expect(getConsoleTab('/console/machines').id).toBe('system')
         expect(getConsoleTab('/console/usage').id).toBe('system')
-        expect(getConsoleTab('/console/deploy').id).toBe('system')
     })
 
-    it('renders 4 scenario tabs in ConsoleLayout for pilot users and switches cleanly', async () => {
+    it('renders Reports tab with attention count for admins and switches cleanly', async () => {
         setActiveWorkspaceUserId('u-pilot')
-        renderWithProviders(<ConsoleLayout />)
+        const api = makeApi({ isAdmin: true })
+        vi.mocked(api.getBugReports).mockImplementation(async ({ all }) => ({
+            isAdmin: true,
+            reports: all ? [
+                {
+                    id: 'rep-human',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Support LaTeX rendering',
+                    status: 'needs_human',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 20,
+                    triageClassification: 'feature_request'
+                },
+                {
+                    id: 'rep-deploy',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-zzh',
+                    reporterName: 'zzh',
+                    text: 'Fix sidebar clip',
+                    status: 'awaiting_deploy',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 2,
+                    updatedAt: 30,
+                    fixPullRequestUrl: 'https://github.com/ykz9527/dugong/pull/88'
+                }
+            ] : []
+        }))
+        renderWithProviders(<ConsoleLayout />, { api })
 
         expect(await screen.findByRole('button', { name: 'Automation' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Dispatch/ })).toHaveAttribute('aria-current', 'page')
+        const reportsTab = await screen.findByRole('button', { name: /Reports/ })
+        expect(within(reportsTab).getByTestId('console-reports-tab-badge')).toHaveTextContent('2')
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /System/ })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
+
+        fireEvent.click(reportsTab)
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
 
         fireEvent.click(screen.getByRole('button', { name: 'Skills & Lessons' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console/knowledge' })
@@ -361,21 +461,21 @@ describe('console workspace', () => {
         expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
     })
 
-    it('hides Automation for non-pilot users and shows System sub-tabs on system routes', async () => {
+    it('hides Automation for non-pilot and Reports for non-admin users', async () => {
         setActiveWorkspaceUserId('u-pilot')
         locationState.pathname = '/console/machines'
         renderWithProviders(<ConsoleLayout />, {
-            api: makeApi({ pilot: false }),
+            api: makeApi({ pilot: false, isAdmin: false }),
             token: makeToken('tenant')
         })
 
         await waitFor(() => {
             expect(screen.queryByRole('button', { name: 'Automation' })).toBeNull()
+            expect(screen.queryByRole('button', { name: /Reports/ })).toBeNull()
         })
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
-        expect(screen.getByRole('button', { name: 'Machines & disk' })).toHaveAttribute('aria-current', 'page')
         expect(screen.queryByRole('button', { name: 'Model quotas' })).toBeNull()
-        expect(screen.getByRole('button', { name: 'Feedback & updates' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: 'Feedback & updates' })).toBeNull()
     })
 
     it('renders low-disk alert, waiting queue, quick merge, and project panorama in ConsoleDispatchPage', async () => {
@@ -531,5 +631,154 @@ describe('console workspace', () => {
         expect(await screen.findByText('仓库文档存在失效相对链接')).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: '添加巡检仓库' }))
         expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
+    })
+
+    it('surfaces hub-wide admin reports progress and alert in ConsoleDispatchPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ isAdmin: true, lowDisk: false })
+        vi.mocked(api.getBugReports).mockImplementation(async ({ all }) => ({
+            isAdmin: true,
+            reports: all ? [
+                {
+                    id: 'rep-human',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Support LaTeX rendering',
+                    status: 'needs_human',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 20,
+                    triageClassification: 'feature_request'
+                },
+                {
+                    id: 'rep-fixing',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-zzh',
+                    reporterName: 'zzh',
+                    text: 'Message stuck sending',
+                    status: 'fixing',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 2,
+                    updatedAt: 15
+                }
+            ] : []
+        }))
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+
+        const alert = await screen.findByTestId('dispatch-system-alert')
+        await waitFor(() => {
+            expect(alert).toHaveTextContent('1 problem report(s) waiting for admin judgment.')
+        })
+        fireEvent.click(within(alert).getByRole('button', { name: 'Review →' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
+
+        const reportsSection = await screen.findByTestId('dispatch-reports-section')
+        expect(reportsSection).toHaveTextContent('1 needs admin')
+        expect(reportsSection).toHaveTextContent('1 in progress')
+        expect(within(reportsSection).getByText('Support LaTeX rendering')).toBeInTheDocument()
+        expect(within(reportsSection).getByText('Message stuck sending')).toBeInTheDocument()
+
+        // Expand inline to reclassify feature_request -> dugong_bug right inside Console.
+        fireEvent.click(within(reportsSection).getByRole('button', { name: /Support LaTeX rendering/ }))
+        const classSelect = await within(reportsSection).findByLabelText('Class')
+        fireEvent.change(classSelect, { target: { value: 'dugong_bug' } })
+        const saveButtons = within(reportsSection).getAllByRole('button', { name: 'Save' })
+        fireEvent.click(saveButtons[0]!)
+        await waitFor(() => {
+            expect(api.updateBugReportTriage).toHaveBeenCalledWith('rep-human', expect.objectContaining({
+                workspaceUserId: 'u-pilot',
+                classification: 'dugong_bug'
+            }))
+        })
+    })
+
+    it('renders KPI counts, filters, deep-link expansion, and replies in ConsoleReportsPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        searchState.report = 'rep-human'
+        const api = makeApi({ isAdmin: true })
+        vi.mocked(api.getBugReports).mockImplementation(async ({ all }) => ({
+            isAdmin: true,
+            reports: all ? [
+                {
+                    id: 'rep-human',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-lee',
+                    reporterName: 'lee',
+                    text: 'Support LaTeX rendering',
+                    status: 'needs_human',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 20,
+                    triageClassification: 'feature_request'
+                },
+                {
+                    id: 'rep-done',
+                    namespace: 'default',
+                    sourceHub: '37.1',
+                    forwarding: null,
+                    reporterId: 'u-zzh',
+                    reporterName: 'zzh',
+                    text: 'Old fixed bug',
+                    status: 'deployed',
+                    sessionId: null,
+                    taskId: null,
+                    screenshotCount: 0,
+                    createdAt: 1,
+                    updatedAt: 10
+                }
+            ] : []
+        }))
+        renderWithProviders(<ConsoleReportsPage />, { api })
+
+        const kpis = await screen.findByTestId('console-reports-kpis')
+        await waitFor(() => {
+            expect(kpis).toHaveTextContent('Needs admin')
+            expect(kpis).toHaveTextContent('1')
+        })
+        // Deep-linked report expands automatically and lets admin reply to reporter.
+        const replyInput = await screen.findByLabelText('Reply to reporter / Note')
+        fireEvent.change(replyInput, { target: { value: 'Scheduled for this sprint' } })
+        const saveButtons = screen.getAllByRole('button', { name: 'Save' })
+        fireEvent.click(saveButtons[saveButtons.length - 1]!)
+        await waitFor(() => {
+            expect(api.addBugReportEvent).toHaveBeenCalledWith('rep-human', expect.objectContaining({
+                workspaceUserId: 'u-pilot',
+                note: 'Scheduled for this sprint'
+            }))
+        })
+
+        // Filter to settled reports only.
+        delete searchState.report
+        fireEvent.click(screen.getByRole('tab', { name: /Settled/ }))
+        expect(screen.queryByText('Support LaTeX rendering')).toBeNull()
+        expect(screen.getByText('Old fixed bug')).toBeInTheDocument()
+    })
+
+    it('redirects non-admin deep links on ConsoleReportsPage to the sidebar detail drawer', async () => {
+        setActiveWorkspaceUserId('u-lee')
+        searchState.report = 'rep-lee'
+        const api = makeApi({ isAdmin: false })
+        renderWithProviders(<ConsoleReportsPage />, { api })
+
+        await waitFor(() => {
+            expect(navigate).toHaveBeenCalledWith({
+                to: '/sessions',
+                search: { report: 'rep-lee' },
+                replace: true
+            })
+        })
     })
 })

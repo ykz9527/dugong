@@ -169,6 +169,16 @@ export type BugReportSummary = {
     screenshotCount: number
     createdAt: number
     updatedAt: number
+    /** Admin-only triage classification; omitted for non-admins. */
+    triageClassification?: BugReportClassification | null
+    /** Admin-only triage severity; omitted for non-admins. */
+    triageSeverity?: BugReportSeverity | null
+    /** Admin-only one-line triage summary; omitted for non-admins. */
+    triageSummary?: string | null
+    /** Admin-only triage failure message; omitted for non-admins. */
+    triageError?: string | null
+    /** Admin-only fix card PR URL; omitted for non-admins. */
+    fixPullRequestUrl?: string | null
 }
 
 export type BugReport = BugReportSummary & {

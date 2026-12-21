@@ -699,11 +699,28 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // configured admins and user-facing outcomes (e.g. `deployed`, `needs_info`,
     // admin notes) to reporters and duplicate followers.
     let bugFixer: BugFixService | null = null
+    const broadcastBugReportsUpdated = (report?: Pick<StoredBugReport, 'id' | 'namespace'>) => {
+        const ns = report?.namespace ?? GIT_HOST_OWNER_NAMESPACE
+        sseManager.broadcast({
+            type: 'bug-reports-updated',
+            namespace: ns,
+            ...(report ? { reportId: report.id } : {})
+        })
+        if (ns !== GIT_HOST_OWNER_NAMESPACE) {
+            sseManager.broadcast({
+                type: 'bug-reports-updated',
+                namespace: GIT_HOST_OWNER_NAMESPACE,
+                ...(report ? { reportId: report.id } : {})
+            })
+        }
+    }
     const onBugReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
+        broadcastBugReportsUpdated(report)
         void notifyBugReportUpdate(pushService, store, readBugAdmins(), report, update)
         if (update.status === 'queued') void bugFixer?.kick()
     }
     const onForwardedReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
+        broadcastBugReportsUpdated(report)
         void notifyFollowers(pushService, store.bugReports.listDuplicatesOf(report.id), report, update)
     }
     const bugCenter = readBugCenterConfig()
@@ -712,7 +729,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         : null
     const bugIntakeToken = process.env.DUGONG_BUG_INTAKE_TOKEN?.trim() || null
     const bugTriage = !bugForwarder && process.env.DUGONG_BUGFIX_DISABLED !== '1'
-        ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: onBugReportUpdated })
+        ? new BugTriageService({
+            store,
+            backend: createTriageBackend(() => syncEngine),
+            onUpdated: onBugReportUpdated,
+            onChanged: broadcastBugReportsUpdated
+        })
         : null
     // Fix cards (design §3): only where triage runs and a checkout is configured.
     const bugfixConfig = bugTriage ? readBugfixConfig() : null
@@ -779,6 +801,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isRunning: (runId, phase) => isDeployRunActive(runId, phase),
         cleanup: (run) => cleanupBuild(deploySetup.config, run),
         onReportUpdated: onBugReportUpdated,
+        onChanged: () => broadcastBugReportsUpdated(),
         notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
         sendToTask: sendToFixCard
     }) : null
@@ -811,6 +834,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 void bugTriage?.enqueue(report.id)
             },
             onUpdated: onBugReportUpdated,
+            onChanged: broadcastBugReportsUpdated,
+            onDeployChanged: () => broadcastBugReportsUpdated(),
             retriage: (reportId) => void bugTriage?.enqueue(reportId),
             forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined,
             relayToFix: (report, text) => void bugFixer?.relayReply(report, text),

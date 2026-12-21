@@ -25,7 +25,8 @@ import { GitHubStarButton, GitHubStarIcon, STAR_INVITE_AFTER_MS, StarInvite, fir
 import { useFue } from '@/lib/use-fue'
 import { FueDot } from '@/components/Fue'
 import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
-import { openBugReport } from '@/lib/bugReportOpener'
+import { countAttentionDeployRuns, summarizeAdminBugReports } from '@/components/BugReport/bugReportStatus'
+import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useNewTaskDialog } from '@/components/Tasks/useNewTaskDialog'
 import { LoadingState } from '@/components/LoadingState'
@@ -34,6 +35,7 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { AssistantHeaderButton, AssistantHost, useIsSplitLayout } from '@/components/Assistant/AssistantHost'
+import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMessages } from '@/hooks/queries/useMessages'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -116,6 +118,7 @@ const SettingsSkillsPage = lazyRouteComponent(() => import('@/routes/settings/sk
 const SettingsBugReportsPage = lazyRouteComponent(() => import('@/routes/settings/bug-reports'))
 const ConsoleLayout = lazyRouteComponent(() => import('@/routes/console/layout'))
 const ConsoleDispatchPage = lazyRouteComponent(() => import('@/routes/console'))
+const ConsoleReportsPage = lazyRouteComponent(() => import('@/routes/console/reports'))
 const ConsoleAutomationPage = lazyRouteComponent(() => import('@/routes/console/automation'))
 const ConsoleKnowledgePage = lazyRouteComponent(() => import('@/routes/console/knowledge'))
 const ConsoleTriggersPage = lazyRouteComponent(() => import('@/routes/console/triggers'))
@@ -271,6 +274,20 @@ function SessionsPage() {
     const newTask = useNewTaskDialog(api)
     const { tasks: sidebarTasks } = useTasks(api, { includeArchived: true })
     const { activeUser } = useActiveWorkspaceUser(api)
+    const reporterId = useBugReporterId()
+    const { report: deepLinkedReportId } = useSearch({ strict: false }) as { report?: string }
+    const openReportId = isSessionsIndex && typeof deepLinkedReportId === 'string' && deepLinkedReportId
+        ? deepLinkedReportId
+        : null
+    const mineBugReports = useBugReportList(api, reporterId, 'mine')
+    const isBugAdmin = mineBugReports.data?.isAdmin === true
+    const allBugReports = useBugReportList(isBugAdmin ? api : null, reporterId, 'all')
+    const deployRuns = useDeployRuns(isBugAdmin ? api : null, reporterId)
+    const adminConsoleAlertCount = useMemo(() => {
+        if (!isBugAdmin) return 0
+        return summarizeAdminBugReports(allBugReports.data?.reports ?? []).attention
+            + countAttentionDeployRuns(deployRuns.data?.runs ?? [])
+    }, [isBugAdmin, allBugReports.data, deployRuns.data])
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
         [sessions]
@@ -348,11 +365,19 @@ function SessionsPage() {
                         ? 'bg-[var(--app-fg)] text-[var(--app-bg)]'
                         : 'text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]'
                 }`}
-                title={t('console.title')}
-                aria-label={t('console.title')}
+                title={adminConsoleAlertCount > 0 ? t('console.titleWithAlerts', { count: adminConsoleAlertCount }) : t('console.title')}
+                aria-label={adminConsoleAlertCount > 0 ? t('console.titleWithAlerts', { count: adminConsoleAlertCount }) : t('console.title')}
             >
                 <ConsoleIcon className="h-5 w-5" />
-                {!isConsole && consoleFue.status !== 'acknowledged' ? <FueDot pulsing /> : null}
+                {!isConsole && consoleFue.status !== 'acknowledged' ? (
+                    <FueDot pulsing />
+                ) : !isConsole && adminConsoleAlertCount > 0 ? (
+                    <span
+                        data-testid="sidebar-console-alert-dot"
+                        aria-hidden="true"
+                        className="pointer-events-none absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--app-accent)]"
+                    />
+                ) : null}
             </button>
             <button
                 type="button"
@@ -392,7 +417,16 @@ function SessionsPage() {
                         actions={sidebarActions}
                     />
                     {showStarInvite ? <StarInvite onDismiss={starInvite.dismiss} /> : null}
-                    <TaskSwitcher api={api} selectedSessionId={selectedSessionId} />
+                    <TaskSwitcher
+                        api={api}
+                        selectedSessionId={selectedSessionId}
+                        openReportId={openReportId}
+                        onCloseReport={() => {
+                            if (openReportId) {
+                                void navigate({ to: '/sessions', search: {}, replace: true })
+                            }
+                        }}
+                    />
                 </div>
             </div>
 
@@ -1283,17 +1317,30 @@ const consoleMachinesRoute = createRoute({
     component: SettingsMachinesPage,
 })
 
+const consoleReportsRoute = createRoute({
+    getParentRoute: () => consoleRoute,
+    path: 'reports',
+    validateSearch: (search: Record<string, unknown>): { report?: string } =>
+        typeof search.report === 'string' && search.report ? { report: search.report } : {},
+    component: ConsoleReportsPage,
+})
+
 const consoleDeployRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'deploy',
     validateSearch: (search: Record<string, unknown>): { report?: string } =>
         typeof search.report === 'string' && search.report ? { report: search.report } : {},
-    component: SettingsBugReportsPage,
+    beforeLoad: ({ search }) => {
+        throw redirect({ to: '/console/reports', search, replace: true })
+    },
+    component: ConsoleReportsPage,
 })
 
 const sessionsIndexRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '/',
+    validateSearch: (search: Record<string, unknown>): { report?: string } =>
+        typeof search.report === 'string' && search.report ? { report: search.report } : {},
     component: SessionsIndexPage,
 })
 
@@ -1529,12 +1576,9 @@ const settingsSkillsRoute = createRoute({
 const settingsBugReportsRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'bug-reports',
-    // `report`: open this one (a push about it was tapped).
+    // `report`: open this one (a legacy push notification about it was tapped).
     validateSearch: (search: Record<string, unknown>): { report?: string } =>
         typeof search.report === 'string' && search.report ? { report: search.report } : {},
-    beforeLoad: ({ search }) => {
-        throw redirect({ to: '/console/deploy', search, replace: true })
-    },
     component: SettingsBugReportsPage,
 })
 
@@ -1564,6 +1608,7 @@ export const routeTree = rootRoute.addChildren([
     consoleRoute.addChildren([
         consoleIndexRoute,
         consoleInboxRoute,
+        consoleReportsRoute,
         consoleAutomationRoute,
         consoleKnowledgeRoute,
         consoleUsageRoute,

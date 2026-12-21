@@ -53,7 +53,8 @@ const REQUIRE_SERVER_URL = requireHubUrlForLogin()
 export const SSE_RECONNECT_INVALIDATION_KEYS = [
     queryKeys.sessions,
     ['session'] as const,
-    queryKeys.tasks
+    queryKeys.tasks,
+    queryKeys.bugReports
 ] as const
 
 function withPwaBanner(content: ReactNode) {

@@ -42,14 +42,14 @@
 
 ---
 
-## 旅程 4：问题报告入口 → 提交 → 设置页「我的报告」复核
+## 旅程 4：问题报告入口 → 提交 → 左侧栏「我的反馈」与控制台复核
 
-**验证目标**：从顶栏按钮发起的问题报告能携带上下文写入隔离 hub，在 `/settings/bug-reports` 可立即查到，刷新不丢。
+**验证目标**：从顶栏按钮发起的问题报告能携带上下文写入隔离 hub，在左侧栏「我的反馈」及管理员 `/console/reports`（含旧链接 `/settings/bug-reports` 分流）可立即查到，刷新不丢。
 
 1. `bun run verify -- up --seed bug-reports`
 2. `bun run verify -- goto /sessions --wait-text "Tasks"`
 3. 点击顶栏报告问题按钮，在弹窗输入框填写一句测试描述并提交，断言弹窗关闭且无 5xx 错误。
-4. 导航到 `/settings/bug-reports`，断言新提交的报告与预置的 `Sidebar filter resets` 同时可见，截图 `j4-reports`。
+4. 在左侧栏「我的反馈」或管理员 `/console/reports` 中断言新提交的报告与预置的 `Sidebar filter resets` 同时可见，截图 `j4-reports`。
 5. `bun run verify -- reload`，再次断言两条报告仍在列表中且无 `pageerror`。
 
 ---

@@ -380,13 +380,14 @@ export function useSSE(options: {
         sessions: boolean
         machines: boolean
         tasks: boolean
+        bugReports: boolean
         /** Task queries other than the lists (detail with runs, schedules). */
         taskSideQueries: boolean
         /** Lists a task-updated event could not be patched into, by JSON key. */
         staleTaskLists: Map<string, readonly unknown[]>
         sessionIds: Set<string>
         scratchlistSessionIds: Set<string>
-    }>({ sessions: false, machines: false, tasks: false, taskSideQueries: false, staleTaskLists: new Map(), sessionIds: new Set(), scratchlistSessionIds: new Set() })
+    }>({ sessions: false, machines: false, tasks: false, bugReports: false, taskSideQueries: false, staleTaskLists: new Map(), sessionIds: new Set(), scratchlistSessionIds: new Set() })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
     // Set when a reconnect was due while the tab was hidden. Hidden tabs do
@@ -448,6 +449,7 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
             pendingInvalidationsRef.current.tasks = false
+            pendingInvalidationsRef.current.bugReports = false
             pendingInvalidationsRef.current.taskSideQueries = false
             pendingInvalidationsRef.current.staleTaskLists.clear()
             pendingInvalidationsRef.current.sessionIds.clear()
@@ -556,6 +558,7 @@ export function useSSE(options: {
                 !pending.sessions
                 && !pending.machines
                 && !pending.tasks
+                && !pending.bugReports
                 && !pending.taskSideQueries
                 && pending.staleTaskLists.size === 0
                 && pending.sessionIds.size === 0
@@ -567,6 +570,7 @@ export function useSSE(options: {
             const shouldInvalidateSessions = pending.sessions
             const shouldInvalidateMachines = pending.machines
             const shouldInvalidateTasks = pending.tasks
+            const shouldInvalidateBugReports = pending.bugReports
             const shouldInvalidateTaskSideQueries = pending.taskSideQueries
             const staleTaskLists = Array.from(pending.staleTaskLists.values())
             const sessionIds = Array.from(pending.sessionIds)
@@ -575,6 +579,7 @@ export function useSSE(options: {
             pending.sessions = false
             pending.machines = false
             pending.tasks = false
+            pending.bugReports = false
             pending.taskSideQueries = false
             pending.staleTaskLists.clear()
             pending.sessionIds.clear()
@@ -592,6 +597,9 @@ export function useSSE(options: {
             }
             if (shouldInvalidateMachines) {
                 tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.machines }))
+            }
+            if (shouldInvalidateBugReports) {
+                tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.bugReports }))
             }
             // One prefix invalidation covers every filtered board list.
             if (shouldInvalidateTasks) {
@@ -1023,6 +1031,10 @@ export function useSSE(options: {
             if (event.type === 'assistant-questions-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.assistantQuestions(event.workspaceUserId) })
             }
+            if (event.type === 'bug-reports-updated') {
+                pendingInvalidationsRef.current.bugReports = true
+                scheduleInvalidationFlush()
+            }
 
             if (event.type === 'machine-updated') {
                 if (isMachineRecord(event.data)) {
@@ -1173,6 +1185,7 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
             pendingInvalidationsRef.current.tasks = false
+            pendingInvalidationsRef.current.bugReports = false
             pendingInvalidationsRef.current.taskSideQueries = false
             pendingInvalidationsRef.current.staleTaskLists.clear()
             pendingInvalidationsRef.current.sessionIds.clear()
