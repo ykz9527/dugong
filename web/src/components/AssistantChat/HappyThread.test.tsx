@@ -10,10 +10,12 @@ import {
     getScrollIntent,
     hasAppliedHistoryVersion,
     isNestedScrollEvent,
+    isViewportUnderfilled,
     locateOutlineTargetMessage,
     prependMissingUserSnapshot,
     restoreScrollAnchor,
     restoreScrollAnchors,
+    shouldDeferCoverageForSettling,
     shouldLoadOlderForViewport,
     shouldCancelInitialScrollSettling,
     ThreadMessagesById,
@@ -441,6 +443,20 @@ describe('top-triggered history loading', () => {
     it('defers an intersection signal until the initial scroll-settling deadline', () => {
         expect(getHistoryCoverageRetryDelay(2_800, 1_000)).toBe(1_816)
         expect(getHistoryCoverageRetryDelay(900, 1_000)).toBe(16)
+    })
+
+    it('only defers coverage for scroll settling when the viewport already overflows', () => {
+        expect(isViewportUnderfilled({ scrollHeight: 300, clientHeight: 800 })).toBe(true)
+        expect(isViewportUnderfilled({ scrollHeight: 0, clientHeight: 0 })).toBe(false)
+        expect(isViewportUnderfilled({ scrollHeight: 1_200, clientHeight: 800 })).toBe(false)
+
+        // Underfilled initial viewport must backfill immediately instead of waiting 1.8s.
+        expect(shouldDeferCoverageForSettling({ isSettling: true, scrollHeight: 300, clientHeight: 800 })).toBe(false)
+        // Overflowing viewport still waits for initial scroll-to-bottom settling.
+        expect(shouldDeferCoverageForSettling({ isSettling: true, scrollHeight: 1_200, clientHeight: 800 })).toBe(true)
+        // Hidden zero-height viewport is not treated as underfilled.
+        expect(shouldDeferCoverageForSettling({ isSettling: true, scrollHeight: 0, clientHeight: 0 })).toBe(true)
+        expect(shouldDeferCoverageForSettling({ isSettling: false, scrollHeight: 1_200, clientHeight: 800 })).toBe(false)
     })
 
     it('shows pull feedback at 16px and arms release loading at 64px', () => {

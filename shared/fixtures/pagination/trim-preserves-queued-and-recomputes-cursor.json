@@ -3621,7 +3621,7 @@
         {
             "expectedRequests": [
                 {
-                    "limit": 15
+                    "limit": 30
                 }
             ],
             "op": "sync-tail",
