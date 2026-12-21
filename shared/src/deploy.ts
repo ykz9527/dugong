@@ -51,6 +51,12 @@ export type DeployPull = {
     number: number
     /** The commit the merge left on main. */
     mergeCommit: string
+    /** Human-readable PR title (when available). */
+    title?: string | null
+    /** Originating task card title (when available). */
+    taskTitle?: string | null
+    /** Originating session id so admins can jump straight back to the conversation. */
+    sessionId?: string | null
 }
 
 export type DeployRun = {

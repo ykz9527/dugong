@@ -1,5 +1,6 @@
 import { useState, type CSSProperties } from 'react'
-import type { DeployRun, DeployRunStatus, DeployStepStatus } from '@hapi/protocol'
+import { Link } from '@tanstack/react-router'
+import type { DeployPull, DeployRun, DeployRunStatus, DeployStepStatus } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -52,51 +53,55 @@ function duration(startedAt: number, endedAt: number | null): string {
     return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${String(seconds % 60).padStart(2, '0')}s`
 }
 
+function formatRunHeadline(pulls: readonly DeployPull[], fallback: string): string {
+    if (pulls.length === 0) return fallback
+    if (pulls.length === 1) {
+        const pull = pulls[0]
+        const label = pull.taskTitle?.trim() || pull.title?.trim() || ''
+        return label ? `#${pull.number} · ${label}` : `#${pull.number}`
+    }
+    const first = pulls[0]
+    const label = first.taskTitle?.trim() || first.title?.trim() || ''
+    const numbers = pulls.map((pull) => `#${pull.number}`).join(' ')
+    return label ? `${numbers} · ${label}` : numbers
+}
+
 function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUserId: string | null }) {
     const { t } = useTranslation()
     const action = useDeployAction(props.api, props.workspaceUserId)
+    const [showDetails, setShowDetails] = useState(false)
     const { run } = props
+    const hasDetails = run.steps.length > 0 || Boolean(run.commit) || Boolean(run.error && run.error.includes('\n'))
 
     return (
-        <div className="flex flex-col gap-4 pb-4 pl-[18px]">
-            <div className="flex flex-col gap-1 text-[13px] text-[var(--app-hint)]">
-                {run.pulls.map((pull) => (
-                    <a key={pull.url} href={pull.url} target="_blank" rel="noreferrer" className="pw-underline w-fit text-[var(--app-fg)]">
-                        {t('bugReport.pullRequest')} #{pull.number}
-                    </a>
-                ))}
-                {run.commit ? (
-                    <span>
-                        {run.baseCommit ? `${run.baseCommit.slice(0, 8)} → ` : ''}{run.commit.slice(0, 8)}
-                        {run.scope ? ` · ${t(`deploy.scope.${run.scope}`)}` : ''}
-                    </span>
-                ) : null}
+        <div className="flex flex-col gap-3 pb-4 pl-[18px]">
+            <div className="flex flex-col gap-1.5 text-[13px]">
+                {run.pulls.map((pull) => {
+                    const label = pull.taskTitle?.trim() || pull.title?.trim() || null
+                    return (
+                        <div key={pull.url} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <a href={pull.url} target="_blank" rel="noreferrer" className="pw-underline text-[var(--app-fg)]">
+                                {t('bugReport.pullRequest')} #{pull.number}
+                            </a>
+                            {pull.sessionId ? (
+                                <Link
+                                    to="/sessions/$sessionId"
+                                    params={{ sessionId: pull.sessionId }}
+                                    className="pw-underline text-[var(--app-fg)]"
+                                >
+                                    {t('deploy.sourceSession')}
+                                </Link>
+                            ) : null}
+                            {label && run.pulls.length > 1 ? (
+                                <span className="truncate text-[var(--app-hint)]">{label}</span>
+                            ) : null}
+                        </div>
+                    )
+                })}
             </div>
 
-            {run.steps.length > 0 ? (
-                <div className="flex flex-col gap-2">
-                    <span className={settingsFieldLabelClass}>{t('deploy.steps')}</span>
-                    <ol className="flex flex-col gap-2">
-                        {run.steps.map((step, index) => (
-                            <li key={`${step.key}-${index}`} className="flex gap-2.5 text-[13px]">
-                                <span aria-hidden="true" className={`mt-[7px] inline-block h-1.5 w-1.5 shrink-0 rounded-full ${STEP_DOTS[step.status]}`} />
-                                <span className="min-w-0 flex-1">
-                                    <span className="flex items-baseline gap-2">
-                                        <span className={step.status === 'failed' ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}>{step.label}</span>
-                                        <span className="text-xs text-[var(--app-hint)]">{step.status === 'skipped' ? t('deploy.skipped') : duration(step.startedAt, step.endedAt)}</span>
-                                    </span>
-                                    {step.detail ? (
-                                        <span className="mt-0.5 block whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]">{step.detail}</span>
-                                    ) : null}
-                                </span>
-                            </li>
-                        ))}
-                    </ol>
-                </div>
-            ) : null}
-
-            {run.error && run.status !== 'failed' && run.status !== 'rolled_back' ? (
-                <p className="whitespace-pre-wrap text-[13px] text-[var(--app-accent)]">{run.error}</p>
+            {run.error && run.status !== 'done' ? (
+                <p className="text-[13px] text-[var(--app-accent)]">{run.error.split('\n')[0]}</p>
             ) : null}
 
             {run.status === 'ready' ? (
@@ -120,6 +125,54 @@ function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUser
                         </Button>
                     </div>
                     {action.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{errorText(action.error, t('deploy.actionError'))}</div> : null}
+                </div>
+            ) : null}
+
+            {hasDetails ? (
+                <div>
+                    <button
+                        type="button"
+                        onClick={() => setShowDetails((prev) => !prev)}
+                        aria-expanded={showDetails}
+                        className="pw-eyebrow inline-flex items-center gap-2 text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
+                    >
+                        <span className="pw-plus" data-open={showDetails || undefined} aria-hidden="true" />
+                        {t('bugReport.detailsToggle')}
+                    </button>
+                    {showDetails ? (
+                        <div className="mt-2.5 flex flex-col gap-3 border-t border-[var(--app-border)] pt-2.5">
+                            {run.commit ? (
+                                <span className="text-xs text-[var(--app-hint)]">
+                                    {run.baseCommit ? `${run.baseCommit.slice(0, 8)} → ` : ''}{run.commit.slice(0, 8)}
+                                    {run.scope ? ` · ${t(`deploy.scope.${run.scope}`)}` : ''}
+                                </span>
+                            ) : null}
+                            {run.error && run.error.includes('\n') ? (
+                                <pre className="whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]">{run.error}</pre>
+                            ) : null}
+                            {run.steps.length > 0 ? (
+                                <div className="flex flex-col gap-2">
+                                    <span className={settingsFieldLabelClass}>{t('deploy.steps')}</span>
+                                    <ol className="flex flex-col gap-2">
+                                        {run.steps.map((step, index) => (
+                                            <li key={`${step.key}-${index}`} className="flex gap-2.5 text-[13px]">
+                                                <span aria-hidden="true" className={`mt-[7px] inline-block h-1.5 w-1.5 shrink-0 rounded-full ${STEP_DOTS[step.status]}`} />
+                                                <span className="min-w-0 flex-1">
+                                                    <span className="flex items-baseline gap-2">
+                                                        <span className={step.status === 'failed' ? 'text-[var(--app-accent)]' : 'text-[var(--app-fg)]'}>{step.label}</span>
+                                                        <span className="text-xs text-[var(--app-hint)]">{step.status === 'skipped' ? t('deploy.skipped') : duration(step.startedAt, step.endedAt)}</span>
+                                                    </span>
+                                                    {step.detail ? (
+                                                        <span className="mt-0.5 block whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]">{step.detail}</span>
+                                                    ) : null}
+                                                </span>
+                                            </li>
+                                        ))}
+                                    </ol>
+                                </div>
+                            ) : null}
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
         </div>
@@ -164,7 +217,7 @@ export function DeployRunList(props: { api: ApiClient | null; workspaceUserId: s
                                     <span aria-hidden="true" className={`inline-block h-1.5 w-1.5 shrink-0 rounded-full ${tone.dot}`} />
                                     <span className="min-w-0 flex-1">
                                         <span className="block truncate text-[15px] text-[var(--app-fg)]">
-                                            {run.pulls.map((pull) => `#${pull.number}`).join(' ') || t('deploy.noPulls')}
+                                            {formatRunHeadline(run.pulls, t('deploy.noPulls'))}
                                         </span>
                                         {run.error && (run.status === 'failed' || run.status === 'rolled_back') ? (
                                             <span className="mt-0.5 block truncate text-xs text-[var(--app-hint)]">{run.error.split('\n')[0]}</span>

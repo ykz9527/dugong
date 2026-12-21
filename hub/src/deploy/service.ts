@@ -2,9 +2,9 @@ import { DEPLOY_RUN_ACTIVE, type DeployPull, type DeployRunListResponse, type De
 import { DEPLOY_ACTOR, type BugReportUpdate } from '../bugReports/notify'
 
 export { DEPLOY_ACTOR }
-import { parseGitRemote } from '../gitHost'
+import { GIT_HOST_OWNER_NAMESPACE, parseGitRemote } from '../gitHost'
 import type { PushPayload } from '../push/pushService'
-import type { Store, StoredBugReport } from '../store'
+import type { Store, StoredBugReport, StoredTask } from '../store'
 import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
 import { readStoredPull } from '../sync/taskReview'
 
@@ -144,7 +144,36 @@ export class DeployService {
     }
 
     list(): DeployRunListResponse {
-        return { configured: true, paused: this.paused(), runs: this.deps.store.deployRuns.listRecent(10).map(toDeployRun) }
+        const runs = this.deps.store.deployRuns.listRecent(10).map(toDeployRun)
+        const needsHydration = runs.some((run) =>
+            run.pulls.some((pull) => !pull.taskTitle && !pull.title && !pull.sessionId)
+        )
+        if (!needsHydration) {
+            return { configured: true, paused: this.paused(), runs }
+        }
+        const taskByPrUrl = new Map<string, { task: StoredTask; prTitle: string | null }>()
+        for (const task of this.deps.store.tasks.list(GIT_HOST_OWNER_NAMESPACE, { includeArchived: true })) {
+            const pr = readStoredPull(task)
+            if (pr?.url) taskByPrUrl.set(pr.url, { task, prTitle: pr.title ?? null })
+        }
+        const hydrated = runs.map((run) => {
+            const fallbackReportText = run.reportIds.length > 0
+                ? this.deps.store.bugReports.get(run.reportIds[0])?.text?.slice(0, 80) ?? null
+                : null
+            return {
+                ...run,
+                pulls: run.pulls.map((pull) => {
+                    const matched = taskByPrUrl.get(pull.url)
+                    return {
+                        ...pull,
+                        title: pull.title ?? matched?.prTitle ?? null,
+                        taskTitle: pull.taskTitle ?? matched?.task.title ?? fallbackReportText,
+                        sessionId: pull.sessionId ?? matched?.task.currentSessionId ?? null
+                    }
+                })
+            }
+        })
+        return { configured: true, paused: this.paused(), runs: hydrated }
     }
 
     /** True when `pullUrl` points at the exact repository this deploy config builds and swaps. */
@@ -223,13 +252,22 @@ export class DeployService {
     }
 
     /**
-     * Mark `awaiting_deploy` reports as `deployed` automatically when their merged
-     * PR commit is already included in the live running hub build (e.g. after a
-     * manual deploy or a later release).
+     * Mark `awaiting_deploy` reports as `deployed` and settle historical `failed` /
+     * `rolled_back` deploy runs automatically when their merged PR commits are
+     * already included in the live running hub build.
      */
     async reconcileDeployed(): Promise<number> {
         if (!this.deps.isCommitLive) return 0
         const { store } = this.deps
+        const recentRuns = store.deployRuns.listRecent(20)
+        const mergeCommitByPrUrl = new Map<string, string>()
+        for (const run of recentRuns) {
+            for (const pull of run.pulls) {
+                if (pull.url && pull.mergeCommit && !mergeCommitByPrUrl.has(pull.url)) {
+                    mergeCommitByPrUrl.set(pull.url, pull.mergeCommit)
+                }
+            }
+        }
         let count = 0
         for (const report of store.bugReports.listAwaitingDeploy()) {
             if (!report.fix) continue
@@ -238,12 +276,31 @@ export class DeployService {
             if (!pull || pull.state !== 'merged' || !pull.mergeCommitSha) {
                 pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
             }
-            if (pull?.state !== 'merged' || !pull.mergeCommitSha) continue
-            const live = await this.deps.isCommitLive(pull.mergeCommitSha).catch(() => false)
+            const mergeCommit = (pull?.state === 'merged' ? pull.mergeCommitSha : null)
+                ?? (report.fix.pullRequestUrl ? mergeCommitByPrUrl.get(report.fix.pullRequestUrl) ?? null : null)
+            if (!mergeCommit) continue
+            const live = await this.deps.isCommitLive(mergeCommit).catch(() => false)
             if (!live) continue
-            console.log(`[deploy] Report ${report.id} (PR #${pull.number}) is already included in the live build`)
+            console.log(`[deploy] Report ${report.id} (${mergeCommit.slice(0, 8)}) is already included in the live build`)
             this.move(report, 'deployed', '当前在线版本已包含此修复')
             count += 1
+        }
+        for (const run of recentRuns) {
+            if ((run.status !== 'failed' && run.status !== 'rolled_back') || run.pulls.length === 0) continue
+            let allLive = true
+            for (const pull of run.pulls) {
+                const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
+                if (!live) {
+                    allLive = false
+                    break
+                }
+            }
+            if (!allLive) continue
+            if (store.deployRuns.transition(run.id, ['failed', 'rolled_back'], 'done', null, this.now())) {
+                store.deployRuns.markNotified(run.id, 'done')
+                console.log(`[deploy] Historical run ${run.id} (${pullsLabel(run)}) reconciled as live`)
+                count += 1
+            }
         }
         if (count > 0) this.deps.onChanged?.()
         return count
@@ -284,16 +341,29 @@ export class DeployService {
         if (pull.state === 'closed') return { ok: false, status: 409, error: '关联的 PR 已关闭，无法部署' }
 
         let mergedPull: DeployPull
+        const fixTask = store.tasks.get(report.fix.taskId)
         if (pull.state === 'open') {
             if (!this.deps.mergePull) {
                 return { ok: false, status: 409, error: '请先在 GitHub 合并 PR 后再部署' }
             }
             const merged = await this.deps.mergePull(report.fix.taskId)
             if (!merged.ok) return { ok: false, status: 409, error: merged.error }
-            mergedPull = merged.pull
+            mergedPull = {
+                ...merged.pull,
+                title: merged.pull.title ?? pull.title ?? null,
+                taskTitle: merged.pull.taskTitle ?? fixTask?.title ?? null,
+                sessionId: merged.pull.sessionId ?? fixTask?.currentSessionId ?? null
+            }
         } else {
             if (!pull.mergeCommitSha) return { ok: false, status: 409, error: '关联 PR 缺少合并提交号' }
-            mergedPull = { url: pull.url, number: pull.number, mergeCommit: pull.mergeCommitSha }
+            mergedPull = {
+                url: pull.url,
+                number: pull.number,
+                mergeCommit: pull.mergeCommitSha,
+                title: pull.title ?? null,
+                taskTitle: fixTask?.title ?? null,
+                sessionId: fixTask?.currentSessionId ?? null
+            }
         }
 
         if (this.deps.isCommitLive && await this.deps.isCommitLive(mergedPull.mergeCommit).catch(() => false)) {
@@ -336,7 +406,15 @@ export class DeployService {
             if (pull?.state !== 'merged' || !pull.mergeCommitSha) continue
             reports.push(report)
             if (!pulls.some((other) => other.mergeCommit === pull.mergeCommitSha)) {
-                pulls.push({ url: pull.url, number: pull.number, mergeCommit: pull.mergeCommitSha })
+                const task = store.tasks.get(report.fix.taskId)
+                pulls.push({
+                    url: pull.url,
+                    number: pull.number,
+                    mergeCommit: pull.mergeCommitSha,
+                    title: pull.title ?? null,
+                    taskTitle: task?.title ?? null,
+                    sessionId: task?.currentSessionId ?? null
+                })
             }
         }
         if (reports.length === 0) return { ok: false, status: 409, error: '没有已合并、等待部署的修复' }

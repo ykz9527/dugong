@@ -1026,7 +1026,10 @@ export function createTasksRoutes(options: {
                 const outcome = await deployer.startCheckForPull({
                     url: merged.value.url,
                     number: merged.value.number,
-                    mergeCommit: merged.value.mergeCommitSha
+                    mergeCommit: merged.value.mergeCommitSha,
+                    title: merged.value.title ?? null,
+                    taskTitle: current.title,
+                    sessionId: current.currentSessionId
                 })
                 deploy = outcome.ok
                     ? { started: true, runId: outcome.run.id }
