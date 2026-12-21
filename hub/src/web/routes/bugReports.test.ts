@@ -4,10 +4,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { SignJWT } from 'jose'
-import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest } from '@hapi/protocol'
+import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest, DeployBugReportResponse } from '@hapi/protocol'
 import { BugFixService } from '../../bugReports/fixer'
 import { LogRing } from '../../bugReports/logRing'
 import type { BugReportUpdate } from '../../bugReports/notify'
+import { DeployService } from '../../deploy/service'
 import { Store } from '../../store'
 import type { Session } from '../../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
@@ -343,5 +344,112 @@ describe('bug report routes', () => {
 
         const adminScope = await (await app.request(`/test-scope?workspaceUser=${kai.id}&taskId=${taskId}`, { headers: auth })).json() as { taskVisible: boolean; sessionVisible: boolean }
         expect(adminScope).toEqual({ taskVisible: false, sessionVisible: false })
+    })
+
+    it('exposes fixPullRequestState and runs one-click merge+deploy via POST /bug-reports/:id/deploy', async () => {
+        const dataDir = mkdtempSync(join(tmpdir(), 'hapi-bug-reports-deploy-'))
+        dirs.push(dataDir)
+        const store = new Store(':memory:')
+        const ring = new LogRing()
+        const launched: Array<{ runId: string; phase: string; autoDeploy?: boolean }> = []
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'fix math',
+            prompt: 'fix',
+            workdir: '/srv/dugong-bugfix',
+            spawn: { flavor: 'agy' },
+            machineId: 'm-1'
+        })
+        store.tasks.setPullRequest(task.id, 'default', {
+            url: 'https://github.com/ykz9527/dugong/pull/87',
+            number: 87,
+            state: 'open',
+            title: 'fix: math',
+            headBranch: 'bugfix-1',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            mergeCommitSha: null,
+            checkedAt: 10
+        })
+        const deployer = new DeployService({
+            store,
+            refreshPull: async () => ({
+                url: 'https://github.com/ykz9527/dugong/pull/87',
+                number: 87,
+                state: 'open',
+                title: 'fix: math',
+                headBranch: 'bugfix-1',
+                baseBranch: 'main',
+                isDraft: false,
+                mergeable: true,
+                checks: 'passing',
+                mergeCommitSha: null,
+                checkedAt: 10
+            }),
+            mergePull: async () => ({
+                ok: true,
+                pull: { url: 'https://github.com/ykz9527/dugong/pull/87', number: 87, mergeCommit: 'c'.repeat(40) }
+            }),
+            launch: async (runId, phase, options) => {
+                launched.push({ runId, phase, autoDeploy: options?.autoDeploy })
+                return { ok: true }
+            },
+            isRunning: async () => true,
+            cleanup: async () => {},
+            onReportUpdated: () => {},
+            notifyAdmins: async () => {},
+            sendToTask: async () => {}
+        })
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET))
+        app.route('/api', createBugReportRoutes({
+            store,
+            getSyncEngine: () => null,
+            dataDir,
+            hubLabel: 'hub-a',
+            admins: ['Kai'],
+            ring,
+            getDeployer: () => deployer
+        }))
+        const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/home/alice'] })
+        const auth = await headers('default')
+
+        const rep = store.bugReports.create({
+            namespace: 'default',
+            sourceHub: 'hub-a',
+            reporterId: alice.id,
+            reporterName: 'alice',
+            text: 'math formulas broken',
+            sessionId: null,
+            taskId: null,
+            screenshots: [],
+            context: {}
+        })
+        store.bugReports.setFix(rep.id, { taskId: task.id, startedAt: 1, cannotReproduce: 0, pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/87' })
+        store.bugReports.addEvent(rep.id, { status: 'awaiting_deploy', actorName: '自动修复' })
+
+        const listRes = await app.request(`/api/bug-reports?workspaceUser=${kai.id}&scope=all`, { headers: auth })
+        const listBody = await listRes.json() as BugReportListResponse
+        expect(listBody.reports[0]?.fixPullRequestState).toBe('open')
+
+        const forbidden = await app.request(`/api/bug-reports/${rep.id}/deploy`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: alice.id })
+        })
+        expect(forbidden.status).toBe(403)
+
+        const ok = await app.request(`/api/bug-reports/${rep.id}/deploy`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id })
+        })
+        expect(ok.status).toBe(200)
+        const body = await ok.json() as DeployBugReportResponse
+        expect(body.run?.status).toBe('checking')
+        expect(launched).toEqual([{ runId: body.run!.id, phase: 'check', autoDeploy: true }])
     })
 })

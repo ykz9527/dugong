@@ -112,6 +112,15 @@ function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUser
                     </div>
                     {action.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{errorText(action.error, t('deploy.actionError'))}</div> : null}
                 </div>
+            ) : run.status === 'failed' || run.status === 'rolled_back' ? (
+                <div className="flex flex-col gap-2">
+                    <div className="flex gap-2">
+                        <Button type="button" size="sm" variant="secondary" disabled={action.isPending} onClick={() => action.mutate({ kind: 'dismiss', runId: run.id })}>
+                            {t('deploy.dismiss')}
+                        </Button>
+                    </div>
+                    {action.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{errorText(action.error, t('deploy.actionError'))}</div> : null}
+                </div>
             ) : null}
         </div>
     )

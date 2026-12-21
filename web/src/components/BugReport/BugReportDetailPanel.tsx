@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import type { BugReportStatus } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
-import { useBugReport } from '@/hooks/queries/useBugReports'
+import { useBugReport, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { openBugReport } from '@/lib/bugReportOpener'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
@@ -78,11 +78,16 @@ export function BugReportDetailPanel(props: {
 }) {
     const { t } = useTranslation()
     const { data: report, isLoading, isError } = useBugReport(props.api, props.reportId, props.workspaceUserId)
-    const tone = report ? getBugReportStatusTone(report.status, 'reporter') : null
+    const deploys = useDeployRuns(props.isAdmin ? props.api : null, props.workspaceUserId)
+    const tone = report ? getBugReportStatusTone(report.status, props.isAdmin ? 'admin' : 'reporter') : null
     const statusText = report
         ? (report.forwarding === 'pending' && report.status === 'received'
             ? t('bugReport.waitingForward')
-            : t(`bugReport.status.${report.status}`))
+            : report.status === 'awaiting_deploy' && report.fix?.pullRequestState === 'open'
+                ? t('bugReport.prAwaitingMerge')
+                : report.status === 'awaiting_deploy' && report.fix?.pullRequestState === 'merged'
+                    ? t('bugReport.readyToDeploy')
+                    : t(`bugReport.status.${report.status}`))
         : ''
     const isReporter = report
         ? (report.reporterId === null
@@ -145,7 +150,9 @@ export function BugReportDetailPanel(props: {
                                     workspaceUserId={props.workspaceUserId}
                                     isAdmin={props.isAdmin}
                                     isReporter={isReporter}
-                                    showAdminControls={false}
+                                    showAdminControls={props.isAdmin}
+                                    deployRuns={deploys.data?.runs}
+                                    deployConfigured={deploys.data?.configured}
                                     onNavigateSession={props.onClose}
                                 />
                             )}
@@ -153,7 +160,7 @@ export function BugReportDetailPanel(props: {
 
                         <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--app-rule)] px-5 py-4">
                             {props.isAdmin && report ? (
-                                <Button asChild size="sm">
+                                <Button asChild variant="outline" size="sm">
                                     <Link
                                         to="/console/reports"
                                         search={{ report: report.id }}

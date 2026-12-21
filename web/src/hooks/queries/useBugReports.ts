@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DEPLOY_RUN_ACTIVE, type AddBugReportEventRequest, type BugReport, type BugReportListResponse, type CreateBugReportRequest, type DeployRunListResponse, type ReplyBugReportRequest, type StartBugReportTaskRequest, type UpdateBugReportTriageRequest } from '@hapi/protocol'
+import { DEPLOY_RUN_ACTIVE, type AddBugReportEventRequest, type BugReport, type BugReportListResponse, type CreateBugReportRequest, type DeployBugReportRequest, type DeployRunListResponse, type ReplyBugReportRequest, type StartBugReportTaskRequest, type UpdateBugReportTriageRequest } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -85,6 +85,17 @@ export function useStartBugReportTask(api: ApiClient | null, id: string) {
     })
 }
 
+export function useDeployBugReport(api: ApiClient | null, id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: DeployBugReportRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return await api.deployBugReport(id, payload)
+        },
+        onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
 /** Admins only. Polls while a run is moving: the deploy process writes its steps as it goes. */
 export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | null) {
     return useQuery<DeployRunListResponse>({
@@ -102,7 +113,7 @@ export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | n
 export function useDeployAction(api: ApiClient | null, workspaceUserId: string | null) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm' | 'cancel'; runId: string }) => {
+        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm' | 'cancel' | 'dismiss'; runId: string }) => {
             if (!api) throw new Error('API unavailable')
             return (await api.deployAction(action, workspaceUserId)).run
         },

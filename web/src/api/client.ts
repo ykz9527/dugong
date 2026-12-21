@@ -96,6 +96,8 @@ import type {
     DeployRunListResponse,
     DeployRunResponse,
     CreateBugReportRequest,
+    DeployBugReportRequest,
+    DeployBugReportResponse,
     MessageDeliveryMode,
     ReplyBugReportRequest,
     StartBugReportTaskRequest,
@@ -2013,13 +2015,20 @@ export class ApiClient {
         })
     }
 
+    async deployBugReport(id: string, payload: DeployBugReportRequest): Promise<DeployBugReportResponse> {
+        return await this.request<DeployBugReportResponse>(`/api/bug-reports/${encodeURIComponent(id)}/deploy`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
     async getDeployRuns(workspaceUserId: string | null): Promise<DeployRunListResponse> {
         const query = workspaceUserId ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}` : ''
         return await this.request<DeployRunListResponse>(`/api/bug-reports/deploys${query}`)
     }
 
-    /** `check` starts a run over merged fixes; `confirm` and `cancel` answer a ready one. */
-    async deployAction(action: { kind: 'check' } | { kind: 'confirm' | 'cancel'; runId: string }, workspaceUserId: string | null): Promise<DeployRunResponse> {
+    /** `check` starts a run over merged fixes; `confirm`, `cancel`, and `dismiss` act on a run. */
+    async deployAction(action: { kind: 'check' } | { kind: 'confirm' | 'cancel' | 'dismiss'; runId: string }, workspaceUserId: string | null): Promise<DeployRunResponse> {
         const path = action.kind === 'check'
             ? '/api/bug-reports/deploys/check'
             : `/api/bug-reports/deploys/${encodeURIComponent(action.runId)}/${action.kind}`

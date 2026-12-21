@@ -14,7 +14,11 @@ function SidebarBugReportRow(props: {
     const tone = getBugReportStatusTone(report.status, 'reporter')
     const statusLabel = report.forwarding === 'pending' && report.status === 'received'
         ? t('bugReport.waitingForward')
-        : t(`bugReport.status.${report.status}`)
+        : report.status === 'awaiting_deploy' && report.fixPullRequestState === 'open'
+            ? t('bugReport.prAwaitingMerge')
+            : report.status === 'awaiting_deploy' && report.fixPullRequestState === 'merged'
+                ? t('bugReport.readyToDeploy')
+                : t(`bugReport.status.${report.status}`)
 
     return (
         <button

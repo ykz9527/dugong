@@ -6,6 +6,7 @@ import { parseGitRemote } from '../gitHost'
 import type { PushPayload } from '../push/pushService'
 import type { Store, StoredBugReport } from '../store'
 import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
+import { readStoredPull } from '../sync/taskReview'
 
 /**
  * One-tap deploys (design §4, level 3), the hub's half. Every few minutes it
@@ -39,7 +40,9 @@ const SYNC_MS = 15_000
 const STALE_MS = 2 * 60_000
 
 export type DeployPhase = 'check' | 'deploy'
+export type LaunchOptions = { autoDeploy?: boolean }
 export type LaunchResult = { ok: true } | { ok: false; message: string }
+export type MergePullResult = { ok: true; pull: DeployPull } | { ok: false; error: string }
 
 export type DeployServiceDeps = {
     store: Store
@@ -47,7 +50,11 @@ export type DeployServiceDeps = {
     repoSlug?: string | null
     /** Re-read a fix card's pull request from the forge. */
     refreshPull: (taskId: string) => Promise<TaskPullRequest | null>
-    launch: (runId: string, phase: DeployPhase) => Promise<LaunchResult>
+    /** Optional one-click squash-merge for an admin deploying an open report PR. */
+    mergePull?: (taskId: string) => Promise<MergePullResult>
+    /** Optional check for whether a merged PR commit is already included in the live hub build. */
+    isCommitLive?: (commitSha: string) => Promise<boolean>
+    launch: (runId: string, phase: DeployPhase, options?: LaunchOptions) => Promise<LaunchResult>
     isRunning: (runId: string, phase: DeployPhase) => Promise<boolean>
     /** Remove the build a run left behind. */
     cleanup: (run: StoredDeployRun) => Promise<void>
@@ -60,6 +67,10 @@ export type DeployServiceDeps = {
 }
 
 export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409 | 500; error: string }
+
+export type DeployReportResult =
+    | { ok: true; report: StoredBugReport; run: StoredDeployRun | null; alreadyLive?: boolean }
+    | { ok: false; status: 404 | 409 | 500; error: string }
 
 const DEPLOYED_NOTES: Record<DeployScope, string> = {
     web: '刷新页面后生效',
@@ -111,6 +122,7 @@ export class DeployService {
     start(): void {
         if (this.discoverTimer) return
         void this.sync()
+        void this.reconcileDeployed().catch((error) => console.warn('[deploy] Reconcile failed:', error))
         this.discoverTimer = setInterval(() => void this.discover(false), DISCOVER_MS)
         this.syncTimer = setInterval(() => void this.sync(), SYNC_MS)
     }
@@ -210,8 +222,107 @@ export class DeployService {
         }
     }
 
+    /**
+     * Mark `awaiting_deploy` reports as `deployed` automatically when their merged
+     * PR commit is already included in the live running hub build (e.g. after a
+     * manual deploy or a later release).
+     */
+    async reconcileDeployed(): Promise<number> {
+        if (!this.deps.isCommitLive) return 0
+        const { store } = this.deps
+        let count = 0
+        for (const report of store.bugReports.listAwaitingDeploy()) {
+            if (!report.fix) continue
+            const task = store.tasks.get(report.fix.taskId)
+            let pull = task ? readStoredPull(task) : null
+            if (!pull || pull.state !== 'merged' || !pull.mergeCommitSha) {
+                pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
+            }
+            if (pull?.state !== 'merged' || !pull.mergeCommitSha) continue
+            const live = await this.deps.isCommitLive(pull.mergeCommitSha).catch(() => false)
+            if (!live) continue
+            console.log(`[deploy] Report ${report.id} (PR #${pull.number}) is already included in the live build`)
+            this.move(report, 'deployed', '当前在线版本已包含此修复')
+            count += 1
+        }
+        if (count > 0) this.deps.onChanged?.()
+        return count
+    }
+
+    /**
+     * Admin one-click ship for a single `awaiting_deploy` report:
+     * merges its PR if still open, marks it deployed immediately if already live,
+     * confirms an existing ready build, or launches `check --auto-deploy`.
+     */
+    async deployReport(reportId: string): Promise<DeployReportResult> {
+        const { store } = this.deps
+        const report = store.bugReports.get(reportId)
+        if (!report) return { ok: false, status: 404, error: 'Bug report not found' }
+        if (report.forwarding !== null) return { ok: false, status: 409, error: 'This report is handled on the center hub' }
+        if (report.status !== 'awaiting_deploy' || !report.fix) {
+            return { ok: false, status: 409, error: '该报告当前不在待部署状态' }
+        }
+
+        const recentRuns = store.deployRuns.listRecent(10)
+        const matchesReport = (run: StoredDeployRun) =>
+            run.reportIds.includes(report.id)
+            || Boolean(report.fix?.pullRequestUrl && run.pulls.some((pull) => pull.url === report.fix?.pullRequestUrl))
+
+        const readyMatch = recentRuns.find((run) => run.status === 'ready' && matchesReport(run))
+        if (readyMatch) {
+            const confirmed = await this.confirm(readyMatch.id)
+            if (!confirmed.ok) return confirmed
+            return { ok: true, report: store.bugReports.get(report.id) ?? report, run: confirmed.run }
+        }
+        const activeMatch = recentRuns.find((run) => DEPLOY_RUN_ACTIVE.includes(run.status) && matchesReport(run))
+        if (activeMatch) {
+            return { ok: true, report, run: activeMatch }
+        }
+
+        const pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
+        if (!pull) return { ok: false, status: 409, error: '未找到关联的 PR' }
+        if (pull.state === 'closed') return { ok: false, status: 409, error: '关联的 PR 已关闭，无法部署' }
+
+        let mergedPull: DeployPull
+        if (pull.state === 'open') {
+            if (!this.deps.mergePull) {
+                return { ok: false, status: 409, error: '请先在 GitHub 合并 PR 后再部署' }
+            }
+            const merged = await this.deps.mergePull(report.fix.taskId)
+            if (!merged.ok) return { ok: false, status: 409, error: merged.error }
+            mergedPull = merged.pull
+        } else {
+            if (!pull.mergeCommitSha) return { ok: false, status: 409, error: '关联 PR 缺少合并提交号' }
+            mergedPull = { url: pull.url, number: pull.number, mergeCommit: pull.mergeCommitSha }
+        }
+
+        if (this.deps.isCommitLive && await this.deps.isCommitLive(mergedPull.mergeCommit).catch(() => false)) {
+            const moved = this.move(report, 'deployed', '当前在线版本已包含此修复')
+            this.deps.onChanged?.()
+            return { ok: true, report: moved, run: null, alreadyLive: true }
+        }
+
+        const busy = this.busy()
+        if (busy) return { ok: false, status: 409, error: busyDeployError(busy) }
+
+        const run = store.deployRuns.create({ reportIds: [report.id], pulls: [mergedPull] }, this.now())
+        console.log(`[deploy] One-click auto-deploy run ${run.id} for report ${report.id} (${pullsLabel(run)})`)
+        const launched = await this.deps.launch(run.id, 'check', { autoDeploy: true })
+        if (!launched.ok) {
+            const error = `没能启动部署进程：${launched.message}`
+            store.deployRuns.transition(run.id, ['checking'], 'failed', error, this.now())
+            this.deps.onChanged?.()
+            void this.sync()
+            return { ok: false, status: 500, error }
+        }
+        this.deps.onChanged?.()
+        void this.sync()
+        return { ok: true, report: store.bugReports.get(report.id) ?? report, run: store.deployRuns.get(run.id) ?? run }
+    }
+
     private async discoverNow(manual: boolean): Promise<DeployActionResult> {
         const { store } = this.deps
+        await this.reconcileDeployed().catch((error) => console.warn('[deploy] Reconcile failed:', error))
         const busy = this.busy()
         if (busy) return { ok: false, status: 409, error: busyDeployError(busy) }
         if (!manual && this.paused()) return { ok: false, status: 409, error: '上次部署回滚了，自动检查已暂停' }
@@ -272,6 +383,19 @@ export class DeployService {
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
+    /** Dismiss a historical `failed` / `rolled_back` run so it stops demanding attention. */
+    async dismiss(runId: string): Promise<DeployActionResult> {
+        const { store } = this.deps
+        const run = store.deployRuns.get(runId)
+        if (!run) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (!store.deployRuns.transition(runId, ['failed', 'rolled_back'], 'cancelled', run.error, this.now())) {
+            return { ok: false, status: 409, error: '只能关闭失败或已回滚的部署记录' }
+        }
+        store.deployRuns.markNotified(runId, 'cancelled')
+        this.deps.onChanged?.()
+        return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
+    }
+
     /** Follow the runs. Coalesces; a call during a pass gets one more pass. */
     sync(): Promise<void> {
         if (this.syncing) {
@@ -304,7 +428,11 @@ export class DeployService {
         for (const run of store.deployRuns.listRecent(10)) {
             if (!DEPLOY_RUN_ACTIVE.includes(run.status) || now - run.updatedAt < STALE_MS) continue
             const phase: DeployPhase = run.status === 'checking' ? 'check' : 'deploy'
-            if (await this.deps.isRunning(run.id, phase)) continue
+            // Auto-deploy runs both phases inside the `check` systemd unit.
+            const active = phase === 'check'
+                ? await this.deps.isRunning(run.id, 'check')
+                : (await this.deps.isRunning(run.id, 'deploy')) || (await this.deps.isRunning(run.id, 'check'))
+            if (active) continue
             console.warn(`[deploy] Run ${run.id} stopped without finishing`)
             store.deployRuns.transition(run.id, [run.status], 'failed',
                 phase === 'check' ? '检查进程意外结束' : '部署进程意外结束，程序可能已经换了一半，需要人工检查', now)
