@@ -1,5 +1,7 @@
 import { DEPLOY_RUN_ACTIVE, type DeployPull, type DeployRunListResponse, type DeployScope, type TaskPullRequest } from '@hapi/protocol'
-import type { BugReportUpdate } from '../bugReports/notify'
+import { DEPLOY_ACTOR, type BugReportUpdate } from '../bugReports/notify'
+
+export { DEPLOY_ACTOR }
 import { parseGitRemote } from '../gitHost'
 import type { PushPayload } from '../push/pushService'
 import type { Store, StoredBugReport } from '../store'
@@ -13,8 +15,6 @@ import { toDeployRun, type StoredDeployRun } from '../store/deployRunStore'
  * to deploy, tells reporters it is live, sends a rolled-back fix back to its
  * card.
  */
-
-export const DEPLOY_ACTOR = '自动部署'
 
 /** Resolve `<host>/<owner>/<repo>` from `repoDir`'s `origin` remote, or null if unreadable. */
 export function resolveDeployRepoSlug(repoDir: string): string | null {
@@ -316,7 +316,11 @@ export class DeployService {
     private move(report: StoredBugReport, status: StoredBugReport['status'], note: string | null): StoredBugReport {
         const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: DEPLOY_ACTOR }, this.now())
         if (!updated) return report
-        this.deps.onReportUpdated(updated, { status: updated.status !== report.status ? updated.status : undefined, note })
+        this.deps.onReportUpdated(updated, {
+            status: updated.status !== report.status ? updated.status : undefined,
+            note,
+            source: 'system'
+        })
         return updated
     }
 

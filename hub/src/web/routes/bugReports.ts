@@ -21,7 +21,7 @@ import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { buildBugReportContext } from '../../bugReports/context'
 import { hubLogRing, type LogRing } from '../../bugReports/logRing'
-import type { BugReportUpdate } from '../../bugReports/notify'
+import { matchesBugAdmin, readBugAdmins, type BugReportUpdate } from '../../bugReports/notify'
 import { readScreenshot, writeScreenshots } from '../../bugReports/screenshots'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport } from '../../store'
@@ -51,12 +51,7 @@ import { toDeployRun } from '../../store/deployRunStore'
 
 const HOURLY_LIMIT = 30
 
-export function readBugAdmins(env: NodeJS.ProcessEnv = process.env): string[] | null {
-    const raw = env.DUGONG_BUG_ADMINS?.trim()
-    if (!raw) return null
-    const entries = raw.split(',').map((entry) => entry.trim()).filter((entry) => entry.length > 0)
-    return entries.length > 0 ? entries : null
-}
+export { readBugAdmins }
 
 export type BugReportRoutesOptions = {
     store: Store
@@ -140,7 +135,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         const user = workspaceUserId ? store.workspaceUsers.get(workspaceUserId, namespace) : null
         const isAdmin = namespace === GIT_HOST_OWNER_NAMESPACE && (
             admins === null
-            || (user !== null && (admins.includes(user.id) || admins.includes(user.name)))
+            || (user !== null && matchesBugAdmin(user, admins))
         )
         return { namespace, user, isAdmin }
     }
@@ -319,7 +314,9 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         }
         options.onUpdated?.(row, {
             status: row.status !== before.status ? row.status : undefined,
-            note: parsed.data.note ?? null
+            note: parsed.data.note ?? null,
+            source: 'admin',
+            actorUserId: viewer.user?.id ?? null
         })
         const response: BugReportResponse = { report: toReport(row, true) }
         return c.json(response)
@@ -398,7 +395,12 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         let updated = store.bugReports.get(row.id) ?? row
         if (classification === 'dugong_bug' && deadEnd) {
             updated = store.bugReports.addEvent(row.id, { status: 'queued', actorName }) ?? updated
-            options.onUpdated?.(updated, { status: 'queued', note: null })
+            options.onUpdated?.(updated, {
+                status: 'queued',
+                note: null,
+                source: 'admin',
+                actorUserId: viewer.user?.id ?? null
+            })
         }
         return c.json({ report: toReport(updated, true) } satisfies BugReportResponse)
     })

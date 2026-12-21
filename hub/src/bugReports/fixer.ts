@@ -4,7 +4,9 @@ import type { Store, StoredBugReport } from '../store'
 import type { StoredBugFix } from '../store/bugReportStore'
 import { readStoredPull } from '../sync/taskReview'
 import { buildFixPrompt, buildFixPullBody, buildReplyMessage } from './fixPrompt'
-import type { BugReportUpdate } from './notify'
+import { FIX_ACTOR, type BugReportUpdate } from './notify'
+
+export { FIX_ACTOR }
 
 /**
  * Fix cards (design §3): a queued dugong bug gets a task card in the dugong
@@ -13,8 +15,6 @@ import type { BugReportUpdate } from './notify'
  * hub pushes its branch and opens the pull request. One card at a time, a few
  * a day.
  */
-
-export const FIX_ACTOR = '自动修复'
 
 const TICK_MS = 5 * 60_000
 const ACTIVE: readonly BugReportStatus[] = ['reproducing', 'fixing']
@@ -237,10 +237,20 @@ export class BugFixService {
         return this.deps.now?.() ?? Date.now()
     }
 
-    private move(report: StoredBugReport, status: BugReportStatus, note: string | null): StoredBugReport {
+    private move(
+        report: StoredBugReport,
+        status: BugReportStatus,
+        note: string | null,
+        adminReason?: string | null
+    ): StoredBugReport {
         const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: FIX_ACTOR }, this.now())
         if (!updated) return report
-        this.deps.onUpdated(updated, { status: updated.status !== report.status ? updated.status : undefined, note })
+        this.deps.onUpdated(updated, {
+            status: updated.status !== report.status ? updated.status : undefined,
+            note,
+            source: 'system',
+            ...(adminReason ? { adminReason } : {})
+        })
         return updated
     }
 
@@ -336,7 +346,11 @@ export class BugFixService {
                 const fix: StoredBugFix = { ...report.fix, cannotReproduce: report.fix.cannotReproduce + 1 }
                 store.bugReports.setFix(report.id, fix)
                 if (fix.cannotReproduce >= 2 || !request.question) {
-                    this.move(report, 'needs_human', null)
+                    this.move(
+                        report,
+                        'needs_human',
+                        fix.cannotReproduce >= 2 ? '多次无法复现，交给管理员' : '无法复现，交给管理员'
+                    )
                     void this.kick()
                     return { ok: true, message: 'Recorded. An admin takes it from here. Stop now.' }
                 }
@@ -344,7 +358,7 @@ export class BugFixService {
                 return { ok: true, message: 'Recorded and your question was sent to the reporter. Stop now; if they answer, the answer arrives here as a new message.' }
             }
             case 'needs_human':
-                this.move(report, 'needs_human', null)
+                this.move(report, 'needs_human', '自动修复请求人工接管', request.evidence)
                 void this.kick()
                 return { ok: true, message: 'Recorded. An admin takes it from here. Stop now.' }
             case 'fixed': {
@@ -372,7 +386,7 @@ export class BugFixService {
             await this.deps.sendToTask(report.fix.taskId, buildReplyMessage(text))
         } catch (error) {
             console.warn(`[bugReports] Passing a reply to fix card ${report.fix.taskId} failed:`, error)
-            this.move(moved, 'needs_human', null)
+            this.move(moved, 'needs_human', '转发回复到修复卡失败，交给管理员')
         }
     }
 
