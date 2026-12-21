@@ -243,21 +243,80 @@ describe('one-tap deploys', () => {
         expect(running.has(`${result.run.id}-check`)).toBe(true)
     })
 
-    it('reconciles awaiting_deploy reports already included in the live build and dismisses failed runs', async () => {
+    it('reconciles awaiting_deploy reports and historical failed runs already in the live build, and hydrates task metadata', async () => {
         const liveSha = '36'.padEnd(40, 'a')
-        const { store, service, merged } = setup({
-            isCommitLive: async (sha) => sha === liveSha
+        const liveSha88 = '88'.padEnd(40, 'b')
+        const { store, service, pushes } = setup({
+            refreshPull: async () => null,
+            isCommitLive: async (sha) => sha === liveSha || sha === liveSha88
         })
-        const oldReport = awaitingDeploy(store, 'already shipped', '36')
-        merged.add('36')
+        // Task row deleted for old report #36, so reconcile falls back to deploy_runs.pulls mergeCommit.
+        const oldReport = awaitingDeploy(store, 'already shipped', 'deleted-task-36')
+        store.bugReports.setFix(oldReport.id, {
+            taskId: 'deleted-task-36',
+            startedAt: 1,
+            cannotReproduce: 0,
+            pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/36'
+        })
+        const staleRun36 = store.deployRuns.create({
+            reportIds: [oldReport.id],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/36', number: 36, mergeCommit: liveSha }]
+        }, 1_000_000)
+        store.deployRuns.transition(staleRun36.id, ['checking'], 'failed', 'policy gate')
 
-        expect(await service.reconcileDeployed()).toBe(1)
+        // Task row exists for PR #88: list() should hydrate taskTitle, pr title, and sessionId.
+        const task88 = store.tasks.create({
+            namespace: 'default',
+            title: 'Surface reports in sidebar',
+            prompt: 'do it',
+            workdir: '/srv/dugong',
+            spawn: { flavor: 'agy' },
+            machineId: 'm-1'
+        })
+        store.sessions.getOrCreateSession('sess-88', { path: '/srv/dugong', host: 'h' }, null, 'default', undefined, undefined, undefined, 'sess-88')
+        const run88 = store.tasks.startRun({ taskId: task88.id, namespace: 'default', origin: 'user' })
+        if (run88.outcome !== 'started') throw new Error('expected started run')
+        store.tasks.attachRunSession(run88.run.id, 'sess-88')
+        store.tasks.setPullRequest(task88.id, 'default', {
+            url: 'https://github.com/ykz9527/dugong/pull/88',
+            number: 88,
+            state: 'merged',
+            title: 'feat(web,hub): surface bug reports',
+            headBranch: 'feat-88',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: null,
+            checks: 'passing',
+            mergeCommitSha: liveSha88,
+            checkedAt: 10
+        })
+        const staleRun88 = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/88', number: 88, mergeCommit: liveSha88 }]
+        }, 1_000_001)
+        store.deployRuns.transition(staleRun88.id, ['checking'], 'failed', 'policy gate')
+
+        expect(await service.reconcileDeployed()).toBe(3)
         expect(store.bugReports.get(oldReport.id)?.status).toBe('deployed')
+        expect(store.deployRuns.get(staleRun36.id)).toMatchObject({ status: 'done', error: null })
+        expect(store.deployRuns.get(staleRun88.id)).toMatchObject({ status: 'done', error: null })
+        // Historical reconciliations must stay quiet (no spurious push on restart).
+        await service.sync()
+        expect(pushes).toHaveLength(0)
 
-        const failedRun = store.deployRuns.create({ reportIds: [], pulls: [] }, 1_000_000)
-        store.deployRuns.transition(failedRun.id, ['checking'], 'failed', 'policy gate')
-        const dismissed = await service.dismiss(failedRun.id)
+        const listed = service.list()
+        const hydrated88 = listed.runs.find((run) => run.id === staleRun88.id)
+        expect(hydrated88?.pulls[0]).toMatchObject({
+            number: 88,
+            title: 'feat(web,hub): surface bug reports',
+            taskTitle: 'Surface reports in sidebar',
+            sessionId: 'sess-88'
+        })
+
+        const stillFailed = store.deployRuns.create({ reportIds: [], pulls: [] }, 1_000_002)
+        store.deployRuns.transition(stillFailed.id, ['checking'], 'failed', 'unrelated error')
+        const dismissed = await service.dismiss(stillFailed.id)
         expect(dismissed.ok).toBe(true)
-        expect(store.deployRuns.get(failedRun.id)?.status).toBe('cancelled')
+        expect(store.deployRuns.get(stillFailed.id)?.status).toBe('cancelled')
     })
 })

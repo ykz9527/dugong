@@ -1025,6 +1025,7 @@ export default {
   'bugReport.stage.deployed': 'Live',
   'deploy.section': 'Deploys',
   'deploy.historyToggle': 'Deploy history',
+  'deploy.sourceSession': 'Source session',
   'deploy.dismiss': 'Dismiss',
   'deploy.check': 'Check merged fixes',
   'deploy.paused': 'The last deploy was rolled back. Automatic checks resume after you start one.',

@@ -1029,6 +1029,7 @@ export default {
   'bugReport.stage.deployed': '已上线',
   'deploy.section': '部署',
   'deploy.historyToggle': '部署记录',
+  'deploy.sourceSession': '原会话',
   'deploy.dismiss': '忽略',
   'deploy.check': '检查已合并的修复',
   'deploy.paused': '上次部署回滚了，自动检查已暂停；手动检查一次后恢复。',

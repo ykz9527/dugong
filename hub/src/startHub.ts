@@ -800,12 +800,16 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             if (!result.value.mergeCommitSha) {
                 return { ok: false, error: '合并后未获取到合并提交号' }
             }
+            const fixTask = store.tasks.get(taskId)
             return {
                 ok: true,
                 pull: {
                     url: result.value.url,
                     number: result.value.number,
-                    mergeCommit: result.value.mergeCommitSha
+                    mergeCommit: result.value.mergeCommitSha,
+                    title: result.value.title ?? null,
+                    taskTitle: fixTask?.title ?? null,
+                    sessionId: fixTask?.currentSessionId ?? null
                 }
             }
         },

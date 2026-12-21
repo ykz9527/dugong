@@ -6,6 +6,7 @@ import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { BugReportDetailPanel } from './BugReportDetailPanel'
 import { BugReportList } from './BugReportList'
+import { DeployRunList } from './DeployRunList'
 import { countAttentionDeployRuns } from './bugReportStatus'
 
 vi.mock('@tanstack/react-router', () => ({
@@ -180,5 +181,45 @@ describe('BugReportList simplified admin workflow', () => {
         expect(countAttentionDeployRuns(runs)).toBe(2)
         expect(countAttentionDeployRuns(runs, new Set(['rep-1']))).toBe(1)
         expect(countAttentionDeployRuns([makeDeployRun({ id: 'r-rb', status: 'rolled_back' })])).toBe(1)
+    })
+
+    it('renders human-readable PR titles, source session link, and Details toggle in DeployRunList', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const run = makeDeployRun({
+            id: 'run-88',
+            status: 'done',
+            error: null,
+            commit: '58ce778600000000000000000000000000000000',
+            pulls: [{
+                url: 'https://github.com/ykz9527/dugong/pull/88',
+                number: 88,
+                mergeCommit: '16c8063c00000000000000000000000000000000',
+                title: 'feat(web,hub): surface bug reports',
+                taskTitle: '问题报告入口改造',
+                sessionId: 'sess-88'
+            }],
+            steps: [{ key: 'build', label: '构建程序', status: 'ok', startedAt: 1000, endedAt: 2000, detail: 'ok' }]
+        })
+        const api = {
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [run] }))
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <DeployRunList api={api} workspaceUserId="u-admin" />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const rowBtn = await screen.findByRole('button', { name: /#88 · 问题报告入口改造/ })
+        fireEvent.click(rowBtn)
+        expect(screen.getByText('原会话')).toBeInTheDocument()
+        expect(screen.getByRole('link', { name: '查看改动 #88' })).toBeInTheDocument()
+        // Step details stay collapsed behind Details toggle.
+        expect(screen.queryByText('构建程序')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: '详情' }))
+        expect(screen.getByText('构建程序')).toBeInTheDocument()
     })
 })
