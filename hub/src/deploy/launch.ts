@@ -1,5 +1,5 @@
 import { homedir } from 'node:os'
-import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
+import { sendPushToBugAdmins, type BugReportPushSender } from '../bugReports/notify'
 import type { PushPayload } from '../push/pushService'
 import type { Store } from '../store'
 import type { DeployConfig } from './config'
@@ -59,20 +59,14 @@ export async function isDeployRunActive(runId: string, phase: DeployPhase): Prom
 }
 
 /**
- * Admins' devices (design §5.2). With no admin list every workspace user is
- * an admin, so every device in the owner namespace hears it.
+ * Admins' devices (design §5.2). Fails closed when `DUGONG_BUG_ADMINS` is
+ * unset so deploy prompts are never broadcast to ordinary non-admin users.
  */
 export async function notifyBugAdmins(
     store: Store,
-    push: { sendToNamespace: (namespace: string, payload: PushPayload) => Promise<void>; sendToWorkspaceUser: (namespace: string, id: string, payload: PushPayload) => Promise<number> },
+    push: BugReportPushSender,
     admins: string[] | null,
     payload: PushPayload
 ): Promise<void> {
-    if (admins === null) {
-        await push.sendToNamespace(GIT_HOST_OWNER_NAMESPACE, payload)
-        return
-    }
-    const users = store.workspaceUsers.list(GIT_HOST_OWNER_NAMESPACE)
-        .filter((user) => admins.includes(user.id) || admins.includes(user.name))
-    await Promise.all(users.map((user) => push.sendToWorkspaceUser(GIT_HOST_OWNER_NAMESPACE, user.id, payload)))
+    await sendPushToBugAdmins(push, { workspaceUsers: store.workspaceUsers, admins }, payload)
 }

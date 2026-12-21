@@ -14,8 +14,10 @@ import { readTitleProviderConfig } from '../sync/titleSuggestion'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import { isClaudeModelName } from './fixer'
 import { KNOWN_ISSUES } from './knownIssues'
-import type { BugReportUpdate } from './notify'
+import { TRIAGE_ACTOR, type BugReportUpdate } from './notify'
 import { computeBugSignature } from './signature'
+
+export { TRIAGE_ACTOR }
 
 /**
  * Triage (design §2), on the hub that owns reports (a center, or a hub that
@@ -40,7 +42,6 @@ import { computeBugSignature } from './signature'
  * `received` and is tried again later.
  */
 
-export const TRIAGE_ACTOR = '自动分诊'
 const DUPLICATE_WINDOW_MS = 14 * 24 * 60 * 60_000
 const RETRY_INTERVAL_MS = 10 * 60_000
 const MAX_PROMPT_CHARS = 24_000
@@ -354,7 +355,11 @@ export class BugTriageService {
             actorName: TRIAGE_ACTOR
         }, this.now())
         if (!updated) return
-        this.options.onUpdated(updated, { status: updated.status !== report.status ? updated.status : undefined, note })
+        this.options.onUpdated(updated, {
+            status: updated.status !== report.status ? updated.status : undefined,
+            note,
+            source: 'system'
+        })
     }
 
     async triage(reportId: string): Promise<void> {

@@ -6,6 +6,7 @@ import { Hono } from 'hono'
 import { SignJWT } from 'jose'
 import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest } from '@hapi/protocol'
 import { LogRing } from '../../bugReports/logRing'
+import type { BugReportUpdate } from '../../bugReports/notify'
 import { Store } from '../../store'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
 import { createBugReportRoutes } from './bugReports'
@@ -31,10 +32,20 @@ function setup(admins: string[] | null, retriage?: (id: string) => void) {
     dirs.push(dataDir)
     const store = new Store(':memory:')
     const ring = new LogRing()
+    const updates: BugReportUpdate[] = []
     const app = new Hono<WebAppEnv>()
     app.use('*', createAuthMiddleware(JWT_SECRET))
-    app.route('/api', createBugReportRoutes({ store, getSyncEngine: () => null, dataDir, hubLabel: '37.1', admins, ring, retriage }))
-    return { app, store, ring }
+    app.route('/api', createBugReportRoutes({
+        store,
+        getSyncEngine: () => null,
+        dataDir,
+        hubLabel: '37.1',
+        admins,
+        ring,
+        retriage,
+        onUpdated: (_report, update) => updates.push(update)
+    }))
+    return { app, store, ring, updates }
 }
 
 function report(overrides: Partial<CreateBugReportRequest> = {}): CreateBugReportRequest {
@@ -94,7 +105,7 @@ describe('bug report routes', () => {
     })
 
     it('lets only admins list everything, read the context and move reports along', async () => {
-        const { app, store } = setup(['Kai'])
+        const { app, store, updates } = setup(['Kai'])
         const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
         const lr = store.workspaceUsers.create({ namespace: 'team', name: 'lr', paths: ['/home/lr'] })
         const owner = await headers('default')
@@ -125,6 +136,9 @@ describe('bug report routes', () => {
         expect(updated.status).toBe('fixing')
         expect(updated.events.map((event) => [event.kind, event.actorName])).toEqual([
             ['created', 'lr'], ['status', 'Kai'], ['note', 'Kai']
+        ])
+        expect(updates).toEqual([
+            { status: 'fixing', note: '已定位', source: 'admin', actorUserId: kai.id }
         ])
 
         // A non-admin asking for everything gets their own list.

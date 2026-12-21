@@ -32,7 +32,7 @@ import { getOrCreateVapidKeys } from './config/vapidKeys'
 import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
 import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
-import { notifyFollowers, type BugReportUpdate } from './bugReports/notify'
+import { notifyBugReportUpdate, notifyFollowers, readBugAdmins, type BugReportUpdate } from './bugReports/notify'
 import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
 import { readDeployConfig } from './deploy/config'
@@ -40,7 +40,6 @@ import { cleanupBuild } from './deploy/run'
 import { DeployService, resolveDeployRepoSlug } from './deploy/service'
 import { buildHydratedTaskUpdatedEvent } from './handoff/taskSummaries'
 import { isDeployRunActive, launchDeployRun, notifyBugAdmins } from './deploy/launch'
-import { readBugAdmins } from './web/routes/bugReports'
 import { GIT_HOST_OWNER_NAMESPACE } from './gitHost'
 import { FcmService } from './fcm/fcmService'
 import { FcmNotificationChannel } from './fcm/fcmNotificationChannel'
@@ -696,20 +695,24 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
 
     // Bug reports (design §1.4, §2, §5): forward to a center if one is
-    // configured, otherwise triage here; push reporters (and those whose
-    // reports were folded in as duplicates) when a report moves.
+    // configured, otherwise triage here; route admin-attention states to
+    // configured admins and user-facing outcomes (e.g. `deployed`, `needs_info`,
+    // admin notes) to reporters and duplicate followers.
     let bugFixer: BugFixService | null = null
-    const notifyBugFollowers = (report: StoredBugReport, update: BugReportUpdate) => {
-        void notifyFollowers(pushService, store.bugReports.listDuplicatesOf(report.id), report, update)
+    const onBugReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
+        void notifyBugReportUpdate(pushService, store, readBugAdmins(), report, update)
         if (update.status === 'queued') void bugFixer?.kick()
+    }
+    const onForwardedReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
+        void notifyFollowers(pushService, store.bugReports.listDuplicatesOf(report.id), report, update)
     }
     const bugCenter = readBugCenterConfig()
     const bugForwarder = bugCenter
-        ? new BugReportForwarder({ store, dataDir: config.dataDir, center: bugCenter, onCenterUpdate: notifyBugFollowers })
+        ? new BugReportForwarder({ store, dataDir: config.dataDir, center: bugCenter, onCenterUpdate: onForwardedReportUpdated })
         : null
     const bugIntakeToken = process.env.DUGONG_BUG_INTAKE_TOKEN?.trim() || null
     const bugTriage = !bugForwarder && process.env.DUGONG_BUGFIX_DISABLED !== '1'
-        ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: notifyBugFollowers })
+        ? new BugTriageService({ store, backend: createTriageBackend(() => syncEngine), onUpdated: onBugReportUpdated })
         : null
     // Fix cards (design §3): only where triage runs and a checkout is configured.
     const bugfixConfig = bugTriage ? readBugfixConfig() : null
@@ -746,7 +749,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             if (result.outcome === 'ok') return { ok: true, url: result.value.url }
             return { ok: false, message: 'message' in result && typeof result.message === 'string' ? result.message : result.outcome }
         },
-        onUpdated: notifyBugFollowers
+        onUpdated: onBugReportUpdated
     }) : null
     if (bugFixer) {
         syncEngine.subscribe((event) => {
@@ -775,7 +778,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         }),
         isRunning: (runId, phase) => isDeployRunActive(runId, phase),
         cleanup: (run) => cleanupBuild(deploySetup.config, run),
-        onReportUpdated: notifyBugFollowers,
+        onReportUpdated: onBugReportUpdated,
         notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
         sendToTask: sendToFixCard
     }) : null
@@ -807,7 +810,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 void bugForwarder?.kick()
                 void bugTriage?.enqueue(report.id)
             },
-            onUpdated: notifyBugFollowers,
+            onUpdated: onBugReportUpdated,
             retriage: (reportId) => void bugTriage?.enqueue(reportId),
             forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined,
             relayToFix: (report, text) => void bugFixer?.relayReply(report, text),
@@ -822,6 +825,14 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     bugTriage?.start()
     bugFixer?.start()
     deployer?.start()
+    const configuredBugAdmins = readBugAdmins()
+    if (!bugCenter) {
+        if (configuredBugAdmins) {
+            console.log(`[Hub] Bug reports: admins (${configuredBugAdmins.join(', ')})`)
+        } else {
+            console.warn('[Hub] Bug reports: DUGONG_BUG_ADMINS not set; admin push notifications disabled')
+        }
+    }
     if (deploySetup) console.log(`[Hub] Bug reports: one-tap deploys per ${deploySetup.path}`)
     if (bugfixConfig) console.log(`[Hub] Bug reports: fix cards in ${bugfixConfig.repo} from ${bugfixConfig.baseRef}`)
     if (bugCenter) console.log(`[Hub] Bug reports: forwarded to ${bugCenter.url}`)

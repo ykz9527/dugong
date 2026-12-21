@@ -111,11 +111,23 @@ export async function stopProcessByPid(
     return { pid, wasAlive: true, stopped }
 }
 
+function readLogTail(logPath: string | undefined, maxChars = 1_500): string | null {
+    if (!logPath) return null
+    try {
+        const content = readFileSync(logPath, 'utf8').trim()
+        if (!content) return null
+        return content.length > maxChars ? `…\n${content.slice(-maxChars)}` : content
+    } catch {
+        return null
+    }
+}
+
 export async function waitForHttpReady(
     url: string,
     options?: {
         timeoutMs?: number
         pidToWatch?: number
+        logPath?: string
         check?: (res: Response) => boolean | Promise<boolean>
     }
 ): Promise<void> {
@@ -125,7 +137,12 @@ export async function waitForHttpReady(
 
     while (Date.now() < deadline) {
         if (options?.pidToWatch && !isPidAlive(options.pidToWatch)) {
-            throw new Error(`Process ${options.pidToWatch} exited before ${url} became ready`)
+            const tail = readLogTail(options.logPath)
+            throw new Error(
+                tail
+                    ? `Process ${options.pidToWatch} exited before ${url} became ready\n--- log (${options.logPath}) ---\n${tail}`
+                    : `Process ${options.pidToWatch} exited before ${url} became ready`
+            )
         }
         try {
             const res = await fetch(url, { signal: AbortSignal.timeout(1_500) })
@@ -138,5 +155,10 @@ export async function waitForHttpReady(
         await new Promise((resolve) => setTimeout(resolve, 200))
     }
 
-    throw new Error(`Timed out waiting for ${url} (${lastError})`)
+    const tail = readLogTail(options?.logPath)
+    throw new Error(
+        tail
+            ? `Timed out waiting for ${url} (${lastError})\n--- log (${options?.logPath}) ---\n${tail}`
+            : `Timed out waiting for ${url} (${lastError})`
+    )
 }

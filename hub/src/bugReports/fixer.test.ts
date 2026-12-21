@@ -164,6 +164,26 @@ describe('bug fix cards', () => {
 
         await fixer.progress(sessionId, { stage: 'cannot_reproduce', evidence: 'still no', question: '还有吗？' })
         expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+        expect(store.bugReports.listEvents(report.id).at(-1)?.note).toBe('多次无法复现，交给管理员')
+    })
+
+    it('passes adminReason when a fix card explicitly requests human takeover', async () => {
+        const { store, fixer, updates } = setup()
+        const report = queued(store, '需要改数据库结构', 'S2')
+        await fixer.kick()
+        const taskId = store.bugReports.get(report.id)?.fix?.taskId as string
+        const sessionId = attachSession(store, taskId)
+
+        const outcome = await fixer.progress(sessionId, { stage: 'needs_human', evidence: 'Requires schema migration v49' })
+        expect(outcome).toMatchObject({ ok: true })
+        expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+        expect(store.bugReports.listEvents(report.id).at(-1)?.note).toBe('自动修复请求人工接管')
+        expect(updates.at(-1)?.update).toMatchObject({
+            status: 'needs_human',
+            note: '自动修复请求人工接管',
+            source: 'system',
+            adminReason: 'Requires schema migration v49'
+        })
     })
 
     it('hands over a card that runs too long or whose session ends without a word', async () => {

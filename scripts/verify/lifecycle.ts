@@ -77,9 +77,15 @@ async function spawnIsolatedHub(options: {
     })
     await waitForHttpReady(`http://127.0.0.1:${options.hubPort}/health`, {
         timeoutMs: options.timeoutMs,
-        pidToWatch: pid
+        pidToWatch: pid,
+        logPath: options.logPath
     })
     return { pid, startedAt }
+}
+
+function isPortBindConflict(error: unknown): boolean {
+    const message = error instanceof Error ? error.message : String(error)
+    return /EADDRINUSE|address already in use|Is port \d+ in use/i.test(message)
 }
 
 export async function startVerifyEnvironment(options?: {
@@ -154,12 +160,12 @@ export async function startVerifyEnvironment(options?: {
 
     const dbPath = join(homeDir, 'dugong.db')
     const token = randomBytes(24).toString('base64url')
-    const hubPort = await allocateFreePort()
-    const webPort = mode === 'dev'
+    let hubPort = await allocateFreePort()
+    let webPort = mode === 'dev'
         ? await allocateFreePort(new Set([...FORBIDDEN_ONLINE_PORTS, hubPort]))
         : hubPort
-    const hubUrl = `http://127.0.0.1:${hubPort}`
-    const webUrl = `http://127.0.0.1:${webPort}`
+    let hubUrl = `http://127.0.0.1:${hubPort}`
+    let webUrl = `http://127.0.0.1:${webPort}`
     const hubLogPath = join(logsDir, 'hub.log')
     const webLogPath = mode === 'dev' ? join(logsDir, 'web.log') : null
     const driverLogPath = join(logsDir, 'driver.log')
@@ -180,18 +186,38 @@ export async function startVerifyEnvironment(options?: {
             })
         }
 
-        const hubSpawn = await spawnIsolatedHub({
-            repoRoot,
-            homeDir,
-            dbPath,
-            hubPort,
-            publicUrl: webUrl,
-            corsOrigins: Array.from(new Set([webUrl, hubUrl])),
-            token,
-            pilotUsers,
-            logPath: hubLogPath,
-            timeoutMs
-        })
+        const triedHubPorts = new Set<number>([...FORBIDDEN_ONLINE_PORTS, ...(mode === 'dev' ? [webPort] : [])])
+        let hubSpawn: { pid: number; startedAt: number } | null = null
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+            triedHubPorts.add(hubPort)
+            try {
+                hubSpawn = await spawnIsolatedHub({
+                    repoRoot,
+                    homeDir,
+                    dbPath,
+                    hubPort,
+                    publicUrl: webUrl,
+                    corsOrigins: Array.from(new Set([webUrl, hubUrl])),
+                    token,
+                    pilotUsers,
+                    logPath: hubLogPath,
+                    timeoutMs
+                })
+                break
+            } catch (error) {
+                if (!isPortBindConflict(error) || attempt === 2) throw error
+                hubPort = await allocateFreePort(triedHubPorts)
+                hubUrl = `http://127.0.0.1:${hubPort}`
+                if (mode !== 'dev') {
+                    webPort = hubPort
+                    webUrl = hubUrl
+                }
+                rmSync(hubLogPath, { force: true })
+            }
+        }
+        if (!hubSpawn) {
+            throw new Error('Failed to start isolated hub')
+        }
         hubPid = hubSpawn.pid
 
         if (mode === 'dev') {
@@ -205,7 +231,8 @@ export async function startVerifyEnvironment(options?: {
             })
             await waitForHttpReady(`${webUrl}/`, {
                 timeoutMs,
-                pidToWatch: webPid
+                pidToWatch: webPid,
+                logPath: webLogPath ?? undefined
             })
         }
 
@@ -243,6 +270,7 @@ export async function startVerifyEnvironment(options?: {
             await waitForHttpReady(`${driverUrl}/health`, {
                 timeoutMs,
                 pidToWatch: driverPid,
+                logPath: driverLogPath,
                 check: async () => {
                     const res = await fetch(`${driverUrl}/health`, {
                         headers: { 'x-verify-secret': driverSecret },

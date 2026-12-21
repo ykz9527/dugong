@@ -6,7 +6,11 @@ import type {
     BugReportScreenshotType
 } from '@hapi/protocol'
 import type { Store, StoredBugReport } from '../store'
-import type { BugReportUpdate } from './notify'
+import {
+    isSystemBugReportActor,
+    REPORTER_NOTIFY_STATUSES,
+    type BugReportUpdate
+} from './notify'
 import { readScreenshot } from './screenshots'
 
 /**
@@ -187,14 +191,48 @@ export class BugReportForwarder {
             const added = store.bugReports.mirrorCenter(local.id, remote.status, remote.events)
             const statusChanged = remote.status !== local.status
             if (!statusChanged && added.length === 0) continue
-            // The reporter's own reply comes back too; it is not news to them.
-            const lastNote = [...added].reverse().find((event) => event.kind === 'note' && event.note)?.note ?? null
+            let lastStatusIndex = -1
+            for (let i = added.length - 1; i >= 0; i -= 1) {
+                if (added[i]?.kind === 'status') {
+                    lastStatusIndex = i
+                    break
+                }
+            }
+            const lastStatusEvent = lastStatusIndex >= 0 ? added[lastStatusIndex] : undefined
+            // Pair a reporter-notifiable status only with notes added at or after that status change.
+            const notesAfterStatus = lastStatusIndex >= 0 ? added.slice(lastStatusIndex) : added
+            const lastNoteAfterStatus = [...notesAfterStatus].reverse().find((event) => event.kind === 'note' && event.note)
+            // The reporter's own reply comes back too (`kind: 'reply'`); ignore it and system notes when checking admin replies.
+            const lastAdminNote = [...added].reverse().find((event) =>
+                event.kind === 'note' && event.note && !isSystemBugReportActor(event.actorName)
+            )
+            const enteredStatus = statusChanged || lastStatusEvent?.status === remote.status
+            let update: BugReportUpdate
+            if (enteredStatus && REPORTER_NOTIFY_STATUSES.has(remote.status)) {
+                const source = lastStatusEvent && !isSystemBugReportActor(lastStatusEvent.actorName) ? 'admin' : 'system'
+                update = {
+                    status: remote.status,
+                    note: lastNoteAfterStatus?.note ?? null,
+                    source
+                }
+            } else if (lastAdminNote) {
+                const adminChangedStatus = statusChanged && Boolean(lastStatusEvent && !isSystemBugReportActor(lastStatusEvent.actorName))
+                update = {
+                    status: adminChangedStatus ? remote.status : undefined,
+                    note: lastAdminNote.note,
+                    source: 'admin'
+                }
+            } else {
+                const lastNote = [...added].reverse().find((event) => event.kind === 'note' && event.note)?.note ?? null
+                update = {
+                    status: statusChanged ? remote.status : undefined,
+                    note: lastNote,
+                    source: 'system'
+                }
+            }
             const updated = store.bugReports.get(local.id)
             if (updated) {
-                this.options.onCenterUpdate(updated, {
-                    status: statusChanged ? remote.status : undefined,
-                    note: lastNote
-                })
+                this.options.onCenterUpdate(updated, update)
             }
         }
     }

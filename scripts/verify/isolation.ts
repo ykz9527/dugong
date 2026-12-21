@@ -52,28 +52,51 @@ export const ONLINE_SHELL_ENV_KEYS = [
     'DUGONG_PUBLIC_URL'
 ] as const
 
+const PREFERRED_PORT_MIN = 18_000
+const PREFERRED_PORT_MAX = 29_999
+
+function tryBindLoopbackPort(port: number): Promise<number | null> {
+    return new Promise<number | null>((resolvePort, rejectPort) => {
+        const server = net.createServer()
+        server.unref()
+        server.once('error', (error: NodeJS.ErrnoException) => {
+            if (port !== 0 && (error.code === 'EADDRINUSE' || error.code === 'EACCES')) {
+                resolvePort(null)
+                return
+            }
+            rejectPort(error)
+        })
+        server.listen(port, '127.0.0.1', () => {
+            const address = server.address()
+            if (!address || typeof address === 'string') {
+                server.close(() => rejectPort(new Error('Failed to allocate loopback port')))
+                return
+            }
+            const picked = address.port
+            server.close((closeErr) => {
+                if (closeErr) rejectPort(closeErr)
+                else resolvePort(picked)
+            })
+        })
+    })
+}
+
 export async function allocateFreePort(
     forbiddenPorts: ReadonlySet<number> = FORBIDDEN_ONLINE_PORTS
 ): Promise<number> {
+    // Prefer unprivileged ports below Linux's default ephemeral range (32768-60999)
+    // so outbound client sockets (including health-check probes) cannot steal a
+    // freshly allocated port before the child server finishes booting and binds it.
+    const span = PREFERRED_PORT_MAX - PREFERRED_PORT_MIN + 1
+    for (let attempt = 0; attempt < 24; attempt += 1) {
+        const candidate = PREFERRED_PORT_MIN + Math.floor(Math.random() * span)
+        if (forbiddenPorts.has(candidate)) continue
+        const bound = await tryBindLoopbackPort(candidate)
+        if (bound !== null) return bound
+    }
     for (let attempt = 0; attempt < 20; attempt += 1) {
-        const port = await new Promise<number>((resolvePort, rejectPort) => {
-            const server = net.createServer()
-            server.unref()
-            server.once('error', rejectPort)
-            server.listen(0, '127.0.0.1', () => {
-                const address = server.address()
-                if (!address || typeof address === 'string') {
-                    server.close(() => rejectPort(new Error('Failed to allocate loopback port')))
-                    return
-                }
-                const picked = address.port
-                server.close((closeErr) => {
-                    if (closeErr) rejectPort(closeErr)
-                    else resolvePort(picked)
-                })
-            })
-        })
-        if (!forbiddenPorts.has(port)) {
+        const port = await tryBindLoopbackPort(0)
+        if (port !== null && !forbiddenPorts.has(port)) {
             return port
         }
     }
