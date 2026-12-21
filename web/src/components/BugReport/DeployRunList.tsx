@@ -109,7 +109,7 @@ function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUser
                     <p className="text-[13px] text-[var(--app-hint)]">{t(run.scope === 'cli' ? 'deploy.confirmHintCli' : 'deploy.confirmHint')}</p>
                     <div className="flex gap-2">
                         <Button type="button" size="sm" disabled={action.isPending} onClick={() => action.mutate({ kind: 'confirm', runId: run.id })}>
-                            {t('deploy.confirm')}
+                            {run.error ? t('deploy.forceConfirm') : t('deploy.confirm')}
                         </Button>
                         <Button type="button" size="sm" variant="secondary" disabled={action.isPending} onClick={() => action.mutate({ kind: 'cancel', runId: run.id })}>
                             {t('deploy.cancel')}

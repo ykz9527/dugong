@@ -222,4 +222,60 @@ describe('BugReportList simplified admin workflow', () => {
         fireEvent.click(screen.getByRole('button', { name: '详情' }))
         expect(screen.getByText('构建程序')).toBeInTheDocument()
     })
+
+    it('shows warning and one-click Force deploy button when a ready deploy run has warnings', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const detail: BugReport = {
+            ...makeSummary({
+                id: 'rep-warn-90',
+                status: 'awaiting_deploy',
+                text: '支持跨 agent 复制会话',
+                fixPullRequestUrl: 'https://github.com/ykz9527/dugong/pull/90',
+                fixPullRequestState: 'merged'
+            }),
+            events: [{ id: 'ev-1', at: 1000, kind: 'status', status: 'awaiting_deploy', note: null, actorName: '自动修复' }],
+            context: {},
+            triage: null,
+            fix: {
+                taskId: 'task-90',
+                sessionId: 'sess-90',
+                pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/90',
+                pullRequestState: 'merged'
+            }
+        }
+        const warnRun = makeDeployRun({
+            id: 'run-warn-90',
+            status: 'ready',
+            reportIds: ['rep-warn-90'],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/90', number: 90, mergeCommit: 'd'.repeat(40) }],
+            error: '告警：改到敏感路径：hub/src/web/routes/bugReports.ts（bug 流水线）'
+        })
+        const deployAction = vi.fn(async () => ({ run: { ...warnRun, status: 'deploying' as const } }))
+        const api = {
+            getBugReport: vi.fn(async () => ({ report: detail })),
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [warnRun] })),
+            deployAction
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <BugReportDetailPanel
+                        api={api}
+                        reportId="rep-warn-90"
+                        workspaceUserId="u-admin"
+                        isAdmin
+                        onClose={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        expect(await screen.findByText(/告警：改到敏感路径/)).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '强制上线' }))
+        await waitFor(() => {
+            expect(deployAction).toHaveBeenCalledWith({ kind: 'confirm', runId: 'run-warn-90' }, 'u-admin')
+        })
+    })
 })

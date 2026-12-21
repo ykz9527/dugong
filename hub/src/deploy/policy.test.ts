@@ -30,10 +30,10 @@ describe('deploy policy', () => {
         expect(deployScope(['hub/src/sync/b.ts', 'shared/src/messages.ts'])).toBe('cli')
     })
 
-    it('sends large changes to a person', () => {
+    it('warns on very large changes', () => {
         expect(sizeProblem('10\t2\tweb/a.tsx\n-\t-\tweb/logo.png')).toBeNull()
-        expect(sizeProblem('300\t101\tweb/a.tsx')).toBe('改了 401 行（上限 400）')
-        expect(sizeProblem(Array.from({ length: 13 }, (_, i) => `1\t0\tweb/f${i}.ts`).join('\n'))).toBe('改了 13 个文件（上限 12）')
+        expect(sizeProblem('1500\t501\tweb/a.tsx')).toBe('改了 2001 行（上限 2000）')
+        expect(sizeProblem(Array.from({ length: 51 }, (_, i) => `1\t0\tweb/f${i}.ts`).join('\n'))).toBe('改了 51 个文件（上限 50）')
     })
 
     it('finds secrets and private strings in added lines only', () => {

@@ -40,7 +40,7 @@ const SYNC_MS = 15_000
 const STALE_MS = 2 * 60_000
 
 export type DeployPhase = 'check' | 'deploy'
-export type LaunchOptions = { autoDeploy?: boolean }
+export type LaunchOptions = { autoDeploy?: boolean; force?: boolean }
 export type LaunchResult = { ok: true } | { ok: false; message: string }
 export type MergePullResult = { ok: true; pull: DeployPull } | { ok: false; error: string }
 
@@ -311,7 +311,7 @@ export class DeployService {
      * merges its PR if still open, marks it deployed immediately if already live,
      * confirms an existing ready build, or launches `check --auto-deploy`.
      */
-    async deployReport(reportId: string): Promise<DeployReportResult> {
+    async deployReport(reportId: string, options: { force?: boolean } = {}): Promise<DeployReportResult> {
         const { store } = this.deps
         const report = store.bugReports.get(reportId)
         if (!report) return { ok: false, status: 404, error: 'Bug report not found' }
@@ -376,8 +376,8 @@ export class DeployService {
         if (busy) return { ok: false, status: 409, error: busyDeployError(busy) }
 
         const run = store.deployRuns.create({ reportIds: [report.id], pulls: [mergedPull] }, this.now())
-        console.log(`[deploy] One-click auto-deploy run ${run.id} for report ${report.id} (${pullsLabel(run)})`)
-        const launched = await this.deps.launch(run.id, 'check', { autoDeploy: true })
+        console.log(`[deploy] One-click ${options.force ? 'forced ' : ''}auto-deploy run ${run.id} for report ${report.id} (${pullsLabel(run)})`)
+        const launched = await this.deps.launch(run.id, 'check', { autoDeploy: true, force: options.force })
         if (!launched.ok) {
             const error = `没能启动部署进程：${launched.message}`
             store.deployRuns.transition(run.id, ['checking'], 'failed', error, this.now())
@@ -552,9 +552,14 @@ export class DeployService {
 
         switch (run.status) {
             case 'ready':
-                console.log(`[deploy] Run ${run.id} passed every check`)
-                await push(run.notifiedStatus === 'deploying' ? `没部署 ${label}` : `部署 ${label}？`,
-                    run.notifiedStatus === 'deploying' ? `${firstLine(run.error)}。可以再点部署。` : '检查全部通过，点开后确认部署')
+                console.log(`[deploy] Run ${run.id} passed every check${run.error ? ` (warning: ${firstLine(run.error)})` : ''}`)
+                if (run.notifiedStatus === 'deploying') {
+                    await push(`没部署 ${label}`, `${firstLine(run.error)}。可以再点部署。`)
+                } else if (run.error) {
+                    await push(`部署 ${label}？（有告警）`, `${firstLine(run.error)}。编译与试运行已通过，可点强制上线。`)
+                } else {
+                    await push(`部署 ${label}？`, '检查全部通过，点开后确认部署')
+                }
                 return
             case 'failed':
                 console.warn(`[deploy] Run ${run.id} failed: ${firstLine(run.error)}`)

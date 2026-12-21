@@ -1038,6 +1038,7 @@ export default {
   'deploy.steps': '步骤',
   'deploy.skipped': '跳过',
   'deploy.confirm': '部署',
+  'deploy.forceConfirm': '强制上线',
   'deploy.cancel': '不部署',
   'deploy.confirmHint': '检查全部通过。部署会重启 hub，打开的页面刷新后生效。',
   'deploy.confirmHintCli': '检查全部通过。部署会重启 hub 和所有 runner；正在跑的会话重启后才用上新代码。',

@@ -482,7 +482,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         if (!deployer) {
             return c.json({ error: '自动部署未配置（需要 DUGONG_DEPLOY_CONFIG）' }, 503)
         }
-        const result = await deployer.deployReport(c.req.param('id'))
+        const result = await deployer.deployReport(c.req.param('id'), { force: parsed.data.force })
         if (!result.ok) {
             return c.json({ error: result.error }, result.status)
         }

@@ -1034,6 +1034,7 @@ export default {
   'deploy.steps': 'Steps',
   'deploy.skipped': 'skipped',
   'deploy.confirm': 'Deploy',
+  'deploy.forceConfirm': 'Force deploy',
   'deploy.cancel': "Don't deploy",
   'deploy.confirmHint': 'Every check passed. Deploying restarts the hub; open pages pick it up on refresh.',
   'deploy.confirmHintCli': 'Every check passed. Deploying restarts the hub and every runner; running sessions keep the old code until they restart.',
