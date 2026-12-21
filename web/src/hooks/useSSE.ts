@@ -634,8 +634,8 @@ export function useSSE(options: {
             scheduleInvalidationFlush()
         }
 
-        const applyTaskUpdate = (data: unknown) => {
-            const stale = applyTaskUpdateToLists(queryClient, data)
+        const applyTaskUpdate = (data: unknown, taskId?: string) => {
+            const stale = applyTaskUpdateToLists(queryClient, data, taskId)
             if (stale === 'all') {
                 queueTaskInvalidation()
                 return
@@ -1011,7 +1011,7 @@ export function useSSE(options: {
             // The event carries the whole card: lists holding it are patched
             // in place; only lists it may be entering are refetched.
             if (event.type === 'task-updated') {
-                applyTaskUpdate(event.data)
+                applyTaskUpdate(event.data, event.taskId)
             }
 
             if (event.type === 'assistant-memory-updated') {
@@ -1172,7 +1172,11 @@ export function useSSE(options: {
             }
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
+            pendingInvalidationsRef.current.tasks = false
+            pendingInvalidationsRef.current.taskSideQueries = false
+            pendingInvalidationsRef.current.staleTaskLists.clear()
             pendingInvalidationsRef.current.sessionIds.clear()
+            pendingInvalidationsRef.current.scratchlistSessionIds.clear()
             if (reconnectTimerRef.current) {
                 clearTimeout(reconnectTimerRef.current)
                 reconnectTimerRef.current = null

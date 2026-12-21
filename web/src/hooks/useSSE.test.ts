@@ -4,6 +4,10 @@ import { createElement, type ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@/types/api'
 import type { Session } from '@/types/api'
+import type { Task } from '@hapi/protocol'
+import type { TaskListResponse } from '@hapi/protocol/apiTypes'
+import { SSE_RECONNECT_INVALIDATION_KEYS } from '@/App'
+import { queryKeys } from '@/lib/query-keys'
 import {
     applySessionDetailPatch,
     canApplyVersionedSummaryPatch,
@@ -627,5 +631,83 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
         const running = { ...session, activePermissionMode: 'default' } as unknown as Session
         const next = applySessionDetailPatch(running, { active: false, activePermissionMode: null })
         expect(next?.activePermissionMode).toBeUndefined()
+    })
+})
+
+describe('task-updated SSE sync and reconnect resync', () => {
+    beforeEach(() => {
+        FakeEventSource.instances = []
+        vi.stubGlobal('EventSource', FakeEventSource)
+    })
+
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
+    it('resyncs tasks alongside sessions on non-resumed SSE reconnects', () => {
+        expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.sessions)
+        expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(['session'])
+        expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.tasks)
+    })
+
+    it('patches cached task lists immediately on task-updated move and delete events', () => {
+        const queryClient = new QueryClient()
+        const listKey = queryKeys.taskList('all:any:archived:everyone')
+        const baseTask: Task = {
+            id: 'task-live-1',
+            namespace: 'default',
+            title: 'Live card',
+            prompt: 'Check real-time sidebar updates',
+            column: 'review',
+            machineId: 'm1',
+            workdir: '/repo',
+            isolation: 'worktree',
+            worktreeName: null,
+            baseRef: 'main',
+            branch: null,
+            worktreePath: null,
+            spawn: { flavor: 'claude', permissionMode: 'default' },
+            currentSessionId: 'sess-1',
+            lastRunId: null,
+            lastRunStatus: null,
+            lastError: null,
+            pullRequest: null,
+            archivedAt: null,
+            createdAt: 1,
+            updatedAt: 10,
+            seq: 1
+        }
+        queryClient.setQueryData<TaskListResponse>(listKey, {
+            tasks: [baseTask],
+            counts: { review: 1 }
+        })
+
+        const { unmount } = renderUseSSE({ queryClient })
+        const source = FakeEventSource.instances[0]!
+        act(() => {
+            source.simulateOpen()
+            source.simulateMessage({
+                type: 'task-updated',
+                taskId: baseTask.id,
+                namespace: 'default',
+                data: { ...baseTask, column: 'running', updatedAt: 20, seq: 2 }
+            })
+        })
+
+        expect(queryClient.getQueryData<TaskListResponse>(listKey)?.tasks[0]?.column).toBe('running')
+        expect(queryClient.getQueryData<TaskListResponse>(listKey)?.counts).toEqual({ review: 0, running: 1 })
+
+        act(() => {
+            source.simulateMessage({
+                type: 'task-updated',
+                taskId: baseTask.id,
+                namespace: 'default',
+                data: null
+            })
+        })
+
+        expect(queryClient.getQueryData<TaskListResponse>(listKey)?.tasks).toEqual([])
+        expect(queryClient.getQueryData<TaskListResponse>(listKey)?.counts).toEqual({ review: 0, running: 0 })
+        unmount()
     })
 })

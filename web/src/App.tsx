@@ -43,6 +43,19 @@ type ToastEvent = Extract<SyncEvent, { type: 'toast' }>
 
 const REQUIRE_SERVER_URL = requireHubUrlForLogin()
 
+/**
+ * Query prefixes that must resync after a non-resumed global SSE connect
+ * (initial load, tab hidden >15s past the hub replay ring, or hub restart).
+ *
+ * Tasks share the global SSE stream (`task-updated`), so leaving `queryKeys.tasks`
+ * out freezes the left sidebar on pre-gap lanes until a manual page refresh.
+ */
+export const SSE_RECONNECT_INVALIDATION_KEYS = [
+    queryKeys.sessions,
+    ['session'] as const,
+    queryKeys.tasks
+] as const
+
 function withPwaBanner(content: ReactNode) {
     return (
         <>
@@ -255,15 +268,9 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         } else {
             startSync()
         }
-        const invalidations = [
-            queryClient.invalidateQueries({ queryKey: queryKeys.sessions }),
-            // Invalidate ALL cached session-detail entries on reconnect, not just
-            // the selected one.  With `SESSION_DETAIL_STALE_TIME_MS` extending the
-            // freshness window on `useSession`, a previously-viewed session that
-            // received updates during the SSE gap would otherwise serve stale
-            // cached data on remount.  See tiann/hapi#884.
-            queryClient.invalidateQueries({ queryKey: ['session'] })
-        ]
+        const invalidations = SSE_RECONNECT_INVALIDATION_KEYS.map((queryKey) =>
+            queryClient.invalidateQueries({ queryKey })
+        )
         const refreshMessages = (selectedSessionId && api)
             ? syncTailMessages(api, selectedSessionId)
             : Promise.resolve()

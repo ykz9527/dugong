@@ -392,12 +392,16 @@ export function createTasksRoutes(options: {
         })
 
         if (!orchestrator) {
+            publish?.(buildHydratedTaskUpdatedEvent(store, row, isReviewing))
             const created = toTask(row)
-            return created ? c.json({ task: created }, 201) : c.json({ error: 'Task row is not readable' }, 500)
+            return created ? c.json({ task: hydrateSingleTask(store, created, isReviewing) }, 201) : c.json({ error: 'Task row is not readable' }, 500)
         }
 
         const started = await orchestrator.startTask(row.id, c.get('namespace'))
         const refreshed = store.tasks.get(row.id)
+        if (refreshed && started.outcome !== 'started' && started.outcome !== 'spawn-failed' && started.outcome !== 'prompt-failed') {
+            publish?.(buildHydratedTaskUpdatedEvent(store, refreshed, isReviewing))
+        }
         const task = refreshed ? toTask(refreshed) : null
         if (!task) {
             return c.json({ error: 'Task row is not readable' }, 500)
@@ -406,7 +410,7 @@ export function createTasksRoutes(options: {
         // The task exists either way - a failed start is reported alongside it
         // rather than as an error, so the client keeps the task it just made.
         return c.json({
-            task,
+            task: hydrateSingleTask(store, task, isReviewing),
             start: started.outcome === 'started'
                 ? { outcome: started.outcome, runId: started.runId, sessionId: started.sessionId }
                 : { outcome: started.outcome, message: 'message' in started ? started.message : undefined }
@@ -515,9 +519,10 @@ export function createTasksRoutes(options: {
         if (body.title !== undefined) {
             await getTaskOrchestrator()?.taskRenamed(updated)
         }
+        publish?.(buildHydratedTaskUpdatedEvent(store, updated, isReviewing))
 
         const task = toTask(updated)
-        return task ? c.json({ task }) : c.json({ error: 'Task row is not readable' }, 500)
+        return task ? c.json({ task: hydrateSingleTask(store, task, isReviewing) }) : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     app.post('/tasks/:id/move', async (c) => {
@@ -534,9 +539,10 @@ export function createTasksRoutes(options: {
         if (!moved) {
             return c.json({ error: 'Task not found' }, 404)
         }
+        publish?.(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
 
         const task = toTask(moved)
-        return task ? c.json({ task }) : c.json({ error: 'Task row is not readable' }, 500)
+        return task ? c.json({ task: hydrateSingleTask(store, task, isReviewing) }) : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     app.post('/tasks/:id/start', async (c) => {
@@ -678,6 +684,7 @@ export function createTasksRoutes(options: {
             store.taskSchedules.pause(resolved.row.id, 'archived')
         }
 
+        let restoredBeforeArchive: StoredTask | null = null
         if (canceller) {
             // Cancelling settles the run into `ready` -- that is the rule for a
             // run the operator stopped. It is the wrong answer here only
@@ -690,7 +697,7 @@ export function createTasksRoutes(options: {
                 return c.json({ error: 'Task not found' }, 404)
             }
             if (cancelled.outcome === 'canceled') {
-                store.tasks.move(resolved.row.id, c.get('namespace'), columnBefore)
+                restoredBeforeArchive = store.tasks.move(resolved.row.id, c.get('namespace'), columnBefore)
             }
         }
 
@@ -719,6 +726,9 @@ export function createTasksRoutes(options: {
             // Probed clean above, but the agent may have written since; the
             // runner still refuses, and the task stays unarchived.
             if (worktree.outcome === 'dirty') {
+                if (restoredBeforeArchive) {
+                    publish?.(buildHydratedTaskUpdatedEvent(store, restoredBeforeArchive, isReviewing))
+                }
                 return c.json({
                     error: `The worktree has ${worktree.changedFiles} uncommitted change(s). `
                         + 'Commit them, or re-run with forceWorktree=true to archive anyway.',
@@ -733,13 +743,14 @@ export function createTasksRoutes(options: {
         if (!archived) {
             return c.json({ error: 'Task is already archived' }, 409)
         }
+        publish?.(buildHydratedTaskUpdatedEvent(store, archived, isReviewing))
 
         const task = toTask(archived)
         // The teardown outcomes ride along for the same reason they do on
         // delete: a branch left behind, or a machine that was offline, is
         // something the operator has to know rather than discover from `ps`.
         return task
-            ? c.json({ task, worktree, session })
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), worktree, session })
             : c.json({ error: 'Task row is not readable' }, 500)
     })
 
@@ -751,9 +762,10 @@ export function createTasksRoutes(options: {
         if (!restored) {
             return c.json({ error: 'Task is not archived' }, 409)
         }
+        publish?.(buildHydratedTaskUpdatedEvent(store, restored, isReviewing))
 
         const task = toTask(restored)
-        return task ? c.json({ task }) : c.json({ error: 'Task row is not readable' }, 500)
+        return task ? c.json({ task: hydrateSingleTask(store, task, isReviewing) }) : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     app.post('/tasks/:id/pr', async (c) => {
@@ -1100,6 +1112,12 @@ export function createTasksRoutes(options: {
         if (!deleted) {
             return c.json({ error: 'Task not found' }, 404)
         }
+        publish?.({
+            type: 'task-updated',
+            taskId: resolved.row.id,
+            namespace: resolved.row.namespace,
+            data: null
+        })
 
         // 200 rather than 204: the teardown outcome is worth reporting — a
         // branch kept because it was unmerged is something the operator needs

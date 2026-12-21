@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { CreateTaskRequest, TaskDetailResponse, TaskListResponse, UpdateTaskRequest } from '@hapi/protocol/apiTypes'
-import { getFlavorLabel, type PermissionMode, type Task, type TaskColumn } from '@hapi/protocol'
+import { getFlavorLabel, toTaskSummary, type PermissionMode, type Task, type TaskColumn, type TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient, type CreateTaskResponse, type TaskArchiveResponse } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
@@ -14,7 +14,7 @@ import { useTranslation } from '@/lib/use-translation'
  * round-trip; a failed move puts every list back.
  */
 
-function patchTaskInLists(queryClient: QueryClient, taskId: string, patch: Partial<Task>): void {
+function patchTaskInLists(queryClient: QueryClient, taskId: string, patch: Partial<TaskSummary>): void {
     // `queryKeys.tasks` would also match `task(id)` detail entries, whose data is
     // `{ task, runs }` — reaching for `.tasks` on those throws and silently kills
     // the mutation. Scope to the list prefix, and still guard the shape.
@@ -149,7 +149,7 @@ export function useTaskActions(api: ApiClient | null): {
         onSuccess: ({ task }) => {
             // The hub answers with the saved row; showing it now keeps a renamed
             // title from snapping back to the old one until the refetch lands.
-            patchTaskInLists(queryClient, task.id, task)
+            patchTaskInLists(queryClient, task.id, toTaskSummary(task))
             queryClient.setQueryData<TaskDetailResponse>(
                 queryKeys.task(task.id),
                 (previous) => previous ? { ...previous, task } : previous
@@ -166,6 +166,13 @@ export function useTaskActions(api: ApiClient | null): {
             const snapshot = queryClient.getQueriesData<TaskListResponse>({ queryKey: queryKeys.taskLists })
             patchTaskInLists(queryClient, input.taskId, { column: input.column })
             return { snapshot }
+        },
+        onSuccess: ({ task }) => {
+            patchTaskInLists(queryClient, task.id, toTaskSummary(task))
+            queryClient.setQueryData<TaskDetailResponse>(
+                queryKeys.task(task.id),
+                (previous) => previous ? { ...previous, task } : previous
+            )
         },
         onError: (_error, _input, context) => {
             // Put every list back exactly as it was — a partially rolled-back

@@ -384,6 +384,7 @@ export function createWebApp(options: {
         store: options.store,
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
+        isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
     const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
