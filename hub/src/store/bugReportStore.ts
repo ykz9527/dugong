@@ -415,10 +415,25 @@ export class BugReportStore {
         this.db.prepare('UPDATE bug_reports SET fix_task_id = ?, fix = ? WHERE id = ?').run(taskId, JSON.stringify(rest), reportId)
     }
 
+    /** Detach a fix card when starting it failed immediately so an admin can retry. */
+    clearFix(reportId: string): void {
+        this.db.prepare('UPDATE bug_reports SET fix_task_id = NULL, fix = NULL WHERE id = ?').run(reportId)
+    }
+
     getByFixTask(taskId: string): StoredBugReport | null {
         const row = this.db.prepare('SELECT * FROM bug_reports WHERE fix_task_id = ? ORDER BY created_at DESC LIMIT 1')
             .get(taskId) as DbBugReportRow | undefined
         return row ? toStoredBugReport(row) : null
+    }
+
+    /** Fix/feature task ids started for reports filed by this workspace user. */
+    listFixTaskIdsByReporter(namespace: string, reporterId: string): string[] {
+        const rows = this.db.prepare(`
+            SELECT DISTINCT fix_task_id
+            FROM bug_reports
+            WHERE namespace = ? AND reporter_id = ? AND fix_task_id IS NOT NULL
+        `).all(namespace, reporterId) as Array<{ fix_task_id: string }>
+        return rows.map((row) => row.fix_task_id)
     }
 
     /** Reports with a fix card started at or after `since`. */

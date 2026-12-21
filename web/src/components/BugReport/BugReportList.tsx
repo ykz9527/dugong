@@ -10,11 +10,11 @@ import {
     type BugReportStatus,
     type BugReportSummary
 } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { ImageAttachmentTile } from '@/components/AssistantChat/ImageAttachmentTile'
 import { Button } from '@/components/ui/button'
 import { settingsFieldClass, settingsFieldLabelClass, settingsSelectClass } from '@/components/settings/SettingsPrimitives'
-import { useAddBugReportEvent, useBugReport, useReplyToBugReport, useUpdateBugReportTriage } from '@/hooks/queries/useBugReports'
+import { useAddBugReportEvent, useBugReport, useReplyToBugReport, useStartBugReportTask, useUpdateBugReportTriage } from '@/hooks/queries/useBugReports'
 import { formatMessageTimestamp } from '@/chat/presentation'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation } from '@/lib/use-translation'
@@ -241,6 +241,49 @@ export function BugReportReplyBox(props: {
     )
 }
 
+const STARTABLE_REPORT_STATUSES: ReadonlySet<BugReportStatus> = new Set([
+    'needs_human',
+    'received',
+    'needs_info',
+    'queued'
+])
+
+function startTaskErrorText(error: unknown, fallback: string): string {
+    if (error instanceof ApiError && error.body) {
+        try {
+            const parsed = JSON.parse(error.body) as { error?: unknown }
+            if (typeof parsed.error === 'string' && parsed.error.trim().length > 0) return parsed.error
+        } catch {
+            // Non-JSON error body.
+        }
+    }
+    return error instanceof Error && error.message ? error.message : fallback
+}
+
+function StartTaskAction(props: { api: ApiClient | null; report: BugReport; workspaceUserId: string | null }) {
+    const { t } = useTranslation()
+    const startTask = useStartBugReportTask(props.api, props.report.id)
+    const errorMessage = startTaskErrorText(startTask.error, t('bugReport.startTaskError'))
+
+    return (
+        <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-3">
+                <Button
+                    type="button"
+                    size="sm"
+                    disabled={startTask.isPending}
+                    title={t('bugReport.startTaskHint')}
+                    onClick={() => startTask.mutate({ workspaceUserId: props.workspaceUserId })}
+                >
+                    {startTask.isPending ? t('bugReport.startingTask') : t('bugReport.startTask')}
+                </Button>
+                <span className="text-xs text-[var(--app-hint)]">{t('bugReport.startTaskHint')}</span>
+            </div>
+            {startTask.isError ? <div role="alert" className="text-[13px] text-[var(--app-accent)]">{errorMessage}</div> : null}
+        </div>
+    )
+}
+
 export function BugReportDetailBody(props: {
     api: ApiClient | null
     report: BugReport
@@ -315,6 +358,9 @@ export function BugReportDetailBody(props: {
                 <>
                     {report.forwarding === null ? (
                         <>
+                            {!report.fix && STARTABLE_REPORT_STATUSES.has(report.status) ? (
+                                <StartTaskAction api={props.api} report={report} workspaceUserId={props.workspaceUserId} />
+                            ) : null}
                             <TriageBlock api={props.api} report={report} workspaceUserId={props.workspaceUserId} />
                             <AdminControls
                                 api={props.api}

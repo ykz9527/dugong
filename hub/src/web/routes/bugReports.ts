@@ -7,6 +7,7 @@ import {
     BugReportIntakeStatusRequestSchema,
     CreateBugReportRequestSchema,
     ReplyBugReportRequestSchema,
+    StartBugReportTaskRequestSchema,
     UpdateBugReportTriageRequestSchema,
     type BugReport,
     type BugReportIntakeResponse,
@@ -20,6 +21,7 @@ import {
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import { buildBugReportContext } from '../../bugReports/context'
+import type { BugFixService } from '../../bugReports/fixer'
 import { hubLogRing, type LogRing } from '../../bugReports/logRing'
 import { matchesBugAdmin, readBugAdmins, type BugReportUpdate } from '../../bugReports/notify'
 import { readScreenshot, writeScreenshots } from '../../bugReports/screenshots'
@@ -74,6 +76,8 @@ export type BugReportRoutesOptions = {
     forwardReply?: (report: StoredBugReport, text: string, actorName: string | null, eventId: string) => Promise<void>
     /** The fix card asked the reporter something: pass their answer on. */
     relayToFix?: (report: StoredBugReport, text: string) => void
+    /** Automated fix/feature card runner, when `DUGONG_BUGFIX_REPO` is set. */
+    getFixer?: () => BugFixService | null
     /** One-tap deploys, when `DUGONG_DEPLOY_CONFIG` is set. */
     getDeployer?: () => DeployService | null
 }
@@ -423,6 +427,32 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             options.onChanged?.(updated)
         }
         return c.json({ report: toReport(updated, true) } satisfies BugReportResponse)
+    })
+
+    app.post('/bug-reports/:id/start-task', async (c) => {
+        const body = await c.req.json().catch(() => ({}))
+        const parsed = StartBugReportTaskRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        if (!viewer.isAdmin) {
+            return c.json({ error: 'Only admins can start tasks from bug reports' }, 403)
+        }
+        const fixer = options.getFixer?.() ?? null
+        if (!fixer) {
+            return c.json({ error: '自动开发仓库未配置（需要 DUGONG_BUGFIX_REPO）' }, 503)
+        }
+        const result = await fixer.startApproved(
+            c.req.param('id'),
+            viewer.user?.name ?? null,
+            viewer.user?.id ?? null
+        )
+        if (!result.ok) {
+            return c.json({ error: result.error }, result.status)
+        }
+        options.onChanged?.(result.report)
+        return c.json({ report: toReport(result.report, true) } satisfies BugReportResponse)
     })
 
     return app

@@ -743,7 +743,8 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
     // Nudge only: clients invalidate their bug-report and deploy queries.
     SessionEventBaseSchema.extend({
         type: z.literal('bug-reports-updated'),
-        reportId: z.string().optional()
+        reportId: z.string().optional(),
+        reporterId: z.string().nullable().optional()
     }),
     SessionEventBaseSchema.extend({
         type: z.literal('heartbeat'),

@@ -137,6 +137,12 @@ export const AddBugReportEventRequestSchema = z.object({
 }).refine((body) => body.status !== undefined || body.note !== undefined, { message: 'status or note is required' })
 export type AddBugReportEventRequest = z.infer<typeof AddBugReportEventRequestSchema>
 
+/** An admin accepting a report and immediately launching a task card for it. */
+export const StartBugReportTaskRequestSchema = z.object({
+    workspaceUserId: z.string().min(1).nullable().optional()
+})
+export type StartBugReportTaskRequest = z.infer<typeof StartBugReportTaskRequestSchema>
+
 export type BugReportEvent = {
     id: string
     at: number

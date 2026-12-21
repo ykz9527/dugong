@@ -357,7 +357,7 @@ function SessionsPage() {
                         }
                         return
                     }
-                    void navigate({ to: '/console' })
+                    void navigate({ to: adminConsoleAlertCount > 0 ? '/console/reports' : '/console' })
                 }}
                 aria-pressed={isConsole}
                 className={`relative p-1 rounded-full transition-colors ${
@@ -369,14 +369,16 @@ function SessionsPage() {
                 aria-label={adminConsoleAlertCount > 0 ? t('console.titleWithAlerts', { count: adminConsoleAlertCount }) : t('console.title')}
             >
                 <ConsoleIcon className="h-5 w-5" />
-                {!isConsole && consoleFue.status !== 'acknowledged' ? (
-                    <FueDot pulsing />
-                ) : !isConsole && adminConsoleAlertCount > 0 ? (
+                {!isConsole && adminConsoleAlertCount > 0 ? (
                     <span
                         data-testid="sidebar-console-alert-dot"
                         aria-hidden="true"
-                        className="pointer-events-none absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--app-accent)]"
-                    />
+                        className="pointer-events-none absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[10px] font-semibold leading-none tabular-nums text-white"
+                    >
+                        {adminConsoleAlertCount > 99 ? '99+' : adminConsoleAlertCount}
+                    </span>
+                ) : !isConsole && consoleFue.status !== 'acknowledged' ? (
+                    <FueDot pulsing />
                 ) : null}
             </button>
             <button
