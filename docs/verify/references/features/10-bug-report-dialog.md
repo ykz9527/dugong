@@ -22,7 +22,7 @@ components:
 ## 怎么到达
 
 - 在 `/sessions` 点击顶栏问题报告按钮（`aria-label` / `title` 为 `Report a problem` / `报告问题`）。
-- 在 `/settings/bug-reports` 点击页面顶部的报告按钮。
+- 在 `/console/reports` 点击页面顶部的报告按钮。
 
 ## 怎么驱动
 
@@ -41,4 +41,4 @@ bun run verify -- assert --not-selector "[role='dialog']" --no-server-errors
 
 - 隔离验证 hub 默认设置了 `DUGONG_BUGFIX_DISABLED=1`，所以提交报告后会稳定停在 `received` 状态、不会私自触发外部模型分诊或开修复卡——这能干净验证提交和持久化，若要测分诊状态变化需用造数预设。
 - 首次点击顶栏报告图标会立即消除 `bug-report` FUE 小红点（写入 `localStorage`）；刷新后小红点不应再亮起。
-- 空描述直接提交必须在前端拦住，不能发出 400 请求；提交成功后切到 `/settings/bug-reports` 必须能看到刚提交的条目。
+- 空描述直接提交必须在前端拦住，不能发出 400 请求；提交成功后在左侧栏「我的反馈」与管理员 `/console/reports` 中必须能立即看到刚提交的条目。

@@ -16,7 +16,7 @@
 | 08 | [工作区目录浏览](./references/features/08-workspace-browser.md) | `/browse` | `basic` |
 | 09 | [任务助理面板](./references/features/09-assistant-panel.md) | 顶栏助理按钮（桌面侧栏 / 手机全屏） | `pilot-lanes` |
 | 10 | [问题报告弹窗](./references/features/10-bug-report-dialog.md) | 顶栏报告图标 / 会话 `⋯` 菜单 | `basic` |
-| 11 | [设置：问题报告与部署](./references/features/11-settings-bug-reports.md) | `/settings/bug-reports` | `bug-reports` |
+| 11 | [问题报告进度与管理员控制台](./references/features/11-settings-bug-reports.md) | 左侧栏「我的反馈」、`/console/reports`、`/settings/bug-reports` | `bug-reports` |
 | 12 | [设置：索引、通用、显示与关于](./references/features/12-settings-general-display.md) | `/settings`、`/settings/general`、`/settings/display`、`/settings/about` | `basic` |
 | 13 | [设置：聊天与语音](./references/features/13-settings-chat-voice.md) | `/settings/chat`、`/settings/voice`、`/settings/voice/voices`、`/settings/voice/advanced` | `basic` |
 | 14 | [设置：机器与 Runner](./references/features/14-settings-machines.md) | `/settings/machines` | `basic` |
