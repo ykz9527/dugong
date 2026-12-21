@@ -120,7 +120,14 @@ export default function ConsoleDispatchPage() {
     )
 
     const deployRuns = deploys.data?.runs ?? []
-    const attentionDeployCount = useMemo(() => countAttentionDeployRuns(deployRuns), [deployRuns])
+    const awaitingDeployIds = useMemo(
+        () => new Set((allReports.data?.reports ?? []).filter((report) => report.status === 'awaiting_deploy').map((report) => report.id)),
+        [allReports.data?.reports]
+    )
+    const attentionDeployCount = useMemo(
+        () => countAttentionDeployRuns(deployRuns, awaitingDeployIds),
+        [deployRuns, awaitingDeployIds]
+    )
     const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
     const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
@@ -530,7 +537,8 @@ export default function ConsoleDispatchPage() {
                             isAdmin
                             showReporter
                             toneRole="admin"
-                            onOpenDeploys={deploys.data?.configured ? () => void navigate({ to: '/console/reports' }) : undefined}
+                            deployRuns={deployRuns}
+                            deployConfigured={deploys.data?.configured}
                             emptyText={t('console.dispatch.reports.emptyActive')}
                         />
                     ) : (

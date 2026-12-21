@@ -733,9 +733,31 @@ export async function cleanupBuild(config: DeployConfig, run: StoredDeployRun): 
     await cleanup(config, run)
 }
 
+/**
+ * True when `targetCommit` is already an ancestor of (or equal to) `liveCommit`
+ * in `repoDir`. Fetches `origin` once if either commit is not yet local.
+ */
+export async function isCommitAncestorOfLive(repoDir: string, liveCommit: string, targetCommit: string): Promise<boolean> {
+    if (!liveCommit || !targetCommit) return false
+    if (liveCommit === targetCommit) return true
+    const hasBoth = async () => {
+        const [a, b] = await Promise.all([
+            exec(['git', 'cat-file', '-e', `${liveCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 }),
+            exec(['git', 'cat-file', '-e', `${targetCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 })
+        ])
+        return a.code === 0 && b.code === 0
+    }
+    if (!(await hasBoth())) {
+        await exec(['git', 'fetch', '--no-tags', 'origin'], { cwd: repoDir, timeoutMs: 60_000 })
+        if (!(await hasBoth())) return false
+    }
+    const ancestor = await exec(['git', 'merge-base', '--is-ancestor', targetCommit, liveCommit], { cwd: repoDir, timeoutMs: 15_000 })
+    return ancestor.code === 0
+}
+
 // ---------------------------------------------------------------- entry
 
-function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db: string; config: string } {
+function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db: string; config: string; autoDeploy: boolean } {
     const get = (name: string) => {
         const index = argv.indexOf(name)
         return index >= 0 ? argv[index + 1] : undefined
@@ -745,9 +767,9 @@ function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db:
     const db = get('--db')
     const config = get('--config')
     if (!id || !db || !config || (phase !== 'check' && phase !== 'deploy')) {
-        throw new Error('usage: deploy-run --id <run> --phase check|deploy --db <hub db> --config <deploy.json>')
+        throw new Error('usage: deploy-run --id <run> --phase check|deploy --db <hub db> --config <deploy.json> [--auto-deploy]')
     }
-    return { id, phase, db, config }
+    return { id, phase, db, config, autoDeploy: argv.includes('--auto-deploy') }
 }
 
 export async function runDeployProcess(argv: string[]): Promise<number> {
@@ -768,6 +790,12 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
         if (args.phase === 'check') {
             await checkPhase(ctx)
             store.transition(run.id, ['checking'], 'ready')
+            if (args.autoDeploy && store.transition(run.id, ['ready'], 'deploying')) {
+                ctx.run = store.get(run.id) ?? run
+                await deployPhase(ctx)
+                store.transition(run.id, ['deploying', 'watching'], 'done')
+                await cleanup(config, store.get(run.id) ?? ctx.run)
+            }
         } else {
             await deployPhase(ctx)
             store.transition(run.id, ['deploying', 'watching'], 'done')
@@ -776,9 +804,10 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
         return 0
     } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
+        const latest = store.get(run.id)
         if (error instanceof RolledBack) {
             store.transition(run.id, ['deploying', 'watching'], 'rolled_back', reason)
-        } else if (args.phase === 'deploy' && !swapStarted) {
+        } else if ((args.phase === 'deploy' || (args.autoDeploy && latest?.status === 'deploying')) && !swapStarted) {
             // Nothing changed: keep the build so an admin can tap again.
             store.transition(run.id, ['deploying'], 'ready', reason)
             return 1

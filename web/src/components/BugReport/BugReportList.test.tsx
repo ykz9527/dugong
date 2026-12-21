@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { BugReport, BugReportSummary } from '@hapi/protocol'
+import type { BugReport, BugReportSummary, DeployRun } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
+import { BugReportDetailPanel } from './BugReportDetailPanel'
 import { BugReportList } from './BugReportList'
+import { countAttentionDeployRuns } from './bugReportStatus'
 
 vi.mock('@tanstack/react-router', () => ({
     Link: ({ children, className }: { children: React.ReactNode; className?: string }) => (
@@ -35,8 +37,25 @@ function makeSummary(overrides: Partial<BugReportSummary>): BugReportSummary {
     }
 }
 
-describe('BugReportList admin one-click start task', () => {
-    it('lets an admin start a task directly from a needs_human feature request', async () => {
+function makeDeployRun(overrides: Partial<DeployRun>): DeployRun {
+    return {
+        id: 'run-1',
+        status: 'failed',
+        reportIds: [],
+        pulls: [],
+        commit: null,
+        baseCommit: null,
+        scope: 'web',
+        steps: [],
+        error: 'policy gate',
+        createdAt: 1000,
+        updatedAt: 1000,
+        ...overrides
+    }
+}
+
+describe('BugReportList simplified admin workflow', () => {
+    it('shows concise primary actions by default, hides advanced forms behind Details, and starts a task in one click', async () => {
         HTMLElement.prototype.scrollIntoView = vi.fn()
         localStorage.setItem('hapi-lang', 'zh-CN')
         const summary = makeSummary({ id: 'rep-feat-1', status: 'needs_human' })
@@ -87,10 +106,79 @@ describe('BugReportList admin one-click start task', () => {
             </QueryClientProvider>
         )
 
-        const startBtn = await screen.findByRole('button', { name: '转为任务并开工' })
+        const startBtn = await screen.findByRole('button', { name: '开工' })
+        expect(screen.getByRole('button', { name: '不做' })).toBeInTheDocument()
+        // Triage & status dropdowns stay collapsed behind Details.
+        expect(screen.queryByLabelText('分类')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: '详情' }))
+        expect(screen.getByLabelText('分类')).toBeInTheDocument()
+
         fireEvent.click(startBtn)
         await waitFor(() => {
             expect(startBugReportTask).toHaveBeenCalledWith('rep-feat-1', { workspaceUserId: 'u-admin' })
         })
+    })
+
+    it('lets an admin trigger Merge & deploy directly inside the sidebar drawer without leaving to Console', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const detail: BugReport = {
+            ...makeSummary({
+                id: 'rep-math-1',
+                status: 'awaiting_deploy',
+                text: '支持渲染 TeX 数学公式',
+                fixPullRequestUrl: 'https://github.com/ykz9527/dugong/pull/87',
+                fixPullRequestState: 'open'
+            }),
+            events: [{ id: 'ev-1', at: 1000, kind: 'status', status: 'awaiting_deploy', note: null, actorName: '自动修复' }],
+            context: {},
+            triage: null,
+            fix: {
+                taskId: 'task-87',
+                sessionId: 'sess-87',
+                pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/87',
+                pullRequestState: 'open'
+            }
+        }
+        const deployBugReport = vi.fn(async () => ({ report: detail, run: null }))
+        const api = {
+            getBugReport: vi.fn(async () => ({ report: detail })),
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [] })),
+            deployBugReport
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <BugReportDetailPanel
+                        api={api}
+                        reportId="rep-math-1"
+                        workspaceUserId="u-admin"
+                        isAdmin
+                        onClose={vi.fn()}
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const deployBtn = await screen.findByRole('button', { name: '合并并部署' })
+        expect(screen.getByRole('link', { name: '查看改动 #87' })).toBeInTheDocument()
+        fireEvent.click(deployBtn)
+        await waitFor(() => {
+            expect(deployBugReport).toHaveBeenCalledWith('rep-math-1', { workspaceUserId: 'u-admin' })
+        })
+    })
+
+    it('ignores historical failed runs and avoids double-counting covered ready runs in alert counts', () => {
+        const runs = [
+            makeDeployRun({ id: 'r-fail-1', status: 'failed' }),
+            makeDeployRun({ id: 'r-ready-covered', status: 'ready', reportIds: ['rep-1'] }),
+            makeDeployRun({ id: 'r-ready-standalone', status: 'ready', reportIds: [] })
+        ]
+        expect(countAttentionDeployRuns(runs)).toBe(2)
+        expect(countAttentionDeployRuns(runs, new Set(['rep-1']))).toBe(1)
+        expect(countAttentionDeployRuns([makeDeployRun({ id: 'r-rb', status: 'rolled_back' })])).toBe(1)
     })
 })

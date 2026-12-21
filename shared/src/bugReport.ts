@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import type { DeployRun } from './deploy'
 
 /**
  * Bug reports filed from the web app.
@@ -143,6 +144,14 @@ export const StartBugReportTaskRequestSchema = z.object({
 })
 export type StartBugReportTaskRequest = z.infer<typeof StartBugReportTaskRequestSchema>
 
+/** An admin triggering one-click merge + check + auto-deploy for a report's PR. */
+export const DeployBugReportRequestSchema = z.object({
+    workspaceUserId: z.string().min(1).nullable().optional()
+})
+export type DeployBugReportRequest = z.infer<typeof DeployBugReportRequestSchema>
+
+export type BugReportPullState = 'open' | 'merged' | 'closed'
+
 export type BugReportEvent = {
     id: string
     at: number
@@ -185,6 +194,8 @@ export type BugReportSummary = {
     triageError?: string | null
     /** Admin-only fix card PR URL; omitted for non-admins. */
     fixPullRequestUrl?: string | null
+    /** Admin-only fix card PR state; omitted for non-admins. */
+    fixPullRequestState?: BugReportPullState | null
 }
 
 export type BugReport = BugReportSummary & {
@@ -194,7 +205,12 @@ export type BugReport = BugReportSummary & {
     /** Only sent to admins. */
     triage: BugReportTriage | null
     /** The fix card and its pull request. Only sent to admins. */
-    fix: { taskId: string; sessionId: string | null; pullRequestUrl: string | null } | null
+    fix: {
+        taskId: string
+        sessionId: string | null
+        pullRequestUrl: string | null
+        pullRequestState?: BugReportPullState | null
+    } | null
 }
 
 export type BugReportListResponse = {
@@ -204,6 +220,12 @@ export type BugReportListResponse = {
 
 export type BugReportResponse = {
     report: BugReport
+}
+
+export type DeployBugReportResponse = {
+    report: BugReport
+    run?: DeployRun | null
+    alreadyLive?: boolean
 }
 
 /**

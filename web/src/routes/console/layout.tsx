@@ -80,9 +80,11 @@ export default function ConsoleLayout() {
 
     const reportsBadge = useMemo(() => {
         if (!isAdmin) return { attentionCount: 0, activeCount: 0 }
-        const summary = summarizeAdminBugReports(allReports.data?.reports ?? [])
+        const reports = allReports.data?.reports ?? []
+        const summary = summarizeAdminBugReports(reports)
+        const awaitingDeployIds = new Set(reports.filter((report) => report.status === 'awaiting_deploy').map((report) => report.id))
         const deployRuns = deploys.data?.runs ?? []
-        const deployAttention = countAttentionDeployRuns(deployRuns)
+        const deployAttention = countAttentionDeployRuns(deployRuns, awaitingDeployIds)
         const deployInProgress = countInProgressDeployRuns(deployRuns)
         return {
             attentionCount: summary.attention + deployAttention,

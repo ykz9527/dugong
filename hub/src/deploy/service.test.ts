@@ -33,7 +33,7 @@ function setup(overrides: Partial<DeployServiceDeps> = {}) {
     const store = new Store(':memory:')
     let now = 1_000_000
     const merged = new Set<string>()
-    const launched: Array<{ runId: string; phase: DeployPhase }> = []
+    const launched: Array<{ runId: string; phase: DeployPhase; autoDeploy?: boolean }> = []
     const pushes: PushPayload[] = []
     const sent: Array<{ taskId: string; text: string }> = []
     const cleaned: string[] = []
@@ -41,8 +41,8 @@ function setup(overrides: Partial<DeployServiceDeps> = {}) {
     const service = new DeployService({
         store,
         refreshPull: async (taskId) => pull(taskId, merged.has(taskId)),
-        launch: async (runId, phase) => {
-            launched.push({ runId, phase })
+        launch: async (runId, phase, options) => {
+            launched.push({ runId, phase, ...(options?.autoDeploy ? { autoDeploy: true } : {}) })
             running.add(`${runId}-${phase}`)
             return { ok: true }
         },
@@ -210,5 +210,54 @@ describe('one-tap deploys', () => {
             status: 500,
             error: '没能启动部署进程：systemd unavailable'
         })
+    })
+
+    it('merges an open PR and launches auto-deploy in one click via deployReport', async () => {
+        const mergedTasks: string[] = []
+        const { store, service, launched, running, advance } = setup({
+            mergePull: async (taskId) => {
+                mergedTasks.push(taskId)
+                return {
+                    ok: true,
+                    pull: {
+                        url: `https://github.com/ykz9527/dugong/pull/${taskId}`,
+                        number: Number(taskId),
+                        mergeCommit: `${taskId}`.padEnd(40, 'b')
+                    }
+                }
+            }
+        })
+        const report = awaitingDeploy(store, 'render math', '87')
+
+        const result = await service.deployReport(report.id)
+        expect(result.ok).toBe(true)
+        if (!result.ok || !result.run) throw new Error('expected auto-deploy run')
+        expect(mergedTasks).toEqual(['87'])
+        expect(launched).toEqual([{ runId: result.run.id, phase: 'check', autoDeploy: true }])
+
+        // Auto-deploy transitions into `deploying` inside the `check` unit: sync must not treat it as stale.
+        store.deployRuns.transition(result.run.id, ['checking'], 'deploying', null, 1_000_000)
+        advance(5 * 60_000)
+        await service.sync()
+        expect(store.deployRuns.get(result.run.id)?.status).toBe('deploying')
+        expect(running.has(`${result.run.id}-check`)).toBe(true)
+    })
+
+    it('reconciles awaiting_deploy reports already included in the live build and dismisses failed runs', async () => {
+        const liveSha = '36'.padEnd(40, 'a')
+        const { store, service, merged } = setup({
+            isCommitLive: async (sha) => sha === liveSha
+        })
+        const oldReport = awaitingDeploy(store, 'already shipped', '36')
+        merged.add('36')
+
+        expect(await service.reconcileDeployed()).toBe(1)
+        expect(store.bugReports.get(oldReport.id)?.status).toBe('deployed')
+
+        const failedRun = store.deployRuns.create({ reportIds: [], pulls: [] }, 1_000_000)
+        store.deployRuns.transition(failedRun.id, ['checking'], 'failed', 'policy gate')
+        const dismissed = await service.dismiss(failedRun.id)
+        expect(dismissed.ok).toBe(true)
+        expect(store.deployRuns.get(failedRun.id)?.status).toBe('cancelled')
     })
 })

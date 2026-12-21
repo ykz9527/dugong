@@ -199,8 +199,41 @@ export function partitionReporterBugReports(reports: readonly BugReportSummary[]
     return { active, settled, needsReplyCount }
 }
 
-export function countAttentionDeployRuns(runs: readonly DeployRun[]): number {
-    return runs.filter((run) => DEPLOY_ATTENTION_STATUSES.has(run.status)).length
+/**
+ * Count deploy runs that demand an admin tap right now.
+ * Historical `failed` runs stay on their report cards instead of inflating
+ * the red badge forever; if `coveredReportIds` is passed, `ready` runs that
+ * belong to an already-counted `awaiting_deploy` report are not double-counted.
+ */
+export function countAttentionDeployRuns(
+    runs: readonly DeployRun[],
+    coveredReportIds?: ReadonlySet<string>
+): number {
+    let count = 0
+    for (let index = 0; index < runs.length; index += 1) {
+        const run = runs[index]
+        if (run.status === 'ready') {
+            if (coveredReportIds && run.reportIds.length > 0 && run.reportIds.every((id) => coveredReportIds.has(id))) {
+                continue
+            }
+            count += 1
+        } else if (index === 0 && run.status === 'rolled_back') {
+            count += 1
+        }
+    }
+    return count
+}
+
+/** Find the most relevant deploy run for a given bug report (by reportId or PR URL). */
+export function findDeployRunForReport(
+    runs: readonly DeployRun[],
+    report: Pick<BugReportSummary, 'id' | 'fixPullRequestUrl'> & { fix?: { pullRequestUrl: string | null } | null }
+): DeployRun | null {
+    const prUrl = report.fix?.pullRequestUrl ?? report.fixPullRequestUrl ?? null
+    return runs.find((run) =>
+        run.reportIds.includes(report.id)
+        || Boolean(prUrl && run.pulls.some((pull) => pull.url === prUrl))
+    ) ?? null
 }
 
 export function countInProgressDeployRuns(runs: readonly DeployRun[]): number {

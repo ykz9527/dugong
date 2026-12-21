@@ -687,8 +687,9 @@ describe('console workspace', () => {
         expect(within(reportsSection).getByText('Support LaTeX rendering')).toBeInTheDocument()
         expect(within(reportsSection).getByText('Message stuck sending')).toBeInTheDocument()
 
-        // Expand inline to reclassify feature_request -> dugong_bug right inside Console.
+        // Expand inline and open Details to reclassify feature_request -> dugong_bug right inside Console.
         fireEvent.click(within(reportsSection).getByRole('button', { name: /Support LaTeX rendering/ }))
+        fireEvent.click(await within(reportsSection).findByRole('button', { name: 'Details' }))
         const classSelect = await within(reportsSection).findByLabelText('Class')
         fireEvent.change(classSelect, { target: { value: 'dugong_bug' } })
         const saveButtons = within(reportsSection).getAllByRole('button', { name: 'Save' })
@@ -748,7 +749,8 @@ describe('console workspace', () => {
             expect(kpis).toHaveTextContent('Needs admin')
             expect(kpis).toHaveTextContent('1')
         })
-        // Deep-linked report expands automatically and lets admin reply to reporter.
+        // Deep-linked report expands automatically; opening Details lets admin reply to reporter.
+        fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
         const replyInput = await screen.findByLabelText('Reply to reporter / Note')
         fireEvent.change(replyInput, { target: { value: 'Scheduled for this sprint' } })
         const saveButtons = screen.getAllByRole('button', { name: 'Save' })

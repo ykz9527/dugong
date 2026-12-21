@@ -28,6 +28,7 @@ async function run(cmd: string[]): Promise<{ code: number; output: string }> {
 export async function launchDeployRun(input: {
     runId: string
     phase: DeployPhase
+    autoDeploy?: boolean
     config: DeployConfig
     configPath: string
     dbPath: string
@@ -48,7 +49,8 @@ export async function launchDeployRun(input: {
         '--id', input.runId,
         '--phase', input.phase,
         '--db', input.dbPath,
-        '--config', input.configPath
+        '--config', input.configPath,
+        ...(input.autoDeploy ? ['--auto-deploy'] : [])
     ]).catch((error: unknown) => ({ code: -1, output: error instanceof Error ? error.message : String(error) }))
     return result.code === 0 ? { ok: true } : { ok: false, message: result.output || `systemd-run exited ${result.code}` }
 }

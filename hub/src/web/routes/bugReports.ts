@@ -6,6 +6,7 @@ import {
     BugReportIntakeRequestSchema,
     BugReportIntakeStatusRequestSchema,
     CreateBugReportRequestSchema,
+    DeployBugReportRequestSchema,
     ReplyBugReportRequestSchema,
     StartBugReportTaskRequestSchema,
     UpdateBugReportTriageRequestSchema,
@@ -13,8 +14,10 @@ import {
     type BugReportIntakeResponse,
     type BugReportIntakeStatusResponse,
     type BugReportListResponse,
+    type BugReportPullState,
     type BugReportResponse,
     type BugReportSummary,
+    type DeployBugReportResponse,
     type DeployRunListResponse,
     type DeployRunResponse
 } from '@hapi/protocol'
@@ -25,6 +28,7 @@ import type { BugFixService } from '../../bugReports/fixer'
 import { hubLogRing, type LogRing } from '../../bugReports/logRing'
 import { matchesBugAdmin, readBugAdmins, type BugReportUpdate } from '../../bugReports/notify'
 import { readScreenshot, writeScreenshots } from '../../bugReports/screenshots'
+import { readStoredPull } from '../../sync/taskReview'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
@@ -113,7 +117,13 @@ export function applyReply(
     return reopened
 }
 
-function toSummary(row: StoredBugReport, includeAdminMeta = false): BugReportSummary {
+function resolveFixPullState(store: Store, row: StoredBugReport): BugReportPullState | null {
+    if (!row.fix?.taskId) return null
+    const task = store.tasks.get(row.fix.taskId)
+    return task ? readStoredPull(task)?.state ?? null : null
+}
+
+function toSummary(store: Store, row: StoredBugReport, includeAdminMeta = false): BugReportSummary {
     return {
         id: row.id,
         namespace: row.namespace,
@@ -133,7 +143,8 @@ function toSummary(row: StoredBugReport, includeAdminMeta = false): BugReportSum
             triageSeverity: row.triage?.severity ?? null,
             triageSummary: row.triage?.summary ?? null,
             triageError: row.triage?.error ?? null,
-            fixPullRequestUrl: row.fix?.pullRequestUrl ?? null
+            fixPullRequestUrl: row.fix?.pullRequestUrl ?? null,
+            fixPullRequestState: resolveFixPullState(store, row)
         } : {})
     }
 }
@@ -159,14 +170,15 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         viewer.isAdmin || (row.namespace === viewer.namespace && row.originId === null && row.reporterId === (viewer.user?.id ?? null))
 
     const toReport = (row: StoredBugReport, withContext: boolean): BugReport => ({
-        ...toSummary(row, withContext),
+        ...toSummary(store, row, withContext),
         events: store.bugReports.listEvents(row.id),
         context: withContext ? row.context : null,
         triage: withContext ? row.triage : null,
         fix: withContext && row.fix ? {
             taskId: row.fix.taskId,
             sessionId: store.tasks.get(row.fix.taskId)?.currentSessionId ?? null,
-            pullRequestUrl: row.fix.pullRequestUrl
+            pullRequestUrl: row.fix.pullRequestUrl,
+            pullRequestState: resolveFixPullState(store, row)
         } : null
     })
 
@@ -242,7 +254,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             ? store.bugReports.listAll()
             : store.bugReports.listByReporter(viewer.namespace, viewer.user?.id ?? null)
         const response: BugReportListResponse = {
-            reports: rows.map((row) => toSummary(row, viewer.isAdmin)),
+            reports: rows.map((row) => toSummary(store, row, viewer.isAdmin)),
             isAdmin: viewer.isAdmin
         }
         return c.json(response)
@@ -274,6 +286,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
     app.post('/bug-reports/deploys/check', deployAction((deployer) => deployer.discover(true)))
     app.post('/bug-reports/deploys/:id/confirm', deployAction((deployer, id) => deployer.confirm(id)))
     app.post('/bug-reports/deploys/:id/cancel', deployAction((deployer, id) => deployer.cancel(id)))
+    app.post('/bug-reports/deploys/:id/dismiss', deployAction((deployer, id) => deployer.dismiss(id)))
 
     app.get('/bug-reports/:id', (c) => {
         const viewer = resolveViewer(c, c.req.query('workspaceUser'))
@@ -453,6 +466,34 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         }
         options.onChanged?.(result.report)
         return c.json({ report: toReport(result.report, true) } satisfies BugReportResponse)
+    })
+
+    app.post('/bug-reports/:id/deploy', async (c) => {
+        const body = await c.req.json().catch(() => ({}))
+        const parsed = DeployBugReportRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        if (!viewer.isAdmin) {
+            return c.json({ error: 'Only admins can deploy bug reports' }, 403)
+        }
+        const deployer = options.getDeployer?.() ?? null
+        if (!deployer) {
+            return c.json({ error: '自动部署未配置（需要 DUGONG_DEPLOY_CONFIG）' }, 503)
+        }
+        const result = await deployer.deployReport(c.req.param('id'))
+        if (!result.ok) {
+            return c.json({ error: result.error }, result.status)
+        }
+        options.onChanged?.(result.report)
+        options.onDeployChanged?.()
+        const response: DeployBugReportResponse = {
+            report: toReport(result.report, true),
+            run: result.run ? toDeployRun(result.run) : null,
+            ...(result.alreadyLive ? { alreadyLive: true } : {})
+        }
+        return c.json(response)
     })
 
     return app

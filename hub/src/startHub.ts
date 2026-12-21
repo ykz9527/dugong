@@ -18,7 +18,7 @@ import { TaskWorktreeService } from './sync/taskWorktree'
 import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
 import { SkillRepoService } from './skills/skillRepoService'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol'
+import { BUILD_COMMIT, type CodexCollaborationMode, type CopilotAgentMode, type PermissionMode } from '@hapi/protocol'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
@@ -36,7 +36,7 @@ import { notifyBugReportUpdate, notifyFollowers, readBugAdmins, type BugReportUp
 import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
 import { readDeployConfig } from './deploy/config'
-import { cleanupBuild } from './deploy/run'
+import { cleanupBuild, isCommitAncestorOfLive } from './deploy/run'
 import { DeployService, resolveDeployRepoSlug } from './deploy/service'
 import { buildHydratedTaskUpdatedEvent } from './handoff/taskSummaries'
 import { isDeployRunActive, launchDeployRun, notifyBugAdmins } from './deploy/launch'
@@ -781,6 +781,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     // One-tap deploys of merged fixes (design §4): only with a deploy config.
     const deploySetup = bugFixer ? readDeployConfig() : null
+    const liveBuildCommit = BUILD_COMMIT
     const deployer = deploySetup ? new DeployService({
         store,
         repoSlug: resolveDeployRepoSlug(deploySetup.config.repo),
@@ -789,9 +790,32 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const result = await taskReview.refreshPullRequest(taskId, ownerNamespace)
             return result.outcome === 'ok' ? result.value : null
         },
-        launch: (runId, phase) => launchDeployRun({
+        mergePull: async (taskId) => {
+            if (!taskReview) return { ok: false, error: 'Hub 正在启动，请稍后再试' }
+            const result = await taskReview.mergePullRequest(taskId, ownerNamespace, { method: 'squash' })
+            if (result.outcome !== 'ok') {
+                const detail = 'message' in result && typeof result.message === 'string' ? result.message : result.outcome
+                return { ok: false, error: `合并 PR 失败：${detail}` }
+            }
+            if (!result.value.mergeCommitSha) {
+                return { ok: false, error: '合并后未获取到合并提交号' }
+            }
+            return {
+                ok: true,
+                pull: {
+                    url: result.value.url,
+                    number: result.value.number,
+                    mergeCommit: result.value.mergeCommitSha
+                }
+            }
+        },
+        isCommitLive: liveBuildCommit
+            ? (commitSha) => isCommitAncestorOfLive(deploySetup.config.repo, liveBuildCommit, commitSha)
+            : undefined,
+        launch: (runId, phase, options) => launchDeployRun({
             runId,
             phase,
+            autoDeploy: options?.autoDeploy,
             config: deploySetup.config,
             configPath: deploySetup.path,
             dbPath: config.dbPath,

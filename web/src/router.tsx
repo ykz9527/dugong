@@ -285,8 +285,10 @@ function SessionsPage() {
     const deployRuns = useDeployRuns(isBugAdmin ? api : null, reporterId)
     const adminConsoleAlertCount = useMemo(() => {
         if (!isBugAdmin) return 0
-        return summarizeAdminBugReports(allBugReports.data?.reports ?? []).attention
-            + countAttentionDeployRuns(deployRuns.data?.runs ?? [])
+        const reports = allBugReports.data?.reports ?? []
+        const awaitingDeployIds = new Set(reports.filter((report) => report.status === 'awaiting_deploy').map((report) => report.id))
+        return summarizeAdminBugReports(reports).attention
+            + countAttentionDeployRuns(deployRuns.data?.runs ?? [], awaitingDeployIds)
     }, [isBugAdmin, allBugReports.data, deployRuns.data])
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
