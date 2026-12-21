@@ -12,9 +12,11 @@ import {
     isNestedScrollEvent,
     isViewportUnderfilled,
     locateOutlineTargetMessage,
+    MAX_UNDERFILL_COVERAGE_PAGES,
     prependMissingUserSnapshot,
     restoreScrollAnchor,
     restoreScrollAnchors,
+    shouldContinueUnderfillCoverage,
     shouldDeferCoverageForSettling,
     shouldLoadOlderForViewport,
     shouldCancelInitialScrollSettling,
@@ -457,6 +459,25 @@ describe('top-triggered history loading', () => {
         // Hidden zero-height viewport is not treated as underfilled.
         expect(shouldDeferCoverageForSettling({ isSettling: true, scrollHeight: 0, clientHeight: 0 })).toBe(true)
         expect(shouldDeferCoverageForSettling({ isSettling: false, scrollHeight: 1_200, clientHeight: 800 })).toBe(false)
+    })
+
+    it('chains bounded automatic backfill pages while an initial viewport stays underfilled', () => {
+        const base = {
+            pinToBottom: true,
+            atBottom: true,
+            autoScrollEnabled: true,
+            hasMoreMessages: true,
+            scrollHeight: 44,
+            clientHeight: 750,
+            underfillPages: 1
+        }
+        expect(shouldContinueUnderfillCoverage(base)).toBe(true)
+        expect(shouldContinueUnderfillCoverage({ ...base, underfillPages: MAX_UNDERFILL_COVERAGE_PAGES - 1 })).toBe(true)
+        expect(shouldContinueUnderfillCoverage({ ...base, underfillPages: MAX_UNDERFILL_COVERAGE_PAGES })).toBe(false)
+        expect(shouldContinueUnderfillCoverage({ ...base, scrollHeight: 1_200 })).toBe(false)
+        expect(shouldContinueUnderfillCoverage({ ...base, hasMoreMessages: false })).toBe(false)
+        expect(shouldContinueUnderfillCoverage({ ...base, pinToBottom: false })).toBe(false)
+        expect(shouldContinueUnderfillCoverage({ ...base, atBottom: false })).toBe(false)
     })
 
     it('shows pull feedback at 16px and arms release loading at 64px', () => {

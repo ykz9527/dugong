@@ -68,6 +68,7 @@ type HistoryLoaderState = {
     phase: 'idle' | 'loading' | 'backoff' | 'awaiting-render'
     source: HistoryLoadSource | null
     failureCount: number
+    underfillPages: number
     autoPaused: boolean
 }
 
@@ -144,6 +145,10 @@ const HISTORY_PRELOAD_MARGIN_PX = 200
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
 const COVERAGE_FAILURE_RETRY_DELAY_MS = 1000
 const MAX_COVERAGE_LOAD_RETRIES = 3
+// A single collapsed tool group can span 200+ raw rows; allow up to 3 automatic
+// underfill pages (30 + 3 * 200 = 630 rows, safely below OLDER_LOAD_WINDOW_SIZE
+// 800 so newest tail messages are never evicted while filling the first screen).
+export const MAX_UNDERFILL_COVERAGE_PAGES = 3
 // Show feedback early, but require a deliberate pull before release loads.
 const TOP_PULL_FEEDBACK_PX = 16
 const TOP_PULL_TRIGGER_PX = 64
@@ -356,6 +361,29 @@ export function shouldDeferCoverageForSettling(params: {
     clientHeight: number
 }): boolean {
     return params.isSettling && !isViewportUnderfilled(params)
+}
+
+/**
+ * When a collapsed tool turn spans more than one 200-row page, the first
+ * backfill still leaves the viewport underfilled. Keep chaining up to
+ * MAX_UNDERFILL_COVERAGE_PAGES while pinned at the bottom so the screen does
+ * not stall blank waiting for a manual scroll gesture.
+ */
+export function shouldContinueUnderfillCoverage(params: {
+    pinToBottom: boolean
+    atBottom: boolean
+    autoScrollEnabled: boolean
+    hasMoreMessages: boolean
+    scrollHeight: number
+    clientHeight: number
+    underfillPages: number
+}): boolean {
+    return params.pinToBottom
+        && params.atBottom
+        && params.autoScrollEnabled
+        && params.hasMoreMessages
+        && isViewportUnderfilled(params)
+        && params.underfillPages < MAX_UNDERFILL_COVERAGE_PAGES
 }
 
 export function getHistoryCoverageRetryDelay(deadline: number, now: number): number {
@@ -687,6 +715,7 @@ export function HappyThread(props: {
         phase: 'idle',
         source: null,
         failureCount: 0,
+        underfillPages: 0,
         autoPaused: false
     })
 
@@ -730,12 +759,11 @@ export function HappyThread(props: {
     useEffect(() => {
         onViewModeChangeRef.current = props.onViewModeChange
     }, [props.onViewModeChange])
-    useEffect(() => {
+    useLayoutEffect(() => {
         hasMoreMessagesRef.current = props.hasMoreMessages
-    }, [props.hasMoreMessages])
-    useEffect(() => {
         isSyncingTailRef.current = props.isSyncingTail
-    }, [props.isSyncingTail])
+        isLoadingMoreRef.current = props.isLoadingMoreMessages
+    }, [props.hasMoreMessages, props.isSyncingTail, props.isLoadingMoreMessages])
     useEffect(() => {
         onLoadMoreRef.current = props.onLoadMore
     }, [props.onLoadMore])
@@ -1237,6 +1265,7 @@ export function HappyThread(props: {
             phase: 'idle',
             source: null,
             failureCount: 0,
+            underfillPages: 0,
             autoPaused: false
         }
         initialScrollSessionRef.current = null
@@ -1302,6 +1331,7 @@ export function HappyThread(props: {
                 phase: 'idle',
                 source: null,
                 failureCount: 0,
+                underfillPages: 0,
                 autoPaused: false
             }
             clearInitialScrollTimers()
@@ -1558,6 +1588,7 @@ export function HappyThread(props: {
             phase: 'loading',
             source,
             failureCount: 0,
+            underfillPages: state.underfillPages,
             autoPaused: source === 'user' ? false : state.autoPaused
         }
         const loadPromise = new Promise<OlderHistoryLoadResult>((resolve) => {
@@ -1646,6 +1677,7 @@ export function HappyThread(props: {
         props.isSyncingTail,
         props.isLoadingMoreMessages,
         props.messagesVersion,
+        appliedHistoryVersion,
         isInitialScrollSettling,
         needsViewportCoverage,
         scheduleCoverageAfterSettling,
@@ -1728,15 +1760,29 @@ export function HappyThread(props: {
             lastScrollTopRef.current = viewport.scrollTop
             pendingScrollRef.current = null
             clearFailureRetryTimer()
+            const nextUnderfillPages = pending.pinToBottom
+                ? loaderState.underfillPages + 1
+                : loaderState.underfillPages
+            const continueUnderfill = shouldContinueUnderfillCoverage({
+                pinToBottom: pending.pinToBottom,
+                atBottom: atBottomRef.current,
+                autoScrollEnabled: autoScrollEnabledRef.current,
+                hasMoreMessages: hasMoreMessagesRef.current,
+                scrollHeight: viewport.scrollHeight,
+                clientHeight: viewport.clientHeight,
+                underfillPages: nextUnderfillPages
+            })
             historyLoaderRef.current = {
                 ...loaderState,
                 phase: 'idle',
                 source: null,
                 failureCount: 0,
-                // A completed page always consumes automatic demand. The next
-                // page requires renewed wheel/touch/keyboard/scrollbar intent;
-                // render, resize, and scroll-restoration events cannot chain it.
-                autoPaused: true
+                underfillPages: nextUnderfillPages,
+                // A completed page consumes automatic demand once the viewport
+                // overflows (or the underfill page cap is reached); further
+                // paging then requires renewed wheel/touch/keyboard/scrollbar
+                // intent.
+                autoPaused: !continueUnderfill
             }
             settlePendingLoad('loaded')
             return
@@ -1751,10 +1797,6 @@ export function HappyThread(props: {
         settlePendingLoad,
         clearFailureRetryTimer
     ])
-
-    useEffect(() => {
-        isLoadingMoreRef.current = props.isLoadingMoreMessages
-    }, [props.isLoadingMoreMessages])
 
     const showSkeleton = props.isSyncingTail && props.rawMessagesCount === 0
     const handleShareTurn = useCallback((
