@@ -1,7 +1,11 @@
 import { useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { MACHINE_DISPLAY_NAME_MAX_LENGTH } from '@hapi/protocol'
-import type { MachineWorktreeCleanupResult, MachineWorktreeSummary } from '@hapi/protocol/apiTypes'
+import type {
+    MachineWorktreeCleanupResult,
+    MachineWorktreeSkippedItem,
+    MachineWorktreeSummary
+} from '@hapi/protocol/apiTypes'
 import type { ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { Button } from '@/components/ui/button'
@@ -19,6 +23,12 @@ function formatGiB(bytes: number): string {
     return gib >= 100 ? `${Math.round(gib)} GB` : `${gib.toFixed(1)} GB`
 }
 
+function shortWorktreePath(path: string): string {
+    const parts = path.split(/[\\/]+/).filter(Boolean)
+    if (parts.length <= 2) return path
+    return `…/${parts.slice(-2).join('/')}`
+}
+
 function MachineRow(props: {
     api: ApiClient | null
     machine: Machine
@@ -30,6 +40,9 @@ function MachineRow(props: {
     const [draft, setDraft] = useState('')
     const [error, setError] = useState<string | null>(null)
     const [cleanupNotice, setCleanupNotice] = useState<string | null>(null)
+    const [skippedItems, setSkippedItems] = useState<MachineWorktreeSkippedItem[]>([])
+    const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set())
+    const [confirmingForce, setConfirmingForce] = useState(false)
     const savingRef = useRef(false)
 
     const label = getMachineTitle(props.machine)
@@ -59,6 +72,12 @@ function MachineRow(props: {
         onError: () => setError(t('settings.machines.error')),
     })
 
+    const refreshAfterCleanup = () => {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.machineWorktrees })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.machines })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+    }
+
     const cleanupMutation = useMutation({
         mutationFn: async (): Promise<MachineWorktreeCleanupResult> => {
             if (!props.api?.cleanupMachineWorktrees) {
@@ -76,12 +95,76 @@ function MachineRow(props: {
                     ? t('settings.machines.cleanupNone')
                     : t('settings.machines.cleanupSummary', { removed, skipped })
             )
-            void queryClient.invalidateQueries({ queryKey: queryKeys.machineWorktrees })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.machines })
-            void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            setSkippedItems(result.skippedItems ?? [])
+            setSelectedTaskIds(new Set())
+            setConfirmingForce(false)
+            refreshAfterCleanup()
         },
         onError: () => setError(t('settings.machines.cleanupError')),
     })
+
+    const forceCleanupMutation = useMutation({
+        mutationFn: async (taskIds: string[]): Promise<MachineWorktreeCleanupResult> => {
+            if (!props.api?.cleanupMachineWorktrees) {
+                throw new Error('API unavailable')
+            }
+            const response = await props.api.cleanupMachineWorktrees(props.machine.id, {
+                includeRecent: true,
+                taskIds,
+                force: true
+            })
+            return response.result
+        },
+        onSuccess: (result, taskIds) => {
+            setError(null)
+            const removed = result.removed + result.prunedMissing
+            const remainingErrors = new Map(
+                (result.skippedItems ?? []).map((item) => [item.taskId, item])
+            )
+            const attempted = new Set(taskIds)
+            setSkippedItems((prev) =>
+                prev.flatMap((item) => {
+                    if (!attempted.has(item.taskId)) return [item]
+                    const failed = remainingErrors.get(item.taskId)
+                    return failed ? [failed] : []
+                })
+            )
+            setSelectedTaskIds(new Set())
+            setConfirmingForce(false)
+            const stillKept = result.skippedDirty + result.skippedUnmerged + result.errors
+            setCleanupNotice(
+                removed === 0 && stillKept === 0
+                    ? t('settings.machines.cleanupNone')
+                    : t('settings.machines.cleanupSummary', { removed, skipped: stillKept })
+            )
+            refreshAfterCleanup()
+        },
+        onError: () => setError(t('settings.machines.cleanupError')),
+    })
+
+    const selectableIds = skippedItems.map((item) => item.taskId)
+    const allSelected = selectableIds.length > 0 && selectableIds.every((id) => selectedTaskIds.has(id))
+    const selectedCount = selectedTaskIds.size
+    const isCleaning = cleanupMutation.isPending || forceCleanupMutation.isPending
+
+    function toggleSelectAll() {
+        setConfirmingForce(false)
+        if (allSelected) {
+            setSelectedTaskIds(new Set())
+        } else {
+            setSelectedTaskIds(new Set(selectableIds))
+        }
+    }
+
+    function toggleSelectItem(taskId: string) {
+        setConfirmingForce(false)
+        setSelectedTaskIds((prev) => {
+            const next = new Set(prev)
+            if (next.has(taskId)) next.delete(taskId)
+            else next.add(taskId)
+            return next
+        })
+    }
 
     function startEditing() {
         setDraft(props.machine.metadata?.displayName ?? '')
@@ -185,16 +268,136 @@ function MachineRow(props: {
                         type="button"
                         variant="outline"
                         size="sm"
-                        disabled={cleanupMutation.isPending}
+                        disabled={isCleaning}
                         onClick={() => cleanupMutation.mutate()}
                         className="shrink-0"
                     >
-                        {cleanupMutation.isPending ? t('settings.machines.cleaning') : t('settings.machines.cleanup')}
+                        {isCleaning ? t('settings.machines.cleaning') : t('settings.machines.cleanup')}
                     </Button>
                 ) : null}
             </div>
             {cleanupNotice ? (
                 <div className="mt-1 text-[12px] tabular-nums text-[var(--app-hint)]">{cleanupNotice}</div>
+            ) : null}
+            {skippedItems.length > 0 ? (
+                <div
+                    data-testid="machine-skipped-worktrees"
+                    className="mt-3 border border-[var(--app-border)] bg-[var(--app-bg)] p-3"
+                >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <label className="flex cursor-pointer items-center gap-2 text-[12.5px] font-medium text-[var(--app-fg)]">
+                            <input
+                                type="checkbox"
+                                checked={allSelected}
+                                disabled={isCleaning}
+                                onChange={toggleSelectAll}
+                                className="h-3.5 w-3.5 accent-[var(--app-fg)]"
+                            />
+                            <span>{t('settings.machines.selectAll', { count: skippedItems.length })}</span>
+                        </label>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setSkippedItems([])
+                                setSelectedTaskIds(new Set())
+                                setConfirmingForce(false)
+                            }}
+                            className="cursor-pointer text-[12px] text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                        >
+                            {t('settings.machines.hideSkipped')}
+                        </button>
+                    </div>
+                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--app-hint)]">
+                        {t('settings.machines.skippedHint')}
+                    </p>
+                    <div className="mt-2.5 flex flex-col border-t border-[var(--app-border)]">
+                        {skippedItems.map((item) => {
+                            const checked = selectedTaskIds.has(item.taskId)
+                            return (
+                                <label
+                                    key={item.taskId}
+                                    className="flex cursor-pointer items-start justify-between gap-3 border-b border-[var(--app-border)] py-2 last:border-b-0"
+                                >
+                                    <span className="flex min-w-0 flex-1 items-start gap-2">
+                                        <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            disabled={isCleaning}
+                                            onChange={() => toggleSelectItem(item.taskId)}
+                                            className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-[var(--app-fg)]"
+                                        />
+                                        <span className="min-w-0 flex-1">
+                                            <span className="block truncate text-[13px] font-medium text-[var(--app-fg)]">
+                                                {item.title}
+                                            </span>
+                                            <span
+                                                className="mt-0.5 block truncate font-mono text-[11.5px] text-[var(--app-hint)]"
+                                                title={item.worktreePath}
+                                            >
+                                                {item.branch ? `${item.branch} · ` : ''}
+                                                {shortWorktreePath(item.worktreePath)}
+                                            </span>
+                                            {item.reason === 'error' && item.message ? (
+                                                <span className="mt-0.5 block text-[11.5px] text-[var(--app-accent)]">
+                                                    {item.message}
+                                                </span>
+                                            ) : null}
+                                        </span>
+                                    </span>
+                                    <span
+                                        className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                            item.reason === 'dirty' || item.reason === 'error'
+                                                ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                        }`}
+                                    >
+                                        {item.reason === 'dirty'
+                                            ? t('settings.machines.reasonDirty', { count: item.changedFiles ?? 1 })
+                                            : item.reason === 'unmerged'
+                                                ? t('settings.machines.reasonUnmerged')
+                                                : t('settings.machines.reasonError')}
+                                    </span>
+                                </label>
+                            )
+                        })}
+                    </div>
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 pt-1">
+                        {confirmingForce ? (
+                            <>
+                                <span className="min-w-0 flex-1 text-[12px] text-[var(--app-accent)]">
+                                    {t('settings.machines.forceConfirmPrompt')}
+                                </span>
+                                <div className="flex shrink-0 items-center gap-2">
+                                    <button
+                                        type="button"
+                                        disabled={isCleaning || selectedCount === 0}
+                                        onClick={() => forceCleanupMutation.mutate(Array.from(selectedTaskIds))}
+                                        className="cursor-pointer whitespace-nowrap rounded-full bg-[var(--app-accent)] px-3 py-1 text-[12px] font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        {t('settings.machines.forceConfirmAction', { count: selectedCount })}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isCleaning}
+                                        onClick={() => setConfirmingForce(false)}
+                                        className="cursor-pointer px-2 py-1 text-[12px] text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                                    >
+                                        {t('common.cancel')}
+                                    </button>
+                                </div>
+                            </>
+                        ) : (
+                            <button
+                                type="button"
+                                disabled={isCleaning || selectedCount === 0}
+                                onClick={() => setConfirmingForce(true)}
+                                className="cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-accent)] px-3 py-1 text-[12px] font-semibold text-[var(--app-accent)] transition-colors hover:bg-[var(--app-accent)] hover:text-white disabled:cursor-not-allowed disabled:opacity-40"
+                            >
+                                {t('settings.machines.forceRemove', { count: selectedCount })}
+                            </button>
+                        )}
+                    </div>
+                </div>
             ) : null}
             {error ? <div role="alert" className="mt-1 text-[13px] text-[var(--app-accent)]">{error}</div> : null}
         </div>

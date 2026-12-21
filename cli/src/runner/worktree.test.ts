@@ -324,5 +324,28 @@ describe('worktree teardown', () => {
             expect(removed.outcome).toBe('removed');
             expect(existsSync(created.info.worktreePath)).toBe(false);
         });
+
+        it('treats a branch merged into local refs/remotes/origin/main as safe even when primary HEAD is stale', async () => {
+            const repo = makeRepo();
+            const created = await createWorktree({ basePath: repo, nameHint: 'merged-origin' });
+            if (!created.ok) throw new Error(created.error);
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            writeFileSync(join(created.info.worktreePath, 'remote.txt'), 'ok\n');
+            git(created.info.worktreePath, ['add', 'remote.txt']);
+            git(created.info.worktreePath, ['commit', '-m', 'feat on branch']);
+            const tipSha = execFileSync('git', ['rev-parse', `refs/heads/${created.info.branch}`], { cwd: repo, encoding: 'utf8' }).trim();
+
+            // Advance refs/remotes/origin/main to include the branch commit while primary HEAD stays behind.
+            git(repo, ['update-ref', 'refs/remotes/origin/main', tipSha]);
+
+            const removed = await teardownWorktree({
+                worktreePath: created.info.worktreePath,
+                branch: created.info.branch,
+                keepUnmerged: true
+            });
+            expect(removed.outcome).toBe('removed');
+            expect(existsSync(created.info.worktreePath)).toBe(false);
+        });
     });
 });

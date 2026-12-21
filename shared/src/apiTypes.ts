@@ -1612,9 +1612,24 @@ export type MachineWorktreesResponse = z.infer<typeof MachineWorktreesResponseSc
 
 export const MachineWorktreeCleanupRequestSchema = z.object({
     /** When true (default for manual cleanup), include finished tasks within the retention window. */
-    includeRecent: z.boolean().optional()
+    includeRecent: z.boolean().optional(),
+    /** Optional subset of finished task IDs to reclaim (required when `force` is true). */
+    taskIds: z.array(z.string().min(1)).max(200).optional(),
+    /** Force removal of dirty/unmerged worktrees for explicit `taskIds` (unmerged local branches stay via `git branch -d`). */
+    force: z.boolean().optional()
 })
 export type MachineWorktreeCleanupRequest = z.infer<typeof MachineWorktreeCleanupRequestSchema>
+
+export const MachineWorktreeSkippedItemSchema = z.object({
+    taskId: z.string(),
+    title: z.string(),
+    branch: z.string().nullable(),
+    worktreePath: z.string(),
+    reason: z.enum(['dirty', 'unmerged', 'error']),
+    changedFiles: z.number().int().nonnegative().optional(),
+    message: z.string().optional()
+})
+export type MachineWorktreeSkippedItem = z.infer<typeof MachineWorktreeSkippedItemSchema>
 
 export const MachineWorktreeCleanupResultSchema = z.object({
     scanned: z.number().int().nonnegative(),
@@ -1623,7 +1638,8 @@ export const MachineWorktreeCleanupResultSchema = z.object({
     skippedDirty: z.number().int().nonnegative(),
     skippedUnmerged: z.number().int().nonnegative(),
     skippedOther: z.number().int().nonnegative(),
-    errors: z.number().int().nonnegative()
+    errors: z.number().int().nonnegative(),
+    skippedItems: z.array(MachineWorktreeSkippedItemSchema).optional()
 })
 export type MachineWorktreeCleanupResult = z.infer<typeof MachineWorktreeCleanupResultSchema>
 

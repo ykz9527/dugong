@@ -412,12 +412,18 @@ export async function isBranchSafeToReclaim(options: {
     return true;
   }
 
-  try {
-    await runGit(['merge-base', '--is-ancestor', `refs/heads/${options.branch}`, 'HEAD'], options.repoRoot);
-    return true;
-  } catch {
-    return false;
+  // Check local HEAD as well as local remote-tracking default refs so a branch
+  // merged on the remote is still recognized when the primary checkout has not
+  // been pulled recently. All checks stay strictly local (zero network).
+  for (const targetRef of ['HEAD', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master']) {
+    try {
+      await runGit(['merge-base', '--is-ancestor', `refs/heads/${options.branch}`, targetRef], options.repoRoot);
+      return true;
+    } catch {
+      // Ref missing or branch not an ancestor of this ref; try next.
+    }
   }
+  return false;
 }
 
 export type DeleteBranchOutcome = 'deleted' | 'kept-unmerged' | 'not-found' | 'failed';

@@ -1165,7 +1165,7 @@ export class ApiClient {
 
     async cleanupMachineWorktrees(
         machineId: string,
-        options?: { includeRecent?: boolean }
+        options?: { includeRecent?: boolean; taskIds?: string[]; force?: boolean }
     ): Promise<MachineWorktreeCleanupResponse> {
         return await this.request<MachineWorktreeCleanupResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/worktrees/cleanup`,
