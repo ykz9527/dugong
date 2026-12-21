@@ -275,4 +275,84 @@ describe('bug fix cards', () => {
         expect(config?.flavor).toBe('claude')
         expect(config?.profiles.S1).toEqual({ model: 'opus', effort: 'high' })
     })
+
+    it('starts an approved feature request immediately and moves to awaiting_deploy on PR', async () => {
+        const { store, fixer, started, pulls } = setup()
+        const report = store.bugReports.create({
+            namespace: 'default',
+            sourceHub: 'hub-a',
+            reporterId: 'u-requester',
+            reporterName: 'alice',
+            text: 'Support cloning a conversation to a different agent',
+            sessionId: null,
+            taskId: null,
+            screenshots: [],
+            context: {}
+        }, 10)
+        store.bugReports.setTriage(report.id, {
+            classification: 'feature_request',
+            severity: null,
+            summary: 'Clone session to another agent',
+            knownIssue: null,
+            duplicateOf: null,
+            by: 'model',
+            at: 11,
+            error: null
+        })
+        store.bugReports.addEvent(report.id, { status: 'needs_human', actorName: '自动分诊' }, 12)
+
+        const result = await fixer.startApproved(report.id, 'admin', 'u-admin')
+        expect(result.ok).toBe(true)
+        if (!result.ok) return
+        expect(result.report.status).toBe('fixing')
+        expect(result.report.fix?.taskId).toBeTruthy()
+        expect(started).toEqual([result.report.fix!.taskId])
+
+        const task = store.tasks.get(result.report.fix!.taskId)
+        expect(task?.title).toContain('需求 ')
+        expect(task?.worktreeName).toBe(`feat-${report.id.slice(0, 8)}`)
+        expect(task?.prompt).toContain('implementing approved feature request')
+        expect(store.bugReports.listFixTaskIdsByReporter('default', 'u-requester')).toEqual([task!.id])
+
+        // Rejects duplicate start once a card is attached.
+        const second = await fixer.startApproved(report.id, 'admin', 'u-admin')
+        expect(second).toMatchObject({ ok: false, status: 409 })
+
+        // Completing the card opens a PR and hands back to admin (`awaiting_deploy`).
+        const sessionId = attachSession(store, task!.id)
+        const outcome = await fixer.progress(sessionId, {
+            stage: 'fixed',
+            evidence: 'Implemented clone flow and tests',
+            prTitle: 'feat: clone conversation to another agent'
+        })
+        expect(outcome.ok).toBe(true)
+        expect(pulls[0]?.body).toContain('Implements approved feature request')
+        expect(store.bugReports.get(report.id)).toMatchObject({
+            status: 'awaiting_deploy',
+            fix: { pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/99' }
+        })
+    })
+
+    it('clears fix link and deletes orphan task when startApproved fails to start', async () => {
+        const { store, fixer } = setup({ startTask: async () => ({ ok: false, message: 'runner offline' }) })
+        const report = store.bugReports.create({
+            namespace: 'default',
+            sourceHub: 'hub-a',
+            reporterId: 'u-requester',
+            reporterName: 'alice',
+            text: 'Add keyboard shortcut',
+            sessionId: null,
+            taskId: null,
+            screenshots: [],
+            context: {}
+        }, 10)
+        store.bugReports.addEvent(report.id, { status: 'needs_human', actorName: '自动分诊' }, 11)
+
+        const result = await fixer.startApproved(report.id, 'admin', 'u-admin')
+        expect(result).toMatchObject({ ok: false, status: 500 })
+        const after = store.bugReports.get(report.id)
+        expect(after?.status).toBe('needs_human')
+        expect(after?.fix).toBeNull()
+        expect(store.tasks.list('default', {})).toHaveLength(0)
+    })
 })

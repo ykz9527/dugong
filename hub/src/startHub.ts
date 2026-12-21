@@ -699,18 +699,18 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // configured admins and user-facing outcomes (e.g. `deployed`, `needs_info`,
     // admin notes) to reporters and duplicate followers.
     let bugFixer: BugFixService | null = null
-    const broadcastBugReportsUpdated = (report?: Pick<StoredBugReport, 'id' | 'namespace'>) => {
+    const broadcastBugReportsUpdated = (report?: Pick<StoredBugReport, 'id' | 'namespace' | 'reporterId'>) => {
         const ns = report?.namespace ?? GIT_HOST_OWNER_NAMESPACE
         sseManager.broadcast({
             type: 'bug-reports-updated',
             namespace: ns,
-            ...(report ? { reportId: report.id } : {})
+            ...(report ? { reportId: report.id, reporterId: report.reporterId } : {})
         })
         if (ns !== GIT_HOST_OWNER_NAMESPACE) {
             sseManager.broadcast({
                 type: 'bug-reports-updated',
                 namespace: GIT_HOST_OWNER_NAMESPACE,
-                ...(report ? { reportId: report.id } : {})
+                ...(report ? { reportId: report.id, reporterId: null } : {})
             })
         }
     }

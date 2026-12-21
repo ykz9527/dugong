@@ -5,11 +5,14 @@ import { join } from 'node:path'
 import { Hono } from 'hono'
 import { SignJWT } from 'jose'
 import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest } from '@hapi/protocol'
+import { BugFixService } from '../../bugReports/fixer'
 import { LogRing } from '../../bugReports/logRing'
 import type { BugReportUpdate } from '../../bugReports/notify'
 import { Store } from '../../store'
+import type { Session } from '../../sync/syncEngine'
 import { createAuthMiddleware, type WebAppEnv } from '../middleware/auth'
 import { createBugReportRoutes } from './bugReports'
+import { resolveWorkspaceScope, sessionInScope, taskInScope } from './workspaceScope'
 
 const JWT_SECRET = new TextEncoder().encode('test-secret')
 const dirs: string[] = []
@@ -231,5 +234,114 @@ describe('bug report routes', () => {
             triageSummary: 'Support LaTeX',
             fixPullRequestUrl: 'https://github.com/ykz9527/dugong/pull/99'
         })
+    })
+
+    it('lets an admin start a feature task via start-task and scopes it to the reporter sidebar only', async () => {
+        const dataDir = mkdtempSync(join(tmpdir(), 'hapi-bug-reports-start-'))
+        dirs.push(dataDir)
+        const store = new Store(':memory:')
+        const ring = new LogRing()
+        const changedIds: string[] = []
+        const fixer = new BugFixService({
+            store,
+            config: {
+                repo: '/srv/dugong-bugfix',
+                machineId: 'm-1',
+                baseRef: 'origin/main',
+                dailyLimit: 3,
+                perReporterDaily: 2,
+                timeoutMs: 90 * 60_000,
+                flavor: 'agy',
+                profiles: { S1: {}, S2: {}, S3: {} }
+            },
+            pickMachine: () => 'm-1',
+            startTask: async (taskId) => {
+                store.sessions.getOrCreateSession('sess-feature-1', { path: '/srv/dugong-bugfix-worktrees/feat-1', host: 'h' }, null, 'default', undefined, undefined, undefined, 'sess-feature-1')
+                const run = store.tasks.startRun({ taskId, namespace: 'default', origin: 'user' })
+                if (run.outcome !== 'started') throw new Error('expected started run')
+                store.tasks.attachRunSession(run.run.id, 'sess-feature-1')
+                return { ok: true }
+            },
+            stopTask: async () => {},
+            sendToTask: async () => {},
+            openPullRequest: async () => ({ ok: true, url: 'https://github.com/ykz9527/dugong/pull/101' }),
+            onUpdated: () => {}
+        })
+        const app = new Hono<WebAppEnv>()
+        app.use('*', createAuthMiddleware(JWT_SECRET))
+        app.route('/api', createBugReportRoutes({
+            store,
+            getSyncEngine: () => null,
+            dataDir,
+            hubLabel: 'hub-a',
+            admins: ['Kai'],
+            ring,
+            getFixer: () => fixer,
+            onChanged: (r) => changedIds.push(r.id)
+        }))
+        app.get('/test-scope', (c) => {
+            const scope = resolveWorkspaceScope(c, store, c.req.query('workspaceUser'))
+            if (scope instanceof Response) return scope
+            const task = store.tasks.get(c.req.query('taskId')!)!
+            const session = {
+                id: 'sess-feature-1',
+                metadata: { path: '/srv/dugong-bugfix-worktrees/feat-1' }
+            } as unknown as Session
+            return c.json({
+                taskVisible: taskInScope(task, scope),
+                sessionVisible: sessionInScope(session, scope)
+            })
+        })
+
+        const kai = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/home/alice'] })
+        const auth = await headers('default')
+
+        const created = await app.request('/api/bug-reports', {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify(report({ workspaceUserId: alice.id, text: '支持切换 agent 复制会话' }))
+        })
+        const { report: filed } = await created.json() as BugReportResponse
+        store.bugReports.setTriage(filed.id, {
+            classification: 'feature_request',
+            severity: null,
+            summary: '支持切换 agent 复制会话',
+            knownIssue: null,
+            duplicateOf: null,
+            by: 'model',
+            at: 2,
+            error: null
+        })
+        store.bugReports.addEvent(filed.id, { status: 'needs_human', actorName: '自动分诊' })
+
+        // Non-admin cannot start a report task.
+        const forbidden = await app.request(`/api/bug-reports/${filed.id}/start-task`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: alice.id })
+        })
+        expect(forbidden.status).toBe(403)
+
+        // Admin approves and starts it with one click.
+        const started = await app.request(`/api/bug-reports/${filed.id}/start-task`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id })
+        })
+        expect(started.status).toBe(200)
+        const { report: startedReport } = await started.json() as BugReportResponse
+        expect(startedReport.status).toBe('fixing')
+        expect(startedReport.fix?.taskId).toBeTruthy()
+        expect(startedReport.fix?.sessionId).toBe('sess-feature-1')
+        expect(changedIds.at(-1)).toBe(filed.id)
+
+        // Reporter sees the task & session in their sidebar; admin does not get cluttered with it.
+        const taskId = startedReport.fix!.taskId
+        const reporterScope = await (await app.request(`/test-scope?workspaceUser=${alice.id}&taskId=${taskId}`, { headers: auth })).json() as { taskVisible: boolean; sessionVisible: boolean }
+        expect(reporterScope).toEqual({ taskVisible: true, sessionVisible: true })
+
+        const adminScope = await (await app.request(`/test-scope?workspaceUser=${kai.id}&taskId=${taskId}`, { headers: auth })).json() as { taskVisible: boolean; sessionVisible: boolean }
+        expect(adminScope).toEqual({ taskVisible: false, sessionVisible: false })
     })
 })

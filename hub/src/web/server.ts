@@ -503,6 +503,7 @@ export function createWebApp(options: {
         retriage: options.bugReports?.retriage,
         forwardReply: options.bugReports?.forwardReply,
         relayToFix: options.bugReports?.relayToFix,
+        getFixer: options.bugReports?.getFixer,
         getDeployer: options.bugReports?.getDeployer
     }))
     app.route('/api', createAssistantRoutes({

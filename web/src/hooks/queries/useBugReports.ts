@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { DEPLOY_RUN_ACTIVE, type AddBugReportEventRequest, type BugReport, type BugReportListResponse, type CreateBugReportRequest, type DeployRunListResponse, type ReplyBugReportRequest, type UpdateBugReportTriageRequest } from '@hapi/protocol'
+import { DEPLOY_RUN_ACTIVE, type AddBugReportEventRequest, type BugReport, type BugReportListResponse, type CreateBugReportRequest, type DeployRunListResponse, type ReplyBugReportRequest, type StartBugReportTaskRequest, type UpdateBugReportTriageRequest } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -67,6 +67,21 @@ export function useUpdateBugReportTriage(api: ApiClient | null, id: string) {
             return (await api.updateBugReportTriage(id, payload)).report
         },
         onSuccess: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+export function useStartBugReportTask(api: ApiClient | null, id: string) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (payload: StartBugReportTaskRequest) => {
+            if (!api) throw new Error('API unavailable')
+            return (await api.startBugReportTask(id, payload)).report
+        },
+        onSuccess: () => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        }
     })
 }
 

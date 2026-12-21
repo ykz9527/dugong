@@ -3,7 +3,7 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import type { Store, StoredBugReport } from '../store'
 import type { StoredBugFix } from '../store/bugReportStore'
 import { readStoredPull } from '../sync/taskReview'
-import { buildFixPrompt, buildFixPullBody, buildReplyMessage } from './fixPrompt'
+import { buildFeaturePrompt, buildFixPrompt, buildFixPullBody, buildReplyMessage } from './fixPrompt'
 import { FIX_ACTOR, type BugReportUpdate } from './notify'
 
 export { FIX_ACTOR }
@@ -182,6 +182,12 @@ export type ProgressOutcome =
     | { ok: true; message: string }
     | { ok: false; status: 404 | 409; error: string }
 
+export type StartApprovedResult =
+    | { ok: true; report: StoredBugReport }
+    | { ok: false; status: 404 | 409 | 500 | 503; error: string }
+
+const SETTLED_START_STATUSES: readonly BugReportStatus[] = ['deployed', 'closed', 'not_ours', 'duplicate']
+
 const SEVERITY_ORDER: Record<BugReportSeverity, number> = { S1: 0, S2: 1, S3: 2 }
 
 function startOfDay(now: number): number {
@@ -241,17 +247,91 @@ export class BugFixService {
         report: StoredBugReport,
         status: BugReportStatus,
         note: string | null,
-        adminReason?: string | null
+        adminReason?: string | null,
+        actor?: { name?: string | null; userId?: string | null; source?: 'system' | 'admin' }
     ): StoredBugReport {
-        const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: FIX_ACTOR }, this.now())
+        const updated = this.deps.store.bugReports.addEvent(
+            report.id,
+            { status, note: note ?? undefined, actorName: actor?.name ?? FIX_ACTOR },
+            this.now()
+        )
         if (!updated) return report
         this.deps.onUpdated(updated, {
             status: updated.status !== report.status ? updated.status : undefined,
             note,
-            source: 'system',
+            source: actor?.source ?? 'system',
+            ...(actor?.userId !== undefined ? { actorUserId: actor.userId } : {}),
             ...(adminReason ? { adminReason } : {})
         })
         return updated
+    }
+
+    /**
+     * Admin one-click start: immediately create and launch a worktree task card
+     * for a report (feature request or bug), without waiting for the scheduler
+     * tick or requiring reclassification to `dugong_bug`.
+     */
+    async startApproved(
+        reportId: string,
+        actorName: string | null,
+        actorUserId: string | null = null
+    ): Promise<StartApprovedResult> {
+        const { store, config } = this.deps
+        const report = store.bugReports.get(reportId)
+        if (!report) return { ok: false, status: 404, error: 'Bug report not found' }
+        if (report.forwarding !== null) return { ok: false, status: 409, error: 'This report is handled on the center hub' }
+        if (report.fix) return { ok: false, status: 409, error: '该报告已有关联的开发任务卡' }
+        if (SETTLED_START_STATUSES.includes(report.status)) {
+            return { ok: false, status: 409, error: '已结单的报告无法直接启动开发任务' }
+        }
+        const machineId = config.machineId ?? this.deps.pickMachine()
+        if (!machineId) return { ok: false, status: 503, error: '没有在线的可用执行机器' }
+
+        const replies = store.bugReports.listEvents(report.id)
+            .filter((event) => event.kind === 'reply' && event.note)
+            .map((event) => event.note as string)
+        const short = report.id.slice(0, 8)
+        const isFeature = report.triage?.classification === 'feature_request'
+        const severity: BugReportSeverity = report.triage?.severity ?? 'S2'
+        const profile = config.profiles[severity] ?? {}
+        const flavor = profile.flavor ?? config.flavor
+        const summary = report.triage?.summary ?? report.text.slice(0, 60)
+        const task = store.tasks.create({
+            namespace: GIT_HOST_OWNER_NAMESPACE,
+            title: isFeature ? `需求 ${short}：${summary}` : `bug ${short}：${summary}`,
+            prompt: isFeature ? buildFeaturePrompt(report, replies) : buildFixPrompt(report, replies),
+            workdir: config.repo,
+            spawn: {
+                flavor,
+                ...(profile.model ? { model: profile.model } : {}),
+                ...(profile.effort ? { effort: profile.effort } : {}),
+                permissionMode: bugfixPermissionModeForFlavor(flavor),
+                sandbox: 'bugfix'
+            },
+            machineId,
+            isolation: 'worktree',
+            worktreeName: isFeature ? `feat-${short}` : `bugfix-${short}`,
+            baseRef: config.baseRef
+        })
+        store.bugReports.setFix(report.id, { taskId: task.id, startedAt: this.now(), cannotReproduce: 0, pullRequestUrl: null })
+        const targetStatus: BugReportStatus = isFeature ? 'fixing' : 'reproducing'
+        const startNote = isFeature ? '管理员已采纳，开始开发' : '管理员已启动修复任务'
+        const moved = this.move(report, targetStatus, startNote, null, {
+            name: actorName ?? FIX_ACTOR,
+            userId: actorUserId,
+            source: 'admin'
+        })
+        console.log(`[bugReports] Admin-approved ${isFeature ? 'feature' : 'fix'} card ${task.id} started for ${report.id} (${flavor}${profile.model ? `/${profile.model}` : ''})`)
+        const result = await this.deps.startTask(task.id)
+        if (!result.ok) {
+            console.warn(`[bugReports] Approved card ${task.id} did not start: ${result.message}`)
+            store.bugReports.clearFix(report.id)
+            store.tasks.delete(task.id, GIT_HOST_OWNER_NAMESPACE)
+            this.move(moved, 'needs_human', `任务卡没能启动：${result.message}`)
+            return { ok: false, status: 500, error: `任务卡没能启动：${result.message}` }
+        }
+        const latest = store.bugReports.get(report.id) ?? moved
+        return { ok: true, report: latest }
     }
 
     private async tick(): Promise<void> {
@@ -325,7 +405,10 @@ export class BugFixService {
         if (!result.ok) {
             console.warn(`[bugReports] Fix card ${task.id} did not start: ${result.message}`)
             this.move(reproducing, 'needs_human', `修复卡没能启动：${result.message}`)
+            return
         }
+        const latest = store.bugReports.get(report.id) ?? reproducing
+        this.deps.onUpdated(latest, { source: 'system' })
     }
 
     /** `bug_report_progress`, from the card's session. */
@@ -362,7 +445,9 @@ export class BugFixService {
                 void this.kick()
                 return { ok: true, message: 'Recorded. An admin takes it from here. Stop now.' }
             case 'fixed': {
-                const title = request.prTitle?.trim() || `fix: problem report ${report.id.slice(0, 8)}`
+                const isFeature = report.triage?.classification === 'feature_request'
+                const title = request.prTitle?.trim()
+                    || (isFeature ? `feat: request ${report.id.slice(0, 8)}` : `fix: problem report ${report.id.slice(0, 8)}`)
                 const pr = await this.deps.openPullRequest(task.id, { title, body: buildFixPullBody(report) })
                 if (!pr.ok) {
                     console.warn(`[bugReports] Pull request for ${report.id} failed: ${pr.message}`)
