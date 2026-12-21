@@ -423,4 +423,114 @@ describe('underfilled initial viewport backfill', () => {
             }
         }
     })
+
+    it('chains a second backfill page automatically when page 1 still leaves the viewport underfilled', async () => {
+        let viewportScrollHeight = 44
+        const viewportClientHeight = 750
+        const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+        const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportClientHeight : 0
+            }
+        })
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportScrollHeight : 0
+            }
+        })
+
+        try {
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } }
+            })
+            const onViewModeChange = vi.fn()
+            const resolvers: Array<(value: OlderLoadOutcome) => void> = []
+            const beforeApplyCallbacks: Array<((historyVersion: number) => boolean) | undefined> = []
+            const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+                beforeApplyCallbacks.push(onBeforeApply)
+                return new Promise<OlderLoadOutcome>((resolve) => {
+                    resolvers.push(resolve)
+                })
+            })
+
+            const renderWithState = (historyVersion: number, hasMoreMessages: boolean, isLoadingMoreMessages: boolean) => (
+                <QueryClientProvider client={queryClient}>
+                    <I18nProvider>
+                        <HappyThread
+                            api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                            session={{ metadata: {} } as Session}
+                            sessionId="multi-page-underfill-session"
+                            metadata={null}
+                            disabled={false}
+                            onRefresh={vi.fn()}
+                            onViewModeChange={onViewModeChange}
+                            isSyncingTail={false}
+                            messagesWarning={null}
+                            hasMoreMessages={hasMoreMessages}
+                            isLoadingMoreMessages={isLoadingMoreMessages}
+                            onLoadMore={onLoadMore}
+                            onCancelLoadMore={vi.fn()}
+                            unseenCount={0}
+                            rawMessagesCount={30 + historyVersion * 200}
+                            normalizedMessagesCount={1 + historyVersion}
+                            messagesVersion={1 + historyVersion}
+                            historyVersion={historyVersion}
+                            forceScrollToken={0}
+                            outlineOpen={false}
+                            outlineItems={[]}
+                            onOutlineOpenChange={vi.fn()}
+                        />
+                    </I18nProvider>
+                </QueryClientProvider>
+            )
+
+            const result = render(renderWithState(0, true, false))
+            const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')!
+
+            // Page 1 starts immediately on mount.
+            expect(onLoadMore).toHaveBeenCalledTimes(1)
+
+            // Simulate page 1 taking >150ms so isLoadingMoreMessages flipped true before finishing.
+            result.rerender(renderWithState(0, true, true))
+
+            // Page 1 applies 200 more tool rows inside the same 44px collapsed group (still underfilled!).
+            expect(beforeApplyCallbacks[0]?.(1)).toBe(true)
+            await act(async () => {
+                resolvers[0]({ kind: 'applied', historyVersion: 1, hasMore: true, addedRenderableCount: 200 })
+                await Promise.resolve()
+            })
+            result.rerender(renderWithState(1, true, false))
+
+            // Because viewport is still 44px <= 750px and hasMore is true, page 2 must chain immediately without user scroll!
+            expect(onLoadMore).toHaveBeenCalledTimes(2)
+
+            // Page 2 brings in earlier conversation turns and overflows the viewport.
+            expect(beforeApplyCallbacks[1]?.(2)).toBe(true)
+            viewportScrollHeight = 1_600
+            await act(async () => {
+                resolvers[1]({ kind: 'applied', historyVersion: 2, hasMore: true, addedRenderableCount: 112 })
+                await Promise.resolve()
+            })
+            result.rerender(renderWithState(2, true, false))
+
+            // Viewport is now filled -> stops chaining (no page 3) and stays pinned at bottom (1600 - 750 = 850).
+            expect(onLoadMore).toHaveBeenCalledTimes(2)
+            expect(viewport.scrollTop).toBe(850)
+            expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+        } finally {
+            if (origClientHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+            }
+            if (origScrollHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+            }
+        }
+    })
 })
