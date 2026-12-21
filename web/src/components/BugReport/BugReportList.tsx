@@ -339,8 +339,10 @@ function DeployReportAction(props: {
 
     if (matchedRun?.status === 'ready') {
         const err = runAction.isError ? apiErrorText(runAction.error, t('deploy.actionError')) : null
+        const warning = matchedRun.error?.split('\n')[0] ?? null
         return (
             <div className="flex flex-col gap-2">
+                {warning ? <div className="text-[13px] text-[var(--app-accent)]">{warning}</div> : null}
                 <div className="flex flex-wrap items-center gap-2">
                     <Button
                         type="button"
@@ -348,7 +350,7 @@ function DeployReportAction(props: {
                         disabled={busy}
                         onClick={() => runAction.mutate({ kind: 'confirm', runId: matchedRun.id })}
                     >
-                        {t('deploy.confirm')}
+                        {warning ? t('deploy.forceConfirm') : t('deploy.confirm')}
                     </Button>
                     <Button
                         type="button"
@@ -380,7 +382,12 @@ function DeployReportAction(props: {
         : markLive.isError
             ? apiErrorText(markLive.error, t('bugReport.updateError'))
             : null
-    const deployLabel = prState === 'open' ? t('bugReport.mergeAndDeploy') : t('bugReport.deployNow')
+    const shouldForce = Boolean(failedReason)
+    const deployLabel = shouldForce
+        ? t('deploy.forceConfirm')
+        : prState === 'open'
+            ? t('bugReport.mergeAndDeploy')
+            : t('bugReport.deployNow')
 
     return (
         <div className="flex flex-col gap-2">
@@ -390,7 +397,10 @@ function DeployReportAction(props: {
                         type="button"
                         size="sm"
                         disabled={busy}
-                        onClick={() => deploy.mutate({ workspaceUserId: props.workspaceUserId })}
+                        onClick={() => deploy.mutate({
+                            workspaceUserId: props.workspaceUserId,
+                            ...(shouldForce ? { force: true } : {})
+                        })}
                     >
                         {deploy.isPending ? t('bugReport.deployingNow') : deployLabel}
                     </Button>

@@ -146,7 +146,9 @@ export type StartBugReportTaskRequest = z.infer<typeof StartBugReportTaskRequest
 
 /** An admin triggering one-click merge + check + auto-deploy for a report's PR. */
 export const DeployBugReportRequestSchema = z.object({
-    workspaceUserId: z.string().min(1).nullable().optional()
+    workspaceUserId: z.string().min(1).nullable().optional(),
+    /** Admin override: proceed through policy/size/reproduce warnings and deploy automatically. */
+    force: z.boolean().optional()
 })
 export type DeployBugReportRequest = z.infer<typeof DeployBugReportRequestSchema>
 

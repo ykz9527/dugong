@@ -33,7 +33,7 @@ function setup(overrides: Partial<DeployServiceDeps> = {}) {
     const store = new Store(':memory:')
     let now = 1_000_000
     const merged = new Set<string>()
-    const launched: Array<{ runId: string; phase: DeployPhase; autoDeploy?: boolean }> = []
+    const launched: Array<{ runId: string; phase: DeployPhase; autoDeploy?: boolean; force?: boolean }> = []
     const pushes: PushPayload[] = []
     const sent: Array<{ taskId: string; text: string }> = []
     const cleaned: string[] = []
@@ -42,7 +42,12 @@ function setup(overrides: Partial<DeployServiceDeps> = {}) {
         store,
         refreshPull: async (taskId) => pull(taskId, merged.has(taskId)),
         launch: async (runId, phase, options) => {
-            launched.push({ runId, phase, ...(options?.autoDeploy ? { autoDeploy: true } : {}) })
+            launched.push({
+                runId,
+                phase,
+                ...(options?.autoDeploy ? { autoDeploy: true } : {}),
+                ...(options?.force ? { force: true } : {})
+            })
             running.add(`${runId}-${phase}`)
             return { ok: true }
         },
@@ -318,5 +323,21 @@ describe('one-tap deploys', () => {
         const dismissed = await service.dismiss(stillFailed.id)
         expect(dismissed.ok).toBe(true)
         expect(store.deployRuns.get(stillFailed.id)?.status).toBe('cancelled')
+    })
+
+    it('passes force flag through deployReport and includes warning text in ready admin push', async () => {
+        const { store, service, merged, launched, pushes } = setup()
+        const report = awaitingDeploy(store, 'large feature', '90')
+        merged.add('90')
+
+        const result = await service.deployReport(report.id, { force: true })
+        expect(result.ok).toBe(true)
+        if (!result.ok || !result.run) throw new Error('expected run')
+        expect(launched).toEqual([{ runId: result.run.id, phase: 'check', autoDeploy: true, force: true }])
+
+        store.deployRuns.transition(result.run.id, ['checking'], 'ready', '告警：改到敏感路径：hub/src/deploy/policy.ts（部署流水线）')
+        await service.sync()
+        expect(pushes[0]?.title).toBe('部署 #90？（有告警）')
+        expect(pushes[0]?.body).toContain('改到敏感路径')
     })
 })

@@ -201,10 +201,11 @@ function buildDirFor(config: DeployConfig, runId: string): string {
 
 // ---------------------------------------------------------------- check
 
-async function checkPhase(ctx: Context): Promise<void> {
+async function checkPhase(ctx: Context, options: { force: boolean } = { force: false }): Promise<string[]> {
     const { config, run, record, store } = ctx
     const git = (args: string[], cwd: string = config.repo, timeoutMs?: number) => must(['git', ...args], { cwd, timeoutMs }, `git ${args[0]}`)
     const buildDir = buildDirFor(config, run.id)
+    const warnings: string[] = []
     let commit = ''
     let base = ''
     let scope: DeployScope = 'web'
@@ -236,10 +237,13 @@ async function checkPhase(ctx: Context): Promise<void> {
         const names = (await git(['diff', '--name-only', base, commit])).split('\n').filter(Boolean)
         const hits = neverAutoHits(names)
         if (hits.length > 0) {
-            throw new StepFailure(`改到了不自动部署的地方，需要人工部署：\n${hits.slice(0, 8).map((hit) => `${hit.path}（${hit.reason}）`).join('\n')}`)
+            const sample = hits.slice(0, 4).map((hit) => `${hit.path}（${hit.reason}）`).join('、')
+            warnings.push(`改到敏感路径：${sample}${hits.length > 4 ? ` 等 ${hits.length} 个文件` : ''}`)
         }
         const size = sizeProblem(await git(['diff', '--numstat', base, commit]))
-        if (size) throw new StepFailure(`${size}，需要人工部署`)
+        if (size) {
+            warnings.push(size)
+        }
         const reporters = ctx.db.prepare(`SELECT DISTINCT reporter_name FROM bug_reports WHERE id IN (${run.reportIds.map(() => '?').join(',') || "''"})`)
             .all(...run.reportIds) as Array<{ reporter_name: string | null }>
         const findings = scanAddedLines(await git(['diff', '--unified=0', base, commit]), [
@@ -249,15 +253,20 @@ async function checkPhase(ctx: Context): Promise<void> {
         if (findings.length > 0) throw new StepFailure(`改动里有不该出现的内容：\n${findings.join('\n')}`)
         scope = deployScope(names)
         store.update(run.id, { scope })
-        return `${names.length} 个文件，范围：${scope === 'web' ? '只有网页' : scope === 'hub' ? 'hub' : 'CLI，hub 和 runner 都要换'}`
+        const summary = `${names.length} 个文件，范围：${scope === 'web' ? '只有网页' : scope === 'hub' ? 'hub' : 'CLI，hub 和 runner 都要换'}`
+        return warnings.length > 0 ? `${summary}\n告警：${warnings.join('；')}` : summary
     })
 
-    await record.step('schema', '数据库结构没变', async () => {
+    await record.step('schema', '检查数据库结构', async () => {
         const live = (ctx.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
         const source = (await git(['show', `${commit}:hub/src/store/index.ts`]))
         const match = /export const SCHEMA_VERSION: number = (\d+)/.exec(source)
         if (!match) throw new StepFailure('没找到 SCHEMA_VERSION')
-        if (Number(match[1]) !== live) throw new StepFailure(`SCHEMA_VERSION ${match[1]} ≠ 线上 ${live}：改了表结构，需要人工部署`)
+        if (Number(match[1]) !== live) {
+            const warning = `数据库结构变更（v${live} → v${match[1]}）`
+            warnings.push(warning)
+            return `告警：${warning}`
+        }
         return `schema ${live}`
     })
 
@@ -293,7 +302,21 @@ async function checkPhase(ctx: Context): Promise<void> {
             const diff = await exec(['git', 'status', '--porcelain', '--', 'shared/fixtures'], { cwd: buildDir })
             if (diff.stdout.trim()) throw new StepFailure(`重新生成后 fixtures 变了：\n${tail(diff.stdout)}`)
         })
-        if (run.reportIds.length === 0) {
+        const isFeatureOnly = run.reportIds.length > 0 && (() => {
+            const rows = ctx.db.prepare(`SELECT triage FROM bug_reports WHERE id IN (${run.reportIds.map(() => '?').join(',')})`)
+                .all(...run.reportIds) as Array<{ triage: string | null }>
+            return rows.length > 0 && rows.every((row) => {
+                if (!row.triage) return false
+                try {
+                    return (JSON.parse(row.triage) as { classification?: string }).classification === 'feature_request'
+                } catch {
+                    return false
+                }
+            })
+        })()
+        if (options.force) {
+            record.skip('reproduce', '复现测试', '管理员强制部署，跳过复现门禁')
+        } else if (run.reportIds.length === 0 || isFeatureOnly) {
             record.skip('reproduce', '复现测试', '非 bug 修复卡，跳过复现门禁')
         } else {
             await record.step('reproduce', '复现测试：没修时失败，修了以后通过', async () => {
@@ -318,6 +341,7 @@ async function checkPhase(ctx: Context): Promise<void> {
     })
 
     await record.step('dry-run', '在数据库副本上试运行', async () => dryRun(ctx, artifact, commit))
+    return warnings
 }
 
 async function checkDisk(config: DeployConfig, scope: DeployScope): Promise<string> {
@@ -757,7 +781,7 @@ export async function isCommitAncestorOfLive(repoDir: string, liveCommit: string
 
 // ---------------------------------------------------------------- entry
 
-function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db: string; config: string; autoDeploy: boolean } {
+function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db: string; config: string; autoDeploy: boolean; force: boolean } {
     const get = (name: string) => {
         const index = argv.indexOf(name)
         return index >= 0 ? argv[index + 1] : undefined
@@ -767,9 +791,16 @@ function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db:
     const db = get('--db')
     const config = get('--config')
     if (!id || !db || !config || (phase !== 'check' && phase !== 'deploy')) {
-        throw new Error('usage: deploy-run --id <run> --phase check|deploy --db <hub db> --config <deploy.json> [--auto-deploy]')
+        throw new Error('usage: deploy-run --id <run> --phase check|deploy --db <hub db> --config <deploy.json> [--auto-deploy] [--force]')
     }
-    return { id, phase, db, config, autoDeploy: argv.includes('--auto-deploy') }
+    return {
+        id,
+        phase,
+        db,
+        config,
+        autoDeploy: argv.includes('--auto-deploy'),
+        force: argv.includes('--force')
+    }
 }
 
 export async function runDeployProcess(argv: string[]): Promise<number> {
@@ -788,9 +819,13 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
     const ctx: Context = { run, store, config, db, dbPath: args.db, record: new Recorder(store, run.id, run.steps), token }
     try {
         if (args.phase === 'check') {
-            await checkPhase(ctx)
-            store.transition(run.id, ['checking'], 'ready')
-            if (args.autoDeploy && store.transition(run.id, ['ready'], 'deploying')) {
+            const warnings = await checkPhase(ctx, { force: args.force })
+            const warningText = warnings.length > 0 ? `告警：${warnings.join('；')}` : null
+            store.transition(run.id, ['checking'], 'ready', warningText)
+            // Proceed straight into deploy when clean or explicitly forced by an admin;
+            // when soft warnings appeared on an unforced run, pause at `ready` so the
+            // admin can review the warning and tap Force deploy without rebuilding.
+            if (args.autoDeploy && (warnings.length === 0 || args.force) && store.transition(run.id, ['ready'], 'deploying')) {
                 ctx.run = store.get(run.id) ?? run
                 await deployPhase(ctx)
                 store.transition(run.id, ['deploying', 'watching'], 'done')

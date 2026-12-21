@@ -40,8 +40,8 @@ export const NEVER_AUTO: ReadonlyArray<{ pattern: string; reason: string }> = [
     { pattern: 'shared/src/deploy.ts', reason: '持久化的数据格式' }
 ]
 
-export const MAX_CHANGED_FILES = 12
-export const MAX_CHANGED_LINES = 400
+export const MAX_CHANGED_FILES = 50
+export const MAX_CHANGED_LINES = 2000
 
 function globToRegExp(glob: string): RegExp {
     let source = ''

@@ -820,6 +820,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             runId,
             phase,
             autoDeploy: options?.autoDeploy,
+            force: options?.force,
             config: deploySetup.config,
             configPath: deploySetup.path,
             dbPath: config.dbPath,
