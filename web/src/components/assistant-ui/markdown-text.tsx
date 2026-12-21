@@ -11,7 +11,7 @@ import {
 import remarkGfm from 'remark-gfm'
 import remarkBreaks from 'remark-breaks'
 import remarkCjkFriendly from 'remark-cjk-friendly/parseOnly'
-import remarkMath from 'remark-math'
+import remarkTexMath from '@/lib/remark-tex-math'
 import { MARKDOWN_REHYPE_PLUGINS, useKatexRehypePlugins } from '@/lib/lazyKatex'
 import remarkDisableIndentedCode from '@/lib/remark-disable-indented-code'
 import remarkRepairTables from '@/lib/remark-repair-tables'
@@ -36,7 +36,7 @@ import { UriConfirmDialog } from '@/components/UriConfirmDialog'
 import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 
 // ── Plugin array ────────────────────────────────────────────────────────────
-// Order: remarkGfm → remarkRepairTables → remarkCjkFriendly → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
+// Order: remarkGfm → remarkRepairTables → remarkCjkFriendly → remarkNonHttpsAutolink → remarkStripCjkAutolink → remarkTexMath → remarkDisableIndentedCode → remarkSessionPathLinks → remarkFilePathLinks
 // remarkRepairTables must run immediately after remarkGfm — it reads file.value
 // (raw source) to pad short separator rows before remark-gfm parses the table.
 // remarkCjkFriendly is a parse-time micromark extension
@@ -52,16 +52,15 @@ import type { MarkdownTextPrimitiveProps } from '@assistant-ui/react-markdown'
 // remarkFilePathLinks runs last to convert file paths → links after all other
 // transforms have settled.
 //
-// remarkMath is configured with `singleDollarTextMath: false` so that prose
-// containing currency amounts (e.g. "$200/mo ... $80 bill") is not garbled
-// into KaTeX output. Block math `$$...$$` (on its own line) still works.
-// This matches GitHub-flavored markdown behavior. The option lives on the
-// shared TAIL so both MARKDOWN_PLUGINS (default) and MARKDOWN_PLUGINS_WITH_BREAKS
-// (user-prompt rendering with hard breaks) inherit the fix.
+// remarkTexMath parses block `$$...$$` / `\[...\]` and inline `\(...\)` /
+// `$$...$$` / currency-and-shell-safe `$...$` at micromark parse time so
+// TeX formulas render via KaTeX while currency prose ("$200/mo ... $80 bill")
+// and shell variables ("$HOME/$USER") stay literal. Lives on the shared TAIL
+// so all markdown surfaces inherit the same math support.
 const MARKDOWN_PLUGIN_TAIL_HEAD = [
     remarkNonHttpsAutolink,
     remarkStripCjkAutolink,
-    [remarkMath, { singleDollarTextMath: false }],
+    remarkTexMath,
     remarkDisableIndentedCode,
 ] satisfies NonNullable<MarkdownTextPrimitiveProps['remarkPlugins']>
 

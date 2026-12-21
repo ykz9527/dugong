@@ -20,6 +20,9 @@ export function loadKatex(): Promise<void> {
     loading ??= import('./katexRuntime').then(({ createKatexTransform }) => {
         transform = createKatexTransform()
         for (const listener of listeners) listener()
+    }).catch((err) => {
+        loading = null
+        throw err
     })
     return loading
 }
@@ -45,7 +48,7 @@ export function rehypeKatexLazy() {
             return
         }
         if (hasMath(tree)) {
-            void loadKatex()
+            void loadKatex().catch(() => {})
         }
     }
 }
