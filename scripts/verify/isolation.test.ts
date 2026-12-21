@@ -13,6 +13,7 @@ import {
     isForbiddenTargetUrl,
     redactSecrets
 } from './isolation'
+import { waitForHttpReady } from './processControl'
 import { runSeedDatabase } from './seed'
 import type { VerifyState } from './types'
 
@@ -121,6 +122,24 @@ describe('isolation helpers', () => {
         const port = await allocateFreePort()
         expect(port).toBeGreaterThan(0)
         expect(FORBIDDEN_ONLINE_PORTS.has(port)).toBe(false)
+    })
+
+    it('includes child log output when waitForHttpReady detects premature process exit', async () => {
+        const dir = makeTempDir('dg-verify-log-')
+        const logPath = join(dir, 'hub.log')
+        writeFileSync(logPath, 'Fatal error: Failed to start server. Is port 44991 in use?\n', 'utf8')
+        let message = ''
+        try {
+            await waitForHttpReady('http://127.0.0.1:1/health', {
+                timeoutMs: 1_000,
+                pidToWatch: 999_999_999,
+                logPath
+            })
+        } catch (error) {
+            message = error instanceof Error ? error.message : String(error)
+        }
+        expect(message).toContain('exited before http://127.0.0.1:1/health became ready')
+        expect(message).toContain('Is port 44991 in use?')
     })
 
     it('detects online port, data-dir, and browser-origin leaks', () => {
