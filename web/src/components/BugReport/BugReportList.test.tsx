@@ -278,4 +278,36 @@ describe('BugReportList simplified admin workflow', () => {
             expect(deployAction).toHaveBeenCalledWith({ kind: 'confirm', runId: 'run-warn-90', force: true }, 'u-admin')
         })
     })
+
+    it('surfaces the active deploy step and live wait detail without expanding Details', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const deployingRun = makeDeployRun({
+            id: 'run-wait-98',
+            status: 'deploying',
+            error: null,
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/98', number: 98, mergeCommit: 'e'.repeat(40), taskTitle: '加固部署流水线' }],
+            steps: [
+                { key: 'live-check', label: '核对线上版本', status: 'ok', startedAt: 1000, endedAt: 1500, detail: '线上 6907f7c5 → c971ac61' },
+                { key: 'quiet', label: '等没有会话在跑', status: 'running', startedAt: 2000, endedAt: null, detail: '还有 2 个会话在跑（已等 1 分钟 / 上限 30 分钟）' }
+            ]
+        })
+        const api = {
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [deployingRun] }))
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <DeployRunList api={api} workspaceUserId="u-admin" />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const activeStep = await screen.findByTestId('deploy-active-step')
+        expect(activeStep).toHaveTextContent('等没有会话在跑')
+        expect(activeStep).toHaveTextContent('还有 2 个会话在跑（已等 1 分钟 / 上限 30 分钟）')
+        // Earlier finished steps remain folded behind Details.
+        expect(screen.queryByText('核对线上版本')).toBeNull()
+    })
 })

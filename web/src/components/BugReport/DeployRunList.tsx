@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from 'react'
 import { Link } from '@tanstack/react-router'
-import type { DeployPull, DeployRun, DeployRunStatus, DeployStepStatus } from '@hapi/protocol'
+import { DEPLOY_RUN_ACTIVE, type DeployPull, type DeployRun, type DeployRunStatus, type DeployStep, type DeployStepStatus } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { ApiError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -66,11 +66,17 @@ function formatRunHeadline(pulls: readonly DeployPull[], fallback: string): stri
     return label ? `${numbers} · ${label}` : numbers
 }
 
+function activeStepOf(run: DeployRun): DeployStep | null {
+    if (!DEPLOY_RUN_ACTIVE.includes(run.status)) return null
+    return [...run.steps].reverse().find((step) => step.status === 'running') ?? run.steps.at(-1) ?? null
+}
+
 function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUserId: string | null }) {
     const { t } = useTranslation()
     const action = useDeployAction(props.api, props.workspaceUserId)
     const [showDetails, setShowDetails] = useState(false)
     const { run } = props
+    const activeStep = activeStepOf(run)
     const hasDetails = run.steps.length > 0 || Boolean(run.commit) || Boolean(run.error && run.error.includes('\n'))
 
     return (
@@ -102,6 +108,25 @@ function RunDetail(props: { run: DeployRun; api: ApiClient | null; workspaceUser
 
             {run.error && run.status !== 'done' ? (
                 <p className="text-[13px] text-[var(--app-accent)]">{run.error.split('\n')[0]}</p>
+            ) : null}
+
+            {activeStep ? (
+                <div className="flex items-start gap-2 text-[13px]" data-testid="deploy-active-step">
+                    <span aria-hidden="true" className={`mt-[7px] inline-block h-1.5 w-1.5 shrink-0 rounded-full ${STEP_DOTS[activeStep.status]}`} />
+                    <span className="min-w-0 flex-1">
+                        <span className="flex items-baseline gap-2">
+                            <span className="font-medium text-[var(--app-fg)]">{activeStep.label}</span>
+                            <span className="text-xs tabular-nums text-[var(--app-hint)]">
+                                {activeStep.status === 'skipped' ? t('deploy.skipped') : duration(activeStep.startedAt, activeStep.endedAt)}
+                            </span>
+                        </span>
+                        {activeStep.detail ? (
+                            <span className="mt-0.5 block whitespace-pre-wrap break-words text-xs text-[var(--app-hint)]">
+                                {activeStep.detail}
+                            </span>
+                        ) : null}
+                    </span>
+                </div>
             ) : null}
 
             {run.status === 'ready' ? (
@@ -211,6 +236,12 @@ export function DeployRunList(props: { api: ApiClient | null; workspaceUserId: s
                     {data.runs.map((run, index) => {
                         const open = shownId === run.id
                         const tone = RUN_TONES[run.status]
+                        const liveStep = activeStepOf(run)
+                        const rowSubtitle = liveStep
+                            ? `${liveStep.label}${liveStep.detail ? ` · ${liveStep.detail.split('\n')[0]}` : ''}`
+                            : run.error && (run.status === 'failed' || run.status === 'rolled_back')
+                                ? run.error.split('\n')[0]
+                                : null
                         return (
                             <li key={run.id} className="pw-ledger" style={{ '--i': index } as CSSProperties}>
                                 <button
@@ -224,8 +255,8 @@ export function DeployRunList(props: { api: ApiClient | null; workspaceUserId: s
                                         <span className="block truncate text-[15px] text-[var(--app-fg)]">
                                             {formatRunHeadline(run.pulls, t('deploy.noPulls'))}
                                         </span>
-                                        {run.error && (run.status === 'failed' || run.status === 'rolled_back') ? (
-                                            <span className="mt-0.5 block truncate text-xs text-[var(--app-hint)]">{run.error.split('\n')[0]}</span>
+                                        {rowSubtitle ? (
+                                            <span className="mt-0.5 block truncate text-xs text-[var(--app-hint)]">{rowSubtitle}</span>
                                         ) : null}
                                     </span>
                                     <span className="shrink-0 text-right text-xs">

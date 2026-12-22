@@ -268,6 +268,19 @@ export class DeployService {
         }
     }
 
+    private async isRunAlreadyLive(run: StoredDeployRun): Promise<boolean> {
+        if (!this.deps.isCommitLive) return false
+        if (run.commit) {
+            return await this.deps.isCommitLive(run.commit).catch(() => false)
+        }
+        if (run.pulls.length === 0) return false
+        for (const pull of run.pulls) {
+            const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
+            if (!live) return false
+        }
+        return true
+    }
+
     /**
      * Mark `awaiting_deploy` reports as `deployed`, archive any lingering fix
      * task cards for deployed reports, and settle stale `ready` / `failed` /
@@ -305,20 +318,7 @@ export class DeployService {
             }
             for (const run of recentRuns) {
                 if (run.status !== 'ready' && run.status !== 'failed' && run.status !== 'rolled_back') continue
-                let alreadyLive = false
-                if (run.commit) {
-                    alreadyLive = await this.deps.isCommitLive(run.commit).catch(() => false)
-                } else if (run.pulls.length > 0) {
-                    alreadyLive = true
-                    for (const pull of run.pulls) {
-                        const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
-                        if (!live) {
-                            alreadyLive = false
-                            break
-                        }
-                    }
-                }
-                if (!alreadyLive) continue
+                if (!(await this.isRunAlreadyLive(run))) continue
                 if (store.deployRuns.transition(run.id, ['ready', 'failed', 'rolled_back'], 'done', null, this.now())) {
                     store.deployRuns.markNotified(run.id, 'done')
                     if (run.artifact) {
@@ -466,7 +466,22 @@ export class DeployService {
     /** The admin's tap. */
     async confirm(runId: string, options: { force?: boolean } = {}): Promise<DeployActionResult> {
         const { store } = this.deps
-        if (!store.deployRuns.get(runId)) return { ok: false, status: 404, error: 'Deploy run not found' }
+        const existing = store.deployRuns.get(runId)
+        if (!existing) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (existing.status === 'ready' && await this.isRunAlreadyLive(existing)) {
+            if (store.deployRuns.transition(runId, ['ready'], 'done', null, this.now())) {
+                store.deployRuns.markNotified(runId, 'done')
+                for (const report of this.reportsOf(existing)) {
+                    if (report.status === 'awaiting_deploy') this.move(report, 'deployed', '当前在线版本已包含此修复')
+                }
+                if (existing.artifact) {
+                    await this.deps.cleanup(existing).catch((error) => console.warn('[deploy] Cleanup failed:', error))
+                }
+                this.deps.onChanged?.()
+                console.log(`[deploy] Run ${runId} (${pullsLabel(existing)}) already live on confirm; skipped swap`)
+                return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
+            }
+        }
         if (!store.deployRuns.transition(runId, ['ready'], 'deploying', null, this.now())) {
             return { ok: false, status: 409, error: '这次部署不在等待确认' }
         }

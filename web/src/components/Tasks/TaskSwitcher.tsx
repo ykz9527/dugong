@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link } from '@tanstack/react-router'
-import type { TaskColumn, TaskSchedule, TaskSummary } from '@hapi/protocol'
-import { taskNeedsAttention } from '@hapi/protocol'
+import type { TaskColumn, TaskKind, TaskSchedule, TaskSummary } from '@hapi/protocol'
+import { getTaskKind, taskNeedsAttention } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
 import { SidebarBugReports } from '@/components/BugReport/SidebarBugReports'
@@ -428,12 +428,25 @@ function TaskSwitcherRow(props: {
     const linkClass = 'flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden py-2.5 pl-3 text-left text-[15px]'
     const muted = props.selected ? 'text-current opacity-70 hover:opacity-100' : 'text-[var(--app-hint)] hover:text-[var(--app-fg)]'
     const hot = task.column === 'review' || task.column === 'blocked'
+    const kind = getTaskKind(task)
+    const kindTooltip = `${t(`board.kind.${kind}`)} · ${t(`board.kind.hint.${kind}`)}`
 
     const body = (
         <>
-            <span className="flex min-w-0 items-center gap-2.5">
+            <span className="flex min-w-0 items-center gap-2">
                 {/* On the black bar a black dot would vanish; it takes the text colour. */}
                 <StatusDot column={task.column} className={props.selected && !hot ? '!bg-current' : ''} />
+                <span
+                    data-task-kind={kind}
+                    title={kindTooltip}
+                    className={`inline-flex shrink-0 ${
+                        props.selected
+                            ? (kind === 'conversation' ? 'text-current' : 'text-current opacity-70')
+                            : (kind === 'conversation' ? 'text-[var(--app-fg)]' : 'text-[var(--p-grey-3)]')
+                    }`}
+                >
+                    <TaskKindIcon kind={kind} className="h-3.5 w-3.5" />
+                </span>
                 <span className="min-w-0 flex-1 truncate">{task.title}</span>
                 {props.schedule ? (
                     <span
@@ -623,6 +636,27 @@ function SelectionHighlight(props: {
                 height: box.height
             }}
         />
+    )
+}
+
+/** Monochrome geometric marker distinguishing ongoing conversations (speech bubble) from PR-scoped tasks (git pull request / branch). */
+function TaskKindIcon(props: { kind: TaskKind; className?: string }) {
+    if (props.kind === 'conversation') {
+        return (
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+                <path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+        )
+    }
+    return (
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className={props.className} aria-hidden="true">
+            <circle cx="6" cy="6" r="2.5" />
+            <circle cx="6" cy="18" r="2.5" />
+            <circle cx="18" cy="18" r="2.5" />
+            <path d="M6 8.5v7" />
+            <path d="M13 6h3a2 2 0 0 1 2 2v7.5" />
+            <path d="m15 4-2 2 2 2" />
+        </svg>
     )
 }
 
