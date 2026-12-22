@@ -338,6 +338,50 @@ describe('TaskHandoffBanner', () => {
         expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull()
     })
 
+    it('collapses a conversation card handoff banner into the post-merge notice bar while staying in review', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            spawn: { flavor: 'codex', kind: 'conversation' }
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const mergeTaskPullRequest = vi.fn(async () => {
+            currentTask = makeTask({
+                column: 'review',
+                spawn: { flavor: 'codex', kind: 'conversation' },
+                pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 0, decision: 'merged' }
+            })
+            return {
+                task: currentTask,
+                pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
+                handoff: { ...HANDOFF_V2, decision: 'merged' as const },
+                deploy: null
+            }
+        })
+        const moveTask = vi.fn(async () => ({ task: { ...currentTask, column: 'done' as const } }))
+
+        renderBanner({
+            deployAvailable: false,
+            task: currentTask,
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                mergeTaskPullRequest: mergeTaskPullRequest as unknown as ApiClient['mergeTaskPullRequest'],
+                moveTask: moveTask as unknown as ApiClient['moveTask']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept & merge' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Accept & merge' }))
+
+        // Conversation stays in `review` with settled PR/handoff -> full banner collapses to the slim notice with Mark done.
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy()
+        expect(screen.getByText('PR merged. Returned to Review to continue working.')).toBeTruthy()
+
+        fireEvent.click(screen.getByTestId('task-handoff-mark-done'))
+        await waitFor(() => expect(moveTask).toHaveBeenCalledWith('t-1', 'done'))
+    })
+
     it('clears the previous screenshot blob URL when a refreshed handoff asset fails to load', async () => {
         const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:shot-v1')
         const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})

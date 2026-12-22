@@ -43,9 +43,9 @@ export type TaskIsolation = z.infer<typeof TaskIsolationSchema>
 /**
  * Lifecycle kind of a task card:
  *  - 'task'         — self-contained unit of work; accepting or merging its PR finishes the card (`done`).
- *  - 'conversation' — long-running workbench / dialogue; merging a PR settles that round without
- *                     closing the card, and quiet turns rest in `ready` (`conversations` lane) instead
- *                     of flashing `review` until a PR or handoff needs attention.
+ *  - 'conversation' — long-running workbench / dialogue; follows the exact same working / review
+ *                     lifecycle as a task, except accepting or merging its PR returns it to `review`
+ *                     instead of `done` so collaboration can continue.
  */
 export const TASK_KINDS = ['task', 'conversation'] as const
 export type TaskKind = typeof TASK_KINDS[number]

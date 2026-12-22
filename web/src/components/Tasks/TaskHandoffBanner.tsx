@@ -94,7 +94,22 @@ export function TaskHandoffBanner(props: {
         />
     )
 
-    if (task.column !== 'review') {
+    const hasOpenPull = task.pullRequest?.state === 'open'
+    const isAutoReviewing = task.autoReviewSummary?.pending === true
+    const handoffDecision = task.handoffSummary?.decision ?? null
+    // Conversation cards return to `review` after merge/accept so collaboration
+    // can continue. Once this round's PR/handoff is settled and no new open PR
+    // or review is active, collapse the full handoff card into the slim notice
+    // bar until the next round delivers fresh work.
+    const deliverableSettled = !hasOpenPull
+        && !isAutoReviewing
+        && (
+            handoffDecision === 'accepted'
+            || handoffDecision === 'merged'
+            || (task.handoffSummary == null && task.pullRequest !== null && task.pullRequest.state !== 'open')
+        )
+
+    if (task.column !== 'review' || deliverableSettled) {
         if (!activeMergeNotice && !activeRejectPrompt && !correctionRequest) return null
         return (
             <>
@@ -321,7 +336,10 @@ export function TaskHandoffBannerInner(props: {
     })()
 
     const refreshTaskQueries = async () => {
-        await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+        await Promise.all([
+            queryClient.invalidateQueries({ queryKey: queryKeys.tasks }),
+            queryClient.invalidateQueries({ queryKey: queryKeys.taskHandoffs(task.id) })
+        ])
     }
 
     const handleAccept = async () => {
@@ -332,6 +350,11 @@ export function TaskHandoffBannerInner(props: {
         try {
             await api.acceptTaskHandoff(task.id)
             setRejectOpen(false)
+            if (getTaskKind(task) === 'conversation') {
+                const notice = { text: t('handoff.acceptedConversationNotice'), isError: false, showMarkDone: true }
+                setActionNotice(notice)
+                onMergeNotice?.(notice)
+            }
             await refreshTaskQueries()
         } catch (error) {
             setActionError(readableError(error))

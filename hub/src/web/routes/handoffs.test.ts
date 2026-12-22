@@ -331,7 +331,7 @@ describe('task handoffs end-to-end routes', () => {
         expect(h.store.tasks.get(docTask.id)?.column).toBe('done')
     })
 
-    it('keeps conversation cards open in ready (not done) after merge or accept, and allows switching kind while live', async () => {
+    it('returns conversation cards to review (not done) after merge or accept, and allows switching kind while live', async () => {
         const h = buildHarness({ deployRepoMatch: true })
         const { task } = h.createTaskWithSession('/home/kzz/dugong', 'sess-conv-1', {
             url: 'https://github.com/ykz9527/dugong/pull/43',
@@ -364,14 +364,13 @@ describe('task handoffs end-to-end routes', () => {
         })
         expect(mergeRes.status).toBe(200)
         expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('merged')
-        expect(h.store.tasks.get(task.id)?.column).toBe('ready')
+        expect(h.store.tasks.get(task.id)?.column).toBe('review')
 
-        // Accept on a conversation card also returns to ready rather than done.
-        h.store.tasks.move(task.id, 'default', 'review')
+        // Accept on a conversation card also returns to review rather than done.
         h.store.taskHandoffs.create({ taskId: task.id, changes: ['round 2'], checks: [], evidence: [] })
         const acceptRes = await h.apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
         expect(acceptRes.status).toBe(200)
         expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('accepted')
-        expect(h.store.tasks.get(task.id)?.column).toBe('ready')
+        expect(h.store.tasks.get(task.id)?.column).toBe('review')
     })
 })

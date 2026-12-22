@@ -138,27 +138,34 @@ describe('lanes', () => {
         expect(noteForTask(blocked, 'needs-you')).toEqual({ key: 'console.inbox.tag.blocked', red: true })
     })
 
-    it('routes idle conversation cards in ready to the quiet conversations lane without raising attention count', () => {
-        const idleConv = task({ id: 'conv-idle', column: 'ready', spawn: { flavor: 'agy', kind: 'conversation' } })
-        const reviewConv = task({
+    it('routes conversation cards through standard working / review / mergeable lanes and hides settled handoff badges', () => {
+        const settledConv = task({
+            id: 'conv-merged',
+            column: 'review',
+            spawn: { flavor: 'agy', kind: 'conversation' },
+            pullRequest: pull({ state: 'merged' }),
+            handoffSummary: { version: 1, evidenceCount: 2, questionCount: 0, decision: 'merged' }
+        })
+        const workingConv = task({ id: 'conv-working', column: 'running', spawn: { flavor: 'agy', kind: 'conversation' } })
+        const mergeableConv = task({
             id: 'conv-pr',
             column: 'review',
             spawn: { flavor: 'agy', kind: 'conversation' },
             pullRequest: pull()
         })
-        const regularReady = task({ id: 'task-ready', column: 'ready', spawn: { flavor: 'agy' } })
 
-        expect(laneForTask(idleConv, 0)).toBe('conversations')
-        expect(noteForTask(idleConv, 'conversations')).toBeNull()
-        expect(laneForTask(reviewConv, 0)).toBe('mergeable')
-        expect(laneForTask(regularReady, 0)).toBe('parked')
-        expect(countPilotAttentionTasks([idleConv, reviewConv, regularReady], () => 0)).toBe(0)
+        expect(laneForTask(settledConv, 0)).toBe('in-review')
+        expect(badgeForTask(settledConv, 'in-review')).toBeNull()
+        expect(noteForTask(settledConv, 'in-review')).toBeNull()
+        expect(laneForTask(workingConv, 0)).toBe('working')
+        expect(laneForTask(mergeableConv, 0)).toBe('mergeable')
+        expect(countPilotAttentionTasks([settledConv, workingConv, mergeableConv], () => 0)).toBe(1)
 
-        const groups = groupTasksIntoLanes([regularReady, idleConv, reviewConv], () => 0)
+        const groups = groupTasksIntoLanes([workingConv, settledConv, mergeableConv], () => 0)
         expect(groups.map((group) => [group.lane, group.tasks.map((item) => item.id)])).toEqual([
-            ['mergeable', ['conv-pr']],
-            ['conversations', ['conv-idle']],
-            ['parked', ['task-ready']]
+            ['in-review', ['conv-merged']],
+            ['working', ['conv-working']],
+            ['mergeable', ['conv-pr']]
         ])
     })
 })

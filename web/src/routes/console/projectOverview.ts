@@ -34,9 +34,8 @@ const LANE_PRIORITY: Record<TaskLane, number> = {
     mergeable: 1,
     'in-review': 2,
     working: 3,
-    conversations: 4,
-    parked: 5,
-    done: 6,
+    parked: 4,
+    done: 5,
 }
 
 export function normalizeProjectWorkdir(workdir: string): string {
@@ -114,7 +113,7 @@ export function buildProjectOverview(
             else if (lane === 'in-review') group.counts.inReview += 1
             else if (lane === 'working') group.counts.working += 1
             else if (lane === 'mergeable') group.counts.mergeable += 1
-            else if (lane === 'parked' || lane === 'conversations') group.counts.parked += 1
+            else if (lane === 'parked') group.counts.parked += 1
         }
     }
 
