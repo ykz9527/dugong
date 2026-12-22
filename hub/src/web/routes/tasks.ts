@@ -11,6 +11,7 @@ import {
     TASK_RUN_ORIGINS,
     UpdateTaskRequestSchema,
     deriveTaskTitle,
+    getTaskKind,
     isPermissionModeAllowedForFlavor,
     isTaskColumn,
     isTaskIsolation,
@@ -461,6 +462,7 @@ export function createTasksRoutes(options: {
             namespace: c.get('namespace'),
             title: parsed.data.title,
             permissionMode: parsed.data.permissionMode,
+            kind: parsed.data.kind,
             column: parsed.data.column,
             origin: 'user',
             requireResumable: true,
@@ -527,12 +529,24 @@ export function createTasksRoutes(options: {
             }, 409)
         }
 
-        const updated = store.tasks.update(resolved.row.id, c.get('namespace'), body)
+        const { kind, ...restBody } = body
+        const nextSpawn = kind !== undefined
+            ? { ...resolved.task.spawn, ...(restBody.spawn ?? {}), kind }
+            : restBody.spawn
+        const updatePayload = {
+            ...restBody,
+            ...(nextSpawn !== undefined ? { spawn: nextSpawn } : {})
+        }
+
+        let updated = store.tasks.update(resolved.row.id, c.get('namespace'), updatePayload)
         if (!updated) {
             return c.json({ error: 'Task not found' }, 404)
         }
         if (body.title !== undefined) {
             await getTaskOrchestrator()?.taskRenamed(updated)
+        }
+        if (kind !== undefined) {
+            updated = getTaskOrchestrator()?.syncTaskKind?.(updated.id) ?? updated
         }
         publish?.(buildHydratedTaskUpdatedEvent(store, updated, isReviewing))
 
@@ -936,7 +950,8 @@ export function createTasksRoutes(options: {
             ? store.taskHandoffs.decide(latest.id, 'accepted')
             : latest
 
-        const moved = store.tasks.move(resolved.row.id, namespace, 'done')
+        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'ready' : 'done'
+        const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
         if (!moved) {
             return c.json({ error: 'Task not found' }, 404)
         }
@@ -1029,8 +1044,9 @@ export function createTasksRoutes(options: {
             : latest
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
-        if (current.column !== 'running' && current.column !== 'done') {
-            current = store.tasks.move(resolved.row.id, namespace, 'done') ?? current
+        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'ready' : 'done'
+        if (current.column !== 'running' && current.column !== targetColumn) {
+            current = store.tasks.move(resolved.row.id, namespace, targetColumn) ?? current
         }
 
         let deploy: { started: boolean; runId?: string; error?: string } | null = null

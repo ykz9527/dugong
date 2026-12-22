@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import {
     CREATABLE_AGENT_FLAVORS,
+    TASK_KINDS,
     deriveTaskTitle,
     getDefaultPermissionModeForFlavor,
     getPermissionModeOptionsForFlavor,
@@ -10,6 +11,7 @@ import {
     isPermissionModeAllowedForFlavor,
     type AgentFlavor,
     type PermissionMode,
+    type TaskKind,
     type TaskSummary
 } from '@hapi/protocol'
 import type { CreateTaskRequest } from '@hapi/protocol/apiTypes'
@@ -79,6 +81,7 @@ export function NewTaskDialog(props: {
     // Two ways to make a task: describe work that has not happened, or take
     // over a conversation that already did.
     const [source, setSource] = useState<'prompt' | 'adopt'>('prompt')
+    const [kind, setKind] = useState<TaskKind>('task')
     const [adoptFlavor, setAdoptFlavor] = useState<AdoptableFlavor>('claude')
     const [adopted, setAdopted] = useState<AdoptableSession | null>(null)
 
@@ -152,6 +155,7 @@ export function NewTaskDialog(props: {
                 machineId,
                 title: title.trim() || undefined,
                 permissionMode,
+                ...(kind === 'conversation' ? { kind } : {}),
                 force: adopted.force
             }, workdir.trim())
             return
@@ -160,7 +164,7 @@ export function NewTaskDialog(props: {
         props.onSubmit({
             prompt: prompt.trim(),
             workdir: workdir.trim(),
-            spawn: { flavor, permissionMode },
+            spawn: { flavor, permissionMode, ...(kind === 'conversation' ? { kind } : {}) },
             title: title.trim() || undefined,
             machineId: machineId || undefined,
             isolation,
@@ -213,6 +217,31 @@ export function NewTaskDialog(props: {
                                     {t(`board.new.source.${value}`)}
                                 </button>
                             ))}
+                        </div>
+
+                        <div className="flex flex-col gap-1.5">
+                            <span className={labelClass}>{t('board.kind.label')}</span>
+                            <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('board.kind.label')}>
+                                {TASK_KINDS.map((value) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        data-testid={`new-task-kind-${value}`}
+                                        aria-pressed={kind === value}
+                                        onClick={() => setKind(value)}
+                                        className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 ${
+                                            kind === value
+                                                ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                        }`}
+                                    >
+                                        {t(`board.kind.${value}`)}
+                                    </button>
+                                ))}
+                            </div>
+                            <span className="text-[13px] text-[var(--app-hint)]">
+                                {t(`board.kind.hint.${kind}`)}
+                            </span>
                         </div>
 
                         {isAdopting ? (

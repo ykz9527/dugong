@@ -373,10 +373,18 @@ export class TaskReviewService {
 
     private persist(task: StoredTask, namespace: string, pull: TaskPullRequest): TaskPullRequest {
         const previous = readStoredPull(task)
-        const updated = this.deps.store.tasks.setPullRequest(task.id, namespace, pull)
+        let updated = this.deps.store.tasks.setPullRequest(task.id, namespace, pull)
+        // A conversation card resting in `ready` enters `review` as soon as an
+        // open PR is attached so it surfaces in the review/mergeable lanes.
+        const spawnKind = (updated?.spawn as { kind?: unknown } | null)?.kind
+        let movedToReview = false
+        if (updated && spawnKind === 'conversation' && updated.column === 'ready' && pull.state === 'open') {
+            updated = this.deps.store.tasks.move(updated.id, namespace, 'review') ?? updated
+            movedToReview = true
+        }
         // Polling refreshes every open PR every 30 s; telling every browser
         // each time when only `checkedAt` moved would be pure noise.
-        if (updated && !samePullExceptCheckedAt(previous, pull)) this.deps.onTaskChanged?.(updated)
+        if (updated && (movedToReview || !samePullExceptCheckedAt(previous, pull))) this.deps.onTaskChanged?.(updated)
         if (pull.state === 'merged' && previous?.state !== 'merged') {
             this.deps.onPullMerged?.(namespace, pull)
         }

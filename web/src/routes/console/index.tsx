@@ -70,6 +70,7 @@ function laneLabelKey(lane: TaskLane): string {
     if (lane === 'in-review') return 'console.dispatch.stage.inReview'
     if (lane === 'working') return 'console.dispatch.stage.working'
     if (lane === 'mergeable') return 'console.dispatch.stage.mergeable'
+    if (lane === 'conversations') return 'lanes.conversations'
     return 'console.dispatch.stage.parked'
 }
 

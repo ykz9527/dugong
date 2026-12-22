@@ -10,7 +10,7 @@ import {
     SessionSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
-import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskSpawnConfigSchema } from './task'
+import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
 import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
 import type { WorkspaceUser } from './workspaceUser'
@@ -1444,7 +1444,9 @@ export const UpdateTaskRequestSchema = z.object({
     isolation: TaskIsolationSchema.optional(),
     worktreeName: z.string().min(1).max(200).nullable().optional(),
     baseRef: z.string().min(1).max(200).nullable().optional(),
-    spawn: TaskSpawnConfigSchema.optional()
+    spawn: TaskSpawnConfigSchema.optional(),
+    /** Switch between `task` and `conversation` lifecycle even while a run is live. */
+    kind: TaskKindSchema.optional()
 }).refine(
     (value) => Object.keys(value).length > 0,
     { message: 'At least one field must be supplied' }
@@ -1468,7 +1470,9 @@ export const AdoptTaskRequestSchema = z.object({
      * it every adopted task resumes on `default`, and switching to `auto` from
      * the composer afterwards cannot bind until the turn already in flight ends.
      */
-    permissionMode: PermissionModeSchema.optional()
+    permissionMode: PermissionModeSchema.optional(),
+    /** Lifecycle mode for the adopted card (`task` or `conversation`). */
+    kind: TaskKindSchema.optional()
 })
 
 export type AdoptTaskRequest = z.infer<typeof AdoptTaskRequestSchema>

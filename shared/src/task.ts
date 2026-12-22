@@ -41,6 +41,21 @@ export const TaskIsolationSchema = z.enum(['simple', 'worktree'])
 export type TaskIsolation = z.infer<typeof TaskIsolationSchema>
 
 /**
+ * Lifecycle kind of a task card:
+ *  - 'task'         — self-contained unit of work; accepting or merging its PR finishes the card (`done`).
+ *  - 'conversation' — long-running workbench / dialogue; merging a PR settles that round without
+ *                     closing the card, and quiet turns rest in `ready` (`conversations` lane) instead
+ *                     of flashing `review` until a PR or handoff needs attention.
+ */
+export const TASK_KINDS = ['task', 'conversation'] as const
+export type TaskKind = typeof TASK_KINDS[number]
+export const TaskKindSchema = z.enum(TASK_KINDS)
+
+export function getTaskKind(task: { spawn?: { kind?: TaskKind } | null } | null | undefined): TaskKind {
+    return task?.spawn?.kind === 'conversation' ? 'conversation' : 'task'
+}
+
+/**
  * Agent launch parameters, frozen at task-create time and replayed verbatim
  * on every run. This is what makes a re-run reproducible: same flavor, same
  * model, same permission mode. Field names and shapes track
@@ -80,7 +95,9 @@ export const TaskSpawnConfigSchema = z.object({
      */
     adoptedNativeSessionId: z.string().min(1).optional(),
     /** Bug fix card: the agent runs in the bugfix sandbox (Claude or agy). */
-    sandbox: z.literal('bugfix').optional()
+    sandbox: z.literal('bugfix').optional(),
+    /** Lifecycle mode (`task` auto-completes on PR merge; `conversation` stays open across PRs). */
+    kind: TaskKindSchema.optional()
 })
 
 export type TaskSpawnConfig = z.infer<typeof TaskSpawnConfigSchema>

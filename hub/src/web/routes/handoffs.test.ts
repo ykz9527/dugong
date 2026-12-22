@@ -330,4 +330,48 @@ describe('task handoffs end-to-end routes', () => {
         expect(h.store.taskHandoffs.latest(docTask.id)?.decision).toBe('accepted')
         expect(h.store.tasks.get(docTask.id)?.column).toBe('done')
     })
+
+    it('keeps conversation cards open in ready (not done) after merge or accept, and allows switching kind while live', async () => {
+        const h = buildHarness({ deployRepoMatch: true })
+        const { task } = h.createTaskWithSession('/home/kzz/dugong', 'sess-conv-1', {
+            url: 'https://github.com/ykz9527/dugong/pull/43',
+            number: 43,
+            state: 'open',
+            title: 'Ongoing round 1',
+            headBranch: 'feat/r1',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: 'bbbbbbb2222'
+        })
+
+        // Switching kind via PATCH /tasks/:id works even while an active run exists.
+        const patchRes = await h.apiApp.request(`/tasks/${task.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind: 'conversation' })
+        })
+        expect(patchRes.status).toBe(200)
+        expect((h.store.tasks.get(task.id)?.spawn as { kind?: string }).kind).toBe('conversation')
+
+        h.store.taskHandoffs.create({ taskId: task.id, changes: ['round 1'], checks: [], evidence: [] })
+        const mergeRes = await h.apiApp.request(`/tasks/${task.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(mergeRes.status).toBe(200)
+        expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('merged')
+        expect(h.store.tasks.get(task.id)?.column).toBe('ready')
+
+        // Accept on a conversation card also returns to ready rather than done.
+        h.store.tasks.move(task.id, 'default', 'review')
+        h.store.taskHandoffs.create({ taskId: task.id, changes: ['round 2'], checks: [], evidence: [] })
+        const acceptRes = await h.apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+        expect(acceptRes.status).toBe(200)
+        expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('accepted')
+        expect(h.store.tasks.get(task.id)?.column).toBe('ready')
+    })
 })

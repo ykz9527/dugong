@@ -137,4 +137,28 @@ describe('lanes', () => {
         const blocked = task({ column: 'blocked' })
         expect(noteForTask(blocked, 'needs-you')).toEqual({ key: 'console.inbox.tag.blocked', red: true })
     })
+
+    it('routes idle conversation cards in ready to the quiet conversations lane without raising attention count', () => {
+        const idleConv = task({ id: 'conv-idle', column: 'ready', spawn: { flavor: 'agy', kind: 'conversation' } })
+        const reviewConv = task({
+            id: 'conv-pr',
+            column: 'review',
+            spawn: { flavor: 'agy', kind: 'conversation' },
+            pullRequest: pull()
+        })
+        const regularReady = task({ id: 'task-ready', column: 'ready', spawn: { flavor: 'agy' } })
+
+        expect(laneForTask(idleConv, 0)).toBe('conversations')
+        expect(noteForTask(idleConv, 'conversations')).toBeNull()
+        expect(laneForTask(reviewConv, 0)).toBe('mergeable')
+        expect(laneForTask(regularReady, 0)).toBe('parked')
+        expect(countPilotAttentionTasks([idleConv, reviewConv, regularReady], () => 0)).toBe(0)
+
+        const groups = groupTasksIntoLanes([regularReady, idleConv, reviewConv], () => 0)
+        expect(groups.map((group) => [group.lane, group.tasks.map((item) => item.id)])).toEqual([
+            ['mergeable', ['conv-pr']],
+            ['conversations', ['conv-idle']],
+            ['parked', ['task-ready']]
+        ])
+    })
 })

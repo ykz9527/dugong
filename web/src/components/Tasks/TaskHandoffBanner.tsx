@@ -1,7 +1,7 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { TaskAutoReview, TaskHandoff, TaskHandoffEvidence, TaskSummary } from '@hapi/protocol'
+import { getTaskKind, type TaskAutoReview, type TaskHandoff, type TaskHandoffEvidence, type TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
@@ -28,6 +28,7 @@ type PostMergeNotice = {
     text: string
     isError: boolean
     showDeployLink?: boolean
+    showMarkDone?: boolean
 }
 
 type PostRejectPrompt = {
@@ -48,10 +49,12 @@ export function TaskHandoffBanner(props: {
 }) {
     const { api, sessionId, onOpenDeploys } = props
     const { t } = useTranslation()
+    const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { tasks } = useTasks(api, { includeArchived: true })
     const correctionFue = useFue('mark-correction')
     const [postMergeNotice, setPostMergeNotice] = useState<PostMergeNotice | null>(null)
+    const [markingDone, setMarkingDone] = useState(false)
     const [postRejectPrompt, setPostRejectPrompt] = useState<PostRejectPrompt | null>(null)
     const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
 
@@ -116,6 +119,25 @@ export function TaskHandoffBanner(props: {
                                     className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
                                 >
                                     {t('handoff.action.viewDeploys')}
+                                </button>
+                            ) : null}
+                            {activeMergeNotice.showMarkDone ? (
+                                <button
+                                    type="button"
+                                    data-testid="task-handoff-mark-done"
+                                    disabled={markingDone}
+                                    onClick={() => {
+                                        setMarkingDone(true)
+                                        void api.moveTask(task.id, 'done')
+                                            .then(async () => {
+                                                setPostMergeNotice(null)
+                                                await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+                                            })
+                                            .finally(() => setMarkingDone(false))
+                                    }}
+                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-border)] px-3 py-0.5 text-xs font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)] disabled:opacity-50"
+                                >
+                                    {t('handoff.action.markDone')}
                                 </button>
                             ) : null}
                             <button
@@ -193,7 +215,7 @@ export function TaskHandoffBannerInner(props: {
     onDismissRejectPrompt?: () => void
     onOpenCorrection?: (text: string) => void
     onOpenDeploys?: () => void
-    onMergeNotice?: (notice: { text: string; isError: boolean; showDeployLink?: boolean } | null) => void
+    onMergeNotice?: (notice: { text: string; isError: boolean; showDeployLink?: boolean; showMarkDone?: boolean } | null) => void
     onRejected?: (reason: string, saveAsRule: boolean) => void
 }) {
     const {
@@ -347,12 +369,13 @@ export function TaskHandoffBannerInner(props: {
         onMergeNotice?.(null)
         try {
             const result = await api.mergeTaskPullRequest(task.id, { method: 'squash', deploy })
+            const isConversation = getTaskKind(task) === 'conversation'
             if (deploy && result.deploy) {
                 const started = result.deploy.started
                 const deployError = result.deploy.error ?? ''
                 const notice = started
-                    ? { text: t('handoff.deployStarted'), isError: false, showDeployLink: true }
-                    : { text: t('handoff.deploySkipped', { error: deployError }), isError: true, showDeployLink: true }
+                    ? { text: t('handoff.deployStarted'), isError: false, showDeployLink: true, showMarkDone: isConversation }
+                    : { text: t('handoff.deploySkipped', { error: deployError }), isError: true, showDeployLink: true, showMarkDone: isConversation }
                 setActionNotice(notice)
                 onMergeNotice?.(notice)
                 toast?.addToast({
@@ -364,6 +387,10 @@ export function TaskHandoffBannerInner(props: {
                     url: '/console/deploy',
                     durationMs: started ? 6000 : 12000
                 })
+            } else if (isConversation) {
+                const notice = { text: t('handoff.mergedConversationNotice'), isError: false, showMarkDone: true }
+                setActionNotice(notice)
+                onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
         } catch (error) {

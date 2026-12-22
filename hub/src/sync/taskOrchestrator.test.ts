@@ -1660,3 +1660,57 @@ describe('pilotHandoff and taskMemoryIndex spawn flags', () => {
         expect(seen[2].taskMemoryIndex).toBeUndefined()
     })
 })
+
+describe('conversation vs task lifecycle kind', () => {
+    it('settles idle conversation turns into ready unless a PR or handoff needs review, and resumes immediately on human message', async () => {
+        orchestrator.start()
+        const conv = makeTask({ title: 'Ongoing workbench', spawn: { flavor: 'claude', kind: 'conversation' } })
+        seedSession('sess-conv', { active: true, thinking: true })
+        store.tasks.startRun({ taskId: conv.id, namespace: 'default', origin: 'user', sessionId: 'sess-conv', column: 'running' })
+        // Expire startup grace so idle evaluation runs immediately.
+        const run = store.tasks.getActiveRun(conv.id)!
+        store.tasks.finishRun(run.id, { status: 'succeeded', column: 'running' })
+
+        // Quiet reply with no PR or handoff rests in `ready`, not `review`.
+        sessions.set('sess-conv', { id: 'sess-conv', namespace: 'default', active: true, thinking: false })
+        emit({ type: 'session-updated', sessionId: 'sess-conv' })
+        expect(store.tasks.get(conv.id)?.column).toBe('ready')
+
+        // Human sends a follow-up message -> immediately moves back to `running`.
+        const afterReady = (store.tasks.get(conv.id)?.updatedAt ?? 0) + 10
+        emit({
+            type: 'message-received',
+            sessionId: 'sess-conv',
+            message: {
+                id: 'm-conv-1',
+                seq: 1,
+                localId: null,
+                createdAt: afterReady,
+                content: { role: 'user', content: { type: 'text', text: 'Next feature please' } }
+            }
+        })
+        expect(store.tasks.get(conv.id)?.column).toBe('running')
+
+        // Once an open PR is attached and the turn finishes, conversation card enters `review`.
+        store.tasks.setPullRequest(conv.id, 'default', {
+            url: 'https://github.com/ykz9527/dugong/pull/95',
+            number: 95,
+            state: 'open',
+            title: 'feat: next',
+            headBranch: 'feat/next',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: afterReady
+        })
+        sessions.set('sess-conv', { id: 'sess-conv', namespace: 'default', active: true, thinking: false })
+        emit({ type: 'session-updated', sessionId: 'sess-conv' })
+        expect(store.tasks.get(conv.id)?.column).toBe('review')
+
+        // Switching a task card from review to conversation with no open PR settles it into ready via syncTaskKind.
+        const switched = makeTask({ title: 'Switch me', column: 'review', spawn: { flavor: 'claude', kind: 'conversation' } })
+        orchestrator.syncTaskKind(switched.id)
+        expect(store.tasks.get(switched.id)?.column).toBe('ready')
+    })
+})
