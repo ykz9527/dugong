@@ -652,7 +652,7 @@ describe('task-updated SSE sync and reconnect resync', () => {
         expect(SSE_RECONNECT_INVALIDATION_KEYS).toContainEqual(queryKeys.bugReports)
     })
 
-    it('invalidates bug-report queries immediately on bug-reports-updated SSE events and tasks only for matching reporter', () => {
+    it('invalidates bug-report queries without touching tasks on bug-reports-updated SSE events', () => {
         vi.useFakeTimers()
         setActiveWorkspaceUserId('u-alice')
         try {
@@ -665,26 +665,13 @@ describe('task-updated SSE sync and reconnect resync', () => {
                 source.simulateMessage({
                     type: 'bug-reports-updated',
                     namespace: 'default',
-                    reportId: 'rep-1',
-                    reporterId: 'u-bob'
-                })
-                vi.advanceTimersByTime(32)
-            })
-            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.bugReports })
-            expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.tasks })
-
-            invalidate.mockClear()
-            act(() => {
-                source.simulateMessage({
-                    type: 'bug-reports-updated',
-                    namespace: 'default',
                     reportId: 'rep-2',
                     reporterId: 'u-alice'
                 })
                 vi.advanceTimersByTime(32)
             })
             expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.bugReports })
-            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.tasks })
+            expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.tasks })
             unmount()
         } finally {
             vi.useRealTimers()

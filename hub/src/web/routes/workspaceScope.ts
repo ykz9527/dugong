@@ -19,10 +19,6 @@ import type { WebAppEnv } from '../middleware/auth'
  */
 export type WorkspaceScope = {
     roots: readonly string[]
-    /** Fix/feature task cards spawned for bug reports this user filed. */
-    extraTaskIds?: ReadonlySet<string>
-    /** Sessions attached to `extraTaskIds` so the reporter's sidebar stays in sync. */
-    extraSessionIds?: ReadonlySet<string>
 } | null
 
 export function resolveWorkspaceScope(
@@ -40,22 +36,11 @@ export function resolveWorkspaceScope(
         // silently showing it everything again.
         return c.json({ error: 'Workspace user not found', code: 'workspace_user_not_found' }, 404)
     }
-    const fixTaskIds = store.bugReports.listFixTaskIdsByReporter(namespace, row.id)
-    if (fixTaskIds.length === 0) {
-        return { roots: row.paths }
-    }
-    const extraTaskIds = new Set<string>(fixTaskIds)
-    const extraSessionIds = new Set<string>()
-    for (const taskId of fixTaskIds) {
-        const task = store.tasks.get(taskId)
-        if (task?.currentSessionId) extraSessionIds.add(task.currentSessionId)
-    }
-    return { roots: row.paths, extraTaskIds, extraSessionIds }
+    return { roots: row.paths }
 }
 
 /**
- * A task belongs to whoever owns its source repo or its checkout — or to the
- * reporter who filed the problem report that spawned this fix/feature card.
+ * A task belongs to whoever owns its source repo or its checkout.
  *
  * Both paths are checked because they routinely live apart: `isolation: 'worktree'`
  * puts the checkout in a sibling directory of the repo, and only one of the
@@ -63,14 +48,12 @@ export function resolveWorkspaceScope(
  */
 export function taskInScope(task: StoredTask, scope: WorkspaceScope): boolean {
     if (!scope) return true
-    if (scope.extraTaskIds?.has(task.id)) return true
     return isOwnedByWorkspaceUser([task.workdir, task.worktreePath], scope.roots)
 }
 
-/** Same rule for a session: its working directory, the repo it forked from, or a reporter's fix card. */
+/** Same rule for a session: its working directory, or the repo it forked from. */
 export function sessionInScope(session: Session, scope: WorkspaceScope): boolean {
     if (!scope) return true
-    if (scope.extraSessionIds?.has(session.id)) return true
     const metadata = session.metadata
     return isOwnedByWorkspaceUser(
         [metadata?.path, metadata?.worktree?.basePath, metadata?.worktree?.worktreePath],

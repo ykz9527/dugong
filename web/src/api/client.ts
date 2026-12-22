@@ -2040,13 +2040,19 @@ export class ApiClient {
     }
 
     /** `check` starts a run over merged fixes; `confirm`, `cancel`, and `dismiss` act on a run. */
-    async deployAction(action: { kind: 'check' } | { kind: 'confirm' | 'cancel' | 'dismiss'; runId: string }, workspaceUserId: string | null): Promise<DeployRunResponse> {
+    async deployAction(
+        action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss'; runId: string },
+        workspaceUserId: string | null
+    ): Promise<DeployRunResponse> {
         const path = action.kind === 'check'
             ? '/api/bug-reports/deploys/check'
             : `/api/bug-reports/deploys/${encodeURIComponent(action.runId)}/${action.kind}`
         return await this.request<DeployRunResponse>(path, {
             method: 'POST',
-            body: JSON.stringify({ workspaceUserId })
+            body: JSON.stringify({
+                workspaceUserId,
+                ...(action.kind === 'confirm' && action.force ? { force: true } : {})
+            })
         })
     }
 

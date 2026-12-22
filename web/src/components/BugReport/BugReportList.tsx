@@ -348,7 +348,7 @@ function DeployReportAction(props: {
                         type="button"
                         size="sm"
                         disabled={busy}
-                        onClick={() => runAction.mutate({ kind: 'confirm', runId: matchedRun.id })}
+                        onClick={() => runAction.mutate({ kind: 'confirm', runId: matchedRun.id, ...(warning ? { force: true } : {}) })}
                     >
                         {warning ? t('deploy.forceConfirm') : t('deploy.confirm')}
                     </Button>

@@ -617,7 +617,24 @@ function journalErrors(unit: string, sinceMs: number, untilMs?: number): Promise
     return exec(args, { timeoutMs: MINUTE }).then((result) => countErrorLines(result.stdout))
 }
 
-async function deployPhase(ctx: Context): Promise<void> {
+/** Check whether the currently live hub already includes `targetCommit` (prevents accidental downgrade). */
+export async function checkLiveBeforeSwap(
+    repoDir: string,
+    liveUrl: string,
+    targetCommit: string,
+    deps: {
+        readHealthFn?: (url: string) => Promise<Health>
+        isAncestorFn?: (repoDir: string, liveCommit: string, targetCommit: string) => Promise<boolean>
+    } = {}
+): Promise<{ liveCommit: string | null; alreadyLive: boolean }> {
+    const health = await (deps.readHealthFn ?? readHealth)(liveUrl)
+    const liveCommit = health.ok && health.commit && /^[0-9a-f]{40}$/.test(health.commit) ? health.commit : null
+    if (!liveCommit) return { liveCommit: null, alreadyLive: false }
+    const alreadyLive = await (deps.isAncestorFn ?? isCommitAncestorOfLive)(repoDir, liveCommit, targetCommit)
+    return { liveCommit, alreadyLive }
+}
+
+async function deployPhase(ctx: Context, options: { force: boolean } = { force: false }): Promise<void> {
     const { config, run, record, store } = ctx
     const artifact = run.artifact
     if (!artifact || !run.commit || !run.scope) throw new StepFailure('检查阶段没有留下程序')
@@ -626,16 +643,36 @@ async function deployPhase(ctx: Context): Promise<void> {
     const hubBackup = `${config.hub.binary}.bak-${tag}`
     const runners = run.scope === 'cli' ? config.extraRunners : []
 
-    await record.step('quiet', '等没有会话在跑', async () => {
-        const until = Date.now() + 30 * MINUTE
-        while (true) {
-            const status = await readHubStatus(config.hub.url, ctx.token)
-            if (!status) throw new StepFailure('读不到 hub 状态')
-            if (status.busySessions === 0) return null
-            if (Date.now() > until) throw new StepFailure(`等了 30 分钟，还有 ${status.busySessions} 个会话在跑`)
-            await sleep(15_000)
+    let alreadyLive = false
+    await record.step('live-check', '核对线上版本', async () => {
+        const check = await checkLiveBeforeSwap(config.repo, config.hub.url, commit)
+        if (check.alreadyLive && check.liveCommit) {
+            alreadyLive = true
+            return `线上 ${check.liveCommit.slice(0, 8)} 已包含 ${commit.slice(0, 8)}，跳过替换`
         }
+        return check.liveCommit ? `线上 ${check.liveCommit.slice(0, 8)} → ${commit.slice(0, 8)}` : `准备部署 ${commit.slice(0, 8)}`
     })
+    if (alreadyLive) return
+
+    if (options.force) {
+        record.skip('quiet', '等没有会话在跑', '管理员强制上线，跳过空闲等待')
+    } else {
+        await record.step('quiet', '等没有会话在跑', async () => {
+            const until = Date.now() + 30 * MINUTE
+            while (true) {
+                const status = await readHubStatus(config.hub.url, ctx.token)
+                if (!status) throw new StepFailure('读不到 hub 状态')
+                if (status.busySessions === 0) return null
+                if (Date.now() > until) throw new StepFailure(`等了 30 分钟，还有 ${status.busySessions} 个会话在跑`)
+                await sleep(15_000)
+            }
+        })
+        const recheck = await checkLiveBeforeSwap(config.repo, config.hub.url, commit)
+        if (recheck.alreadyLive && recheck.liveCommit) {
+            record.skip('swap-hub', '跳过替换', `等待期间线上已切到 ${recheck.liveCommit.slice(0, 8)}，已包含 ${commit.slice(0, 8)}`)
+            return
+        }
+    }
 
     await record.step('artifact', '核对程序', async () => {
         if (!existsSync(artifact.path) || await sha256(artifact.path) !== artifact.sha256) throw new StepFailure('构建好的程序不见了或被改过')
@@ -827,12 +864,12 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
             // admin can review the warning and tap Force deploy without rebuilding.
             if (args.autoDeploy && (warnings.length === 0 || args.force) && store.transition(run.id, ['ready'], 'deploying')) {
                 ctx.run = store.get(run.id) ?? run
-                await deployPhase(ctx)
+                await deployPhase(ctx, { force: args.force })
                 store.transition(run.id, ['deploying', 'watching'], 'done')
                 await cleanup(config, store.get(run.id) ?? ctx.run)
             }
         } else {
-            await deployPhase(ctx)
+            await deployPhase(ctx, { force: args.force })
             store.transition(run.id, ['deploying', 'watching'], 'done')
             await cleanup(config, store.get(run.id) ?? run)
         }

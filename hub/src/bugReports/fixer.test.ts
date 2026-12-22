@@ -315,7 +315,6 @@ describe('bug fix cards', () => {
         expect(task?.title).toContain('需求 ')
         expect(task?.worktreeName).toBe(`feat-${report.id.slice(0, 8)}`)
         expect(task?.prompt).toContain('implementing approved feature request')
-        expect(store.bugReports.listFixTaskIdsByReporter('default', 'u-requester')).toEqual([task!.id])
 
         // Rejects duplicate start once a card is attached.
         const second = await fixer.startApproved(report.id, 'admin', 'u-admin')

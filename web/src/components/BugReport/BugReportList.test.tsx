@@ -275,7 +275,7 @@ describe('BugReportList simplified admin workflow', () => {
         expect(await screen.findByText(/告警：改到敏感路径/)).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: '强制上线' }))
         await waitFor(() => {
-            expect(deployAction).toHaveBeenCalledWith({ kind: 'confirm', runId: 'run-warn-90' }, 'u-admin')
+            expect(deployAction).toHaveBeenCalledWith({ kind: 'confirm', runId: 'run-warn-90', force: true }, 'u-admin')
         })
     })
 })
