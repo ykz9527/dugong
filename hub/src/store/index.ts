@@ -90,7 +90,7 @@ export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
 
-export const SCHEMA_VERSION: number = 48
+export const SCHEMA_VERSION: number = 49
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -687,6 +687,7 @@ export class Store {
             45: () => this.migrateFromV45ToV46(),
             46: () => this.migrateFromV46ToV47(),
             47: () => this.migrateFromV47ToV48(),
+            48: () => this.migrateFromV48ToV49(),
         })
 
         if (currentVersion === 0) {
@@ -1509,6 +1510,26 @@ export class Store {
     /** v47->v48: weekly gardener watch configs & hygiene reports (F11). */
     private migrateFromV47ToV48(): void {
         this.db.exec(GARDENER_SCHEMA_SQL)
+    }
+
+    /**
+     * v48->v49: move legacy conversation cards with an attached session out of
+     * `ready` into `review` now that the separate `conversations` lane is gone.
+     */
+    private migrateFromV48ToV49(): void {
+        const columns = this.db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>
+        if (columns.length === 0) return
+        this.db.prepare(`
+            UPDATE tasks
+            SET column_id = 'review',
+                seq = seq + 1,
+                updated_at = ?
+            WHERE column_id = 'ready'
+              AND archived_at IS NULL
+              AND current_session_id IS NOT NULL
+              AND json_valid(spawn_config) = 1
+              AND json_extract(spawn_config, '$.kind') = 'conversation'
+        `).run(Date.now())
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

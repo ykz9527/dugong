@@ -29,7 +29,7 @@ describe('schema migration v42 to v43', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(48)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(49)
         expect(store.tasks.get(task.id)?.title).toBe('t')
 
         const v1 = store.taskHandoffs.create({
