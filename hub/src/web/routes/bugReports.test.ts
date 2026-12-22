@@ -198,10 +198,12 @@ describe('bug report routes', () => {
         expect(after.status).toBe('queued')
         expect(after.triage).toMatchObject({ classification: 'dugong_bug', severity: 'S1', by: 'admin', summary: 'vague' })
 
+        store.bugReports.setFix(filed.id, { taskId: 'stale-task-id', startedAt: 1, cannotReproduce: 0, pullRequestUrl: null })
         const rerun = await post('triage', { workspaceUserId: kai.id, retriage: true })
         expect(rerun.status).toBe(200)
         expect(retriaged).toEqual([filed.id, filed.id])
         expect(store.bugReports.get(filed.id)?.triage).toBeNull()
+        expect(store.bugReports.get(filed.id)?.fix).toBeNull()
     })
 
     it('includes admin triage/fix metadata only in admin list responses and fires onChanged on mutations', async () => {

@@ -87,4 +87,4 @@ export type ApplyCorrectionRequest = z.infer<typeof ApplyCorrectionRequestSchema
 
 export type ApplyCorrectionResponse =
     | { target: 'memory'; memory: AssistantMemory }
-    | { target: Exclude<CorrectionTarget, 'memory'>; task: Task }
+    | { target: Exclude<CorrectionTarget, 'memory'>; task: Task; started?: boolean; startError?: string | null }

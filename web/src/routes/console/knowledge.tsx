@@ -45,6 +45,8 @@ export default function ConsoleKnowledgePage() {
 
     const [syncingId, setSyncingId] = useState<string | null>(null)
     const [syncError, setSyncError] = useState<string | null>(null)
+    const [startingLessonId, setStartingLessonId] = useState<string | null>(null)
+    const [lessonError, setLessonError] = useState<string | null>(null)
 
     const skillReposQuery = useQuery({
         queryKey: queryKeys.skillRepos(workspaceUserId),
@@ -81,6 +83,20 @@ export default function ConsoleKnowledgePage() {
             setSyncError(readableError(error))
         } finally {
             setSyncingId(null)
+        }
+    }
+
+    const handleStartLesson = async (entryId: string, taskId: string) => {
+        if (!api || startingLessonId) return
+        setStartingLessonId(entryId)
+        setLessonError(null)
+        try {
+            await api.startTask(taskId)
+            await queryClient.invalidateQueries({ queryKey: ['trust'] })
+        } catch (error) {
+            setLessonError(readableError(error))
+        } finally {
+            setStartingLessonId(null)
         }
     }
 
@@ -204,6 +220,12 @@ export default function ConsoleKnowledgePage() {
                         ) : null}
                     </div>
 
+                    {lessonError ? (
+                        <div role="alert" className="py-2 text-[13px] text-[var(--app-accent)]">
+                            {lessonError}
+                        </div>
+                    ) : null}
+
                     <div className="border-b border-[var(--app-border)]">
                         {trustQuery.isLoading ? (
                             <div className={`${settingsRowClass} text-[13px] text-[var(--app-hint)]`}>
@@ -222,6 +244,9 @@ export default function ConsoleKnowledgePage() {
                                         : entry.targetLabel
                                 const metaParts = [entry.repoName, formattedTargetLabel].filter(Boolean).join(' · ')
                                 const landed = entry.status === 'merged' || entry.status === 'done' || entry.status === 'saved'
+                                const needsAttention = entry.status === 'pr_open' || entry.status === 'failed'
+                                const canStart = Boolean(entry.createdTaskId) && (entry.status === 'open' || entry.status === 'failed')
+                                const isStarting = startingLessonId === entry.id
                                 return (
                                     <div key={entry.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
                                         <div className="min-w-0 flex-1">
@@ -240,7 +265,9 @@ export default function ConsoleKnowledgePage() {
                                                     className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
                                                         landed
                                                             ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
-                                                            : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                                            : needsAttention
+                                                                ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
                                                     }`}
                                                 >
                                                     {t(`settings.trust.corrections.status.${entry.status}`)}
@@ -251,21 +278,58 @@ export default function ConsoleKnowledgePage() {
                                                     {metaParts}
                                                 </div>
                                             ) : null}
+                                            {entry.status === 'failed' && entry.lastError ? (
+                                                <div className="mt-1 truncate text-[12px] text-[var(--app-accent)]">
+                                                    {entry.lastError}
+                                                </div>
+                                            ) : null}
                                         </div>
 
-                                        {entry.createdTaskSessionId ? (
-                                            <button
-                                                type="button"
-                                                onClick={() => void navigate({
-                                                    to: '/sessions/$sessionId',
-                                                    params: { sessionId: entry.createdTaskSessionId as string },
-                                                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                                                })}
-                                                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)]"
-                                            >
-                                                {t('console.knowledge.lessons.openSession')}
-                                            </button>
-                                        ) : null}
+                                        <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                            {entry.pullRequestUrl ? (
+                                                <a
+                                                    href={entry.pullRequestUrl}
+                                                    target="_blank"
+                                                    rel="noreferrer"
+                                                    className={`inline-flex cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1 text-[12px] font-semibold transition-colors ${
+                                                        entry.status === 'pr_open'
+                                                            ? 'pw-sweep border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                            : 'border-[var(--app-border)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
+                                                    }`}
+                                                >
+                                                    {entry.pullRequestNumber
+                                                        ? t('console.knowledge.lessons.openPr', { n: entry.pullRequestNumber })
+                                                        : t('console.knowledge.lessons.openPrNoNum')}
+                                                </a>
+                                            ) : null}
+                                            {canStart && entry.createdTaskId ? (
+                                                <button
+                                                    type="button"
+                                                    disabled={startingLessonId !== null}
+                                                    onClick={() => void handleStartLesson(entry.id, entry.createdTaskId as string)}
+                                                    className="pw-sweep shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                                                >
+                                                    {isStarting
+                                                        ? t('console.knowledge.lessons.starting')
+                                                        : entry.status === 'failed'
+                                                            ? t('console.knowledge.lessons.retry')
+                                                            : t('console.knowledge.lessons.start')}
+                                                </button>
+                                            ) : null}
+                                            {entry.createdTaskSessionId ? (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void navigate({
+                                                        to: '/sessions/$sessionId',
+                                                        params: { sessionId: entry.createdTaskSessionId as string },
+                                                        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                                                    })}
+                                                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)]"
+                                                >
+                                                    {t('console.knowledge.lessons.openSession')}
+                                                </button>
+                                            ) : null}
+                                        </div>
                                     </div>
                                 )
                             })

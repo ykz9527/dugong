@@ -3,6 +3,9 @@ import {
     ApplyCorrectionRequestSchema,
     ASSISTANT_MEMORY_NAME_MAX_LENGTH,
     CREATABLE_AGENT_FLAVORS,
+    DEFAULT_AGY_PERMISSION_MODE,
+    DEFAULT_CLAUDE_PERMISSION_MODE,
+    DEFAULT_CODEX_PERMISSION_MODE,
     SuggestCorrectionRequestSchema,
     TaskSpawnConfigSchema,
     assistantRepoKey,
@@ -33,6 +36,7 @@ import {
     type StoredWorkspaceUser
 } from '../../store'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
+import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { WebAppEnv } from '../middleware/auth'
 import { toTask } from './tasks'
 
@@ -76,22 +80,32 @@ function resolveWorkdir(
     return user.paths[0] ?? null
 }
 
+function ensureAutonomousPermissionMode(spawn: TaskSpawnConfig): TaskSpawnConfig {
+    if (spawn.permissionMode && spawn.permissionMode !== 'default' && spawn.permissionMode !== 'plan' && spawn.permissionMode !== 'request-review') {
+        return spawn
+    }
+    if (spawn.flavor === 'agy') return { ...spawn, permissionMode: DEFAULT_AGY_PERMISSION_MODE }
+    if (spawn.flavor === 'claude') return { ...spawn, permissionMode: DEFAULT_CLAUDE_PERMISSION_MODE }
+    if (spawn.flavor === 'codex') return { ...spawn, permissionMode: DEFAULT_CODEX_PERMISSION_MODE }
+    return spawn
+}
+
 function resolveTaskSpawn(task: StoredTask | null, session: StoredSession): TaskSpawnConfig {
     if (task) {
         const parsed = TaskSpawnConfigSchema.safeParse(task.spawn)
         if (parsed.success) {
             const { adoptedSessionId: _a, adoptedNativeSessionId: _b, sandbox: _c, ...clean } = parsed.data
             if ((CREATABLE_AGENT_FLAVORS as readonly string[]).includes(clean.flavor)) {
-                return clean
+                return ensureAutonomousPermissionMode(clean)
             }
-            return { ...clean, flavor: 'claude' }
+            return ensureAutonomousPermissionMode({ ...clean, flavor: 'claude' })
         }
     }
     const meta = readSessionMeta(session)
     if (typeof meta.flavor === 'string' && (CREATABLE_AGENT_FLAVORS as readonly string[]).includes(meta.flavor)) {
-        return { flavor: meta.flavor as AgentFlavor }
+        return ensureAutonomousPermissionMode({ flavor: meta.flavor as AgentFlavor })
     }
-    return { flavor: 'claude' }
+    return ensureAutonomousPermissionMode({ flavor: 'claude' })
 }
 
 function extractMessageText(message: StoredMessage): CorrectionContextMessage | null {
@@ -192,12 +206,13 @@ export function createCorrectionRoutes(options: {
     store: Store
     pilot: Pilot
     getSyncEngine: () => SyncEngine | null
+    getTaskOrchestrator?: () => TaskOrchestrator | null
     skillRepoService?: SkillRepoService | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
     complete?: CorrectionCompleteFn | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getSyncEngine, skillRepoService, isReviewing, publish } = options
+    const { store, pilot, getSyncEngine, getTaskOrchestrator, skillRepoService, isReviewing, publish } = options
     const app = new Hono<WebAppEnv>()
 
     const resolvePilotContext = (
@@ -388,10 +403,6 @@ export function createCorrectionRoutes(options: {
             isolation: 'worktree',
             spawn
         })
-        const task = toTask(created)
-        if (!task) {
-            return c.json({ error: 'Created task could not be serialized' }, 500)
-        }
         const targetLabel = skillTarget
             ? (skillTarget.existingSkill ? skillTarget.existingSkill.relativePath : (skillTarget.subdir || 'skills'))
             : input.target === 'rule'
@@ -399,6 +410,9 @@ export function createCorrectionRoutes(options: {
                 : input.target === 'lint'
                     ? 'rules/ast-grep'
                     : 'skills'
+        // Record in `task_corrections` before starting so the task is marked as a
+        // background lesson card (excluded from the main task sidebar) before any
+        // `task-updated` SSE event fires.
         store.taskCorrections.record({
             namespace: ctx.namespace,
             workspaceUserId: ctx.user.id,
@@ -411,8 +425,33 @@ export function createCorrectionRoutes(options: {
             targetLabel,
             createdTaskId: created.id
         })
-        publish(buildHydratedTaskUpdatedEvent(store, created, isReviewing))
-        const response: ApplyCorrectionResponse = { target: input.target, task }
+
+        let started = false
+        let startError: string | null = null
+        const orchestrator = getTaskOrchestrator?.() ?? null
+        if (orchestrator && machineId) {
+            const outcome = await orchestrator.startTask(created.id, ctx.namespace)
+            if (outcome.outcome === 'started') {
+                started = true
+            } else {
+                startError = 'message' in outcome ? outcome.message : outcome.outcome
+            }
+        } else if (orchestrator && !machineId) {
+            startError = 'No runner online'
+        }
+
+        const latest = store.tasks.get(created.id) ?? created
+        const task = toTask(latest)
+        if (!task) {
+            return c.json({ error: 'Created task could not be serialized' }, 500)
+        }
+        publish(buildHydratedTaskUpdatedEvent(store, latest, isReviewing))
+        const response: ApplyCorrectionResponse = {
+            target: input.target,
+            task,
+            started,
+            ...(startError ? { startError } : {})
+        }
         return c.json(response, 201)
     })
 

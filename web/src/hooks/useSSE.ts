@@ -1020,6 +1020,7 @@ export function useSSE(options: {
             // in place; only lists it may be entering are refetched.
             if (event.type === 'task-updated') {
                 applyTaskUpdate(event.data, event.taskId)
+                void queryClient.invalidateQueries({ queryKey: ['trust'] })
             }
 
             if (event.type === 'assistant-memory-updated') {

@@ -91,7 +91,7 @@ export const TrustRepoSummarySchema = z.object({
 })
 export type TrustRepoSummary = z.infer<typeof TrustRepoSummarySchema>
 
-export const TRUST_CORRECTION_STATUSES = ['saved', 'merged', 'done', 'in_progress', 'open'] as const
+export const TRUST_CORRECTION_STATUSES = ['saved', 'merged', 'pr_open', 'done', 'in_progress', 'failed', 'open'] as const
 export type TrustCorrectionStatus = typeof TRUST_CORRECTION_STATUSES[number]
 export const TrustCorrectionStatusSchema = z.enum(TRUST_CORRECTION_STATUSES)
 
@@ -105,6 +105,9 @@ export const TrustCorrectionLedgerEntrySchema = z.object({
     repoName: z.string().nullable(),
     createdTaskId: z.string().nullable(),
     createdTaskSessionId: z.string().nullable(),
+    pullRequestUrl: z.string().nullable().optional(),
+    pullRequestNumber: z.number().int().positive().nullable().optional(),
+    lastError: z.string().nullable().optional(),
     status: TrustCorrectionStatusSchema,
     createdAt: z.number().int().nonnegative()
 })

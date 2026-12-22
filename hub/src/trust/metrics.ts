@@ -560,27 +560,41 @@ export async function computeTrustSummary(
     const resolveCorrectionStatus = (row: typeof correctionRows[number]): {
         status: TrustCorrectionStatus
         sessionId: string | null
+        pullRequestUrl: string | null
+        pullRequestNumber: number | null
+        lastError: string | null
     } => {
         if (row.target === 'memory') {
-            return { status: 'saved', sessionId: null }
+            return { status: 'saved', sessionId: null, pullRequestUrl: null, pullRequestNumber: null, lastError: null }
         }
         if (!row.createdTaskId) {
-            return { status: 'open', sessionId: null }
+            return { status: 'open', sessionId: null, pullRequestUrl: null, pullRequestNumber: null, lastError: null }
         }
         const linked = store.tasks.getByNamespace(row.createdTaskId, user.namespace)
         if (!linked) {
-            return { status: 'open', sessionId: null }
+            return { status: 'open', sessionId: null, pullRequestUrl: null, pullRequestNumber: null, lastError: null }
         }
-        if (parsePullState(linked) === 'merged') {
-            return { status: 'merged', sessionId: linked.currentSessionId }
+        const parsedPull = linked.pullRequest ? TaskPullRequestSchema.safeParse(linked.pullRequest) : null
+        const pull = parsedPull?.success ? parsedPull.data : null
+        const pullRequestUrl = pull?.url ?? null
+        const pullRequestNumber = pull?.number ?? null
+        const lastError = linked.column === 'blocked' ? linked.lastError : null
+        if (pull?.state === 'merged') {
+            return { status: 'merged', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError: null }
+        }
+        if (pull?.state === 'open') {
+            return { status: 'pr_open', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError: null }
         }
         if (linked.column === 'done') {
-            return { status: 'done', sessionId: linked.currentSessionId }
+            return { status: 'done', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError: null }
         }
         if (linked.column === 'running' || linked.column === 'review') {
-            return { status: 'in_progress', sessionId: linked.currentSessionId }
+            return { status: 'in_progress', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError: null }
         }
-        return { status: 'open', sessionId: linked.currentSessionId }
+        if (linked.column === 'blocked') {
+            return { status: 'failed', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError }
+        }
+        return { status: 'open', sessionId: linked.currentSessionId, pullRequestUrl, pullRequestNumber, lastError: null }
     }
 
     const recent: TrustCorrectionLedgerEntry[] = []
@@ -602,6 +616,9 @@ export async function computeTrustSummary(
                 repoName: normalizedWorkdir ? (correctionRepoNames.get(normalizedWorkdir) ?? normalizedWorkdir) : null,
                 createdTaskId: row.createdTaskId,
                 createdTaskSessionId: resolved.sessionId,
+                pullRequestUrl: resolved.pullRequestUrl,
+                pullRequestNumber: resolved.pullRequestNumber,
+                lastError: resolved.lastError,
                 status: resolved.status,
                 createdAt: row.createdAt
             })

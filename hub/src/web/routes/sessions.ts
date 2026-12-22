@@ -210,10 +210,20 @@ export function createSessionsRoutes(
             return scope
         }
 
+        // Hide background correction PR task sessions from the main session
+        // sidebar; users open them directly from Console -> Knowledge.
+        const hiddenCorrectionTaskIds = store.taskCorrections.listCreatedTaskIds(namespace)
+        const hiddenCorrectionSessionIds = new Set<string>()
+        for (const taskId of hiddenCorrectionTaskIds) {
+            const task = store.tasks.getByNamespace(taskId, namespace)
+            if (task?.currentSessionId) hiddenCorrectionSessionIds.add(task.currentSessionId)
+        }
+
         // A task assistant is reached through its owner's panel, never the
         // list (and never as a peer to message).
         let sessionRecords = engine.getSessionsByNamespace(namespace)
             .filter((session) => session.metadata?.role !== 'assistant')
+            .filter((session) => !hiddenCorrectionSessionIds.has(session.id))
             .filter((session) => sessionInScope(session, scope))
             .sort((a, b) => {
                 // Peer discovery wants newest activity first before limit truncation.

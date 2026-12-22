@@ -204,11 +204,14 @@ describe('bug fix cards', () => {
         expect(store.bugReports.get(next.id)?.status).toBe('needs_human')
     })
 
-    it('puts a card that does not start in front of an admin', async () => {
+    it('puts a card that does not start in front of an admin and clears the orphan task', async () => {
         const { store, fixer } = setup({ startTask: async () => ({ ok: false, message: 'no runner' }) })
         const report = queued(store, 'x', 'S2')
         await fixer.kick()
-        expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+        const after = store.bugReports.get(report.id)
+        expect(after?.status).toBe('needs_human')
+        expect(after?.fix).toBeNull()
+        expect(store.tasks.list('default', {})).toHaveLength(0)
         expect(store.bugReports.listEvents(report.id).at(-1)?.note).toContain('no runner')
     })
 
@@ -354,5 +357,58 @@ describe('bug fix cards', () => {
         expect(after?.status).toBe('needs_human')
         expect(after?.fix).toBeNull()
         expect(store.tasks.list('default', {})).toHaveLength(0)
+    })
+
+    it('closes report when its non-PR fix task is archived and hands back on delete', async () => {
+        const { store, fixer } = setup()
+        const reportA = queued(store, 'archived task bug', 'S2', 'lr', 1)
+        await fixer.kick()
+        const taskIdA = store.bugReports.get(reportA.id)?.fix?.taskId as string
+        store.tasks.archive(taskIdA, 'default')
+        fixer.onTaskArchived(taskIdA)
+        expect(store.bugReports.get(reportA.id)?.status).toBe('closed')
+        expect(store.bugReports.get(reportA.id)?.fix).toBeNull()
+
+        const reportB = queued(store, 'deleted task bug', 'S2', 'kai', 2)
+        await fixer.kick()
+        const taskIdB = store.bugReports.get(reportB.id)?.fix?.taskId as string
+        store.tasks.delete(taskIdB, 'default')
+        fixer.onTaskDeleted(taskIdB)
+        expect(store.bugReports.get(reportB.id)?.status).toBe('needs_human')
+        expect(store.bugReports.get(reportB.id)?.fix).toBeNull()
+    })
+
+    it('self-heals a queued report deadlocked on an archived/orphaned session without a PR', async () => {
+        const { store, fixer, stopped } = setup()
+        const report = queued(store, 'startup timeout 502', 'S1', 'zzh', 1)
+        await fixer.kick()
+        const taskId = store.bugReports.get(report.id)?.fix?.taskId as string
+        const sessionId = attachSession(store, taskId)
+
+        // Simulate hub restart orphaning the run + archiving the session, while report was reset to queued.
+        const activeRun = store.tasks.getActiveRun(taskId)!
+        store.tasks.finishRun(activeRun.id, { status: 'orphaned', column: 'blocked', error: 'hapi:run.interrupted' })
+        const sessionRow = store.sessions.getSession(sessionId)!
+        store.sessions.updateSessionMetadata(
+            sessionId,
+            { path: '/srv/dugong-worktrees/x', lifecycleState: 'archived' },
+            sessionRow.metadataVersion,
+            'default'
+        )
+        store.sessions.setSessionActive(sessionId, false, Date.now(), 'default')
+        store.bugReports.addEvent(report.id, { status: 'queued', actorName: '自动分诊' })
+
+        await fixer.kick()
+        const healed = store.bugReports.get(report.id)
+        expect(healed?.status).toBe('needs_human')
+        expect(healed?.fix).toBeNull()
+
+        // detachFixForReset stops and clears non-PR fix cards so retriage cannot deadlock.
+        const report2 = queued(store, 'retriage target', 'S2', 'kai', 2)
+        await fixer.kick()
+        const taskId2 = store.bugReports.get(report2.id)?.fix?.taskId as string
+        await fixer.detachFixForReset(report2.id)
+        expect(stopped).toContain(taskId2)
+        expect(store.bugReports.get(report2.id)?.fix).toBeNull()
     })
 })

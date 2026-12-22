@@ -4,13 +4,15 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import type { ApplyCorrectionResponse, SuggestCorrectionResponse } from '@hapi/protocol'
+import type { ApplyCorrectionResponse, SuggestCorrectionResponse, TaskListResponse } from '@hapi/protocol'
 import { createPilot } from '../../pilot'
 import { SkillRepoService } from '../../skills/skillRepoService'
 import { Store } from '../../store'
 import type { SyncEvent } from '../../sync/syncEngine'
+import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { WebAppEnv } from '../middleware/auth'
 import { createCorrectionRoutes } from './corrections'
+import { createTasksRoutes } from './tasks'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -24,6 +26,7 @@ function buildHarness(options?: {
     pilotPaths?: string[]
     skillRepoService?: SkillRepoService
     store?: Store
+    startTask?: (taskId: string, namespace: string) => Promise<{ outcome: 'started'; runId: string; sessionId: string } | { outcome: 'spawn-failed'; message: string }>
 }) {
     const store = options?.store ?? new Store(':memory:')
     const pilotUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: options?.pilotPaths ?? ['/home/kzz'] })
@@ -55,6 +58,10 @@ function buildHarness(options?: {
     })
     store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: session.id, column: 'review' })
 
+    const orchestrator = options?.startTask
+        ? ({ startTask: options.startTask } as unknown as TaskOrchestrator)
+        : null
+
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => {
         c.set('namespace', 'default')
@@ -64,9 +71,17 @@ function buildHarness(options?: {
         store,
         pilot,
         getSyncEngine: () => null,
+        getTaskOrchestrator: () => orchestrator,
         skillRepoService: options?.skillRepoService ?? null,
         publish: (event) => published.push(event),
         complete: options?.complete ?? null
+    }))
+    app.route('/api', createTasksRoutes({
+        store,
+        getSyncEngine: () => null,
+        getTaskOrchestrator: () => orchestrator,
+        getTaskReview: () => null,
+        getTaskWorktree: () => null
     }))
 
     return { app, store, pilotUser, regularUser, session, task, msg, published }
@@ -200,8 +215,15 @@ describe('correction routes', () => {
         expect(ledger[0]?.createdMemoryId).toBe(secondBody.memory.id)
     })
 
-    it('creates a backlog worktree task card for lint/rule/skill corrections and strips sandbox/adopted flags', async () => {
-        const { app, store, pilotUser, session, published } = buildHarness()
+    it('creates a background PR task hidden from GET /api/tasks and auto-starts it when orchestrator is available', async () => {
+        const startedTasks: string[] = []
+        const { app, store, pilotUser, session, task: regularTask, published } = buildHarness({
+            startTask: async (taskId, namespace) => {
+                startedTasks.push(taskId)
+                store.tasks.move(taskId, namespace, 'running')
+                return { outcome: 'started', runId: 'run-bg-1', sessionId: 'sess-bg-1' }
+            }
+        })
 
         const res = await app.request('/api/corrections/apply', {
             method: 'POST',
@@ -219,20 +241,32 @@ describe('correction routes', () => {
         expect(res.status).toBe(201)
         const body = await res.json() as Exclude<ApplyCorrectionResponse, { target: 'memory' }>
         expect(body.target).toBe('lint')
-        expect(body.task.column).toBe('backlog')
+        expect(body.started).toBe(true)
+        expect(startedTasks).toEqual([body.task.id])
+        expect(body.task.column).toBe('running')
         expect(body.task.workdir).toBe('/home/kzz/dugong')
         expect(body.task.machineId).toBe('box-1')
         expect(body.task.isolation).toBe('worktree')
-        expect(body.task.spawn).toEqual({ flavor: 'claude', model: 'opus' })
+        expect(body.task.spawn).toEqual({ flavor: 'claude', model: 'opus', permissionMode: 'auto' })
         expect(body.task.prompt).toContain('rules/ast-grep/')
+        expect(body.task.prompt).toContain('pull request')
         expect(body.task.prompt).toContain(`/sessions/${session.id}`)
-        expect(store.tasks.get(body.task.id)?.column).toBe('backlog')
         expect(published.some((event) => event.type === 'task-updated' && event.taskId === body.task.id)).toBe(true)
         const ledger = store.taskCorrections.listForUser('default', pilotUser.id)
         expect(ledger).toHaveLength(1)
         expect(ledger[0]?.target).toBe('lint')
         expect(ledger[0]?.targetLabel).toBe('rules/ast-grep')
         expect(ledger[0]?.createdTaskId).toBe(body.task.id)
+
+        // Hidden from normal sidebar GET /api/tasks and column counts, but directly readable by id.
+        const listRes = await app.request(`/api/tasks?workspaceUser=${pilotUser.id}`)
+        expect(listRes.status).toBe(200)
+        const listBody = await listRes.json() as TaskListResponse
+        expect(listBody.tasks.map((item) => item.id)).toEqual([regularTask.id])
+        expect(listBody.counts.running ?? 0).toBe(0)
+
+        const detailRes = await app.request(`/api/tasks/${body.task.id}`)
+        expect(detailRes.status).toBe(200)
     })
 
     it('surfaces editable personal skills and creates a PR refinement card in the local skill repo checkout', async () => {
