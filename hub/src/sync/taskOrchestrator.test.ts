@@ -1712,5 +1712,22 @@ describe('conversation vs task lifecycle kind', () => {
         const switched = makeTask({ title: 'Switch me', column: 'review', spawn: { flavor: 'claude', kind: 'conversation' } })
         orchestrator.syncTaskKind(switched.id)
         expect(store.tasks.get(switched.id)?.column).toBe('ready')
+
+        // Reverse switch: an idle conversation card resting in ready with a live session
+        // moves back to review/running when switched back to `task` so session tracking resumes.
+        const revert = makeTask({ title: 'Revert me', spawn: { flavor: 'claude', kind: 'conversation' } })
+        seedSession('sess-revert', { active: true, thinking: false })
+        store.tasks.startRun({ taskId: revert.id, namespace: 'default', origin: 'user', sessionId: 'sess-revert', column: 'ready' })
+        const revertRun = store.tasks.getActiveRun(revert.id)!
+        store.tasks.finishRun(revertRun.id, { status: 'succeeded', column: 'ready' })
+
+        store.tasks.update(revert.id, 'default', { spawn: { flavor: 'claude', kind: 'task' } })
+        orchestrator.syncTaskKind(revert.id)
+        expect(store.tasks.get(revert.id)?.column).toBe('review')
+
+        // Subsequent session activity now tracks normally back into running.
+        sessions.set('sess-revert', { id: 'sess-revert', namespace: 'default', active: true, thinking: true })
+        emit({ type: 'session-updated', sessionId: 'sess-revert' })
+        expect(store.tasks.get(revert.id)?.column).toBe('running')
     })
 })

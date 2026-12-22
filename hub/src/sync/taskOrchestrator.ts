@@ -1062,6 +1062,24 @@ export class TaskOrchestrator {
         const store = this.deps.store
         const task = store.tasks.get(taskId)
         if (!task) return null
+        // Switching a conversation card resting in `ready` back to `task` must
+        // restore normal session tracking (`running` / `blocked` / `review`) so
+        // its attached session is not stranded in operator-owned `ready`.
+        if (!this.isConversationTask(task) && task.column === 'ready' && task.currentSessionId) {
+            const session = this.deps.getSession(task.currentSessionId)
+            const activeRun = store.tasks.getActiveRunBySession(task.currentSessionId)
+            const startupGraceUntil = activeRun ? activeRun.startedAt + STARTUP_GRACE_MS : undefined
+            const targetColumn: TaskColumn = session?.active
+                ? columnForLiveSession(session, { startupGraceUntil })
+                : task.lastRunStatus === 'orphaned'
+                    ? 'blocked'
+                    : 'review'
+            const moved = store.tasks.move(task.id, task.namespace, targetColumn)
+            if (moved) {
+                this.publishTask(moved)
+                return moved
+            }
+        }
         if (task.currentSessionId) {
             const synced = this.syncColumnFromSession(task.currentSessionId)
             if (synced) return synced
