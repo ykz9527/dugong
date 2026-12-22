@@ -426,14 +426,14 @@ export class BugReportStore {
         return row ? toStoredBugReport(row) : null
     }
 
-    /** Fix/feature task ids started for reports filed by this workspace user. */
-    listFixTaskIdsByReporter(namespace: string, reporterId: string): string[] {
+    /** Reports already marked deployed that still carry a fix task link (used to settle/archive stale fix cards). */
+    listDeployedWithFix(): StoredBugReport[] {
         const rows = this.db.prepare(`
-            SELECT DISTINCT fix_task_id
-            FROM bug_reports
-            WHERE namespace = ? AND reporter_id = ? AND fix_task_id IS NOT NULL
-        `).all(namespace, reporterId) as Array<{ fix_task_id: string }>
-        return rows.map((row) => row.fix_task_id)
+            SELECT * FROM bug_reports
+            WHERE fix_task_id IS NOT NULL AND status = 'deployed'
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
     }
 
     /** Reports with a fix card started at or after `since`. */

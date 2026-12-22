@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import type { TaskPullRequest } from '@hapi/protocol'
 import type { PushPayload } from '../push/pushService'
 import { Store, type StoredBugReport } from '../store'
+import { checkLiveBeforeSwap } from './run'
 import { DeployService, type DeployPhase, type DeployServiceDeps } from './service'
 
 function awaitingDeploy(store: Store, text: string, taskId: string, at = 1): StoredBugReport {
@@ -339,5 +340,90 @@ describe('one-tap deploys', () => {
         await service.sync()
         expect(pushes[0]?.title).toBe('部署 #90？（有告警）')
         expect(pushes[0]?.body).toContain('改到敏感路径')
+    })
+
+    it('reconciles stale ready deploy runs, cleans their artifacts, and archives deployed fix cards', async () => {
+        const liveSha = '94'.padEnd(40, 'a')
+        const newerSha = '96'.padEnd(40, 'b')
+        const { store, service, cleaned } = setup({
+            isCommitLive: async (sha) => sha === liveSha
+        })
+
+        // Stale ready build whose commit is already in the live binary: must settle and clean up.
+        const staleReady = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/94', number: 94, mergeCommit: liveSha }]
+        }, 1_000_000)
+        store.deployRuns.update(staleReady.id, {
+            commit: liveSha,
+            artifact: { path: '/tmp/dg-build-stale/dugong', sha256: 'abc', buildDir: '/tmp/dg-build-stale' }
+        })
+        store.deployRuns.transition(staleReady.id, ['checking'], 'ready', '等了 30 分钟，还有 3 个会话在跑')
+
+        // Newer ready build that includes #94 in pulls but built a newer commit not yet live: must stay ready.
+        const newerReady = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/94', number: 94, mergeCommit: liveSha }]
+        }, 1_000_001)
+        store.deployRuns.update(newerReady.id, { commit: newerSha })
+        store.deployRuns.transition(newerReady.id, ['checking'], 'ready')
+
+        // Already-deployed report whose fix card lingered in `review` without being archived.
+        const fixTask = store.tasks.create({
+            namespace: 'default',
+            title: '需求 aebdafd7：支持会话复制',
+            prompt: 'implement',
+            workdir: '/srv/dugong-bugfix',
+            spawn: { flavor: 'agy' },
+            machineId: 'm-1'
+        })
+        store.tasks.move(fixTask.id, 'default', 'review')
+        const deployedReport = store.bugReports.create({
+            namespace: 'default',
+            sourceHub: '37.1',
+            reporterId: 'zzh',
+            reporterName: 'zzh',
+            text: 'feature request',
+            sessionId: null,
+            taskId: null,
+            screenshots: [],
+            context: null
+        }, 1)
+        store.bugReports.setFix(deployedReport.id, { taskId: fixTask.id, startedAt: 1, cannotReproduce: 0, pullRequestUrl: 'https://github.com/ykz9527/dugong/pull/90' })
+        store.bugReports.addEvent(deployedReport.id, { status: 'deployed', actorName: '自动部署' }, 2)
+
+        expect(await service.reconcileDeployed()).toBe(2)
+        expect(store.deployRuns.get(staleReady.id)).toMatchObject({ status: 'done', error: null })
+        expect(cleaned).toEqual([staleReady.id])
+        expect(store.deployRuns.get(newerReady.id)?.status).toBe('ready')
+        expect(store.tasks.get(fixTask.id)).toMatchObject({ column: 'done' })
+        expect(store.tasks.get(fixTask.id)?.archivedAt).not.toBeNull()
+    })
+
+    it('forwards force flag on confirm and blocks accidental downgrades in checkLiveBeforeSwap', async () => {
+        const { store, service, launched } = setup()
+        const run = store.deployRuns.create({ reportIds: [], pulls: [] }, 1_000_000)
+        store.deployRuns.transition(run.id, ['checking'], 'ready', '等了 30 分钟，还有 3 个会话在跑')
+
+        const confirmed = await service.confirm(run.id, { force: true })
+        expect(confirmed.ok).toBe(true)
+        expect(launched).toEqual([{ runId: run.id, phase: 'deploy', force: true }])
+
+        const liveSha = '69'.padEnd(40, 'f')
+        const oldSha = 'b5'.padEnd(40, 'a')
+        const newSha = 'be'.padEnd(40, 'c')
+        expect(await checkLiveBeforeSwap('/repo', 'http://127.0.0.1:3008', oldSha, {
+            readHealthFn: async () => ({ ok: true, commit: liveSha }),
+            isAncestorFn: async (_repo, live, target) => live === liveSha && target === oldSha
+        })).toEqual({ liveCommit: liveSha, alreadyLive: true })
+
+        expect(await checkLiveBeforeSwap('/repo', 'http://127.0.0.1:3008', newSha, {
+            readHealthFn: async () => ({ ok: true, commit: liveSha }),
+            isAncestorFn: async (_repo, live, target) => live === liveSha && target === oldSha
+        })).toEqual({ liveCommit: liveSha, alreadyLive: false })
+
+        expect(await checkLiveBeforeSwap('/repo', 'http://127.0.0.1:3008', oldSha, {
+            readHealthFn: async () => ({ ok: false, commit: null })
+        })).toEqual({ liveCommit: null, alreadyLive: false })
     })
 })

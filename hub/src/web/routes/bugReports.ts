@@ -33,7 +33,7 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import type { DeployActionResult, DeployService } from '../../deploy/service'
+import { settleDeployedFixTask, type DeployActionResult, type DeployService } from '../../deploy/service'
 import { toDeployRun } from '../../store/deployRunStore'
 
 /**
@@ -87,7 +87,8 @@ export type BugReportRoutesOptions = {
 }
 
 const DeployActionRequestSchema = z.object({
-    workspaceUserId: z.string().min(1).nullable().optional()
+    workspaceUserId: z.string().min(1).nullable().optional(),
+    force: z.boolean().optional()
 })
 
 /**
@@ -269,14 +270,16 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         return c.json(response)
     })
 
-    const deployAction = (action: (deployer: DeployService, runId: string) => Promise<DeployActionResult>) => async (c: Context<WebAppEnv>) => {
+    const deployAction = (
+        action: (deployer: DeployService, runId: string, input: z.infer<typeof DeployActionRequestSchema>) => Promise<DeployActionResult>
+    ) => async (c: Context<WebAppEnv>) => {
         const parsed = DeployActionRequestSchema.safeParse(await c.req.json().catch(() => ({})))
         if (!parsed.success) return c.json({ error: 'Invalid request' }, 400)
         const viewer = resolveViewer(c, parsed.data.workspaceUserId)
         if (!viewer.isAdmin) return c.json({ error: 'Only admins can deploy' }, 403)
         const deployer = options.getDeployer?.() ?? null
         if (!deployer) return c.json({ error: 'Deploys are not configured on this hub' }, 503)
-        const result = await action(deployer, c.req.param('id') ?? '')
+        const result = await action(deployer, c.req.param('id') ?? '', parsed.data)
         if (!result.ok) return c.json({ error: result.error }, result.status)
         console.log(`[deploy] ${viewer.user?.name ?? 'admin'}: ${c.req.path.split('/').pop()} ${result.run.id}`)
         options.onDeployChanged?.()
@@ -284,7 +287,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         return c.json(response)
     }
     app.post('/bug-reports/deploys/check', deployAction((deployer) => deployer.discover(true)))
-    app.post('/bug-reports/deploys/:id/confirm', deployAction((deployer, id) => deployer.confirm(id)))
+    app.post('/bug-reports/deploys/:id/confirm', deployAction((deployer, id, input) => deployer.confirm(id, { force: input.force === true })))
     app.post('/bug-reports/deploys/:id/cancel', deployAction((deployer, id) => deployer.cancel(id)))
     app.post('/bug-reports/deploys/:id/dismiss', deployAction((deployer, id) => deployer.dismiss(id)))
 
@@ -344,6 +347,9 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         })
         if (!row) {
             return c.json({ error: 'Bug report not found' }, 404)
+        }
+        if (row.status === 'deployed') {
+            settleDeployedFixTask(store, row.fix?.taskId)
         }
         options.onUpdated?.(row, {
             status: row.status !== before.status ? row.status : undefined,

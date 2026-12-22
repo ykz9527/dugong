@@ -239,7 +239,7 @@ describe('bug report routes', () => {
         })
     })
 
-    it('lets an admin start a feature task via start-task and scopes it to the reporter sidebar only', async () => {
+    it('lets an admin start a feature task via start-task without leaking it into reporter or admin sidebars', async () => {
         const dataDir = mkdtempSync(join(tmpdir(), 'hapi-bug-reports-start-'))
         dirs.push(dataDir)
         const store = new Store(':memory:')
@@ -339,10 +339,11 @@ describe('bug report routes', () => {
         expect(startedReport.fix?.sessionId).toBe('sess-feature-1')
         expect(changedIds.at(-1)).toBe(filed.id)
 
-        // Reporter sees the task & session in their sidebar; admin does not get cluttered with it.
+        // Internal fix cards stay out of both the reporter's and admin's sidebars
+        // (reporters track progress in their own bug-report section instead of getting a duplicate task card).
         const taskId = startedReport.fix!.taskId
         const reporterScope = await (await app.request(`/test-scope?workspaceUser=${alice.id}&taskId=${taskId}`, { headers: auth })).json() as { taskVisible: boolean; sessionVisible: boolean }
-        expect(reporterScope).toEqual({ taskVisible: true, sessionVisible: true })
+        expect(reporterScope).toEqual({ taskVisible: false, sessionVisible: false })
 
         const adminScope = await (await app.request(`/test-scope?workspaceUser=${kai.id}&taskId=${taskId}`, { headers: auth })).json() as { taskVisible: boolean; sessionVisible: boolean }
         expect(adminScope).toEqual({ taskVisible: false, sessionVisible: false })
@@ -353,7 +354,7 @@ describe('bug report routes', () => {
         dirs.push(dataDir)
         const store = new Store(':memory:')
         const ring = new LogRing()
-        const launched: Array<{ runId: string; phase: string; autoDeploy?: boolean }> = []
+        const launched: Array<{ runId: string; phase: string; autoDeploy?: boolean; force?: boolean }> = []
         const task = store.tasks.create({
             namespace: 'default',
             title: 'fix math',
@@ -395,7 +396,12 @@ describe('bug report routes', () => {
                 pull: { url: 'https://github.com/ykz9527/dugong/pull/87', number: 87, mergeCommit: 'c'.repeat(40) }
             }),
             launch: async (runId, phase, options) => {
-                launched.push({ runId, phase, autoDeploy: options?.autoDeploy })
+                launched.push({
+                    runId,
+                    phase,
+                    ...(options?.autoDeploy ? { autoDeploy: true } : {}),
+                    ...(options?.force ? { force: true } : {})
+                })
                 return { ok: true }
             },
             isRunning: async () => true,
@@ -453,5 +459,26 @@ describe('bug report routes', () => {
         const body = await ok.json() as DeployBugReportResponse
         expect(body.run?.status).toBe('checking')
         expect(launched).toEqual([{ runId: body.run!.id, phase: 'check', autoDeploy: true }])
+
+        // Force-confirming a ready run passes `force: true` through to the deploy phase.
+        store.deployRuns.transition(body.run!.id, ['checking'], 'ready', '等了 30 分钟，还有 2 个会话在跑')
+        const forced = await app.request(`/api/bug-reports/deploys/${body.run!.id}/confirm`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id, force: true })
+        })
+        expect(forced.status).toBe(200)
+        expect(launched.at(-1)).toEqual({ runId: body.run!.id, phase: 'deploy', force: true })
+
+        // Manually marking a report deployed settles and archives its linked fix card.
+        store.tasks.move(task.id, 'default', 'review')
+        const markDeployed = await app.request(`/api/bug-reports/${rep.id}/events`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id, status: 'deployed' })
+        })
+        expect(markDeployed.status).toBe(200)
+        expect(store.tasks.get(task.id)?.column).toBe('done')
+        expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
     })
 })

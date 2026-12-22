@@ -1034,10 +1034,6 @@ export function useSSE(options: {
             }
             if (event.type === 'bug-reports-updated') {
                 pendingInvalidationsRef.current.bugReports = true
-                if (event.reporterId && event.reporterId === workspaceUserId) {
-                    pendingInvalidationsRef.current.tasks = true
-                    queueSessionListInvalidation()
-                }
                 scheduleInvalidationFlush()
             }
 

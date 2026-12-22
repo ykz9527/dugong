@@ -99,6 +99,23 @@ function firstLine(text: string | null): string {
     return (text ?? '').split('\n')[0].slice(0, 120)
 }
 
+/** Move a deployed bug report's fix card to `done` and archive it so it does not linger in `review`. */
+export function settleDeployedFixTask(store: Store, taskId: string | null | undefined): boolean {
+    if (!taskId) return false
+    const task = store.tasks.get(taskId)
+    if (!task) return false
+    let changed = false
+    if (task.column !== 'done') {
+        store.tasks.move(task.id, task.namespace, 'done')
+        changed = true
+    }
+    if (task.archivedAt === null) {
+        store.tasks.archive(task.id, task.namespace)
+        changed = true
+    }
+    return changed
+}
+
 export function buildRollbackMessage(reason: string): string {
     return [
         'Your fix was merged and deployed, then rolled back: the programs misbehaved after the swap.',
@@ -252,53 +269,69 @@ export class DeployService {
     }
 
     /**
-     * Mark `awaiting_deploy` reports as `deployed` and settle historical `failed` /
-     * `rolled_back` deploy runs automatically when their merged PR commits are
-     * already included in the live running hub build.
+     * Mark `awaiting_deploy` reports as `deployed`, archive any lingering fix
+     * task cards for deployed reports, and settle stale `ready` / `failed` /
+     * `rolled_back` deploy runs whose commits are already included in the live
+     * running hub build.
      */
     async reconcileDeployed(): Promise<number> {
-        if (!this.deps.isCommitLive) return 0
         const { store } = this.deps
-        const recentRuns = store.deployRuns.listRecent(20)
-        const mergeCommitByPrUrl = new Map<string, string>()
-        for (const run of recentRuns) {
-            for (const pull of run.pulls) {
-                if (pull.url && pull.mergeCommit && !mergeCommitByPrUrl.has(pull.url)) {
-                    mergeCommitByPrUrl.set(pull.url, pull.mergeCommit)
-                }
-            }
-        }
         let count = 0
-        for (const report of store.bugReports.listAwaitingDeploy()) {
-            if (!report.fix) continue
-            const task = store.tasks.get(report.fix.taskId)
-            let pull = task ? readStoredPull(task) : null
-            if (!pull || pull.state !== 'merged' || !pull.mergeCommitSha) {
-                pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
-            }
-            const mergeCommit = (pull?.state === 'merged' ? pull.mergeCommitSha : null)
-                ?? (report.fix.pullRequestUrl ? mergeCommitByPrUrl.get(report.fix.pullRequestUrl) ?? null : null)
-            if (!mergeCommit) continue
-            const live = await this.deps.isCommitLive(mergeCommit).catch(() => false)
-            if (!live) continue
-            console.log(`[deploy] Report ${report.id} (${mergeCommit.slice(0, 8)}) is already included in the live build`)
-            this.move(report, 'deployed', '当前在线版本已包含此修复')
-            count += 1
-        }
-        for (const run of recentRuns) {
-            if ((run.status !== 'failed' && run.status !== 'rolled_back') || run.pulls.length === 0) continue
-            let allLive = true
-            for (const pull of run.pulls) {
-                const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
-                if (!live) {
-                    allLive = false
-                    break
+        if (this.deps.isCommitLive) {
+            const recentRuns = store.deployRuns.listRecent(20)
+            const mergeCommitByPrUrl = new Map<string, string>()
+            for (const run of recentRuns) {
+                for (const pull of run.pulls) {
+                    if (pull.url && pull.mergeCommit && !mergeCommitByPrUrl.has(pull.url)) {
+                        mergeCommitByPrUrl.set(pull.url, pull.mergeCommit)
+                    }
                 }
             }
-            if (!allLive) continue
-            if (store.deployRuns.transition(run.id, ['failed', 'rolled_back'], 'done', null, this.now())) {
-                store.deployRuns.markNotified(run.id, 'done')
-                console.log(`[deploy] Historical run ${run.id} (${pullsLabel(run)}) reconciled as live`)
+            for (const report of store.bugReports.listAwaitingDeploy()) {
+                if (!report.fix) continue
+                const task = store.tasks.get(report.fix.taskId)
+                let pull = task ? readStoredPull(task) : null
+                if (!pull || pull.state !== 'merged' || !pull.mergeCommitSha) {
+                    pull = await this.deps.refreshPull(report.fix.taskId).catch(() => null)
+                }
+                const mergeCommit = (pull?.state === 'merged' ? pull.mergeCommitSha : null)
+                    ?? (report.fix.pullRequestUrl ? mergeCommitByPrUrl.get(report.fix.pullRequestUrl) ?? null : null)
+                if (!mergeCommit) continue
+                const live = await this.deps.isCommitLive(mergeCommit).catch(() => false)
+                if (!live) continue
+                console.log(`[deploy] Report ${report.id} (${mergeCommit.slice(0, 8)}) is already included in the live build`)
+                this.move(report, 'deployed', '当前在线版本已包含此修复')
+                count += 1
+            }
+            for (const run of recentRuns) {
+                if (run.status !== 'ready' && run.status !== 'failed' && run.status !== 'rolled_back') continue
+                let alreadyLive = false
+                if (run.commit) {
+                    alreadyLive = await this.deps.isCommitLive(run.commit).catch(() => false)
+                } else if (run.pulls.length > 0) {
+                    alreadyLive = true
+                    for (const pull of run.pulls) {
+                        const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
+                        if (!live) {
+                            alreadyLive = false
+                            break
+                        }
+                    }
+                }
+                if (!alreadyLive) continue
+                if (store.deployRuns.transition(run.id, ['ready', 'failed', 'rolled_back'], 'done', null, this.now())) {
+                    store.deployRuns.markNotified(run.id, 'done')
+                    if (run.artifact) {
+                        await this.deps.cleanup(run).catch((error) => console.warn('[deploy] Cleanup failed:', error))
+                    }
+                    console.log(`[deploy] Historical run ${run.id} (${pullsLabel(run)}) reconciled as live`)
+                    count += 1
+                }
+            }
+        }
+        for (const report of store.bugReports.listDeployedWithFix()) {
+            if (settleDeployedFixTask(store, report.fix?.taskId)) {
+                console.log(`[deploy] Settled deployed fix card ${report.fix?.taskId} for report ${report.id}`)
                 count += 1
             }
         }
@@ -327,7 +360,7 @@ export class DeployService {
 
         const readyMatch = recentRuns.find((run) => run.status === 'ready' && matchesReport(run))
         if (readyMatch) {
-            const confirmed = await this.confirm(readyMatch.id)
+            const confirmed = await this.confirm(readyMatch.id, { force: options.force })
             if (!confirmed.ok) return confirmed
             return { ok: true, report: store.bugReports.get(report.id) ?? report, run: confirmed.run }
         }
@@ -431,7 +464,7 @@ export class DeployService {
     }
 
     /** The admin's tap. */
-    async confirm(runId: string): Promise<DeployActionResult> {
+    async confirm(runId: string, options: { force?: boolean } = {}): Promise<DeployActionResult> {
         const { store } = this.deps
         if (!store.deployRuns.get(runId)) return { ok: false, status: 404, error: 'Deploy run not found' }
         if (!store.deployRuns.transition(runId, ['ready'], 'deploying', null, this.now())) {
@@ -439,7 +472,7 @@ export class DeployService {
         }
         // So a failure before the swap (it goes back to ready) is announced again.
         store.deployRuns.markNotified(runId, 'deploying')
-        const launched = await this.deps.launch(runId, 'deploy')
+        const launched = await this.deps.launch(runId, 'deploy', options.force ? { force: true } : undefined)
         if (!launched.ok) {
             store.deployRuns.transition(runId, ['deploying'], 'ready', `没能启动部署进程：${launched.message}`, this.now())
         }
@@ -533,6 +566,9 @@ export class DeployService {
     private move(report: StoredBugReport, status: StoredBugReport['status'], note: string | null): StoredBugReport {
         const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: DEPLOY_ACTOR }, this.now())
         if (!updated) return report
+        if (status === 'deployed') {
+            settleDeployedFixTask(this.deps.store, updated.fix?.taskId)
+        }
         this.deps.onReportUpdated(updated, {
             status: updated.status !== report.status ? updated.status : undefined,
             note,

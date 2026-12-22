@@ -113,7 +113,7 @@ export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | n
 export function useDeployAction(api: ApiClient | null, workspaceUserId: string | null) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm' | 'cancel' | 'dismiss'; runId: string }) => {
+        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss'; runId: string }) => {
             if (!api) throw new Error('API unavailable')
             return (await api.deployAction(action, workspaceUserId)).run
         },
