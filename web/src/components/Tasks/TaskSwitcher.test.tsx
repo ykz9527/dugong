@@ -594,4 +594,24 @@ describe('TaskSwitcher', () => {
         expect(toggle).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByText('Old resolved issue')).toBeTruthy()
     })
+
+    it('renders distinct monochrome kind icons for conversation and task rows', async () => {
+        const api = makeApi([
+            makeTask({ id: 'conv-1', title: 'Ongoing workbench', column: 'review', currentSessionId: 'sess-conv', spawn: { flavor: 'agy', kind: 'conversation' } }),
+            makeTask({ id: 'task-1', title: 'Ship PR #98', column: 'review', currentSessionId: 'sess-task', spawn: { flavor: 'claude', kind: 'task' } })
+        ])
+
+        renderSwitcher(api, 'sess-conv')
+
+        const convRow = await findRow('Ongoing workbench')
+        const taskRow = await findRow('Ship PR #98')
+        const convMarker = convRow.querySelector('[data-task-kind="conversation"]') as HTMLElement
+        const taskMarker = taskRow.querySelector('[data-task-kind="task"]') as HTMLElement
+
+        expect(convMarker).toBeTruthy()
+        expect(taskMarker).toBeTruthy()
+        // Selected conversation row inherits inverted bar text; unselected task row stays subtle grey.
+        expect(convMarker.className).toContain('text-current')
+        expect(taskMarker.className).toContain('text-[var(--p-grey-3)]')
+    })
 })

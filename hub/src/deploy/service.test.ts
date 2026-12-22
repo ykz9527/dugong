@@ -426,4 +426,29 @@ describe('one-tap deploys', () => {
             readHealthFn: async () => ({ ok: false, commit: null })
         })).toEqual({ liveCommit: null, alreadyLive: false })
     })
+
+    it('settles a stale ready run immediately on confirm when its commit is already live', async () => {
+        const liveSha = '94'.padEnd(40, 'a')
+        const { store, service, launched, cleaned } = setup({
+            isCommitLive: async (sha) => sha === liveSha
+        })
+        const report = awaitingDeploy(store, 'already shipped', '94')
+        const staleReady = store.deployRuns.create({
+            reportIds: [report.id],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/94', number: 94, mergeCommit: liveSha }]
+        }, 1_000_000)
+        store.deployRuns.update(staleReady.id, {
+            commit: liveSha,
+            artifact: { path: '/tmp/dg-build-stale/dugong', sha256: 'abc', buildDir: '/tmp/dg-build-stale' }
+        })
+        store.deployRuns.transition(staleReady.id, ['checking'], 'ready', '等了 30 分钟，还有 2 个会话在跑')
+
+        const result = await service.confirm(staleReady.id, { force: true })
+        expect(result.ok).toBe(true)
+        if (!result.ok) throw new Error(result.error)
+        expect(result.run).toMatchObject({ status: 'done', error: null })
+        expect(launched).toHaveLength(0)
+        expect(cleaned).toEqual([staleReady.id])
+        expect(store.bugReports.get(report.id)?.status).toBe('deployed')
+    })
 })

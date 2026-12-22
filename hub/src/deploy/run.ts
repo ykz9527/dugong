@@ -156,6 +156,15 @@ class Recorder {
             this.save()
         }
     }
+
+    /** Replace the active step's live detail line (writes only when the text changes). */
+    progress(detail: string): void {
+        const last = this.steps[this.steps.length - 1]
+        if (last && last.detail !== detail) {
+            last.detail = detail
+            this.save()
+        }
+    }
 }
 
 type Context = {
@@ -658,12 +667,19 @@ async function deployPhase(ctx: Context, options: { force: boolean } = { force: 
         record.skip('quiet', '等没有会话在跑', '管理员强制上线，跳过空闲等待')
     } else {
         await record.step('quiet', '等没有会话在跑', async () => {
-            const until = Date.now() + 30 * MINUTE
+            const startedAt = Date.now()
+            const until = startedAt + 30 * MINUTE
             while (true) {
                 const status = await readHubStatus(config.hub.url, ctx.token)
                 if (!status) throw new StepFailure('读不到 hub 状态')
                 if (status.busySessions === 0) return null
                 if (Date.now() > until) throw new StepFailure(`等了 30 分钟，还有 ${status.busySessions} 个会话在跑`)
+                const waitedMin = Math.floor((Date.now() - startedAt) / MINUTE)
+                record.progress(
+                    waitedMin > 0
+                        ? `还有 ${status.busySessions} 个会话在跑（已等 ${waitedMin} 分钟 / 上限 30 分钟）`
+                        : `还有 ${status.busySessions} 个会话在跑（等待空闲，上限 30 分钟）`
+                )
                 await sleep(15_000)
             }
         })
