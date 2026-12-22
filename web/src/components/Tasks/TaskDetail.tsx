@@ -5,11 +5,14 @@ import { Link } from '@tanstack/react-router'
 import {
     getDefaultPermissionModeForFlavor,
     getPermissionModeOptionsForFlavor,
+    getTaskKind,
     TASK_COLUMNS,
+    TASK_KINDS,
     type PermissionMode,
     type Task,
     type TaskAutoReview,
     type TaskColumn,
+    type TaskKind,
     type TaskPullRequest,
     type TaskRun
 } from '@hapi/protocol'
@@ -186,6 +189,7 @@ export function TaskDetail(props: {
     onStart: (taskId: string) => void
     onCancel: (taskId: string) => void
     onMove: (taskId: string, column: TaskColumn) => void
+    onSetKind?: (taskId: string, kind: TaskKind) => void
     /** Resolves true once saved; a refused rename keeps the draft open. */
     onRename: (taskId: string, title: string) => Promise<boolean>
     onArchive: (
@@ -314,9 +318,45 @@ export function TaskDetail(props: {
         },
     })
 
+    const currentKind = getTaskKind(task)
     // Metadata as ledger rows; built as a list so the hairlines stagger in
     // order over the rows that are actually there.
     const metaRows: Array<{ key: string; label: string; value: ReactNode }> = [
+        ...(props.onSetKind
+            ? [{
+                key: 'kind',
+                label: t('board.kind.label'),
+                value: (
+                    <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('board.kind.label')}>
+                            {TASK_KINDS.map((option) => {
+                                const selected = currentKind === option
+                                return (
+                                    <button
+                                        key={option}
+                                        type="button"
+                                        data-testid={`task-kind-${option}`}
+                                        aria-pressed={selected}
+                                        disabled={props.isBusy || selected}
+                                        onClick={() => props.onSetKind?.(task.id, option)}
+                                        className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 disabled:cursor-default ${
+                                            selected
+                                                ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)] disabled:opacity-50'
+                                        }`}
+                                    >
+                                        {t(`board.kind.${option}`)}
+                                    </button>
+                                )
+                            })}
+                        </div>
+                        <span className="text-xs text-[var(--app-hint)]">
+                            {t(`board.kind.hint.${currentKind}`)}
+                        </span>
+                    </div>
+                )
+            }]
+            : []),
         ...(task.progress?.text
             ? [{
                 key: 'progress',

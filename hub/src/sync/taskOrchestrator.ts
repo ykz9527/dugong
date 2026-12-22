@@ -10,11 +10,13 @@ import {
     type SessionEndReason,
     type SyncEvent,
     type TaskColumn,
+    type TaskKind,
     type TaskRunStatus,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
 import { shouldRecordSessionActivity } from './sessionActivity'
+import { readStoredPull } from './taskReview'
 
 /**
  * Task orchestration: turns session signals into column moves.
@@ -234,7 +236,7 @@ const PROMPT_ATTACH_POLL_MS = 25
  */
 export function columnForLiveSession(
     session: OrchestratorSession,
-    options?: { startupGraceUntil?: number; now?: number }
+    options?: { startupGraceUntil?: number; now?: number; idleColumn?: TaskColumn }
 ): TaskColumn {
     // Checked first: an agent stopped on a prompt usually still reports
     // `thinking`, and background work does not make it any less stuck.
@@ -249,7 +251,7 @@ export function columnForLiveSession(
         return 'running'
     }
 
-    return 'review'
+    return options?.idleColumn ?? 'review'
 }
 
 /** Whether the agent is holding something for the operator to answer. Sends
@@ -1041,28 +1043,92 @@ export class TaskOrchestrator {
         return task ? { task, runId: null } : null
     }
 
+    private isConversationTask(task: StoredTask): boolean {
+        const spawn = task.spawn && typeof task.spawn === 'object'
+            ? (task.spawn as { kind?: unknown })
+            : null
+        return spawn?.kind === 'conversation'
+    }
+
+    /** Whether a conversation card currently has an open PR or pending handoff that needs review. */
+    private conversationNeedsReview(task: StoredTask): boolean {
+        if (readStoredPull(task)?.state === 'open') return true
+        const latestHandoff = this.deps.store.taskHandoffs.latest(task.id)
+        return latestHandoff !== null && latestHandoff.decision === null
+    }
+
+    /** Re-derive column after switching a card between `task` and `conversation`. */
+    syncTaskKind(taskId: string): StoredTask | null {
+        const store = this.deps.store
+        const task = store.tasks.get(taskId)
+        if (!task) return null
+        // Switching a conversation card resting in `ready` back to `task` must
+        // restore normal session tracking (`running` / `blocked` / `review`) so
+        // its attached session is not stranded in operator-owned `ready`.
+        if (!this.isConversationTask(task) && task.column === 'ready' && task.currentSessionId) {
+            const session = this.deps.getSession(task.currentSessionId)
+            const activeRun = store.tasks.getActiveRunBySession(task.currentSessionId)
+            const startupGraceUntil = activeRun ? activeRun.startedAt + STARTUP_GRACE_MS : undefined
+            const targetColumn: TaskColumn = session?.active
+                ? columnForLiveSession(session, { startupGraceUntil })
+                : task.lastRunStatus === 'orphaned'
+                    ? 'blocked'
+                    : 'review'
+            const moved = store.tasks.move(task.id, task.namespace, targetColumn)
+            if (moved) {
+                this.publishTask(moved)
+                return moved
+            }
+        }
+        if (task.currentSessionId) {
+            const synced = this.syncColumnFromSession(task.currentSessionId)
+            if (synced) return synced
+        }
+        if (this.isConversationTask(task) && task.column === 'review' && !this.conversationNeedsReview(task)) {
+            const moved = store.tasks.move(task.id, task.namespace, 'ready')
+            if (moved) {
+                this.publishTask(moved)
+                return moved
+            }
+        }
+        return task
+    }
+
     /**
      * Re-derive the column of the task that owns `sessionId`.
      *
      * Tasks in `running`, `blocked` or `review` follow the session. `backlog`
-     * and `ready` belong to the operator and are never corrected here. `done`
-     * moves for one thing only: a new turn — see `startsNewTurnFromDone`.
+     * belongs to the operator and is never corrected here; `ready` is operator-
+     * owned for `task` cards, while `conversation` cards rest in `ready` between
+     * chat turns and re-enter `running` / `review` on new activity. `done` moves
+     * for one thing only: a new turn — see `startsNewTurnFromDone`.
      */
     private syncColumnFromSession(sessionId: string): StoredTask | null {
         const store = this.deps.store
         const resolved = this.resolveTaskForSession(sessionId)
         if (!resolved) return null
         const { task } = resolved
+        const isConversation = this.isConversationTask(task)
         if (task.column === 'done') {
             if (!this.startsNewTurnFromDone(task, sessionId)) return null
             const moved = store.tasks.move(task.id, task.namespace, 'running')
             this.publishTask(moved)
             return moved
         }
-        // `review` is included: a task in review goes back to `running` when
-        // work resumes on it, and a follow-up turn in the same session is
-        // exactly that.
-        if (task.column !== 'running' && task.column !== 'blocked' && task.column !== 'review') return null
+        if (task.column === 'ready') {
+            if (!isConversation) return null
+            const sentAt = this.lastHumanMessageAt.get(sessionId)
+            if (sentAt !== undefined && sentAt > task.updatedAt) {
+                const moved = store.tasks.move(task.id, task.namespace, 'running')
+                this.publishTask(moved)
+                return moved
+            }
+        } else if (task.column !== 'running' && task.column !== 'blocked' && task.column !== 'review') {
+            // `review` is included: a task in review goes back to `running` when
+            // work resumes on it, and a follow-up turn in the same session is
+            // exactly that.
+            return null
+        }
 
         const session = this.deps.getSession(sessionId)
         if (!session) return null
@@ -1109,7 +1175,8 @@ export class TaskOrchestrator {
             return null
         }
 
-        const column = columnForLiveSession(session, { startupGraceUntil })
+        const idleColumn: TaskColumn = isConversation && !this.conversationNeedsReview(task) ? 'ready' : 'review'
+        const column = columnForLiveSession(session, { startupGraceUntil, idleColumn })
         if (column === task.column) return task
 
         const moved = store.tasks.move(task.id, task.namespace, column)
@@ -1144,10 +1211,15 @@ export class TaskOrchestrator {
         const active = store.tasks.getActiveRunBySession(sessionId)
         if (!active) return
 
+        const task = store.tasks.get(active.taskId)
+        const settledColumn = status === 'succeeded' && task && this.isConversationTask(task) && !this.conversationNeedsReview(task)
+            ? 'ready'
+            : columnForFinishedRun(status)
+
         const settled = store.tasks.finishRun(active.id, {
             status,
             error: status === 'failed' ? encodeTaskError('run.sessionError', reason ?? 'error') : null,
-            column: columnForFinishedRun(status)
+            column: settledColumn
         })
         if (settled.outcome === 'finished') {
             this.publishTask(settled.task)
@@ -1195,6 +1267,7 @@ export class TaskOrchestrator {
             /** Explicit task description; overrides firstUserText when adopting a handed-off session. */
             prompt?: string
             permissionMode?: PermissionMode
+            kind?: TaskKind
             column?: TaskColumn
             origin?: 'user' | 'reconcile'
             /** Refuse a session Start could not resume (anything but a Claude,
@@ -1247,6 +1320,7 @@ export class TaskOrchestrator {
         const session = this.deps.getSession(sessionId)
         const permissionMode = options?.permissionMode ?? session?.permissionMode
 
+        const defaultIdleColumn: TaskColumn = options?.kind === 'conversation' ? 'ready' : 'review'
         const task = store.tasks.create({
             namespace: row.namespace,
             title,
@@ -1258,7 +1332,7 @@ export class TaskOrchestrator {
             // The conversation is anchored to the directory it already ran
             // in; a worktree would move the task away from its own history.
             isolation: 'simple',
-            column: 'review',
+            column: defaultIdleColumn,
             spawn: {
                 flavor: flavor.data,
                 // Carried on the task, not just on the session row: starting a
@@ -1266,6 +1340,7 @@ export class TaskOrchestrator {
                 ...(permissionMode && isPermissionModeAllowedForFlavor(permissionMode as PermissionMode, flavor.data)
                     ? { permissionMode }
                     : {}),
+                ...(options?.kind ? { kind: options.kind } : {}),
                 adoptedSessionId: sessionId,
                 ...(nativeSessionId ? { adoptedNativeSessionId: nativeSessionId } : {})
             }
@@ -1278,7 +1353,7 @@ export class TaskOrchestrator {
                 namespace: row.namespace,
                 origin,
                 sessionId,
-                column: columnForLiveSession(session)
+                column: columnForLiveSession(session, { idleColumn: defaultIdleColumn })
             })
             this.boardSessionIds.add(sessionId)
             const adopted = started.outcome === 'started' ? started.task : store.tasks.get(task.id)
@@ -1290,7 +1365,7 @@ export class TaskOrchestrator {
         // A run the task did not perform, recorded so the UI can talk about
         // the conversation it just took over: `Open chat` keys off a finished
         // run with an openable status, and the session pointer comes with it.
-        const column = options?.column ?? 'review'
+        const column = options?.column ?? defaultIdleColumn
         const started = store.tasks.startRun({ taskId: task.id, namespace: row.namespace, origin, sessionId, column })
         if (started.outcome === 'started') {
             store.tasks.finishRun(started.run.id, { status: 'succeeded', column })

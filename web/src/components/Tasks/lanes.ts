@@ -1,4 +1,4 @@
-import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
+import { getTaskKind, type TaskProgress, type TaskPullRequest, type TaskSummary } from '@hapi/protocol'
 
 /**
  * dugong 2.0 lanes (B2): the sidebar for a pilot user, grouped by what the
@@ -24,7 +24,7 @@ import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
  * everyone else keeps the column groups.
  */
 
-export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'parked', 'done'] as const
+export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'conversations', 'parked', 'done'] as const
 export type TaskLane = typeof TASK_LANES[number]
 
 export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
@@ -64,6 +64,7 @@ export function laneForTask(task: TaskSummary, pendingRequests: number): TaskLan
     if (task.column === 'done') return 'done'
     if (task.column === 'blocked' || pendingRequests > 0) return 'needs-you'
     if (task.column === 'running') return 'working'
+    if (task.column === 'ready' && getTaskKind(task) === 'conversation') return 'conversations'
     if (task.column === 'ready' || task.column === 'backlog') return 'parked'
     const pull = openPull(task)
     if (pull && pullProblem(pull)) return 'needs-you'
@@ -72,7 +73,7 @@ export function laneForTask(task: TaskSummary, pendingRequests: number): TaskLan
 }
 
 export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | null {
-    if (lane === 'parked') return null
+    if (lane === 'parked' || lane === 'conversations') return null
     const pull = openPull(task)
     const problem = pull ? pullProblem(pull) : null
     if (lane === 'working' && problem) return { key: `lanes.note.fixing.${problem}`, red: false }

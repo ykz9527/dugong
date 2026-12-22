@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { ApiError, type ApiClient } from '@/api/client'
-import type { TaskColumn } from '@hapi/protocol'
+import type { TaskColumn, TaskKind } from '@hapi/protocol'
 import { useTaskActions } from '@/hooks/mutations/useTaskActions'
 
 export type ArchiveOptions = { force: boolean; stopRun: boolean; forceWorktree: boolean }
@@ -101,6 +101,7 @@ export function useTaskLifecycle(api: ApiClient | null) {
         start: (taskId: string) => run(actions.startTask(taskId)),
         cancel: (taskId: string) => run(actions.cancelTask(taskId)),
         move: (taskId: string, column: TaskColumn) => run(actions.moveTask({ taskId, column })),
+        setKind: (taskId: string, kind: TaskKind) => run(actions.updateTask({ taskId, patch: { kind } })),
         archive: (taskId: string, options: ArchiveOptions) => run(archive(taskId, options)),
         unarchive: (taskId: string) => run(actions.unarchiveTask(taskId)),
         remove,

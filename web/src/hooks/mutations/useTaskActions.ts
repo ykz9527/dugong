@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import type { CreateTaskRequest, TaskDetailResponse, TaskListResponse, UpdateTaskRequest } from '@hapi/protocol/apiTypes'
-import { getFlavorLabel, toTaskSummary, type PermissionMode, type Task, type TaskColumn, type TaskSummary } from '@hapi/protocol'
+import { getFlavorLabel, toTaskSummary, type PermissionMode, type Task, type TaskColumn, type TaskKind, type TaskSummary } from '@hapi/protocol'
 import { readableError, type ApiClient, type CreateTaskResponse, type TaskArchiveResponse } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
@@ -38,6 +38,7 @@ export type AdoptTaskInput = {
     machineId: string
     title?: string
     permissionMode?: PermissionMode
+    kind?: TaskKind
     /** Claude and agy: the operator confirmed a possibly-open session is closed. */
     force?: boolean
 }
@@ -137,7 +138,8 @@ export function useTaskActions(api: ApiClient | null): {
             return await requireApi().adoptTask({
                 sessionId: hapiSessionId,
                 title: input.title,
-                permissionMode: input.permissionMode
+                permissionMode: input.permissionMode,
+                kind: input.kind
             })
         },
         onSuccess: invalidate,
