@@ -145,10 +145,18 @@ function LifecycleRuler(props: { column: TaskColumn; archived: boolean }) {
 }
 
 /** Ledger row: hairline above, grey label left, value right. */
-function LedgerRow(props: { label: ReactNode; index: number; children: ReactNode; labelClassName?: string }) {
+function LedgerRow(props: {
+    label: ReactNode
+    index: number
+    children: ReactNode
+    labelClassName?: string
+    compact?: boolean
+}) {
     return (
         <div
-            className="pw-ledger grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-3 py-2.5"
+            className={`pw-ledger grid items-baseline gap-3 py-2.5 ${
+                props.compact ? 'grid-cols-[5.5rem_minmax(0,1fr)]' : 'grid-cols-[6.5rem_minmax(0,1fr)]'
+            }`}
             style={{ '--i': props.index } as CSSProperties}
         >
             <span className={`pw-eyebrow break-words ${props.labelClassName ?? 'text-[var(--app-hint)]'}`}>{props.label}</span>
@@ -227,6 +235,9 @@ export function TaskDetail(props: {
     const runLabel = task.lastRunStatus ? t(`board.detail.run.${task.lastRunStatus}`) : ''
     // And the delete that ends one: outside `running` there is no Cancel.
     const deleteStopsRun = archiveStopsRun
+    // Two-stage progressive disclosure: clicking ⓘ opens a compact quick card
+    // with frequent controls right at the top; technical details expand on demand.
+    const [expandedFull, setExpandedFull] = useState(false)
     const [confirmingArchive, setConfirmingArchive] = useState(false)
     const [confirmingDelete, setConfirmingDelete] = useState(false)
     // Non-null while the title is being edited. Renaming only touches the
@@ -238,6 +249,14 @@ export function TaskDetail(props: {
     const savingTitleRef = useRef(false)
     const discardTitleRef = useRef(false)
     const [savingTitle, setSavingTitle] = useState(false)
+
+    useEffect(() => {
+        setExpandedFull(false)
+        setConfirmingArchive(false)
+        setConfirmingDelete(false)
+        discardTitleRef.current = true
+        setTitleDraft(null)
+    }, [task.id])
 
     const editTitle = () => {
         discardTitleRef.current = false
@@ -319,44 +338,104 @@ export function TaskDetail(props: {
     })
 
     const currentKind = getTaskKind(task)
-    // Metadata as ledger rows; built as a list so the hairlines stagger in
-    // order over the rows that are actually there.
-    const metaRows: Array<{ key: string; label: string; value: ReactNode }> = [
-        ...(props.onSetKind
+    const kindControl = (
+        <div className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('board.kind.label')}>
+                {TASK_KINDS.map((option) => {
+                    const selected = currentKind === option
+                    return (
+                        <button
+                            key={option}
+                            type="button"
+                            data-testid={`task-kind-${option}`}
+                            aria-pressed={selected}
+                            disabled={props.isBusy || selected}
+                            onClick={() => props.onSetKind?.(task.id, option)}
+                            className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 disabled:cursor-default ${
+                                selected
+                                    ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                    : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)] disabled:opacity-50'
+                            }`}
+                        >
+                            {t(`board.kind.${option}`)}
+                        </button>
+                    )
+                })}
+            </div>
+            <span className="text-xs text-[var(--app-hint)]">
+                {t(`board.kind.hint.${currentKind}`)}
+            </span>
+        </div>
+    )
+
+    const permissionControl = sessionId ? (
+        <select
+            aria-label={t('board.new.permission')}
+            value={livePermissionMode}
+            disabled={changeMode.isPending}
+            onChange={(event) => changeMode.mutate(event.target.value as PermissionMode)}
+            className={`w-full ${UNDERLINE_SELECT}`}
+        >
+            {permissionOptions.map((option) => (
+                <option key={option.mode} value={option.mode}>{option.label}</option>
+            ))}
+        </select>
+    ) : (
+        permissionOptions.find((o) => o.mode === livePermissionMode)?.label ?? livePermissionMode
+    )
+
+    // Stage 1 (quick card): only frequent controls and immediate status.
+    const quickRows: Array<{ key: string; label: string; value: ReactNode }> = [
+        ...(props.onSetKind ? [{ key: 'kind', label: t('board.kind.label'), value: kindControl }] : []),
+        ...(!isArchived
             ? [{
-                key: 'kind',
-                label: t('board.kind.label'),
+                key: 'status',
+                label: t('board.card.moveTo'),
                 value: (
-                    <div className="flex flex-col gap-1.5">
-                        <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('board.kind.label')}>
-                            {TASK_KINDS.map((option) => {
-                                const selected = currentKind === option
-                                return (
-                                    <button
-                                        key={option}
-                                        type="button"
-                                        data-testid={`task-kind-${option}`}
-                                        aria-pressed={selected}
-                                        disabled={props.isBusy || selected}
-                                        onClick={() => props.onSetKind?.(task.id, option)}
-                                        className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 disabled:cursor-default ${
-                                            selected
-                                                ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)] disabled:opacity-50'
-                                        }`}
-                                    >
-                                        {t(`board.kind.${option}`)}
-                                    </button>
-                                )
-                            })}
-                        </div>
-                        <span className="text-xs text-[var(--app-hint)]">
-                            {t(`board.kind.hint.${currentKind}`)}
-                        </span>
-                    </div>
+                    <TaskColumnSelect
+                        column={task.column}
+                        disabled={props.isBusy}
+                        onChange={(column) => props.onMove(task.id, column)}
+                        className={`w-full cursor-pointer font-medium ${UNDERLINE_SELECT}`}
+                    />
                 )
             }]
             : []),
+        ...(permissionOptions.length > 0
+            ? [{ key: 'permission', label: t('board.new.permission'), value: permissionControl }]
+            : []),
+        ...(task.progress?.text
+            ? [{
+                key: 'progress',
+                label: t('board.detail.progress'),
+                value: <span className="break-words tabular-nums">{formatTaskProgress(task.progress)}</span>
+            }]
+            : []),
+        ...(task.pullRequest
+            ? [{
+                key: 'pr',
+                label: t('board.detail.pr'),
+                value: (
+                    <div className="min-w-0">
+                        <a
+                            href={task.pullRequest.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="pw-underline break-words text-[var(--app-fg)]"
+                        >
+                            #{task.pullRequest.number} · {task.pullRequest.title}
+                        </a>
+                        <PullRequestStatus pullRequest={task.pullRequest} />
+                    </div>
+                )
+            }]
+            : [])
+    ]
+
+    // Stage 2 (full technical drawer): full metadata ledger; hairlines stagger
+    // in order over the rows that are actually present.
+    const metaRows: Array<{ key: string; label: string; value: ReactNode }> = [
+        ...(props.onSetKind ? [{ key: 'kind', label: t('board.kind.label'), value: kindControl }] : []),
         ...(task.progress?.text
             ? [{
                 key: 'progress',
@@ -370,21 +449,7 @@ export function TaskDetail(props: {
         metaRows.push({
             key: 'permission',
             label: t('board.new.permission'),
-            value: sessionId ? (
-                <select
-                    aria-label={t('board.new.permission')}
-                    value={livePermissionMode}
-                    disabled={changeMode.isPending}
-                    onChange={(event) => changeMode.mutate(event.target.value as PermissionMode)}
-                    className={`w-full ${UNDERLINE_SELECT}`}
-                >
-                    {permissionOptions.map((option) => (
-                        <option key={option.mode} value={option.mode}>{option.label}</option>
-                    ))}
-                </select>
-            ) : (
-                permissionOptions.find((o) => o.mode === livePermissionMode)?.label ?? livePermissionMode
-            )
+            value: permissionControl
         })
     }
     for (const [key, label, value] of [
@@ -402,6 +467,285 @@ export function TaskDetail(props: {
     const panelError = respond.error ?? changeMode.error
     const errorText = panelError ? readableError(panelError) : props.error ?? null
 
+    const eyebrowBlock = (
+        <>
+            <p className="pw-eyebrow text-[var(--app-hint)]">
+                {columnLabel}
+                {runLabel && runLabel.toLowerCase() !== columnLabel.toLowerCase() ? ` · ${runLabel}` : ''}
+                {isArchived ? ` · ${t('board.detail.archived')}` : ''}
+            </p>
+            <BackgroundWork session={props.session} />
+        </>
+    )
+
+    const titleTypography = expandedFull
+        ? 'mt-1.5 text-[20px] font-medium leading-[1.2] tracking-[-0.025em]'
+        : 'mt-1 text-[18px] font-medium leading-[1.25] tracking-[-0.02em]'
+
+    const titleBlock = titleDraft !== null ? (
+        <>
+            <DialogPrimitive.Title className="sr-only">{task.title}</DialogPrimitive.Title>
+            <input
+                autoFocus
+                value={titleDraft}
+                maxLength={200}
+                disabled={savingTitle}
+                aria-label={t('board.detail.titleLabel')}
+                onChange={(event) => setTitleDraft(event.target.value)}
+                onBlur={() => void commitTitle()}
+                onKeyDown={(event) => {
+                    // An IME's Enter picks a candidate; it is not a submit.
+                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                    event.preventDefault()
+                    void commitTitle()
+                }}
+                className={`${titleTypography} w-full border-0 border-b border-[var(--app-rule)] bg-transparent px-0 py-0 text-[var(--app-fg)] outline-none focus:border-[var(--app-accent)] disabled:opacity-50`}
+            />
+        </>
+    ) : (
+        <DialogPrimitive.Title className={`${titleTypography} break-words text-[var(--app-fg)]`}>
+            {/* Click the title to rename it, as a machine's name is renamed in settings. */}
+            <button
+                type="button"
+                onClick={editTitle}
+                title={t('board.detail.rename')}
+                className="max-w-full break-words text-left decoration-1 underline-offset-4 hover:underline"
+            >
+                {task.title}
+            </button>
+        </DialogPrimitive.Title>
+    )
+
+    const closeButton = (
+        <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={props.onClose}
+            aria-label={t('board.detail.close')}
+            className="w-8 shrink-0 px-0"
+        >
+            ✕
+        </Button>
+    )
+
+    const renderUrgentBlock = (compact: boolean) => (
+        <>
+            {errorText ? (
+                <p role="alert" className={`${compact ? 'mb-4' : 'mb-6'} break-words text-[13px] text-[var(--app-accent)]`}>
+                    {errorText}
+                </p>
+            ) : null}
+
+            {/* Waiting-on-you comes first: it is the only thing here that
+                blocks progress, and the whole point of opening this view. */}
+            {requests.length > 0 ? (
+                <section className={compact ? 'mb-5' : 'mb-8'}>
+                    <SectionHeading hot>{t('board.detail.waiting')}</SectionHeading>
+                    <div className="border-b border-[var(--app-border)]">
+                        {requests.map(([requestId, request], index) => {
+                            const gist = describeToolRequest(request.tool, request.arguments)
+                            return (
+                                <div
+                                    key={requestId}
+                                    className="pw-ledger flex flex-col gap-2.5 py-3"
+                                    style={{ '--i': index } as CSSProperties}
+                                >
+                                    <div className="text-[13px] text-[var(--app-fg)]">
+                                        <span className="font-mono font-semibold">{request.tool}</span>
+                                        {gist ? (
+                                            <span className="ml-2 break-all font-mono text-[var(--app-hint)]">{gist}</span>
+                                        ) : null}
+                                    </div>
+                                    <div className="flex gap-2">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            disabled={respond.isPending}
+                                            onClick={() => respond.mutate({ requestId, approve: true })}
+                                        >
+                                            {t('board.detail.approve')}
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            disabled={respond.isPending}
+                                            onClick={() => respond.mutate({ requestId, approve: false })}
+                                        >
+                                            {t('board.detail.deny')}
+                                        </Button>
+                                    </div>
+                                </div>
+                            )
+                        })}
+                    </div>
+                    <p className="mt-2 text-xs text-[var(--app-hint)]">
+                        {t('board.detail.approveHint')}
+                    </p>
+                </section>
+            ) : null}
+
+            {task.lastError ? (
+                <p className={`${compact ? 'mb-4' : 'mb-8'} text-[13px] text-[var(--app-accent)]`}>
+                    {formatTaskError(task.lastError, t)}
+                </p>
+            ) : null}
+        </>
+    )
+
+    const renderLifecycleButtons = (includePrActions: boolean) => (
+        <>
+            {/* Start is offered on every parked task here, even when the list
+                row leads with Open chat: starting over stays reachable from
+                inside the panel without competing with continuing the chat. */}
+            {!isArchived && !isLive && task.machineId ? (
+                <Button
+                    type="button"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => props.onStart(task.id)}
+                >
+                    {t('board.card.start')}
+                </Button>
+            ) : null}
+
+            {!isArchived && isLive ? (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => props.onCancel(task.id)}
+                >
+                    {t('board.card.cancel')}
+                </Button>
+            ) : null}
+
+            {sessionId ? (
+                <Button asChild size="sm">
+                    <Link
+                        to="/sessions/$sessionId"
+                        params={{ sessionId }}
+                        onClick={props.onNavigate}
+                    >
+                        {t('board.card.openChat')}
+                    </Link>
+                </Button>
+            ) : null}
+
+            {includePrActions && !isArchived && !task.pullRequest && task.branch && sessionId ? (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => props.onOpenPullRequest(task.id)}
+                >
+                    {t('board.card.openPr')}
+                </Button>
+            ) : null}
+
+            {includePrActions && !isArchived && task.pullRequest ? (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => props.onRefreshPullRequest(task.id)}
+                >
+                    {t('board.card.refreshPr')}
+                </Button>
+            ) : null}
+
+            {/* Archive but no Done button: Done is a verdict given with the
+                status select, while archiving is the cleanup that follows it. */}
+            {isArchived ? (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => props.onUnarchive(task.id)}
+                >
+                    {t('board.card.unarchive')}
+                </Button>
+            ) : null}
+
+            {!isArchived && (task.column === 'done' || isLive) ? (
+                <button
+                    type="button"
+                    disabled={props.isBusy}
+                    onClick={() => {
+                        if (archiveStopsRun && !confirmingArchive) {
+                            setConfirmingArchive(true)
+                            return
+                        }
+                        props.onArchive(task.id, {
+                            force: task.column !== 'done',
+                            stopRun: archiveStopsRun,
+                            forceWorktree: props.dirtyWarning !== null
+                        })
+                        setConfirmingArchive(false)
+                    }}
+                    className={confirmingArchive || props.dirtyWarning !== null
+                        ? DANGER_PILL
+                        : OUTLINE_PILL}
+                >
+                    {props.dirtyWarning !== null
+                        ? t('board.card.archiveForce', { count: String(props.dirtyWarning) })
+                        : confirmingArchive
+                            ? t('board.card.archiveStopConfirm')
+                            : archiveStopsRun ? t('board.card.archiveStop') : t('board.card.archive')}
+                </button>
+            ) : null}
+
+            {/* Two-step: a panel is where a task gets read before it is thrown
+                away, so the delete belongs here. A task still holding a run
+                says so on the confirm button and stops the agent as part of it. */}
+            {confirmingDelete ? (
+                <>
+                    <button
+                        type="button"
+                        disabled={props.isBusy}
+                        onClick={() => {
+                            props.onDelete(task.id, {
+                                force: props.dirtyWarning !== null,
+                                stopRun: deleteStopsRun
+                            })
+                            setConfirmingDelete(false)
+                        }}
+                        className={DANGER_PILL}
+                    >
+                        {props.dirtyWarning !== null
+                            ? t('board.card.deleteForce', { count: String(props.dirtyWarning) })
+                            : deleteStopsRun
+                                ? t('board.card.deleteStopConfirm')
+                                : t('board.card.deleteConfirm')}
+                    </button>
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setConfirmingDelete(false)}
+                    >
+                        {t('board.card.deleteCancel')}
+                    </Button>
+                </>
+            ) : (
+                <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={props.isBusy}
+                    onClick={() => setConfirmingDelete(true)}
+                >
+                    {t('board.card.delete')}
+                </Button>
+            )}
+        </>
+    )
+
     return (
         <DialogPrimitive.Root open onOpenChange={(open) => { if (!open) props.onClose() }}>
             <DialogPrimitive.Portal>
@@ -418,370 +762,175 @@ export function TaskDetail(props: {
                     }}
                 >
                     <aside
-                        className="pw-panel-in fixed inset-y-0 right-0 z-50 flex h-full w-full max-w-md flex-col overflow-hidden border-l border-[var(--app-rule)] bg-[var(--app-bg)] focus:outline-none"
+                        data-view={expandedFull ? 'full' : 'quick'}
+                        className={expandedFull
+                            ? 'pw-panel-in fixed inset-y-0 right-0 z-50 flex h-full w-full max-w-md flex-col overflow-hidden border-l border-[var(--app-rule)] bg-[var(--app-bg)] text-[var(--app-fg)] focus:outline-none'
+                            : 'pw-pop fixed inset-0 z-50 m-auto flex h-fit max-h-[calc(100dvh-24px)] w-[calc(100vw-24px)] max-w-md flex-col overflow-hidden border border-[var(--app-rule)] bg-[var(--app-dialog-bg)] text-[var(--app-fg)] focus:outline-none'}
                     >
-                        <header className="border-b border-[var(--app-rule)] px-5 pb-5 pt-4">
-                            <div className="flex items-start gap-3">
-                                <div className="min-w-0 flex-1">
-                                    <p className="pw-eyebrow text-[var(--app-hint)]">
-                                        {columnLabel}
-                                        {runLabel && runLabel.toLowerCase() !== columnLabel.toLowerCase() ? ` · ${runLabel}` : ''}
-                                        {isArchived ? ` · ${t('board.detail.archived')}` : ''}
-                                    </p>
-                                    <BackgroundWork session={props.session} />
-                                    {titleDraft !== null ? (
-                                        <>
-                                            <DialogPrimitive.Title className="sr-only">{task.title}</DialogPrimitive.Title>
-                                            <input
-                                                autoFocus
-                                                value={titleDraft}
-                                                maxLength={200}
-                                                disabled={savingTitle}
-                                                aria-label={t('board.detail.titleLabel')}
-                                                onChange={(event) => setTitleDraft(event.target.value)}
-                                                onBlur={() => void commitTitle()}
-                                                onKeyDown={(event) => {
-                                                    // An IME's Enter picks a candidate; it is not a submit.
-                                                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
-                                                    event.preventDefault()
-                                                    void commitTitle()
-                                                }}
-                                                className="mt-1.5 w-full border-0 border-b border-[var(--app-rule)] bg-transparent px-0 py-0 text-[20px] font-medium leading-[1.2] tracking-[-0.025em] text-[var(--app-fg)] outline-none focus:border-[var(--app-accent)] disabled:opacity-50"
-                                            />
-                                        </>
-                                    ) : (
-                                        <DialogPrimitive.Title className="mt-1.5 break-words text-[20px] font-medium leading-[1.2] tracking-[-0.025em] text-[var(--app-fg)]">
-                                            {/* Click the title to rename it, as a machine's name is
-                                                renamed in settings. */}
-                                            <button
-                                                type="button"
-                                                onClick={editTitle}
-                                                title={t('board.detail.rename')}
-                                                className="max-w-full break-words text-left decoration-1 underline-offset-4 hover:underline"
-                                            >
-                                                {task.title}
-                                            </button>
-                                        </DialogPrimitive.Title>
-                                    )}
-                                </div>
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={props.onClose}
-                                    aria-label={t('board.detail.close')}
-                                    className="w-8 shrink-0 px-0"
-                                >
-                                    ✕
-                                </Button>
-                            </div>
-                            <div className="mt-6">
-                                <LifecycleRuler column={task.column} archived={isArchived} />
-                            </div>
-                        </header>
-
-                        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-5">
-                            {errorText ? (
-                                <p role="alert" className="mb-6 break-words text-[13px] text-[var(--app-accent)]">
-                                    {errorText}
-                                </p>
-                            ) : null}
-
-                            {/* Waiting-on-you comes first: it is the only thing here that
-                                blocks progress, and the whole point of the panel. */}
-                            {requests.length > 0 ? (
-                                <section className="mb-8">
-                                    <SectionHeading hot>{t('board.detail.waiting')}</SectionHeading>
-                                    <div className="border-b border-[var(--app-border)]">
-                                        {requests.map(([requestId, request], index) => {
-                                            const gist = describeToolRequest(request.tool, request.arguments)
-                                            return (
-                                                <div
-                                                    key={requestId}
-                                                    className="pw-ledger flex flex-col gap-2.5 py-3"
-                                                    style={{ '--i': index } as CSSProperties}
-                                                >
-                                                    <div className="text-[13px] text-[var(--app-fg)]">
-                                                        <span className="font-mono font-semibold">{request.tool}</span>
-                                                        {gist ? (
-                                                            <span className="ml-2 break-all font-mono text-[var(--app-hint)]">{gist}</span>
-                                                        ) : null}
-                                                    </div>
-                                                    <div className="flex gap-2">
-                                                        <Button
-                                                            type="button"
-                                                            size="sm"
-                                                            disabled={respond.isPending}
-                                                            onClick={() => respond.mutate({ requestId, approve: true })}
-                                                        >
-                                                            {t('board.detail.approve')}
-                                                        </Button>
-                                                        <Button
-                                                            type="button"
-                                                            variant="outline"
-                                                            size="sm"
-                                                            disabled={respond.isPending}
-                                                            onClick={() => respond.mutate({ requestId, approve: false })}
-                                                        >
-                                                            {t('board.detail.deny')}
-                                                        </Button>
-                                                    </div>
-                                                </div>
-                                            )
-                                        })}
+                        {expandedFull ? (
+                            <>
+                                <header className="border-b border-[var(--app-rule)] px-5 pb-5 pt-4">
+                                    <div className="mb-3 flex items-center justify-between gap-2">
+                                        <button
+                                            type="button"
+                                            data-testid="task-detail-back-quick"
+                                            onClick={() => setExpandedFull(false)}
+                                            className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
+                                        >
+                                            <span aria-hidden="true">←</span>
+                                            <span>{t('board.detail.backQuick')}</span>
+                                        </button>
+                                        {closeButton}
                                     </div>
-                                    <p className="mt-2 text-xs text-[var(--app-hint)]">
-                                        {t('board.detail.approveHint')}
-                                    </p>
-                                </section>
-                            ) : null}
-
-                            {task.lastError ? (
-                                <p className="mb-8 text-[13px] text-[var(--app-accent)]">
-                                    {formatTaskError(task.lastError, t)}
-                                </p>
-                            ) : null}
-
-                            <section className="mb-8">
-                                {/* An adopted task's text is where its conversation started,
-                                    not an instruction waiting to be sent. Labelling it
-                                    "prompt" invites the reader to expect the agent to act
-                                    on it, which it never will. */}
-                                <SectionHeading>
-                                    {task.spawn.adoptedNativeSessionId ? t('board.detail.adoptedOpening') : t('board.detail.prompt')}
-                                </SectionHeading>
-                                <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.6] tracking-[-0.005em] text-[var(--app-fg)]">
-                                    {task.prompt}
-                                </p>
-                                {task.spawn.adoptedNativeSessionId ? (
-                                    <p className="mt-2 text-xs text-[var(--app-hint)]">{t('board.detail.adoptedOpeningHint')}</p>
-                                ) : null}
-                            </section>
-
-                            <section className="mb-8 border-b border-[var(--app-border)]">
-                                {metaRows.map((row, index) => (
-                                    <LedgerRow key={row.key} label={row.label} index={index}>
-                                        {row.value}
-                                    </LedgerRow>
-                                ))}
-                            </section>
-
-                            {task.pullRequest ? (
-                                <section className="mb-8">
-                                    <SectionHeading>{t('board.detail.pr')}</SectionHeading>
-                                    <div className="border-b border-[var(--app-border)]">
-                                        <LedgerRow label={`#${task.pullRequest.number}`} index={0}>
-                                            <a
-                                                href={task.pullRequest.url}
-                                                target="_blank"
-                                                rel="noreferrer"
-                                                className="pw-underline break-words text-[var(--app-fg)]"
-                                            >
-                                                {task.pullRequest.title}
-                                            </a>
-                                            <PullRequestStatus pullRequest={task.pullRequest} />
-                                        </LedgerRow>
+                                    <div className="min-w-0">
+                                        {eyebrowBlock}
+                                        {titleBlock}
                                     </div>
-                                </section>
-                            ) : null}
+                                    <div className="mt-6">
+                                        <LifecycleRuler column={task.column} archived={isArchived} />
+                                    </div>
+                                </header>
 
-                            {task.pullRequest ? <AutoReviewSection api={props.api} task={task} /> : null}
+                                <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-6 pt-5">
+                                    {renderUrgentBlock(false)}
 
-                            <TaskMemoriesSection api={props.api} task={task} />
-
-                            {props.runs.length > 0 ? (
-                                <section className="mb-8">
-                                    <SectionHeading>{t('board.detail.runs')}</SectionHeading>
-                                    <div className="border-b border-[var(--app-border)]">
-                                        {props.runs.slice(0, 5).map((run, index) => (
-                                            <LedgerRow
-                                                key={run.id}
-                                                index={index}
-                                                label={t(`board.detail.run.${run.status}`)}
-                                                labelClassName={runStatusTone(run.status)}
-                                            >
-                                                <span className="tabular-nums text-[var(--app-hint)]">
-                                                    {new Date(run.startedAt).toLocaleString()}
-                                                </span>
-                                                {run.error ? (
-                                                    <span className="mt-0.5 line-clamp-2 block break-words text-xs text-[var(--app-fg)]" title={run.error}>
-                                                        {run.error}
-                                                    </span>
-                                                ) : null}
+                                    <section className="mb-8 border-b border-[var(--app-border)]">
+                                        {metaRows.map((row, index) => (
+                                            <LedgerRow key={row.key} label={row.label} index={index}>
+                                                {row.value}
                                             </LedgerRow>
                                         ))}
+                                    </section>
+
+                                    <section className="mb-8">
+                                        {/* An adopted task's text is where its conversation started,
+                                            not an instruction waiting to be sent. Labelling it
+                                            "prompt" invites the reader to expect the agent to act
+                                            on it, which it never will. */}
+                                        <SectionHeading>
+                                            {task.spawn.adoptedNativeSessionId ? t('board.detail.adoptedOpening') : t('board.detail.prompt')}
+                                        </SectionHeading>
+                                        <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.6] tracking-[-0.005em] text-[var(--app-fg)]">
+                                            {task.prompt}
+                                        </p>
+                                        {task.spawn.adoptedNativeSessionId ? (
+                                            <p className="mt-2 text-xs text-[var(--app-hint)]">{t('board.detail.adoptedOpeningHint')}</p>
+                                        ) : null}
+                                    </section>
+
+                                    {task.pullRequest ? (
+                                        <section className="mb-8">
+                                            <SectionHeading>{t('board.detail.pr')}</SectionHeading>
+                                            <div className="border-b border-[var(--app-border)]">
+                                                <LedgerRow label={`#${task.pullRequest.number}`} index={0}>
+                                                    <a
+                                                        href={task.pullRequest.url}
+                                                        target="_blank"
+                                                        rel="noreferrer"
+                                                        className="pw-underline break-words text-[var(--app-fg)]"
+                                                    >
+                                                        {task.pullRequest.title}
+                                                    </a>
+                                                    <PullRequestStatus pullRequest={task.pullRequest} />
+                                                </LedgerRow>
+                                            </div>
+                                        </section>
+                                    ) : null}
+
+                                    {task.pullRequest ? <AutoReviewSection api={props.api} task={task} /> : null}
+
+                                    <TaskMemoriesSection api={props.api} task={task} />
+
+                                    {props.runs.length > 0 ? (
+                                        <section className="mb-8">
+                                            <SectionHeading>{t('board.detail.runs')}</SectionHeading>
+                                            <div className="border-b border-[var(--app-border)]">
+                                                {props.runs.slice(0, 5).map((run, index) => (
+                                                    <LedgerRow
+                                                        key={run.id}
+                                                        index={index}
+                                                        label={t(`board.detail.run.${run.status}`)}
+                                                        labelClassName={runStatusTone(run.status)}
+                                                    >
+                                                        <span className="tabular-nums text-[var(--app-hint)]">
+                                                            {new Date(run.startedAt).toLocaleString()}
+                                                        </span>
+                                                        {run.error ? (
+                                                            <span className="mt-0.5 line-clamp-2 block break-words text-xs text-[var(--app-fg)]" title={run.error}>
+                                                                {run.error}
+                                                            </span>
+                                                        ) : null}
+                                                    </LedgerRow>
+                                                ))}
+                                            </div>
+                                        </section>
+                                    ) : null}
+
+                                    {/* An adopted task resumes one conversation; it has no
+                                        prompt to run again on a timer. */}
+                                    {!isArchived && !task.spawn.adoptedSessionId && !task.spawn.adoptedNativeSessionId ? (
+                                        <TaskScheduleSection api={props.api} task={task} />
+                                    ) : null}
+                                </div>
+
+                                <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--app-rule)] px-5 py-4">
+                                    {renderLifecycleButtons(true)}
+
+                                    {!isArchived ? (
+                                        <TaskColumnSelect
+                                            column={task.column}
+                                            disabled={props.isBusy}
+                                            onChange={(column) => props.onMove(task.id, column)}
+                                            className={`ml-auto cursor-pointer font-semibold ${UNDERLINE_SELECT}`}
+                                        />
+                                    ) : null}
+                                </footer>
+                            </>
+                        ) : (
+                            <>
+                                <header className="border-b border-[var(--app-rule)] px-5 py-4">
+                                    <div className="flex items-start gap-3">
+                                        <div className="min-w-0 flex-1">
+                                            {eyebrowBlock}
+                                            {titleBlock}
+                                        </div>
+                                        {closeButton}
                                     </div>
-                                </section>
-                            ) : null}
+                                </header>
 
-                            {/* An adopted task resumes one conversation; it has no
-                                prompt to run again on a timer. */}
-                            {!isArchived && !task.spawn.adoptedSessionId && !task.spawn.adoptedNativeSessionId ? (
-                                <TaskScheduleSection api={props.api} task={task} />
-                            ) : null}
-                        </div>
+                                <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                                    {renderUrgentBlock(true)}
 
-                        <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--app-rule)] px-5 py-4">
-                            {/* Start is offered on every parked task here, even when the
-                                list row leads with Open chat: starting over stays
-                                reachable from inside the panel, it just does not
-                                compete with continuing the conversation. */}
-                            {!isArchived && !isLive && task.machineId ? (
-                                <Button
-                                    type="button"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => props.onStart(task.id)}
-                                >
-                                    {t('board.card.start')}
-                                </Button>
-                            ) : null}
+                                    {quickRows.length > 0 ? (
+                                        <section className="border-b border-[var(--app-border)]">
+                                            {quickRows.map((row, index) => (
+                                                <LedgerRow key={row.key} label={row.label} index={index} compact>
+                                                    {row.value}
+                                                </LedgerRow>
+                                            ))}
+                                        </section>
+                                    ) : null}
+                                </div>
 
-                            {!isArchived && isLive ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => props.onCancel(task.id)}
-                                >
-                                    {t('board.card.cancel')}
-                                </Button>
-                            ) : null}
-
-                            {sessionId ? (
-                                <Button asChild size="sm">
-                                    <Link
-                                        to="/sessions/$sessionId"
-                                        params={{ sessionId }}
-                                        onClick={props.onNavigate}
-                                    >
-                                        {t('board.card.openChat')}
-                                    </Link>
-                                </Button>
-                            ) : null}
-
-                            {!isArchived && !task.pullRequest && task.branch && sessionId ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => props.onOpenPullRequest(task.id)}
-                                >
-                                    {t('board.card.openPr')}
-                                </Button>
-                            ) : null}
-
-                            {!isArchived && task.pullRequest ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => props.onRefreshPullRequest(task.id)}
-                                >
-                                    {t('board.card.refreshPr')}
-                                </Button>
-                            ) : null}
-
-                            {/* Archive but no Done button: Done is a verdict given with
-                                the status select, while archiving is the cleanup that
-                                follows it and belongs wherever you finished reading. */}
-                            {isArchived ? (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => props.onUnarchive(task.id)}
-                                >
-                                    {t('board.card.unarchive')}
-                                </Button>
-                            ) : null}
-
-                            {!isArchived && (task.column === 'done' || isLive) ? (
-                                <button
-                                    type="button"
-                                    disabled={props.isBusy}
-                                    onClick={() => {
-                                        if (archiveStopsRun && !confirmingArchive) {
-                                            setConfirmingArchive(true)
-                                            return
-                                        }
-                                        props.onArchive(task.id, {
-                                            force: task.column !== 'done',
-                                            stopRun: archiveStopsRun,
-                                            forceWorktree: props.dirtyWarning !== null
-                                        })
-                                        setConfirmingArchive(false)
-                                    }}
-                                    className={confirmingArchive || props.dirtyWarning !== null
-                                        ? DANGER_PILL
-                                        : OUTLINE_PILL}
-                                >
-                                    {props.dirtyWarning !== null
-                                        ? t('board.card.archiveForce', { count: String(props.dirtyWarning) })
-                                        : confirmingArchive
-                                            ? t('board.card.archiveStopConfirm')
-                                            : archiveStopsRun ? t('board.card.archiveStop') : t('board.card.archive')}
-                                </button>
-                            ) : null}
-
-                            {/* Two-step: a panel is where a task gets read before it is
-                                thrown away, so the delete belongs here. A task still
-                                holding a run says so on the confirm button and stops
-                                the agent as part of the delete. */}
-                            {confirmingDelete ? (
-                                <>
+                                <footer className="border-t border-[var(--app-rule)]">
+                                    <div className="flex flex-wrap items-center gap-2 px-5 py-3.5">
+                                        {renderLifecycleButtons(false)}
+                                    </div>
                                     <button
                                         type="button"
-                                        disabled={props.isBusy}
-                                        onClick={() => {
-                                            props.onDelete(task.id, {
-                                                force: props.dirtyWarning !== null,
-                                                stopRun: deleteStopsRun
-                                            })
-                                            setConfirmingDelete(false)
-                                        }}
-                                        className={DANGER_PILL}
+                                        data-testid="task-detail-expand-full"
+                                        onClick={() => setExpandedFull(true)}
+                                        className="pw-row-fill flex w-full items-center justify-between gap-3 border-t border-[var(--app-border)] px-5 py-3 text-left text-[13px] font-medium text-[var(--app-fg)]"
                                     >
-                                        {props.dirtyWarning !== null
-                                            ? t('board.card.deleteForce', { count: String(props.dirtyWarning) })
-                                            : deleteStopsRun
-                                                ? t('board.card.deleteStopConfirm')
-                                                : t('board.card.deleteConfirm')}
+                                        <span>{t('board.detail.fullDetails')}</span>
+                                        <span className="flex min-w-0 items-center gap-2 text-xs text-[var(--app-hint)]">
+                                            <span className="truncate font-mono">{task.spawn.flavor}</span>
+                                            <span aria-hidden="true">→</span>
+                                        </span>
                                     </button>
-                                    <Button
-                                        type="button"
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() => setConfirmingDelete(false)}
-                                    >
-                                        {t('board.card.deleteCancel')}
-                                    </Button>
-                                </>
-                            ) : (
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    disabled={props.isBusy}
-                                    onClick={() => setConfirmingDelete(true)}
-                                >
-                                    {t('board.card.delete')}
-                                </Button>
-                            )}
-
-                            {!isArchived ? (
-                                <TaskColumnSelect
-                                    column={task.column}
-                                    disabled={props.isBusy}
-                                    onChange={(column) => props.onMove(task.id, column)}
-                                    className={`ml-auto cursor-pointer font-semibold ${UNDERLINE_SELECT}`}
-                                />
-                            ) : null}
-                        </footer>
+                                </footer>
+                            </>
+                        )}
                     </aside>
                 </DialogPrimitive.Content>
             </DialogPrimitive.Portal>
