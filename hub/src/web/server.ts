@@ -482,6 +482,7 @@ export function createWebApp(options: {
         dataDir: configuration.dataDir,
         pilot: activePilot,
         isReviewing: options.isTaskAutoReviewing,
+        getFixer: options.bugReports?.getFixer,
         getDeployer: options.bugReports?.getDeployer,
         publish: (event) => options.getSseManager()?.broadcast(event)
     }))
@@ -515,6 +516,7 @@ export function createWebApp(options: {
         store: options.store,
         pilot: activePilot,
         getSyncEngine: options.getSyncEngine,
+        getTaskOrchestrator: options.getTaskOrchestrator,
         skillRepoService,
         isReviewing: options.isTaskAutoReviewing,
         publish: (event) => options.getSseManager()?.broadcast(event)

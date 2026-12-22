@@ -54,12 +54,13 @@ function renderDialog(options: {
         }
         return {
             target: payload.target,
+            started: true,
             task: {
                 id: 't-new',
                 namespace: 'default',
                 title: payload.title,
                 prompt: payload.content,
-                column: 'backlog' as const,
+                column: 'running' as const,
                 machineId: 'm-1',
                 workdir: '/home/kzz/dugong',
                 isolation: 'worktree' as const,
@@ -132,14 +133,14 @@ describe('MarkCorrectionDialog', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Got it' }))
         expect(onDismissFue).toHaveBeenCalledTimes(1)
 
-        fireEvent.click(screen.getByRole('button', { name: 'Create backlog card' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Save & open PR' }))
         await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
             workspaceUserId: 'u-kzz',
             sessionId: 's-1',
             target: 'lint',
             title: 'Ban rgba literals in components'
         })))
-        await waitFor(() => expect(screen.getByText('Created backlog card: Ban rgba literals in components')).toBeTruthy())
+        await waitFor(() => expect(screen.getByText(/Running in background to open a PR for "Ban rgba literals in components"/)).toBeTruthy())
     })
 
     it('auto-opens editor on fallback, saves assistant memory, and supports one-click undo', async () => {
@@ -221,7 +222,7 @@ describe('MarkCorrectionDialog', () => {
         const select = await screen.findByTestId('correction-skill-destination') as HTMLSelectElement
         expect(select.value).toBe('skill:repo-deck:slide-review')
 
-        fireEvent.click(screen.getByRole('button', { name: 'Create skill refinement card' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Refine & open PR' }))
         await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
             target: 'skill',
             skillRepoId: 'repo-deck',

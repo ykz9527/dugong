@@ -408,12 +408,13 @@ export function buildCorrectionTaskPrompt(input: {
             'Target layer: automated static rule (`ast-grep` / lint).',
             '- Inspect existing rules (e.g. `rules/ast-grep/` and `sgconfig.yml`, or the repository linter config) and add a minimal, focused rule for this correction.',
             '- Include positive (violation) and negative (allowed) test cases so the rule is verified and low-noise.',
-            '- Run the rule tests and repository typecheck/tests before finishing.'
+            '- Run the rule tests and repository typecheck/tests, commit your changes on this branch, push, and open a pull request for diff review.'
         ],
         rule: [
             'Target layer: repository rule / convention documentation.',
             '- Find the existing canonical conventions file (`AGENTS.md`, `web/DESIGN.md`, or the relevant guide) and add a concise, concrete rule matching its style.',
-            '- Keep it brief and actionable; avoid duplicating existing rules.'
+            '- Keep it brief and actionable; avoid duplicating existing rules.',
+            '- Commit your changes on this branch, push, and open a pull request for diff review.'
         ],
         skill: skillGuidance
     }

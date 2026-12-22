@@ -180,4 +180,14 @@ export class TaskCorrectionStore {
             `).all(namespace, workspaceUserId) as DbTaskCorrectionRow[]
         return rows.map(toStoredTaskCorrection)
     }
+
+    /** Task IDs spawned as background lesson/PR tasks (hidden from the main task sidebar). */
+    listCreatedTaskIds(namespace: string): Set<string> {
+        const rows = this.db.prepare(`
+            SELECT created_task_id
+            FROM task_corrections
+            WHERE namespace = ? AND created_task_id IS NOT NULL
+        `).all(namespace) as Array<{ created_task_id: string }>
+        return new Set(rows.map((row) => row.created_task_id))
+    }
 }

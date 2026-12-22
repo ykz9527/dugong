@@ -334,10 +334,70 @@ export class BugFixService {
         return { ok: true, report: latest }
     }
 
+    /**
+     * Detach a non-PR fix card before re-triaging or re-queueing a report so
+     * the old card does not deadlock the scheduler or collide on progress calls.
+     */
+    async detachFixForReset(reportId: string): Promise<void> {
+        const report = this.deps.store.bugReports.get(reportId)
+        if (!report?.fix || report.fix.pullRequestUrl) return
+        await this.deps.stopTask(report.fix.taskId).catch(() => {})
+        this.deps.store.bugReports.clearFix(report.id)
+    }
+
+    /** Reconcile a report whose linked fix task was archived, deleted, or died without a PR. */
+    private reconcileStaleFix(report: StoredBugReport): boolean {
+        const { store } = this.deps
+        if (!report.fix || report.fix.pullRequestUrl) return false
+        const task = store.tasks.get(report.fix.taskId)
+        if (!task) {
+            store.bugReports.clearFix(report.id)
+            this.move(report, 'needs_human', '关联修复任务已删除，交给管理员')
+            return true
+        }
+        const pull = readStoredPull(task)
+        if (pull) {
+            store.bugReports.setFix(report.id, { ...report.fix, pullRequestUrl: pull.url })
+            this.move(report, 'awaiting_deploy', '修复卡已开 PR，合并后部署')
+            return true
+        }
+        if (task.archivedAt !== null) {
+            store.bugReports.clearFix(report.id)
+            this.move(report, 'closed', '关联任务已归档，自动关闭')
+            return true
+        }
+        const activeRun = store.tasks.getActiveRun(task.id)
+        const session = task.currentSessionId ? store.sessions.getSession(task.currentSessionId) : null
+        const sessionLifecycle = session?.metadata && typeof session.metadata === 'object'
+            ? (session.metadata as { lifecycleState?: unknown }).lifecycleState
+            : null
+        const sessionDead = session !== null && (!session.active || sessionLifecycle === 'archived')
+        const runDead = !activeRun && (
+            task.lastRunStatus === 'orphaned'
+            || task.lastRunStatus === 'failed'
+            || task.lastRunStatus === 'canceled'
+            || sessionDead
+        )
+        if (runDead) {
+            store.bugReports.clearFix(report.id)
+            this.move(report, 'needs_human', '修复会话已归档或中断，未生成 PR，可重新开始或忽略')
+            return true
+        }
+        if (report.status === 'queued' && !activeRun) {
+            store.bugReports.clearFix(report.id)
+            return true
+        }
+        return false
+    }
+
     private async tick(): Promise<void> {
         const { store, config } = this.deps
         const now = this.now()
+        for (const report of store.bugReports.listQueuedWithFix()) {
+            this.reconcileStaleFix(report)
+        }
         for (const report of store.bugReports.listFixing()) {
+            if (this.reconcileStaleFix(report)) continue
             if (report.fix && now - report.fix.startedAt > config.timeoutMs) {
                 console.warn(`[bugReports] Fix card ${report.fix.taskId} for ${report.id} timed out`)
                 await this.deps.stopTask(report.fix.taskId).catch(() => {})
@@ -349,9 +409,22 @@ export class BugFixService {
         for (const report of store.bugReports.listNeedsHumanWithoutPull()) {
             const task = report.fix ? store.tasks.get(report.fix.taskId) : null
             const pull = task ? readStoredPull(task) : null
-            if (!report.fix || !pull) continue
-            store.bugReports.setFix(report.id, { ...report.fix, pullRequestUrl: pull.url })
-            this.move(report, 'awaiting_deploy', '管理员开了 PR，合并后部署')
+            if (!report.fix) continue
+            if (pull) {
+                store.bugReports.setFix(report.id, { ...report.fix, pullRequestUrl: pull.url })
+                this.move(report, 'awaiting_deploy', '管理员开了 PR，合并后部署')
+                continue
+            }
+            if (!task) {
+                store.bugReports.clearFix(report.id)
+                const latest = store.bugReports.get(report.id) ?? report
+                this.deps.onUpdated(latest, { source: 'system' })
+                continue
+            }
+            if (task.archivedAt !== null) {
+                store.bugReports.clearFix(report.id)
+                this.move(report, 'closed', '关联任务已归档，自动关闭')
+            }
         }
         // One card at a time: two cards on the same code would conflict at merge.
         if (store.bugReports.listFixing().length > 0) return
@@ -404,6 +477,8 @@ export class BugFixService {
         const result = await this.deps.startTask(task.id)
         if (!result.ok) {
             console.warn(`[bugReports] Fix card ${task.id} did not start: ${result.message}`)
+            store.bugReports.clearFix(report.id)
+            store.tasks.delete(task.id, GIT_HOST_OWNER_NAMESPACE)
             this.move(reproducing, 'needs_human', `修复卡没能启动：${result.message}`)
             return
         }
@@ -481,6 +556,34 @@ export class BugFixService {
         const report = task ? this.deps.store.bugReports.getByFixTask(task.id) : null
         if (!report || !ACTIVE.includes(report.status)) return
         this.move(report, 'needs_human', '修复卡意外结束，交给管理员')
+        void this.kick()
+    }
+
+    /** A fix task card was explicitly archived without opening a PR: detach and close the report. */
+    onTaskArchived(taskId: string): void {
+        const report = this.deps.store.bugReports.getByFixTask(taskId)
+        if (!report?.fix || report.fix.pullRequestUrl || SETTLED_START_STATUSES.includes(report.status)) return
+        this.deps.store.bugReports.clearFix(report.id)
+        this.move(report, 'closed', '关联任务已归档，自动关闭')
+        void this.kick()
+    }
+
+    /** A fix task card was deleted without opening a PR: detach so an admin can restart or ignore. */
+    onTaskDeleted(taskId: string): void {
+        const report = this.deps.store.bugReports.getByFixTask(taskId)
+        if (!report?.fix || report.fix.pullRequestUrl || SETTLED_START_STATUSES.includes(report.status)) return
+        this.deps.store.bugReports.clearFix(report.id)
+        if (
+            report.status === 'queued'
+            || report.status === 'reproducing'
+            || report.status === 'fixing'
+            || report.status === 'cannot_reproduce'
+        ) {
+            this.move(report, 'needs_human', '关联修复任务已删除，交给管理员')
+        } else {
+            const latest = this.deps.store.bugReports.get(report.id) ?? report
+            this.deps.onUpdated(latest, { source: 'system' })
+        }
         void this.kick()
     }
 }

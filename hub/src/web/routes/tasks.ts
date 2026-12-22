@@ -25,7 +25,9 @@ import {
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
+import type { BugFixService } from '../../bugReports/fixer'
 import type { DeployService } from '../../deploy/service'
+import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
 import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
 import type { Pilot } from '../../pilot'
@@ -259,11 +261,17 @@ function adoptFailureResponse(
  * in memory instead. There are hundreds of tasks, not millions, and a header
  * that counted somebody else's work would undo the filter it sits above.
  */
-function countColumns(store: Store, namespace: string, scope: WorkspaceScope): Record<string, number> {
-    if (!scope) return store.tasks.countByColumn(namespace)
+function countColumns(
+    store: Store,
+    namespace: string,
+    scope: WorkspaceScope,
+    hiddenTaskIds: ReadonlySet<string>
+): Record<string, number> {
+    if (!scope && hiddenTaskIds.size === 0) return store.tasks.countByColumn(namespace)
 
     const counts: Record<string, number> = {}
     for (const row of store.tasks.list(namespace, {})) {
+        if (hiddenTaskIds.has(row.id)) continue
         if (!taskInScope(row, scope)) continue
         counts[row.column] = (counts[row.column] ?? 0) + 1
     }
@@ -279,6 +287,7 @@ export function createTasksRoutes(options: {
     dataDir?: string
     pilot?: Pilot
     isReviewing?: (taskId: string) => boolean
+    getFixer?: () => BugFixService | null
     getDeployer?: () => DeployService | null
     publish?: (event: SyncEvent) => void
 }): Hono<WebAppEnv> {
@@ -292,6 +301,7 @@ export function createTasksRoutes(options: {
         dataDir,
         pilot,
         isReviewing,
+        getFixer,
         getDeployer,
         publish
     } = options
@@ -326,19 +336,24 @@ export function createTasksRoutes(options: {
         const scope = resolveWorkspaceScope(c, store, query.workspaceUser)
         if (scope instanceof Response) return scope
 
+        const includeInternal = query.includeInternal === 'true'
+        const hiddenTaskIds = includeInternal
+            ? new Set<string>()
+            : store.taskCorrections.listCreatedTaskIds(namespace)
+        const needsPostFilter = Boolean(scope) || hiddenTaskIds.size > 0
+
         const rows = store.tasks.list(namespace, {
             column: query.column,
             machineId: query.machineId,
             includeArchived: query.includeArchived === 'true',
-            // A scoped list pages in the store's terms and filters in the
-            // user's, so the limit has to be applied after ownership - taking
-            // 50 rows first would hand back 50 tasks minus everyone else's.
-            limit: scope
+            // A scoped or internal-filtered list pages in the store's terms and
+            // filters in memory, so the limit has to be applied after filtering.
+            limit: needsPostFilter
                 ? undefined
                 : parsedLimit === undefined ? undefined : Math.min(parsedLimit, MAX_LIST_LIMIT)
-        }).filter((row) => taskInScope(row, scope))
+        }).filter((row) => !hiddenTaskIds.has(row.id) && taskInScope(row, scope))
 
-        const limited = scope && parsedLimit !== undefined
+        const limited = needsPostFilter && parsedLimit !== undefined
             ? rows.slice(0, Math.min(parsedLimit, MAX_LIST_LIMIT))
             : rows
 
@@ -349,7 +364,7 @@ export function createTasksRoutes(options: {
             limited.map(toTask).filter((task): task is Task => task !== null).map(toTaskSummary),
             isReviewing
         )
-        const response: TaskListResponse = { tasks, counts: countColumns(store, namespace, scope) }
+        const response: TaskListResponse = { tasks, counts: countColumns(store, namespace, scope, hiddenTaskIds) }
         return c.json(response)
     })
 
@@ -743,6 +758,9 @@ export function createTasksRoutes(options: {
         if (!archived) {
             return c.json({ error: 'Task is already archived' }, 409)
         }
+        if (archived.namespace === GIT_HOST_OWNER_NAMESPACE) {
+            getFixer?.()?.onTaskArchived(archived.id)
+        }
         publish?.(buildHydratedTaskUpdatedEvent(store, archived, isReviewing))
 
         const task = toTask(archived)
@@ -1114,6 +1132,9 @@ export function createTasksRoutes(options: {
         const deleted = store.tasks.delete(resolved.row.id, c.get('namespace'))
         if (!deleted) {
             return c.json({ error: 'Task not found' }, 404)
+        }
+        if (resolved.row.namespace === GIT_HOST_OWNER_NAMESPACE) {
+            getFixer?.()?.onTaskDeleted(resolved.row.id)
         }
         publish?.({
             type: 'task-updated',

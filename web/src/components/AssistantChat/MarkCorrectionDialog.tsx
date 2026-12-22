@@ -212,9 +212,8 @@ export function MarkCorrectionDialog(props: {
             onApplied?.(request)
             if (res.target === 'memory') {
                 await queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(workspaceUserId) })
-            } else {
-                await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
             }
+            await queryClient.invalidateQueries({ queryKey: ['trust'] })
         } catch (err) {
             setError(readableError(err))
         } finally {
@@ -285,6 +284,10 @@ export function MarkCorrectionDialog(props: {
                                 <span>{t('correction.done.undone')}</span>
                             ) : applied.target === 'memory' ? (
                                 <span>{t('correction.done.memory', { name: applied.memory.name })}</span>
+                            ) : applied.started ? (
+                                <span>{t('correction.done.started', { title: applied.task.title })}</span>
+                            ) : applied.startError ? (
+                                <span>{t('correction.done.startFailed', { title: applied.task.title, error: applied.startError })}</span>
                             ) : (
                                 <span>{t('correction.done.card', { title: applied.task.title })}</span>
                             )}

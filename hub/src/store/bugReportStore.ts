@@ -453,6 +453,16 @@ export class BugReportStore {
         return rows.map(toStoredBugReport)
     }
 
+    /** Queued reports that still carry a stale fix task link (e.g. after retriage or interrupted start). */
+    listQueuedWithFix(): StoredBugReport[] {
+        const rows = this.db.prepare(`
+            SELECT * FROM bug_reports
+            WHERE status = 'queued' AND forwarding IS NULL AND fix_task_id IS NOT NULL
+            ORDER BY created_at ASC
+        `).all() as DbBugReportRow[]
+        return rows.map(toStoredBugReport)
+    }
+
     /** Reports whose fix card is still working on them. */
     listFixing(): StoredBugReport[] {
         const rows = this.db.prepare(`

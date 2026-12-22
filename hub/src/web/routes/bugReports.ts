@@ -407,7 +407,17 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             return c.json({ error: 'This report is handled on the center hub' }, 409)
         }
         const actorName = viewer.user?.name ?? null
+        const detachExistingFix = async () => {
+            if (!row.fix || row.fix.pullRequestUrl) return
+            const fixer = options.getFixer?.() ?? null
+            if (fixer) {
+                await fixer.detachFixForReset(row.id)
+            } else {
+                store.bugReports.clearFix(row.id)
+            }
+        }
         if (parsed.data.retriage) {
+            await detachExistingFix()
             store.bugReports.clearTriage(row.id)
             const reset = store.bugReports.addEvent(row.id, { status: 'received', actorName })
             options.retriage?.(row.id)
@@ -429,6 +439,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
         const deadEnd = row.status === 'not_ours' || row.status === 'needs_human' || row.status === 'needs_info' || row.status === 'duplicate'
         let updated = store.bugReports.get(row.id) ?? row
         if (classification === 'dugong_bug' && deadEnd) {
+            await detachExistingFix()
             updated = store.bugReports.addEvent(row.id, { status: 'queued', actorName }) ?? updated
             options.onUpdated?.(updated, {
                 status: 'queued',

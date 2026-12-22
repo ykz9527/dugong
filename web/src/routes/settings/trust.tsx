@@ -333,7 +333,9 @@ export default function SettingsTrustPage() {
                                                 <span className={`rounded-full border px-2 py-0 text-[10px] font-semibold leading-4 ${
                                                     entry.status === 'merged' || entry.status === 'done' || entry.status === 'saved'
                                                         ? 'border-[var(--app-fg)] text-[var(--app-fg)]'
-                                                        : 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                                        : entry.status === 'pr_open' || entry.status === 'failed'
+                                                            ? 'border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                            : 'border-[var(--app-border)] text-[var(--app-hint)]'
                                                 }`}>
                                                     {t(`settings.trust.corrections.status.${entry.status}`)}
                                                 </span>
