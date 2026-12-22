@@ -2008,6 +2008,8 @@ export default {
   'board.error.run.promptUndelivered': '智能体已启动，但没收到任务。',
   'board.error.run.sessionError': '会话以错误结束。',
   'board.detail.close': '关闭',
+  'board.detail.fullDetails': '完整技术详情',
+  'board.detail.backQuick': '返回',
   'board.detail.archived': '已归档',
   'board.detail.rename': '重命名任务',
   'board.detail.titleLabel': '任务标题',

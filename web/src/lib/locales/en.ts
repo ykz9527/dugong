@@ -2004,6 +2004,8 @@ export default {
   'board.error.run.promptUndelivered': 'The agent started but never received the task.',
   'board.error.run.sessionError': 'The session ended with an error.',
   'board.detail.close': 'Close',
+  'board.detail.fullDetails': 'Full technical details',
+  'board.detail.backQuick': 'Back',
   'board.detail.archived': 'Archived',
   'board.detail.rename': 'Rename task',
   'board.detail.titleLabel': 'Task title',

@@ -106,6 +106,12 @@ async function openDetail() {
     return await screen.findByRole('dialog')
 }
 
+async function openFullDetail() {
+    const panel = await openDetail()
+    fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
+    return panel
+}
+
 /** The pending-request block arrives with the session query, one hop after the panel. */
 async function openDetailWithRequests() {
     const panel = await openDetail()
@@ -130,6 +136,42 @@ describe('describeToolRequest', () => {
 })
 
 describe('TaskDetail', () => {
+    it('opens in the compact quick card first and expands to full technical details on demand', async () => {
+        renderPanel(makeApi(makeTask()))
+        const panel = await openDetail()
+
+        expect(panel.getAttribute('data-view')).toBe('quick')
+        expect(within(panel).getByTestId('task-kind-task')).toBeTruthy()
+        expect(within(panel).getByTestId('task-kind-conversation')).toBeTruthy()
+        expect(within(panel).getByLabelText('Status')).toBeTruthy()
+        expect(within(panel).getByLabelText('Permissions')).toBeTruthy()
+        // Technical details stay folded until expanded.
+        expect(within(panel).queryByText('Fix the parser, carefully.')).toBeNull()
+        expect(within(panel).queryByText('/srv/repo-worktrees/0821-abcd')).toBeNull()
+        expect(within(panel).queryByText('Run history')).toBeNull()
+
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
+        expect(panel.getAttribute('data-view')).toBe('full')
+        expect(within(panel).getByText('Fix the parser, carefully.')).toBeTruthy()
+        expect(within(panel).getByText('/srv/repo-worktrees/0821-abcd')).toBeTruthy()
+
+        fireEvent.click(within(panel).getByTestId('task-detail-back-quick'))
+        expect(panel.getAttribute('data-view')).toBe('quick')
+        expect(within(panel).queryByText('/srv/repo-worktrees/0821-abcd')).toBeNull()
+    })
+
+    it('switches task kind directly from the quick card', async () => {
+        const updated = makeTask({ spawn: { flavor: 'claude', kind: 'conversation' } })
+        const api = makeApi(makeTask(), {
+            updateTask: vi.fn(async () => ({ task: updated }))
+        })
+        renderPanel(api)
+        const panel = await openDetail()
+
+        fireEvent.click(within(panel).getByTestId('task-kind-conversation'))
+        await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('task-1', { kind: 'conversation' }))
+    })
+
     it('shows the latest automatic review of the PR, major findings first in red', async () => {
         const pullRequest = {
             url: 'https://github.com/acme/widget/pull/7', number: 7, state: 'open' as const, title: 'Fix the parser', headBranch: 'b',
@@ -146,7 +188,7 @@ describe('TaskDetail', () => {
         renderPanel(makeApi(makeTask({ pullRequest }), {
             getTaskAutoReviews: vi.fn(async () => ({ reviews: [review, { ...review, headSha: 'older', createdAt: 1 }] }))
         }))
-        const panel = await openDetail()
+        const panel = await openFullDetail()
 
         expect(await within(panel).findByText('Empty input crashes')).toBeTruthy()
         expect(within(panel).getByText('src/parse.ts:12')).toBeTruthy()
@@ -164,14 +206,14 @@ describe('TaskDetail', () => {
         }
         const getTaskAutoReviews = vi.fn(async () => ({ reviews: [] }))
         renderPanel(makeApi(makeTask({ pullRequest }), { getTaskAutoReviews }))
-        const panel = await openDetail()
+        const panel = await openFullDetail()
         await waitFor(() => expect(getTaskAutoReviews).toHaveBeenCalled())
         expect(within(panel).queryByText('Automatic review')).toBeNull()
     })
 
     it('shows the task in full', async () => {
         renderPanel(makeApi(makeTask()))
-        const panel = await openDetail()
+        const panel = await openFullDetail()
 
         expect(within(panel).getByText('Fix the parser, carefully.')).toBeTruthy()
         expect(within(panel).getByText('hapi-0821-abcd')).toBeTruthy()
@@ -260,7 +302,7 @@ describe('TaskDetail', () => {
 
     it('lists run history, newest first, with failure reasons', async () => {
         renderPanel(makeApi(makeTask()))
-        const panel = await openDetail()
+        const panel = await openFullDetail()
 
         expect(within(panel).getByText('Run history')).toBeTruthy()
         expect(within(panel).getByText('running')).toBeTruthy()
@@ -372,7 +414,7 @@ describe('TaskDetail', () => {
 
     it('marks the lifecycle step, and shows a blocked card as stuck at Running', async () => {
         renderPanel(makeApi(makeTask({ column: 'blocked' })))
-        const panel = await openDetail()
+        const panel = await openFullDetail()
 
         const step = within(panel).getByRole('listitem', { current: 'step' })
         expect(within(step).getByText('Running')).toBeTruthy()
@@ -395,7 +437,7 @@ describe('TaskDetail', () => {
             }))
         })
         renderPanel(api)
-        const panel = await openDetail()
+        const panel = await openFullDetail()
 
         const section = await within(panel).findByTestId('task-delivered-memories')
         expect(within(section).getByText('Memories in context')).toBeTruthy()
