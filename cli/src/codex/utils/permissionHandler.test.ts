@@ -50,14 +50,14 @@ describe('CodexPermissionHandler', () => {
     it('auto-approves change_title tools in default mode', async () => {
         const { handler, getAgentState } = createHarness('default');
 
-        await expect(handler.handleToolCall('perm-1', 'mcp__hapi__change_title', { title: 'Rename' })).resolves.toEqual({
+        await expect(handler.handleToolCall('perm-1', 'mcp__dugong__change_title', { title: 'Rename' })).resolves.toEqual({
             decision: 'approved'
         });
 
         expect(getAgentState().requests).toEqual({});
         expect(getAgentState().completedRequests).toMatchObject({
             'perm-1': {
-                tool: 'mcp__hapi__change_title',
+                tool: 'mcp__dugong__change_title',
                 status: 'approved',
                 decision: 'approved'
             }
@@ -238,7 +238,7 @@ describe('CodexPermissionHandler', () => {
             setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
             const { handler } = createHarness('default');
 
-            await expect(handler.handleToolCall('ping', 'ping_peer', { serverName: 'hapi' })).resolves.toEqual({
+            await expect(handler.handleToolCall('ping', 'ping_peer', { serverName: 'dugong' })).resolves.toEqual({
                 decision: 'approved'
             });
         });
@@ -247,7 +247,7 @@ describe('CodexPermissionHandler', () => {
             setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
             vi.mocked(hasAssistantGrant).mockClear();
             const { handler, rpcHandlers, getAgentState } = createHarness('yolo');
-            const resultPromise = handler.handleToolCall('respond', 'peer_respond', { serverName: 'hapi' });
+            const resultPromise = handler.handleToolCall('respond', 'peer_respond', { serverName: 'dugong' });
             await Promise.resolve();
 
             expect(getAgentState().requests).toMatchObject({ respond: { tool: 'peer_respond' } });

@@ -3,6 +3,7 @@
  * Provides dugong CLI specific tools including chat session title management
  */
 
+import { toHubMcpToolId } from '@hapi/protocol';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ASSISTANT_CONFIRM_TOOLS } from "@hapi/protocol";
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools } from "./assistantTools";
@@ -87,7 +88,7 @@ const ASSISTANT_MANUAL_APPROVAL_HAPI_TOOLS = new Set<string>([
 ]);
 
 /**
- * Map HAPI MCP tool names to Claude `--allowedTools` entries.
+ * Map dugong MCP tool names to Claude `--allowedTools` entries.
  * Keeps `display_media` / `display_video` (arbitrary local-path readers), `ping_peer`, and
  * `inspect_peer` off the auto-allow list so they still prompt.
  * `list_peers` stays allowed (discovery shortlist only).
@@ -96,7 +97,7 @@ export function toClaudeAllowedHapiMcpTools(toolNames: string[], options: { assi
     const manual = options.assistant ? ASSISTANT_MANUAL_APPROVAL_HAPI_TOOLS : CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS;
     return toolNames
         .filter((toolName) => !manual.has(toolName))
-        .map((toolName) => `mcp__hapi__${toolName}`);
+        .map((toolName) => toHubMcpToolId(toolName));
 }
 
 type ToolHandler = (args: Record<string, unknown>, extra: unknown) => Promise<HapiToolResult>;

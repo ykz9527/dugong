@@ -410,7 +410,7 @@ describe('POST /api/voice/token', () => {
         delete process.env.ELEVENLABS_AGENT_ID
 
         const existingAgentId = `agent_ensure_${Math.random().toString(36).slice(2, 10)}`
-        const existingAgentName = `Hapi Voice Assistant [voice:ensure-voice-${Math.random().toString(36).slice(2, 6)}]`
+        const existingAgentName = `dugong Voice Assistant [voice:ensure-voice-${Math.random().toString(36).slice(2, 6)}]`
         const voiceId = existingAgentName.match(/\[voice:([^\]]+)\]/)?.[1] ?? ''
 
         const patchCalls: Array<{ url: string; body: unknown }> = []

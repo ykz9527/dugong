@@ -5,7 +5,7 @@ import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
  *  plaintext rows stay grep-able when inspecting the DB by hand. */
 export const COMPRESS_MIN_CHARS = 256
 
-export { TRUNCATE_STRING_LIMIT, truncateOversizedMessageContent } from '@hapi/protocol/messageTruncation'
+export { canonicalTruncationMarker, TRUNCATE_STRING_LIMIT, truncateOversizedMessageContent } from '@hapi/protocol/messageTruncation'
 
 /** Compress a JSON string for the messages.content column.
  *  Storage contract: TEXT value = plaintext JSON, BLOB value = zstd(JSON). */

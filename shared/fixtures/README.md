@@ -132,7 +132,7 @@ that carry it.
 - `state`: `'pending' | 'running' | 'completed' | 'error'`
 - `input`: verbatim wire value (may be `null` when only the result was seen)
 - `result`: verbatim wire value, present once a result/progress landed —
-  including hub truncation markers (`…[hapi: truncated N chars]…`) byte-for-byte
+  including hub truncation markers (`…[dugong: truncated N chars]…`) byte-for-byte
 - `permission?`: `{ status, mode?, decision?, allowedTools?, answers?, reason? }`
   — `status`: `'pending' | 'approved' | 'denied' | 'canceled'`
 

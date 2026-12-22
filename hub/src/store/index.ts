@@ -16,6 +16,7 @@ import { UserStore } from './userStore'
 import { WorkspaceUserStore } from './workspaceUserStore'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
+import { renameLegacyAssistantGrants } from './assistant'
 import { AssistantStore } from './assistantStore'
 import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL, BUG_REPORT_FIX_INDEX_SQL } from './bugReportStore'
 import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
@@ -433,6 +434,7 @@ export class Store {
         this.taskSchedules = new TaskScheduleStore(this.db)
         this.usage = new UsageStore(this.db)
         this.workGraph = new WorkGraphStore(this.db)
+        renameLegacyAssistantGrants(this.db)
         this.assistant = new AssistantStore(this.db)
         this.bugReports = new BugReportStore(this.db)
         this.taskFeedback = new TaskFeedbackStore(this.db)

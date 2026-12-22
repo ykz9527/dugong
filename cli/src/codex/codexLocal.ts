@@ -99,11 +99,11 @@ export function filterResumeSubcommand(args: string[]): string[] {
     ));
 
     if (lastIndex !== -1) {
-        logger.debug("[CodexLocal] Filtered 'resume --last' - session managed by hapi");
+        logger.debug("[CodexLocal] Filtered 'resume --last' - session managed by dugong");
     } else if (sessionIdIndex !== -1) {
-        logger.debug(`[CodexLocal] Filtered 'resume ${args[sessionIdIndex]}' - session managed by hapi`);
+        logger.debug(`[CodexLocal] Filtered 'resume ${args[sessionIdIndex]}' - session managed by dugong`);
     } else {
-        logger.debug("[CodexLocal] Filtered 'resume' - session managed by hapi");
+        logger.debug("[CodexLocal] Filtered 'resume' - session managed by dugong");
     }
 
     return filtered;

@@ -9,7 +9,7 @@ import { startHappyServer } from '@/claude/utils/startHappyServer';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import type { ApiSessionClient } from '@/api/apiSession';
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
-import { ASSISTANT_CONFIRM_TOOLS } from '@hapi/protocol';
+import { ASSISTANT_CONFIRM_TOOLS, HUB_MCP_SERVER_NAME } from '@hapi/protocol';
 import { ASSISTANT_TOOL_NAMES } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES } from '@/claude/utils/bugfixTools';
 import { HANDOFF_TOOL_NAMES } from '@/claude/utils/handoffTools';
@@ -162,7 +162,7 @@ export async function buildHapiMcpBridge(
             stop: happyServer.stop
         },
         mcpServers: {
-            hapi: {
+            [HUB_MCP_SERVER_NAME]: {
                 command: bridgeCommand.command,
                 args: bridgeCommand.args,
                 tools

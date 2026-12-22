@@ -56,7 +56,7 @@ export default {
   'login.server.description': 'API 和实时更新使用的地址。',
   'login.server.current': '当前：',
   'login.server.origin': '服务器地址',
-  'login.server.placeholder': 'https://hapi.example.com',
+  'login.server.placeholder': 'https://dugong.example.com',
   'login.server.hint': '仅支持 http(s)，路径会被忽略。',
   'login.server.required': '登录前需先设置服务器地址。',
   'login.server.useSameOrigin': '使用同源',

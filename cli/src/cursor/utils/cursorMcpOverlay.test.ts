@@ -312,7 +312,7 @@ describe('installCursorMcpOverlay', () => {
         expect(readFileSync(join(cwd, '.cursor', 'mcp.json'), 'utf-8')).toBe('{ not-json');
     });
 
-    it('prunes dead hapi-* overlays stamped with DUGONG_MCP_OVERLAY_PID on install', () => {
+    it('prunes dead overlays, from before the rename too, stamped with DUGONG_MCP_OVERLAY_PID on install', () => {
         // spawnSync waits for exit; the returned pid is then dead.
         const probe = spawnSync(process.execPath, ['-e', ''], { encoding: 'utf-8' });
         const exitedPid = probe.pid;
@@ -325,6 +325,11 @@ describe('installCursorMcpOverlay', () => {
                 'hapi-dead': {
                     command: '/bin/hapi',
                     args: ['mcp', '--url', 'http://127.0.0.1:1111/'],
+                    env: { [DUGONG_MCP_OVERLAY_PID_ENV]: String(exitedPid) },
+                },
+                'dugong-dead': {
+                    command: '/bin/dugong',
+                    args: ['mcp', '--url', 'http://127.0.0.1:1112/'],
                     env: { [DUGONG_MCP_OVERLAY_PID_ENV]: String(exitedPid) },
                 },
                 'hapi-live': {
@@ -350,6 +355,7 @@ describe('installCursorMcpOverlay', () => {
             mcpServers: Record<string, { command: string; args?: string[]; env?: Record<string, string> }>;
         };
         expect(merged.mcpServers['hapi-dead']).toBeUndefined();
+        expect(merged.mcpServers['dugong-dead']).toBeUndefined();
         expect(merged.mcpServers['hapi-live']?.command).toBe('/bin/hapi');
         expect(merged.mcpServers['hapi-user']?.command).toBe('user-owned');
         expect(merged.mcpServers.other).toEqual({ command: 'echo', args: ['x'] });

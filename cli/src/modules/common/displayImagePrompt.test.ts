@@ -25,9 +25,9 @@ describe('display_image prompt semantics', () => {
     })
 
     it('keeps each agent flavor instruction pointed at the corresponding tool alias', () => {
-        expect(DISPLAY_IMAGE_PROMPT_CLAUDE).toContain('mcp__hapi__display_image')
-        expect(DISPLAY_IMAGE_PROMPT_CODEX).toContain('functions.hapi__display_image')
-        expect(DISPLAY_IMAGE_PROMPT_HAPI_MCP).toContain('hapi_display_image')
+        expect(DISPLAY_IMAGE_PROMPT_CLAUDE).toContain('mcp__dugong__display_image')
+        expect(DISPLAY_IMAGE_PROMPT_CODEX).toContain('functions.dugong__display_image')
+        expect(DISPLAY_IMAGE_PROMPT_HAPI_MCP).toContain('dugong_display_image')
         expect(DISPLAY_IMAGE_PROMPT_CURSOR).toContain('"display_image"')
     })
 })

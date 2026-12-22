@@ -76,7 +76,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--tools',
             'change_title,display_image,display_video,display_media,list_peers,ping_peer,inspect_peer,skill_lookup'
         ])
-        expect(bridge.mcpServers.hapi.tools).toEqual({
+        expect(bridge.mcpServers.dugong.tools).toEqual({
             change_title: { approval_mode: 'approve' },
             display_image: { approval_mode: 'approve' },
             display_video: { approval_mode: 'prompt' },
@@ -93,7 +93,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
         const bridge = await buildHapiMcpBridge(createClient())
 
         expect(harness.cliArgs.at(-1)).toBe('change_title,display_image,display_video,display_media,list_peers,ping_peer,inspect_peer')
-        expect(bridge.mcpServers.hapi.tools).toEqual({
+        expect(bridge.mcpServers.dugong.tools).toEqual({
             change_title: { approval_mode: 'approve' },
             display_image: { approval_mode: 'approve' },
             display_video: { approval_mode: 'prompt' },
@@ -136,7 +136,7 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             '--tools',
             'await_background_task,bug_report_progress'
         ])
-        expect(bridge.mcpServers.hapi.tools).toEqual({
+        expect(bridge.mcpServers.dugong.tools).toEqual({
             bug_report_progress: { approval_mode: 'approve' }
         })
     })

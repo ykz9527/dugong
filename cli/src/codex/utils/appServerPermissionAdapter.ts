@@ -1,3 +1,4 @@
+import { HUB_MCP_SERVER_NAME } from '@hapi/protocol';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
 import type { CodexPermissionMode } from '@hapi/protocol/types';
@@ -372,7 +373,7 @@ function buildElicitationContent(params: unknown, answers: UserInputAnswer): Rec
 
 function isHapiBridgeElicitation(params: unknown): boolean {
     const record = asRecord(params);
-    return record?.serverName === 'hapi';
+    return record?.serverName === HUB_MCP_SERVER_NAME;
 }
 
 export function registerAppServerPermissionHandlers(args: {

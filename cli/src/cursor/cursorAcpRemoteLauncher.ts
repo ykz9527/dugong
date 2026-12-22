@@ -1,3 +1,4 @@
+import { HUB_MCP_SERVER_NAME } from '@hapi/protocol';
 import React from 'react';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@/ui/logger';
@@ -110,7 +111,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
         });
         this.happyServer = happyServer;
 
-        const hapiBridge = mcpServers.hapi;
+        const hapiBridge = mcpServers[HUB_MCP_SERVER_NAME];
         if (hapiBridge) {
             try {
                 this.cursorMcpOverlay = installCursorMcpOverlay(session.path, {
@@ -121,7 +122,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
                 });
             } catch (error) {
                 logger.warn(
-                    '[cursor-acp] failed to install HAPI MCP overlay; continuing without inline media',
+                    '[cursor-acp] failed to install dugong MCP overlay; continuing without inline media',
                     error,
                 );
                 this.cursorMcpOverlay = { cleanup: () => {} };
@@ -160,7 +161,7 @@ class CursorAcpRemoteLauncher extends RemoteLauncherBase {
 
             backend.setUsageUpdateListener((message) => this.handleAgentMessage(message));
             // Harness resume (notify_on_output / mid-idle ACP activity) may not
-            // go through HAPI's prompt() window — bump thinking so the hub list
+            // go through dugong's prompt() window — bump thinking so the hub list
             // matches reality (#1470).
             this.wireAgentActivityThinking(backend, session);
 

@@ -155,8 +155,8 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
   //
   // In case the setup malfunctions - our signal handlers will not properly
   // shut down. We will force exit the process with code 1.
-  let requestShutdown: (source: 'hapi-app' | 'hapi-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string) => void;
-  let resolvesWhenShutdownRequested = new Promise<({ source: 'hapi-app' | 'hapi-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string })>((resolve) => {
+  let requestShutdown: (source: 'dugong-app' | 'dugong-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string) => void;
+  let resolvesWhenShutdownRequested = new Promise<({ source: 'dugong-app' | 'dugong-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string })>((resolve) => {
     requestShutdown = (source, errorMessage) => {
       logger.debug(`[RUNNER RUN] Requesting shutdown (source: ${source}, errorMessage: ${errorMessage})`);
 
@@ -546,7 +546,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
         // New session started externally (terminal)
         const trackedSession: TrackedSession = {
-          startedBy: 'hapi directly - likely by user from terminal',
+          startedBy: 'dugong directly - likely by user from terminal',
           happySessionId: sessionId,
           happySessionMetadataFromLocalWebhook: sessionMetadata,
           pid
@@ -1209,7 +1209,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       getChildren: getCurrentChildren,
       stopSession,
       spawnSession,
-      requestShutdown: () => requestShutdown('hapi-cli'),
+      requestShutdown: () => requestShutdown('dugong-cli'),
       onHappySessionWebhook
     });
 
@@ -1311,7 +1311,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     apiMachine.setRPCHandlers({
       spawnSession,
       stopSession,
-      requestShutdown: () => requestShutdown('hapi-app'),
+      requestShutdown: () => requestShutdown('dugong-app'),
       // The workspace-root gate already ran in apiMachine; the rest (linked
       // worktree only, repo derived from the worktree, dirty work kept) is
       // `teardownWorktree`.
@@ -1606,7 +1606,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     }, heartbeatIntervalMs); // Every 60 seconds in production
 
     // Setup signal handlers
-    const cleanupAndShutdown = async (source: 'hapi-app' | 'hapi-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string) => {
+    const cleanupAndShutdown = async (source: 'dugong-app' | 'dugong-cli' | 'os-signal' | 'exception' | 'upgrade', errorMessage?: string) => {
       logger.debug(`[RUNNER RUN] Starting proper cleanup (source: ${source}, errorMessage: ${errorMessage})...`);
 
       // Clear health check interval

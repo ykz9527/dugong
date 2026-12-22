@@ -32,7 +32,7 @@ function repoRootFromCli(): string {
 }
 
 export function inlineMediaHelperScriptPath(): string {
-    return join(repoRootFromCli(), 'scripts/tooling/hapi-display-image.mjs')
+    return join(repoRootFromCli(), 'scripts/tooling/dugong-display-image.mjs')
 }
 
 function mcpSdkResolvable(): boolean {
@@ -83,7 +83,7 @@ export function formatInlineMediaCommand(
 ): string {
     const scriptDir = resolve(scriptPath, '..', '..', '..')
     const q = shellSingleQuote
-    return `cd ${q(scriptDir)} && bun scripts/tooling/hapi-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
+    return `cd ${q(scriptDir)} && bun scripts/tooling/dugong-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
 export async function collectInlineMediaSessionBridges(jwt: string): Promise<InlineMediaSessionBridge[]> {
@@ -130,7 +130,7 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
 }
 
 export async function runDoctorInlineMedia(): Promise<number> {
-    console.log(chalk.bold.cyan('\n🖼️  hapi inline media doctor\n'))
+    console.log(chalk.bold.cyan('\n🖼️  dugong inline media doctor\n'))
 
     const checks: InlineMediaDoctorCheck[] = []
     const scriptPath = inlineMediaHelperScriptPath()
@@ -223,8 +223,8 @@ export async function runDoctorInlineMedia(): Promise<number> {
     const cursorSessions = withBridge.filter((b) => b.flavor === 'cursor')
     if (cursorSessions.length > 0) {
         console.log(chalk.bold('\nCursor ACP'))
-        console.log(chalk.gray('  Cursor ignores session/new mcpServers. Remote sessions use ~/.cursor/mcp.json + `agent mcp enable hapi-<sessionId>`.'))
-        console.log(chalk.gray('  Tool names are bare: display_image, display_video, display_media, change_title (not hapi_display_image).'))
+        console.log(chalk.gray('  Cursor ignores session/new mcpServers. Remote sessions use ~/.cursor/mcp.json + `agent mcp enable dugong-<sessionId>`.'))
+        console.log(chalk.gray('  Tool names are bare: display_image, display_video, display_media, change_title (not dugong_display_image).'))
         for (const session of cursorSessions) {
             const serverId = cursorHapiMcpServerId(session.id)
             console.log(chalk.gray(`  Verify (${session.prefix}): agent mcp list-tools ${serverId}`))
@@ -232,7 +232,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     console.log(chalk.bold('\nAgent inline path'))
-    console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via hapi bridge)'))
+    console.log(chalk.gray('  1. MCP tool display_image / display_video / display_media in the running session (ACP flavors via dugong bridge)'))
     if (shellFallbackAvailable) {
         console.log(chalk.gray('  2. Shell fallback (dugong session id prefix, not cursorSessionId):'))
         if (withBridge.length > 0) {
@@ -240,7 +240,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
         } else if (envSessionId) {
             console.log(chalk.green(`    ${formatInlineMediaCommand(scriptPath, envSessionId.slice(0, 8))}`))
         } else {
-            console.log(chalk.gray(`    ${formatInlineMediaCommand(scriptPath, '<hapi-session-prefix>')}`))
+            console.log(chalk.gray(`    ${formatInlineMediaCommand(scriptPath, '<session-prefix>')}`))
         }
     } else {
         console.log(chalk.gray('  2. Shell fallback unavailable (packaged install / no repo checkout) — use MCP tools only'))

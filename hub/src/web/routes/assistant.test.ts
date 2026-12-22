@@ -147,7 +147,7 @@ describe('assistant memory routes', () => {
 
 describe('assistant grant routes', () => {
     it('lists and revokes the person\'s standing grants', async () => {
-        const grant = store.assistant.addGrant(kaiId, 'mcp__hapi__ping_peer')
+        const grant = store.assistant.addGrant(kaiId, 'mcp__dugong__ping_peer')
 
         const list = await app.request(`/api/assistant/grants?workspaceUser=${kaiId}`, { headers: await headers() })
         expect(((await list.json()) as { grants: unknown[] }).grants).toHaveLength(1)
@@ -156,7 +156,7 @@ describe('assistant grant routes', () => {
             method: 'DELETE', headers: await headers()
         })
         expect(revoke.status).toBe(200)
-        expect(store.assistant.hasGrant(kaiId, 'mcp__hapi__ping_peer')).toBe(false)
+        expect(store.assistant.hasGrant(kaiId, 'mcp__dugong__ping_peer')).toBe(false)
         expect(events.at(-1)).toEqual({ type: 'assistant-grants-updated', namespace: 'default', workspaceUserId: kaiId })
     })
 })

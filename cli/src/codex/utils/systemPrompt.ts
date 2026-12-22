@@ -1,7 +1,7 @@
 /**
  * Codex-specific system prompt for local mode.
  *
- * This prompt instructs Codex to call the hapi__change_title function
+ * This prompt instructs Codex to call the dugong__change_title function
  * to set appropriate chat session titles.
  */
 
@@ -16,21 +16,21 @@ import { ASSISTANT_SYSTEM_PROMPT, getAssistantRole } from '@/claude/assistantRol
 /**
  * Title instruction for Codex to call the hapi MCP tool.
  * Note: Codex exposes MCP tools under the `functions.` namespace,
- * so the tool is called as `functions.hapi__change_title`.
+ * so the tool is called as `functions.dugong__change_title`.
  */
 export const TITLE_INSTRUCTION = trimIdent(`
     Use the title tool sparingly. For a new chat, call it once after the user's initial request is clear, and set a concise task title.
-    Prefer calling functions.hapi__change_title.
-    If that exact tool name is unavailable, call an equivalent alias such as hapi__change_title, mcp__hapi__change_title, or hapi_change_title.
+    Prefer calling functions.dugong__change_title.
+    If that exact tool name is unavailable, call an equivalent alias such as dugong__change_title, mcp__dugong__change_title, or dugong_change_title.
     Do not rename the chat for routine progress, substeps, implementation details, or a slightly better wording.
     Rename only when the user's primary objective changes substantially and the existing title would be misleading.
     ${DISPLAY_IMAGE_PROMPT_CODEX}
     ${DISPLAY_VIDEO_PROMPT_CODEX}
     ${DISPLAY_MEDIA_PROMPT_CODEX}
     ${buildSessionCitationSteerInstruction({
-        inspectTool: 'functions.hapi__inspect_peer',
-        pingTool: 'functions.hapi__ping_peer',
-        listPeersTool: 'functions.hapi__list_peers',
+        inspectTool: 'functions.dugong__inspect_peer',
+        pingTool: 'functions.dugong__ping_peer',
+        listPeersTool: 'functions.dugong__list_peers',
     })}
 `);
 
@@ -42,8 +42,8 @@ export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): stri
     const withRole = getAssistantRole()
         ? `${TITLE_INSTRUCTION}\n\n${CODEX_ASSISTANT_TOOL_NOTE}\n\n${ASSISTANT_SYSTEM_PROMPT}`
         : withTaskMemoryInstruction(
-            withPilotHandoffInstruction(TITLE_INSTRUCTION, 'functions.hapi__submit_handoff', env),
-            'functions.hapi__memory_read',
+            withPilotHandoffInstruction(TITLE_INSTRUCTION, 'functions.dugong__submit_handoff', env),
+            'functions.dugong__memory_read',
             env
         )
     return withSessionSummaryInstruction(withRole, env)
@@ -51,7 +51,7 @@ export function getCodexSystemPrompt(env: NodeJS.ProcessEnv = process.env): stri
 
 /** The assistant prompt names tools the Claude way; Codex sees them under functions. */
 const CODEX_ASSISTANT_TOOL_NOTE =
-    'Tools written below as mcp__hapi__<name> are your functions.hapi__<name> tools.'
+    'Tools written below as mcp__dugong__<name> are your functions.dugong__<name> tools.'
 
 /** Alias kept for existing call sites / tests that expect a string constant name. */
 export const codexSystemPrompt = TITLE_INSTRUCTION

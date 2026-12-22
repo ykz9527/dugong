@@ -195,7 +195,7 @@ describe.skipIf(!await isServerHealthy())('Runner Integration Tests', { timeout:
     expect(sessions).toHaveLength(1);
     
     const tracked = sessions[0];
-    expect(tracked.startedBy).toBe('hapi directly - likely by user from terminal');
+    expect(tracked.startedBy).toBe('dugong directly - likely by user from terminal');
     expect(tracked.happySessionId).toBe('test-session-123');
     expect(tracked.pid).toBe(99999);
   });
@@ -291,7 +291,7 @@ describe.skipIf(!await isServerHealthy())('Runner Integration Tests', { timeout:
     );
 
     expect(terminalSession).toBeDefined();
-    expect(terminalSession.startedBy).toBe('hapi directly - likely by user from terminal');
+    expect(terminalSession.startedBy).toBe('dugong directly - likely by user from terminal');
     
     expect(runnerSession).toBeDefined();
     expect(runnerSession.startedBy).toBe('runner');

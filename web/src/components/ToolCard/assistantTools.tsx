@@ -8,7 +8,7 @@ import { getInputStringAny } from '@/lib/toolInputUtils'
 import { useTranslation } from '@/lib/use-translation'
 
 /**
- * Cards for the task assistant's hapi tools.
+ * Cards for the task assistant's hub tools.
  *
  * A memory write is the one place the assistant changes something the person
  * owns without asking first, so its card carries the undo; a delete carries a
@@ -46,38 +46,38 @@ export function parseAssistantToolResult(result: unknown): Record<string, unknow
 }
 
 export const assistantKnownTools: Record<string, Entry> = {
-    mcp__hapi__memory_write: {
+    mcp__dugong__memory_write: {
         icon: () => <BrainIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.memory_write', 'Remember'),
         subtitle: (opts) => getInputStringAny(opts.input, ['description'])
     },
-    mcp__hapi__memory_delete: {
+    mcp__dugong__memory_delete: {
         icon: () => <BrainIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.memory_delete', 'Forget'),
         subtitle: (opts) => getInputStringAny(opts.input, ['name'])
     },
-    mcp__hapi__memory_read: {
+    mcp__dugong__memory_read: {
         icon: () => <BrainIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.memory_read', 'Read memory'),
         subtitle: (opts) => getInputStringAny(opts.input, ['name']),
         minimal: true
     },
-    mcp__hapi__memory_list: {
+    mcp__dugong__memory_list: {
         icon: () => <BrainIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.memory_list', 'List memories'),
         minimal: true
     },
-    mcp__hapi__task_list: {
+    mcp__dugong__task_list: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_list', 'List tasks'),
         minimal: true
     },
-    mcp__hapi__task_get: {
+    mcp__dugong__task_get: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_get', 'Look at task'),
         minimal: true
     },
-    mcp__hapi__task_move: {
+    mcp__dugong__task_move: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_move', 'Move task'),
         subtitle: (opts) => {
@@ -85,15 +85,15 @@ export const assistantKnownTools: Record<string, Entry> = {
             return column && opts.t ? opts.t('assistant.tool.task_move.to', { column: opts.t(`board.column.${column}`) }) : column
         }
     },
-    mcp__hapi__task_start: {
+    mcp__dugong__task_start: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_start', 'Start task')
     },
-    mcp__hapi__task_cancel: {
+    mcp__dugong__task_cancel: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_cancel', 'Stop task')
     },
-    mcp__hapi__peer_respond: {
+    mcp__dugong__peer_respond: {
         icon: () => <SendIcon className={ICON_CLASS} />,
         title: (opts) => {
             const decision = getInputStringAny(opts.input, ['decision'])
@@ -102,11 +102,11 @@ export const assistantKnownTools: Record<string, Entry> = {
                 : label(opts, 'assistant.tool.peer_respond.approve', 'Approve a task\'s request')
         }
     },
-    mcp__hapi__ping_peer: {
+    mcp__dugong__ping_peer: {
         icon: () => <SendIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.ping_peer', 'Message a task')
     },
-    mcp__hapi__inspect_peer: {
+    mcp__dugong__inspect_peer: {
         icon: () => <EyeIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.inspect_peer', 'Look at a task\'s session'),
         minimal: true
@@ -218,7 +218,7 @@ function MessageView(props: ToolViewProps) {
 }
 
 export const assistantToolViews: Record<string, (props: ToolViewProps) => ReactNode> = {
-    mcp__hapi__memory_write: MemoryWriteView,
-    mcp__hapi__memory_delete: MemoryDeleteView,
-    mcp__hapi__ping_peer: MessageView
+    mcp__dugong__memory_write: MemoryWriteView,
+    mcp__dugong__memory_delete: MemoryDeleteView,
+    mcp__dugong__ping_peer: MessageView
 }

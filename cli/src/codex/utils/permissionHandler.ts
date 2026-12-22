@@ -8,7 +8,7 @@
 import { logger } from "@/ui/logger";
 import { ApiSessionClient } from "@/api/apiSession";
 import type { CodexPermissionMode } from "@hapi/protocol/types";
-import { isAssistantAlwaysAskTool, isObject, toAssistantToolId } from "@hapi/protocol";
+import { HUB_MCP_SERVER_NAME, isAssistantAlwaysAskTool, isObject, toAssistantToolId } from "@hapi/protocol";
 import { getAssistantRole } from "@/claude/assistantRole";
 import { hasAssistantGrant } from "@/claude/utils/assistantTools";
 import {
@@ -53,7 +53,7 @@ type CodexPermissionHandlerOptions = {
 
 /** The hub tool id of a task assistant's MCP call, or null when it is not one. */
 function assistantToolIdOf(toolName: string, input: unknown): string | null {
-    return getAssistantRole() && isObject(input) && input.serverName === 'hapi'
+    return getAssistantRole() && isObject(input) && input.serverName === HUB_MCP_SERVER_NAME
         ? toAssistantToolId(toolName)
         : null;
 }

@@ -133,7 +133,7 @@ async function fetchCodexModelsFromAppServer(includeHidden: boolean): Promise<Co
         await client.connect();
         await client.initialize({
             clientInfo: {
-                name: 'hapi-codex-models',
+                name: 'dugong-codex-models',
                 version: '1.0.0'
             },
             capabilities: {

@@ -13,7 +13,7 @@ import { bootstrapSession } from '@/agent/sessionFactory';
 import { formatMessageWithAttachments } from '@/utils/attachmentFormatter';
 import { getInvokedCwd } from '@/utils/invokedCwd';
 import { PermissionModeSchema } from '@hapi/protocol/schemas';
-import { isPermissionModeAllowedForFlavor } from '@hapi/protocol';
+import { HUB_MCP_SERVER_NAME, isPermissionModeAllowedForFlavor } from '@hapi/protocol';
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
 import type { SessionEndReason } from '@hapi/protocol';
 function emitReadyIfIdle(props: {
@@ -84,7 +84,7 @@ export async function runAgentSession(opts: {
     ]);
     const mcpServers = [
         {
-            name: 'happy',
+            name: HUB_MCP_SERVER_NAME,
             command: bridgeCommand.command,
             args: bridgeCommand.args,
             env: []

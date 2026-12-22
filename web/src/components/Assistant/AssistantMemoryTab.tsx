@@ -2,6 +2,7 @@ import { useMemo, useState, type CSSProperties } from 'react'
 import {
     ASSISTANT_MEMORY_TYPES,
     assistantRepoKey,
+    hubMcpToolName,
     isAssistantMemoryInContext,
     type AssistantGrant,
     type AssistantMemory,
@@ -168,7 +169,7 @@ export function AssistantMemoryTab(props: {
                         <p className="pb-2 pt-1 text-xs text-[var(--app-hint)]">{t('assistant.grants.hint')}</p>
                         {props.grants.map((grant, index) => (
                             <div key={grant.id} className="pw-ledger pw-row-fill flex items-center gap-2 py-2.5 text-sm" style={{ '--i': index } as CSSProperties}>
-                                <span className="min-w-0 flex-1 truncate text-[var(--app-fg)]">{t(`assistant.tool.${grant.tool.replace(/^mcp__hapi__/, '')}`)}</span>
+                                <span className="min-w-0 flex-1 truncate text-[var(--app-fg)]">{t(`assistant.tool.${hubMcpToolName(grant.tool)}`)}</span>
                                 <button
                                     type="button"
                                     onClick={() => run(props.actions.revokeGrant(grant.id))}

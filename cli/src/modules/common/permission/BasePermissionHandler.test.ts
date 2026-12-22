@@ -12,9 +12,9 @@ import {
 describe('resolveToolAutoApprovalDecision skill_lookup', () => {
     it.each([
         'skill_lookup',
-        'hapi_skill_lookup',
-        'happy__skill_lookup',
-        'mcp__hapi__skill_lookup'
+        'dugong_skill_lookup',
+        'dugong__skill_lookup',
+        'mcp__dugong__skill_lookup'
     ])('auto-approves the exact read-only HAPI tool name %s', (toolName) => {
         expect(resolveToolAutoApprovalDecision(
             'default',
@@ -48,8 +48,8 @@ describe('resolveToolAutoApprovalDecision skill_lookup', () => {
 describe('resolveToolAutoApprovalDecision ping_peer', () => {
     it.each([
         'ping_peer',
-        'mcp__hapi__ping_peer',
-        'hapi_ping_peer',
+        'mcp__dugong__ping_peer',
+        'dugong_ping_peer',
         'Ping Peer Session'
     ])('does not auto-approve %s in default mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
@@ -57,8 +57,8 @@ describe('resolveToolAutoApprovalDecision ping_peer', () => {
 
     it.each([
         'ping_peer',
-        'mcp__hapi__ping_peer',
-        'hapi_ping_peer',
+        'mcp__dugong__ping_peer',
+        'dugong_ping_peer',
         'Ping Peer Session'
     ])('does not auto-approve %s in read-only mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('read-only', toolName, 'call-1')).toBeNull()
@@ -73,8 +73,8 @@ describe('resolveToolAutoApprovalDecision ping_peer', () => {
 describe('resolveToolAutoApprovalDecision inspect_peer', () => {
     it.each([
         'inspect_peer',
-        'mcp__hapi__inspect_peer',
-        'hapi_inspect_peer',
+        'mcp__dugong__inspect_peer',
+        'dugong_inspect_peer',
         'Inspect Peer Session'
     ])('does not auto-approve %s in default mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBeNull()
@@ -82,8 +82,8 @@ describe('resolveToolAutoApprovalDecision inspect_peer', () => {
 
     it.each([
         'inspect_peer',
-        'mcp__hapi__inspect_peer',
-        'hapi_inspect_peer',
+        'mcp__dugong__inspect_peer',
+        'dugong_inspect_peer',
         'Inspect Peer Session'
     ])('does not auto-approve %s in read-only mode', (toolName) => {
         expect(resolveToolAutoApprovalDecision('read-only', toolName, 'call-1')).toBeNull()
@@ -93,9 +93,9 @@ describe('resolveToolAutoApprovalDecision inspect_peer', () => {
 describe('resolveToolAutoApprovalDecision list_peers', () => {
     it.each([
         'list_peers',
-        'hapi_list_peers',
-        'happy__list_peers',
-        'mcp__hapi__list_peers',
+        'dugong_list_peers',
+        'dugong__list_peers',
+        'mcp__dugong__list_peers',
         'List Peer Sessions'
     ])('auto-approves the exact discovery tool name %s', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
@@ -113,9 +113,9 @@ describe('resolveToolAutoApprovalDecision list_peers', () => {
 describe('resolveToolAutoApprovalDecision submit_handoff', () => {
     it.each([
         'submit_handoff',
-        'hapi_submit_handoff',
-        'happy__submit_handoff',
-        'mcp__hapi__submit_handoff',
+        'dugong_submit_handoff',
+        'dugong__submit_handoff',
+        'mcp__dugong__submit_handoff',
         'Submit Task Handoff'
     ])('auto-approves the exact handoff tool name %s', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
@@ -133,9 +133,9 @@ describe('resolveToolAutoApprovalDecision submit_handoff', () => {
 describe('resolveToolAutoApprovalDecision memory_read', () => {
     it.each([
         'memory_read',
-        'hapi_memory_read',
-        'happy__memory_read',
-        'mcp__hapi__memory_read',
+        'dugong_memory_read',
+        'dugong__memory_read',
+        'mcp__dugong__memory_read',
         'Read Memory'
     ])('auto-approves the exact read-only memory tool name %s', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')
@@ -149,9 +149,9 @@ describe('resolveToolAutoApprovalDecision memory_read', () => {
 describe('resolveToolAutoApprovalDecision report_progress', () => {
     it.each([
         'report_progress',
-        'hapi_report_progress',
-        'happy__report_progress',
-        'mcp__hapi__report_progress',
+        'dugong_report_progress',
+        'dugong__report_progress',
+        'mcp__dugong__report_progress',
         'Report Task Progress'
     ])('auto-approves the exact task progress tool name %s', (toolName) => {
         expect(resolveToolAutoApprovalDecision('default', toolName, 'call-1')).toBe('approved')

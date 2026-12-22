@@ -13,7 +13,7 @@ const fixtureImage = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(`
         <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#7c3aed"/><stop offset="1" stop-color="#06b6d4"/></linearGradient></defs>
         <rect width="480" height="240" rx="28" fill="url(#g)"/>
         <circle cx="90" cy="120" r="52" fill="white" fill-opacity=".85"/>
-        <text x="165" y="112" fill="white" font-family="system-ui" font-size="28" font-weight="700">HAPI export</text>
+        <text x="165" y="112" fill="white" font-family="system-ui" font-size="28" font-weight="700">dugong export</text>
         <text x="165" y="148" fill="white" font-family="system-ui" font-size="18">image attachment fixture</text>
     </svg>
 `)
@@ -30,7 +30,7 @@ const markdown = `## Complex response fixture
 
 ## ✅ AList 的 frp 和 Caddy 配置已彻底移除
 
-This paragraph contains **bold text**, *emphasis*, ~~strikethrough~~, inline \`code\`, a [safe link](https://example.com), 中文内容，以及一段足够长的文字，用于验证换行、行高和宽屏导出效果是否与原始 HAPI 页面保持一致。
+This paragraph contains **bold text**, *emphasis*, ~~strikethrough~~, inline \`code\`, a [safe link](https://example.com), 中文内容，以及一段足够长的文字，用于验证换行、行高和宽屏导出效果是否与原始 dugong 页面保持一致。
 
 > A multi-line blockquote used to verify borders, indentation, colors, and wrapping.  \n> 第二行引用包含中文。
 
@@ -118,11 +118,11 @@ function App() {
                         <div className={getUserBubbleClassName()}>
                             <UserBubbleContent text={'这个失败不用说吧：`bun run test` was also attempted. The Web suite passes, but the complete repository run is currently blocked on Windows by unrelated tests.\n第二行用于验证换行。'} />
                             <div className="hapi-share-media-grid mt-3 flex flex-wrap gap-2" data-hapi-image-count="2">
-                                <button type="button" title="Click to zoom" data-image-preview-trigger="" data-image-preview-label="HAPI landscape export fixture" className="overflow-hidden rounded-xl">
-                                    <img className="max-h-60" src={fixtureImage} alt="HAPI landscape export fixture" />
+                                <button type="button" title="Click to zoom" data-image-preview-trigger="" data-image-preview-label="dugong landscape export fixture" className="overflow-hidden rounded-xl">
+                                    <img className="max-h-60" src={fixtureImage} alt="dugong landscape export fixture" />
                                 </button>
-                                <button type="button" title="Click to zoom" data-image-preview-trigger="" data-image-preview-label="HAPI portrait export fixture" className="overflow-hidden rounded-xl">
-                                    <img className="max-h-60" src={portraitFixtureImage} alt="HAPI portrait export fixture" />
+                                <button type="button" title="Click to zoom" data-image-preview-trigger="" data-image-preview-label="dugong portrait export fixture" className="overflow-hidden rounded-xl">
+                                    <img className="max-h-60" src={portraitFixtureImage} alt="dugong portrait export fixture" />
                                 </button>
                             </div>
                         </div>
@@ -143,7 +143,7 @@ function App() {
             </main>
             <ShareTurnDialog
                 isOpen={open}
-                title="Complex HAPI turn"
+                title="Complex dugong turn"
                 metadataItems={metadataItems}
                 sourceSnapshots={snapshots}
                 sourceContentWidth={sourceRef.current?.getBoundingClientRect().width ?? null}

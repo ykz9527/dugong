@@ -1,5 +1,6 @@
 import { render } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
+import { isChangeTitleToolName } from '@/chat/reducerTools'
 import { formatTerminalCommandTitle, getToolPresentation } from '@/components/ToolCard/knownTools'
 
 describe('formatTerminalCommandTitle', () => {
@@ -56,6 +57,19 @@ describe('formatTerminalCommandTitle', () => {
         })
 
         expect(presentation.title).toBe('ls')
+    })
+})
+
+describe('getToolPresentation — hub MCP tools', () => {
+    const present = (toolName: string) => getToolPresentation({
+        toolName, input: {}, result: null, childrenCount: 0, description: null, metadata: null
+    }).title
+
+    it('gives a tool recorded under the old server name the same card', () => {
+        expect(present('mcp__hapi__display_image')).toBe('MCP: dugong Display Image')
+        expect(present('mcp__hapi__memory_write')).toBe(present('mcp__dugong__memory_write'))
+        expect(isChangeTitleToolName('mcp__hapi__change_title')).toBe(true)
+        expect(isChangeTitleToolName('mcp__dugong__change_title')).toBe(true)
     })
 })
 

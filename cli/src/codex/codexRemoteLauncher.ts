@@ -497,7 +497,7 @@ class CodexRemoteLauncher extends RemoteLauncherBase {
         };
 
         const isHapiChangeTitleToolName = (toolName: string | null): boolean => {
-            return toolName === 'mcp__hapi__change_title';
+            return toolName === 'mcp__dugong__change_title';
         };
 
         const sendTitleSummary = (title: string): void => {
@@ -2091,7 +2091,7 @@ class CodexRemoteLauncher extends RemoteLauncherBase {
             await appServerClient.connect();
             await appServerClient.initialize({
                 clientInfo: {
-                    name: 'hapi-codex-client',
+                    name: 'dugong-codex-client',
                     version: '1.0.0'
                 },
                 capabilities: {
@@ -3671,7 +3671,7 @@ class CodexRemoteLauncher extends RemoteLauncherBase {
         await appServerClient.connect();
         await appServerClient.initialize({
             clientInfo: {
-                name: 'hapi-codex-client',
+                name: 'dugong-codex-client',
                 version: '1.0.0'
             },
             capabilities: {

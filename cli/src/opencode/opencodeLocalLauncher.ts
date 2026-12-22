@@ -11,7 +11,7 @@ import type { OpencodeHookServer } from './utils/startOpencodeHookServer';
 import { createOpencodeStorageScanner, type OpencodeStorageScannerHandle } from './utils/opencodeStorageScanner';
 import { isUsableToolInput, parseToolCall, parseToolResult } from './utils/opencodeLocalToolParse';
 import { randomUUID } from 'node:crypto';
-import { isObject } from '@hapi/protocol';
+import { HUB_MCP_SERVER_NAME, isObject } from '@hapi/protocol';
 import { join } from 'node:path';
 import { configuration } from '@/configuration';
 import type { PermissionCompletion } from '@/modules/common/permission/BasePermissionHandler';
@@ -191,13 +191,13 @@ export async function opencodeLocalLauncher(
             skillLookup: { workingDirectory: session.path, flavor: 'opencode' }
         });
         happyServer = bridge.server;
-        logger.debug(`[opencode-local]: Started hapi MCP server at ${happyServer.url}`);
+        logger.debug(`[opencode-local]: Started dugong MCP server at ${happyServer.url}`);
 
         // Generate opencode.json config with MCP server and instructions
-        const { configPath } = ensureOpencodeConfig(opencodeConfigDir, bridge.mcpServers.hapi, getTitleInstruction());
+        const { configPath } = ensureOpencodeConfig(opencodeConfigDir, bridge.mcpServers[HUB_MCP_SERVER_NAME], getTitleInstruction());
         opencodeConfigPath = configPath;
     } catch (error) {
-        logger.debug('[opencode-local]: Failed to start hapi MCP server (change_title will be unavailable)', error);
+        logger.debug('[opencode-local]: Failed to start dugong MCP server (change_title will be unavailable)', error);
     }
 
     const launcher = new BaseLocalLauncher({
@@ -586,7 +586,7 @@ export async function opencodeLocalLauncher(
         }
         if (happyServer) {
             happyServer.stop();
-            logger.debug('[opencode-local]: Stopped hapi MCP server');
+            logger.debug('[opencode-local]: Stopped dugong MCP server');
         }
     }
 }

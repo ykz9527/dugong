@@ -335,7 +335,7 @@ function parseVoiceAgentMap(): Record<string, string> {
 }
 
 /**
- * Find an existing "Hapi Voice Assistant" agent
+ * Find an existing "dugong Voice Assistant" agent
  */
 async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAME): Promise<string | null> {
     try {
@@ -362,7 +362,7 @@ async function findHapiAgent(apiKey: string, agentName: string = VOICE_AGENT_NAM
 }
 
 /**
- * Create a new "Hapi Voice Assistant" agent
+ * Create a new "dugong Voice Assistant" agent
  */
 async function createHapiAgent(apiKey: string): Promise<string | null> {
     return createNamedHapiAgent(apiKey, VOICE_AGENT_NAME)
@@ -404,7 +404,7 @@ async function createNamedHapiAgent(apiKey: string, agentName: string, voiceId?:
 }
 
 /**
- * Get or create agent ID - finds existing or creates new "Hapi Voice Assistant" agent
+ * Get or create agent ID - finds existing or creates new "dugong Voice Assistant" agent
  */
 async function getOrCreateAgentId(apiKey: string): Promise<string | null> {
     return getOrCreateAgentIdForVoice(apiKey)

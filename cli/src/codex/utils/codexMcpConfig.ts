@@ -138,8 +138,8 @@ export function buildCodexHookConfigArgs(port: number, token: string): string[] 
  * Build -c arguments for MCP server configuration.
  *
  * Generates arguments like:
- *   -c 'mcp_servers.hapi.command="hapi"'
- *   -c 'mcp_servers.hapi.args=['mcp', '--url', 'http://...']'
+ *   -c 'mcp_servers.dugong.command="dugong"'
+ *   -c 'mcp_servers.dugong.args=['mcp', '--url', 'http://...']'
  *
  * @param mcpServers - Map of server name to server config
  * @returns Array of CLI arguments to pass to codex

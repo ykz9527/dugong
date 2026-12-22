@@ -10,7 +10,7 @@ describe('getAgySystemPromptAppend', () => {
         expect(prompt).toContain('"display_image"');
         expect(prompt).toContain('inspect_peer');
         expect(prompt).toContain('skill_lookup');
-        expect(prompt).toContain('/sessions/<id> is a HAPI hub path');
+        expect(prompt).toContain('/sessions/<id> is a dugong hub path');
         expect(prompt).not.toContain('change_title');
     });
 
@@ -22,7 +22,7 @@ describe('getAgySystemPromptAppend', () => {
 
     it('exposes only the bugfix progress tool instruction in bugfix sandbox mode', () => {
         const prompt = getAgySystemPromptAppend({}, { bugfix: true });
-        expect(prompt).toContain('mcp_hapi_bug_report_progress');
+        expect(prompt).toContain('mcp_dugong_bug_report_progress');
         expect(prompt).not.toContain('display_image');
         expect(prompt).not.toContain('inspect_peer');
         expect(prompt).not.toContain('ping_peer');
@@ -37,16 +37,16 @@ describe('getAgySystemPromptAppend', () => {
     });
 
     it('appends lightweight submit_handoff and task memory guidance only on regular pilot sessions', () => {
-        expect(getAgySystemPromptAppend({})).not.toContain('mcp_hapi_submit_handoff');
-        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_hapi_submit_handoff');
-        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_hapi_report_progress');
-        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' }, { bugfix: true })).not.toContain('mcp_hapi_submit_handoff');
+        expect(getAgySystemPromptAppend({})).not.toContain('mcp_dugong_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_dugong_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).toContain('mcp_dugong_report_progress');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' }, { bugfix: true })).not.toContain('mcp_dugong_submit_handoff');
         const memIndex = '- [repo] no-rgba — Use design tokens';
-        expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex })).toContain('mcp_hapi_memory_read');
+        expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex })).toContain('mcp_dugong_memory_read');
         expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex })).toContain(memIndex);
         expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex }, { bugfix: true })).not.toContain(memIndex);
         setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
-        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).not.toContain('mcp_hapi_submit_handoff');
+        expect(getAgySystemPromptAppend({ DUGONG_PILOT_HANDOFF: '1' })).not.toContain('mcp_dugong_submit_handoff');
         expect(getAgySystemPromptAppend({ DUGONG_TASK_MEMORY_INDEX: memIndex })).not.toContain('Repository & task memories (pilot)');
     });
 });

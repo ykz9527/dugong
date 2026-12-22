@@ -51,6 +51,18 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         harness.callTool.mockClear()
     })
 
+    it('describes every tool without the product\'s former names', async () => {
+        await runHappyMcpStdioBridge(['--url', 'http://127.0.0.1:43006', '--tools', [
+            'change_title', 'display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer',
+            'submit_handoff', 'memory_read', 'report_progress', 'skill_lookup'
+        ].join(',')])
+
+        expect(harness.configs.size).toBe(11)
+        for (const config of harness.configs.values()) {
+            expect(JSON.stringify([config.title, config.description])).not.toMatch(/hapi|pitwall/i)
+        }
+    })
+
     it('describes display_image as user output rather than image input', async () => {
         await runHappyMcpStdioBridge([
             '--url',

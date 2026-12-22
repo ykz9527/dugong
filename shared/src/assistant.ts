@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { normalizeWorkspacePath } from './workspaceUser'
 import { AttachmentMetadataSchema } from './schemas'
+import { canonicalHubMcpToolId, hubMcpToolName, isHubMcpServerName, toHubMcpToolId } from './hubMcp'
 import { isObject } from './utils'
 
 /**
@@ -261,7 +262,7 @@ export type SetAssistantMachineRequest = z.infer<typeof SetAssistantMachineReque
 
 /**
  * The assistant's tools that act on other work: each asks the person first.
- * Bare names; Claude sees them as `mcp__hapi__<name>`.
+ * Bare names; Claude sees them as `mcp__dugong__<name>`.
  */
 export const ASSISTANT_CONFIRM_TOOLS = ['ping_peer', 'task_start', 'task_cancel', 'task_move', 'peer_respond'] as const
 export type AssistantConfirmTool = typeof ASSISTANT_CONFIRM_TOOLS[number]
@@ -275,7 +276,7 @@ export type AssistantConfirmTool = typeof ASSISTANT_CONFIRM_TOOLS[number]
 export const ASSISTANT_ALWAYS_ASK_TOOLS = ['peer_respond'] as const satisfies readonly AssistantConfirmTool[]
 
 export function toAssistantToolId(name: string): string {
-    return `mcp__hapi__${name}`
+    return toHubMcpToolId(name)
 }
 
 function isAlwaysAskName(name: string): boolean {
@@ -284,21 +285,21 @@ function isAlwaysAskName(name: string): boolean {
 
 /** A confirm-first tool the person may say yes to for good. */
 export function isAssistantGrantableTool(toolId: string): boolean {
-    return ASSISTANT_CONFIRM_TOOLS.some((name) => !isAlwaysAskName(name) && toAssistantToolId(name) === toolId)
+    return ASSISTANT_CONFIRM_TOOLS.some((name) => !isAlwaysAskName(name) && toAssistantToolId(name) === canonicalHubMcpToolId(toolId))
 }
 
 export function isAssistantAlwaysAskTool(toolId: string): boolean {
-    return ASSISTANT_ALWAYS_ASK_TOOLS.some((name) => toAssistantToolId(name) === toolId)
+    return ASSISTANT_ALWAYS_ASK_TOOLS.some((name) => toAssistantToolId(name) === canonicalHubMcpToolId(toolId))
 }
 
 /**
- * The `mcp__hapi__<name>` id of the hub tool a permission request is for, or
+ * The `mcp__dugong__<name>` id of the hub tool a permission request is for, or
  * null when it is not one. Claude names the tool that way already; Codex
  * names it bare and carries the server in the request input.
  */
 export function assistantRequestToolId(tool: string, input: unknown): string | null {
-    if (tool.startsWith('mcp__hapi__')) return tool
-    if (isObject(input) && input.serverName === 'hapi') return toAssistantToolId(tool)
+    if (hubMcpToolName(tool) !== null) return canonicalHubMcpToolId(tool)
+    if (isObject(input) && isHubMcpServerName(input.serverName)) return toAssistantToolId(tool)
     return null
 }
 

@@ -24,7 +24,7 @@ export async function runCli(): Promise<void> {
     if (command.requiresRuntimeAssets) {
         const { ensureRuntimeAssets } = await import('@/runtime/assets')
         await ensureRuntimeAssets()
-        logger.debug('Starting hapi CLI with args: ', process.argv)
+        logger.debug('Starting dugong CLI with args: ', process.argv)
     }
 
     await command.run(context)

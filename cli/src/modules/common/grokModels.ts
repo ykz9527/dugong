@@ -181,7 +181,7 @@ async function runGrokModelsProbe(cwd: string): Promise<ListGrokModelsForCwdResp
                 terminal: false,
                 _meta: { parameterizedModelPicker: true }
             },
-            clientInfo: { name: 'hapi-grok-models', version: packageJson.version }
+            clientInfo: { name: 'dugong-grok-models', version: packageJson.version }
         }, { timeoutMs: PROBE_TIMEOUT_MS })
         const parsed = parseGrokInitializeModels(response)
         if (parsed.availableModels.length > 0) {

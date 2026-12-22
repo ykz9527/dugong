@@ -1,5 +1,5 @@
 /**
- * Telegram Bot for HAPI
+ * Telegram Bot for dugong
  *
  * Simplified bot that only handles notifications (permission requests and ready events).
  * All interactive features are handled by the Telegram Mini App.
@@ -25,7 +25,7 @@ export interface HappyBotConfig {
 }
 
 /**
- * HAPI Telegram Bot - Notification-only mode
+ * dugong Telegram Bot - Notification-only mode
  */
 export class HappyBot implements NotificationChannel {
     private bot: Bot<BotContext>
@@ -69,17 +69,17 @@ export class HappyBot implements NotificationChannel {
     async start(): Promise<void> {
         if (this.isRunning) return
 
-        console.log('[HAPIBot] Starting Telegram bot...')
+        console.log('[dugong bot] Starting Telegram bot...')
         this.isRunning = true
 
         // Start polling (long-running, resolves when polling stops)
         this.bot.start({
             onStart: (botInfo) => {
-                console.log(`[HAPIBot] Bot @${botInfo.username} started`)
+                console.log(`[dugong bot] Bot @${botInfo.username} started`)
             }
         }).catch((error) => {
             this.isRunning = false
-            console.error('[HAPIBot] Telegram bot polling failed:', error instanceof Error ? error.message : error)
+            console.error('[dugong bot] Telegram bot polling failed:', error instanceof Error ? error.message : error)
         })
     }
 
@@ -89,7 +89,7 @@ export class HappyBot implements NotificationChannel {
     async stop(): Promise<void> {
         if (!this.isRunning) return
 
-        console.log('[HAPIBot] Stopping Telegram bot...')
+        console.log('[dugong bot] Stopping Telegram bot...')
 
         await this.bot.stop()
         this.isRunning = false
@@ -101,7 +101,7 @@ export class HappyBot implements NotificationChannel {
     private setupMiddleware(): void {
         // Error handling middleware
         this.bot.catch((err) => {
-            console.error('[HAPIBot] Error:', err.message)
+            console.error('[dugong bot] Error:', err.message)
         })
     }
 
@@ -232,7 +232,7 @@ export class HappyBot implements NotificationChannel {
                     { reply_markup: keyboard }
                 )
             } catch (error) {
-                console.error(`[HAPIBot] Failed to send ready notification to chat ${chatId}:`, error)
+                console.error(`[dugong bot] Failed to send ready notification to chat ${chatId}:`, error)
             }
         }
     }
@@ -259,7 +259,7 @@ export class HappyBot implements NotificationChannel {
                     reply_markup: keyboard
                 })
             } catch (error) {
-                console.error(`[HAPIBot] Failed to send notification to chat ${chatId}:`, error)
+                console.error(`[dugong bot] Failed to send notification to chat ${chatId}:`, error)
             }
         }
     }
@@ -289,7 +289,7 @@ export class HappyBot implements NotificationChannel {
                     reply_markup: keyboard
                 })
             } catch (error) {
-                console.error(`[HAPIBot] Failed to send task notification to chat ${chatId}:`, error)
+                console.error(`[dugong bot] Failed to send task notification to chat ${chatId}:`, error)
             }
         }
     }

@@ -197,7 +197,7 @@ vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
     buildHapiMcpBridge: async () => ({
         server: { stop: () => {} },
         mcpServers: {
-            hapi: { command: 'hapi', args: ['mcp', '--url', 'http://127.0.0.1:1/'] },
+            dugong: { command: 'hapi', args: ['mcp', '--url', 'http://127.0.0.1:1/'] },
         },
     }),
 }));

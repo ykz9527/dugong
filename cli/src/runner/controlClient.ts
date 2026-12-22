@@ -150,7 +150,7 @@ export async function checkIfRunnerRunningAndCleanupStaleState(): Promise<boolea
     return true;
   }
 
-  logger.debug('[RUNNER RUN] Runner PID not running or not a hapi process, cleaning up state');
+  logger.debug('[RUNNER RUN] Runner PID not running or not a dugong process, cleaning up state');
   await cleanupRunnerState();
   return false;
 }

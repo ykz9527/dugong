@@ -13,6 +13,6 @@ export const AWAIT_BACKGROUND_TASK_TOOL_DESCRIPTION = trimIdent(`
 `);
 
 export const AWAIT_BACKGROUND_TASK_PROMPT_CLAUDE = trimIdent(`
-    If you are about to end your reply while still waiting on a background command whose result you need before continuing (a long build, test or pipeline run you will follow up on, e.g. by restarting a preview and taking screenshots), call "mcp__hapi__await_background_task" with its background task id right before you stop. That keeps the task in "running" on the task list instead of sending it to review. The wait is released when the command exits or when you start your next reply; call it again if you go back to waiting.
+    If you are about to end your reply while still waiting on a background command whose result you need before continuing (a long build, test or pipeline run you will follow up on, e.g. by restarting a preview and taking screenshots), call "mcp__dugong__await_background_task" with its background task id right before you stop. That keeps the task in "running" on the task list instead of sending it to review. The wait is released when the command exits or when you start your next reply; call it again if you go back to waiting.
     Do not call it for processes you leave running for the user, such as preview or dev servers and watchers: those never finish, and the task should go to review.
 `);

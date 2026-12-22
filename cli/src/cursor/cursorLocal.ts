@@ -11,11 +11,11 @@ export function filterResumeSubcommand(args: string[]): string[] {
     }
 
     if (args.length > 1 && !args[1].startsWith('-')) {
-        logger.debug(`[CursorLocal] Filtered 'resume ${args[1]}' - session managed by hapi`);
+        logger.debug(`[CursorLocal] Filtered 'resume ${args[1]}' - session managed by dugong`);
         return args.slice(2);
     }
 
-    logger.debug(`[CursorLocal] Filtered 'resume' - session managed by hapi`);
+    logger.debug(`[CursorLocal] Filtered 'resume' - session managed by dugong`);
     return args.slice(1);
 }
 

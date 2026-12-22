@@ -285,7 +285,7 @@ describe('AcpPermissionHandler dugong session grants and the task assistant', ()
             ...commandRequest,
             id,
             toolCallId: `call_${id}`,
-            title: `Run mcp_hapi_${tool}`,
+            title: `Run mcp_dugong_${tool}`,
             kind: 'other',
             rawInput: { taskId: 't-1' }
         })
@@ -302,14 +302,14 @@ describe('AcpPermissionHandler dugong session grants and the task assistant', ()
     it('keeps a hub tool ask open at the end of a turn and cancels it on abort', async () => {
         const { client, handler } = setupWithHandler('request-review', { ...AGY_RULES, assistant: true })
 
-        const kept = handler.askHapiTool('mcp__hapi__task_move', { taskId: 't-1' })
+        const kept = handler.askHapiTool('mcp__dugong__task_move', { taskId: 't-1' })
         await handler.cancelAll('Prompt finished', { keepHapiAsks: true })
         const [keptId] = Object.keys(requests(client))
-        expect(requests(client)[keptId!]).toMatchObject({ tool: 'mcp__hapi__task_move' })
+        expect(requests(client)[keptId!]).toMatchObject({ tool: 'mcp__dugong__task_move' })
         await respond(client, { id: keptId, approved: true, decision: 'approved' })
         await expect(kept).resolves.toMatchObject({ status: 'approved', decision: 'approved' })
 
-        const aborted = handler.askHapiTool('mcp__hapi__task_cancel', { taskId: 't-2' })
+        const aborted = handler.askHapiTool('mcp__dugong__task_cancel', { taskId: 't-2' })
         await handler.cancelAll('User aborted')
         await expect(aborted).rejects.toThrow('User aborted')
     })

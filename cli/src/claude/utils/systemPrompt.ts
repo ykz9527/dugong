@@ -12,15 +12,15 @@ import { ASSISTANT_SYSTEM_PROMPT, getAssistantRole } from "../assistantRole";
  * Base system prompt shared across all configurations
  */
 const BASE_SYSTEM_PROMPT = (() => trimIdent(`
-    Use the title tool sparingly. For a new chat, call the tool "mcp__hapi__change_title" once after the user's initial request is clear, and set a concise task title. Do not rename the chat for routine progress, substeps, implementation details, or a slightly better wording. Rename only when the user's primary objective changes substantially and the existing title would be misleading.
+    Use the title tool sparingly. For a new chat, call the tool "mcp__dugong__change_title" once after the user's initial request is clear, and set a concise task title. Do not rename the chat for routine progress, substeps, implementation details, or a slightly better wording. Rename only when the user's primary objective changes substantially and the existing title would be misleading.
     ${DISPLAY_IMAGE_PROMPT_CLAUDE}
     ${DISPLAY_VIDEO_PROMPT_CLAUDE}
     ${DISPLAY_MEDIA_PROMPT_CLAUDE}
     ${AWAIT_BACKGROUND_TASK_PROMPT_CLAUDE}
     ${buildSessionCitationSteerInstruction({
-        inspectTool: 'mcp__hapi__inspect_peer',
-        pingTool: 'mcp__hapi__ping_peer',
-        listPeersTool: 'mcp__hapi__list_peers',
+        inspectTool: 'mcp__dugong__inspect_peer',
+        pingTool: 'mcp__dugong__ping_peer',
+        listPeersTool: 'mcp__dugong__list_peers',
     })}
 `))();
 
@@ -48,8 +48,8 @@ export function getSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
     const withRole = getAssistantRole()
         ? base + '\n\n' + ASSISTANT_SYSTEM_PROMPT
         : withTaskMemoryInstruction(
-            withPilotHandoffInstruction(base, 'mcp__hapi__submit_handoff', env),
-            'mcp__hapi__memory_read',
+            withPilotHandoffInstruction(base, 'mcp__dugong__submit_handoff', env),
+            'mcp__dugong__memory_read',
             env
         );
     return withSessionSummaryInstruction(withRole, env);

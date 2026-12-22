@@ -89,7 +89,7 @@ export interface CreateAgentResult {
 }
 
 /**
- * Find an existing "Hapi Voice Assistant" agent using the provided API key.
+ * Find an existing "dugong Voice Assistant" agent using the provided API key.
  */
 export async function findHapiAgent(apiKey: string): Promise<FindAgentResult> {
     try {
@@ -125,7 +125,7 @@ export async function findHapiAgent(apiKey: string): Promise<FindAgentResult> {
 }
 
 /**
- * Create or update the "Hapi Voice Assistant" agent with our default configuration.
+ * Create or update the "dugong Voice Assistant" agent with our default configuration.
  */
 export async function createOrUpdateHapiAgent(apiKey: string): Promise<CreateAgentResult> {
     try {

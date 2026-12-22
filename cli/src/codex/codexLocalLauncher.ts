@@ -94,7 +94,7 @@ export async function codexLocalLauncher(session: CodexSession): Promise<'switch
         ...(getAssistantRole() ? { assistant: true } : {}),
         skillLookup: { workingDirectory: effectiveCodexCwd, flavor: 'codex' }
     });
-    logger.debug(`[codex-local]: Started hapi MCP bridge server at ${happyServer.url}`);
+    logger.debug(`[codex-local]: Started dugong MCP bridge server at ${happyServer.url}`);
 
     const reportTranscriptSyncFailure = (transcriptPath: string, error: unknown): void => {
         const detail = error instanceof Error ? error.message : String(error);
@@ -501,6 +501,6 @@ export async function codexLocalLauncher(session: CodexSession): Promise<'switch
         if (!hookReady) {
             logger.debug('[codex-local]: SessionStart hook did not provide transcript path before shutdown');
         }
-        logger.debug('[codex-local]: Stopped hapi MCP bridge server');
+        logger.debug('[codex-local]: Stopped dugong MCP bridge server');
     }
 }

@@ -43,7 +43,7 @@ describe('createAssistantToolGate', () => {
     it('asks about peer_respond every time, whatever the mode or grants', async () => {
         const s = setup({ alwaysProceed: true, granted: true })
         const result = s.gate('peer_respond', { requestId: 'r' }, s.run)
-        await vi.waitFor(() => expect(s.asked).toEqual([{ toolId: 'mcp__hapi__peer_respond', input: { requestId: 'r' } }]))
+        await vi.waitFor(() => expect(s.asked).toEqual([{ toolId: 'mcp__dugong__peer_respond', input: { requestId: 'r' } }]))
         s.answer({ status: 'approved' })
         expect(await result).toEqual(done('moved'))
     })

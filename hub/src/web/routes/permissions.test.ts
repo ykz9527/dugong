@@ -72,34 +72,34 @@ const approve = async (sessionId: string, body: Record<string, unknown>) =>
 describe('permission approval on a task assistant session', () => {
     it('records "allow for session" from Claude as a standing grant', async () => {
         addSession('claude-assistant', { path: '/a', host: 'h', role: 'assistant', workspaceUserId: 'alice' }, {
-            tool: 'mcp__hapi__ping_peer', arguments: {}
+            tool: 'mcp__dugong__ping_peer', arguments: {}
         })
 
-        const res = await approve('claude-assistant', { allowTools: ['mcp__hapi__ping_peer', 'Bash(ls)'] })
+        const res = await approve('claude-assistant', { allowTools: ['mcp__dugong__ping_peer', 'Bash(ls)'] })
 
         expect(res.status).toBe(200)
-        expect(grants).toEqual([{ workspaceUserId: 'alice', tools: ['mcp__hapi__ping_peer'] }])
+        expect(grants).toEqual([{ workspaceUserId: 'alice', tools: ['mcp__dugong__ping_peer'] }])
         expect(approvals[0]?.allowTools).toEqual(['Bash(ls)'])
     })
 
     it('records "yes, for session" from Codex as a standing grant and passes on a plain yes', async () => {
         addSession('codex-assistant', { path: '/a', host: 'h', flavor: 'codex', role: 'assistant', workspaceUserId: 'alice' }, {
-            tool: 'task_start', arguments: { serverName: 'hapi', message: 'Allow?' }
+            tool: 'task_start', arguments: { serverName: 'dugong', message: 'Allow?' }
         })
 
         const res = await approve('codex-assistant', { decision: 'approved_for_session' })
 
         expect(res.status).toBe(200)
-        expect(grants).toEqual([{ workspaceUserId: 'alice', tools: ['mcp__hapi__task_start'] }])
+        expect(grants).toEqual([{ workspaceUserId: 'alice', tools: ['mcp__dugong__task_start'] }])
         expect(approvals[0]?.decision).toBe('approved')
     })
 
     it('records nothing for a tool that is not grantable, or a session that is not an assistant', async () => {
         addSession('codex-assistant', { path: '/a', host: 'h', flavor: 'codex', role: 'assistant', workspaceUserId: 'alice' }, {
-            tool: 'memory_read', arguments: { serverName: 'hapi' }
+            tool: 'memory_read', arguments: { serverName: 'dugong' }
         })
         addSession('codex-task', { path: '/a', host: 'h', flavor: 'codex' }, {
-            tool: 'task_start', arguments: { serverName: 'hapi' }
+            tool: 'task_start', arguments: { serverName: 'dugong' }
         })
 
         await approve('codex-assistant', { decision: 'approved_for_session' })
@@ -111,13 +111,13 @@ describe('permission approval on a task assistant session', () => {
 
     it('never records peer_respond, and never lets it through for the session', async () => {
         addSession('claude-assistant', { path: '/a', host: 'h', role: 'assistant', workspaceUserId: 'alice' }, {
-            tool: 'mcp__hapi__peer_respond', arguments: {}
+            tool: 'mcp__dugong__peer_respond', arguments: {}
         })
         addSession('codex-assistant', { path: '/a', host: 'h', flavor: 'codex', role: 'assistant', workspaceUserId: 'alice' }, {
-            tool: 'peer_respond', arguments: { serverName: 'hapi' }
+            tool: 'peer_respond', arguments: { serverName: 'dugong' }
         })
 
-        await approve('claude-assistant', { allowTools: ['mcp__hapi__peer_respond'] })
+        await approve('claude-assistant', { allowTools: ['mcp__dugong__peer_respond'] })
         await approve('codex-assistant', { decision: 'approved_for_session' })
 
         expect(grants).toEqual([])

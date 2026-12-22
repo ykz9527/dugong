@@ -56,7 +56,7 @@ export default {
   'login.server.description': 'Origin for the API and live updates.',
   'login.server.current': 'Current:',
   'login.server.origin': 'Hub origin',
-  'login.server.placeholder': 'https://hapi.example.com',
+  'login.server.placeholder': 'https://dugong.example.com',
   'login.server.hint': 'http or https only. Paths are ignored.',
   'login.server.required': 'Set a hub URL before signing in.',
   'login.server.useSameOrigin': 'Use same origin',
