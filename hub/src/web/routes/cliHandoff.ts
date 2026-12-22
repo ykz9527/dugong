@@ -91,12 +91,7 @@ export function createCliHandoffRoutes(options: {
 
         // Clear any in-flight self-reported progress once the handoff is delivered.
         const cleared = options.store.tasks.setProgress(task.id, task.namespace, null)
-        let refreshed = cleared ?? options.store.tasks.get(task.id) ?? task
-        // A conversation card resting in `ready` enters `review` once a handoff is submitted.
-        const spawnKind = (refreshed.spawn as { kind?: unknown } | null)?.kind
-        if (spawnKind === 'conversation' && refreshed.column === 'ready') {
-            refreshed = options.store.tasks.move(refreshed.id, refreshed.namespace, 'review') ?? refreshed
-        }
+        const refreshed = cleared ?? options.store.tasks.get(task.id) ?? task
         options.publish?.(buildHydratedTaskUpdatedEvent(options.store, refreshed, options.isReviewing))
 
         return c.json({ handoff }, 201)

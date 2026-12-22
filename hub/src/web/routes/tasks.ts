@@ -538,15 +538,12 @@ export function createTasksRoutes(options: {
             ...(nextSpawn !== undefined ? { spawn: nextSpawn } : {})
         }
 
-        let updated = store.tasks.update(resolved.row.id, c.get('namespace'), updatePayload)
+        const updated = store.tasks.update(resolved.row.id, c.get('namespace'), updatePayload)
         if (!updated) {
             return c.json({ error: 'Task not found' }, 404)
         }
         if (body.title !== undefined) {
             await getTaskOrchestrator()?.taskRenamed(updated)
-        }
-        if (kind !== undefined) {
-            updated = getTaskOrchestrator()?.syncTaskKind?.(updated.id) ?? updated
         }
         publish?.(buildHydratedTaskUpdatedEvent(store, updated, isReviewing))
 
@@ -950,7 +947,7 @@ export function createTasksRoutes(options: {
             ? store.taskHandoffs.decide(latest.id, 'accepted')
             : latest
 
-        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'ready' : 'done'
+        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
         const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
         if (!moved) {
             return c.json({ error: 'Task not found' }, 404)
@@ -1044,7 +1041,7 @@ export function createTasksRoutes(options: {
             : latest
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
-        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'ready' : 'done'
+        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
         if (current.column !== 'running' && current.column !== targetColumn) {
             current = store.tasks.move(resolved.row.id, namespace, targetColumn) ?? current
         }
