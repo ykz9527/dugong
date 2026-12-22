@@ -22,6 +22,9 @@ let app: Hono<WebAppEnv>
 let orchestrator: TaskOrchestrator | null
 let review: TaskReviewService | null
 let spawnImpl: (input: SpawnTaskSessionInput) => Promise<SpawnTaskSessionResult>
+let reopenImpl: (sessionId: string) => Promise<SpawnTaskSessionResult>
+let sentMessages: Array<{ sessionId: string; text: string }>
+let liveSessionIds: Set<string>
 let abortCalls: string[]
 let stopSessionCalls: Array<{ machineId: string; sessionId: string }>
 let stopSessionStatus: 'stopped' | 'already_gone' | 'still_alive'
@@ -74,7 +77,12 @@ const KNOWN_MACHINE = 'box-1'
 function fakeEngine(): SyncEngine {
     return {
         getMachine: (id: string) =>
-            id === KNOWN_MACHINE ? { id, namespace: 'default' } : undefined
+            id === KNOWN_MACHINE ? { id, namespace: 'default' } : undefined,
+        getSession: (id: string) =>
+            liveSessionIds.has(id) ? { id, namespace: 'default', active: true } : undefined,
+        sendMessage: async (sessionId: string, body: { text: string }) => {
+            sentMessages.push({ sessionId, text: body.text })
+        }
     } as unknown as SyncEngine
 }
 
@@ -138,11 +146,17 @@ beforeEach(() => {
     stopSessionStatus = 'stopped'
     seedSession('sess-1')
     spawnImpl = async () => ({ type: 'success', sessionId: 'sess-1' })
+    reopenImpl = async (sessionId) => ({ type: 'success', sessionId })
+    sentMessages = []
+    liveSessionIds = new Set()
     orchestrator = new TaskOrchestrator({
         store,
         getSession: (id) => (id === 'sess-1' ? { id, namespace: 'default', active: true } : null),
         spawnSession: async (input) => await spawnImpl(input),
-        sendMessage: async () => {},
+        reopenSession: async (sessionId) => await reopenImpl(sessionId),
+        sendMessage: async (sessionId, text) => {
+            sentMessages.push({ sessionId, text })
+        },
         abortSession: async (id) => { abortCalls.push(id) },
         stopSession: async (machineId, sessionId) => {
             stopSessionCalls.push({ machineId, sessionId })
@@ -709,6 +723,48 @@ describe('archive teardown', () => {
         // Asked before anything was stopped: the agent keeps its session.
         expect(stopSessionCalls).toHaveLength(0)
         expect(removeWorktreeCalls).toHaveLength(0)
+    })
+
+    it('keeps the worktree untouched when archiving or deleting a card whose path is shared with an active successor', async () => {
+        const oldCard = settledCard()
+        const successor = makeTask({ column: 'review', title: 'Successor handoff card' })
+        store.tasks.update(successor.id, 'default', {
+            branch: oldCard.branch,
+            worktreePath: oldCard.worktreePath
+        })
+        removeWorktreeImpl = async () => ({ outcome: 'dirty', changedFiles: 2 })
+
+        const archiveRes = await post(`/api/tasks/${oldCard.id}/archive`)
+        expect(archiveRes.status).toBe(200)
+        expect(store.tasks.get(oldCard.id)?.archivedAt).not.toBeNull()
+        expect(removeWorktreeCalls).toHaveLength(0)
+
+        const deleteRes = await app.request(`/api/tasks/${oldCard.id}`, { method: 'DELETE' })
+        expect(deleteRes.status).toBe(200)
+        expect(removeWorktreeCalls).toHaveLength(0)
+    })
+
+    it('unarchives and sends a commit/push followup via POST /tasks/:id/finish-worktree', async () => {
+        const task = settledCard()
+        store.tasks.archive(task.id, 'default')
+        const res = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'dirty' })
+        expect(res.status).toBe(200)
+        const updated = store.tasks.get(task.id)
+        expect(updated?.archivedAt).toBeNull()
+        expect(updated?.column).toBe('running')
+        expect(sentMessages).toHaveLength(1)
+        expect(sentMessages[0].sessionId).toBe('sess-1')
+        expect(sentMessages[0].text).toContain('未提交改动')
+    })
+
+    it('restores archived state when POST /tasks/:id/finish-worktree fails to resume', async () => {
+        const task = settledCard()
+        store.tasks.archive(task.id, 'default')
+        reopenImpl = async () => ({ type: 'error', message: 'runner offline' })
+
+        const res = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'unmerged' })
+        expect(res.status).toBe(409)
+        expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
     })
 
     it('refuses over uncommitted work before stopping a live run', async () => {

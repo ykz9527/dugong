@@ -8,6 +8,7 @@ import {
 } from '@hapi/protocol'
 import type { Store } from '../store'
 import { parseAstGrepJson, type AstGrepMatch } from '../sync/taskAutoReviewRules'
+import { collectActiveWorktreeKeys, isFinishedReclaimCandidate, normalizeWorktreePath } from '../sync/taskWorktreeReaper'
 
 /**
  * dugong 2.0 F11 deterministic repository hygiene scanner.
@@ -315,16 +316,20 @@ export async function scanRepositoryHygiene(input: {
     findings.push(...docsResult.findings)
 
     // 3. Reclaimable worktrees & stale review/blocked cards for this repo
-    const repoTasks = input.store.tasks
-        .list(input.namespace, { includeArchived: true })
-        .filter((task) => (assistantRepoKey(task.workdir) || task.workdir) === repoKey)
+    const allTasks = input.store.tasks.list(input.namespace, { includeArchived: true })
+    const activeWorktreeKeys = collectActiveWorktreeKeys(allTasks)
+    const repoTasks = allTasks.filter((task) => (assistantRepoKey(task.workdir) || task.workdir) === repoKey)
 
-    const reclaimable = repoTasks.filter((task) =>
-        Boolean(task.worktreePath && task.machineId)
-        && task.column !== 'running'
-        && task.lastRunStatus !== 'running'
-        && (task.column === 'done' || task.archivedAt !== null)
-    )
+    const seenReclaimPaths = new Set<string>()
+    const reclaimable = repoTasks.filter((task) => {
+        if (!isFinishedReclaimCandidate(task)) return false
+        const normalizedPath = normalizeWorktreePath(task.worktreePath!)
+        if (activeWorktreeKeys.has(`${task.machineId}\0${normalizedPath}`)) return false
+        const key = `${task.machineId}\0${normalizedPath}`
+        if (seenReclaimPaths.has(key)) return false
+        seenReclaimPaths.add(key)
+        return true
+    })
     if (reclaimable.length > 0) {
         findings.push({
             key: 'worktrees:reclaimable',

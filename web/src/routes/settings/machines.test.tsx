@@ -5,9 +5,18 @@ import { I18nProvider } from '@/lib/i18n-context'
 import type { Machine } from '@/types/api'
 import SettingsMachinesPage from '@/routes/settings/machines'
 
+vi.mock('@tanstack/react-router', () => ({
+    Link: ({ children, to, params, ...rest }: { children: React.ReactNode; to: string; params?: { sessionId?: string } }) => (
+        <a href={params?.sessionId ? `/sessions/${params.sessionId}` : to} {...rest}>{children}</a>
+    )
+}))
+
 const renameMachineMock = vi.fn()
 const getMachineWorktreesMock = vi.fn()
 const cleanupMachineWorktreesMock = vi.fn()
+const finishTaskWorktreeMock = vi.fn()
+const archiveTaskMock = vi.fn()
+const getGitStatusMock = vi.fn()
 const machinesMock = vi.fn()
 
 vi.mock('@/lib/app-context', () => ({
@@ -16,6 +25,9 @@ vi.mock('@/lib/app-context', () => ({
             renameMachine: renameMachineMock,
             getMachineWorktrees: getMachineWorktreesMock,
             cleanupMachineWorktrees: cleanupMachineWorktreesMock,
+            finishTaskWorktree: finishTaskWorktreeMock,
+            archiveTask: archiveTaskMock,
+            getGitStatus: getGitStatusMock,
         }
     }),
 }))
@@ -264,19 +276,66 @@ describe('SettingsMachinesPage', () => {
         expect(screen.getByText('Old squash-merged task')).toBeTruthy()
         expect(screen.getByText('Branch unmerged')).toBeTruthy()
 
-        // Force button stays disabled until at least one skipped worktree is selected.
-        expect((screen.getByRole('button', { name: 'Force remove selected (0)' }) as HTMLButtonElement).disabled).toBe(true)
+        // Discard & archive batch button stays disabled until at least one skipped worktree is selected.
+        expect((screen.getByRole('button', { name: 'Discard & archive (0)' }) as HTMLButtonElement).disabled).toBe(true)
 
-        fireEvent.click(screen.getByLabelText(/Old squash-merged task/))
-        fireEvent.click(screen.getByRole('button', { name: 'Force remove selected (1)' }))
-        fireEvent.click(screen.getByRole('button', { name: 'Confirm remove (1)' }))
+        fireEvent.click(screen.getByLabelText('Old squash-merged task'))
+        fireEvent.click(screen.getByRole('button', { name: 'Discard & archive (1)' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Confirm discard & archive (1)' }))
 
         await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenLastCalledWith('machine-1', {
             includeRecent: true,
             taskIds: ['t-unmerged'],
-            force: true
+            force: true,
+            archive: true
         }))
         await waitFor(() => expect(screen.queryByText('Old squash-merged task')).toBeNull())
         expect(screen.getByText('Old dirty task')).toBeTruthy()
+    })
+
+    it('supports stale filtering, one-click commit & push, and archive-only from overflow menu', async () => {
+        const now = Date.now()
+        const staleAt = now - 10 * 24 * 60 * 60 * 1000
+        finishTaskWorktreeMock.mockResolvedValue({ task: {}, sessionId: 'sess-dirty' })
+        archiveTaskMock.mockResolvedValue({ task: {} })
+        getMachineWorktreesMock.mockResolvedValue({
+            summaries: [{ machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 2, autoReclaimableCount: 1 }],
+            retainDays: 7
+        })
+        cleanupMachineWorktreesMock.mockResolvedValueOnce({
+            result: {
+                scanned: 2,
+                removed: 0,
+                prunedMissing: 0,
+                skippedDirty: 1,
+                skippedUnmerged: 1,
+                skippedOther: 0,
+                errors: 0,
+                skippedItems: [
+                    { taskId: 't-stale', title: 'Stale dirty task', branch: 'dugong-stale', worktreePath: '/srv/repo-worktrees/stale', reason: 'dirty', changedFiles: 5, sessionId: 'sess-dirty', updatedAt: staleAt, archived: false },
+                    { taskId: 't-fresh', title: 'Fresh unmerged task', branch: 'dugong-fresh', worktreePath: '/srv/repo-worktrees/fresh', reason: 'unmerged', sessionId: 'sess-fresh', updatedAt: now - 60_000, archived: false }
+                ]
+            },
+            summary: { machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 2, autoReclaimableCount: 1 }
+        })
+
+        renderPage()
+        fireEvent.click(await screen.findByRole('button', { name: 'Clean up worktrees' }))
+        await screen.findByText('Stale dirty task')
+
+        // One-click select stale filters to stale items and selects them.
+        fireEvent.click(screen.getByRole('button', { name: 'Select all stale (1)' }))
+        expect(screen.queryByText('Fresh unmerged task')).toBeNull()
+        expect((screen.getByLabelText('Stale dirty task') as HTMLInputElement).checked).toBe(true)
+
+        // Overflow menu -> Archive only (keep directory).
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Archive only (keep directory)' }))
+        await waitFor(() => expect(archiveTaskMock).toHaveBeenCalledWith('t-stale', { keepWorktree: true, force: true }))
+
+        // Row primary button -> Commit & push.
+        fireEvent.click(screen.getByRole('button', { name: 'Commit & push' }))
+        await waitFor(() => expect(finishTaskWorktreeMock).toHaveBeenCalledWith('t-stale', { reason: 'dirty' }))
+        expect(await screen.findByText('Agent started committing & pushing')).toBeTruthy()
     })
 })

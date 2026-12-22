@@ -1643,7 +1643,9 @@ export const MachineWorktreeCleanupRequestSchema = z.object({
     /** Optional subset of finished task IDs to reclaim (required when `force` is true). */
     taskIds: z.array(z.string().min(1)).max(200).optional(),
     /** Force removal of dirty/unmerged worktrees for explicit `taskIds` (unmerged local branches stay via `git branch -d`). */
-    force: z.boolean().optional()
+    force: z.boolean().optional(),
+    /** Also archive each successfully cleaned task card in the same operation. */
+    archive: z.boolean().optional()
 })
 export type MachineWorktreeCleanupRequest = z.infer<typeof MachineWorktreeCleanupRequestSchema>
 
@@ -1654,9 +1656,20 @@ export const MachineWorktreeSkippedItemSchema = z.object({
     worktreePath: z.string(),
     reason: z.enum(['dirty', 'unmerged', 'error']),
     changedFiles: z.number().int().nonnegative().optional(),
-    message: z.string().optional()
+    message: z.string().optional(),
+    /** Linked session ID so the operator can jump directly into the conversation. */
+    sessionId: z.string().nullable().optional(),
+    /** Timestamp (ms) of last completion/update for identifying stale worktrees. */
+    updatedAt: z.number().optional(),
+    /** True when the task card is already archived. */
+    archived: z.boolean().optional()
 })
 export type MachineWorktreeSkippedItem = z.infer<typeof MachineWorktreeSkippedItemSchema>
+
+export const FinishTaskWorktreeRequestSchema = z.object({
+    reason: z.enum(['dirty', 'unmerged']).optional()
+})
+export type FinishTaskWorktreeRequest = z.infer<typeof FinishTaskWorktreeRequestSchema>
 
 export const MachineWorktreeCleanupResultSchema = z.object({
     scanned: z.number().int().nonnegative(),

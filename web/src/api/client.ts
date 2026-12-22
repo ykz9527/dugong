@@ -1180,7 +1180,7 @@ export class ApiClient {
 
     async cleanupMachineWorktrees(
         machineId: string,
-        options?: { includeRecent?: boolean; taskIds?: string[]; force?: boolean }
+        options?: { includeRecent?: boolean; taskIds?: string[]; force?: boolean; archive?: boolean }
     ): Promise<MachineWorktreeCleanupResponse> {
         return await this.request<MachineWorktreeCleanupResponse>(
             `/api/machines/${encodeURIComponent(machineId)}/worktrees/cleanup`,
@@ -1798,6 +1798,16 @@ export class ApiClient {
 
     async unarchiveTask(taskId: string): Promise<{ task: Task }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/unarchive`, { method: 'POST' })
+    }
+
+    async finishTaskWorktree(
+        taskId: string,
+        options?: { reason?: 'dirty' | 'unmerged' }
+    ): Promise<{ task: Task; sessionId: string | null }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/finish-worktree`, {
+            method: 'POST',
+            body: JSON.stringify(options ?? {})
+        })
     }
 
     /** dugong 2.0: the automatic reviews of a card's PR, newest first (empty outside the pilot). */
