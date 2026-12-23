@@ -1,4 +1,5 @@
 import type { Context } from 'hono'
+import type { Store } from '../../store'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 
@@ -13,11 +14,26 @@ export function requireSyncEngine(
     return engine
 }
 
+export function rejectArchivedTaskSession(
+    c: Context<WebAppEnv>,
+    store: Store | undefined,
+    sessionId: string
+): Response | null {
+    if (!store) return null
+    const task = store.tasks.getOwnerBySession(sessionId)
+    if (!task || task.archivedAt === null) return null
+    return c.json({
+        error: 'Task is archived; unarchive before continuing this conversation',
+        code: 'task_archived',
+        taskId: task.id
+    }, 409)
+}
+
 export function requireSession(
     c: Context<WebAppEnv>,
     engine: SyncEngine,
     sessionId: string,
-    options?: { requireActive?: boolean }
+    options?: { requireActive?: boolean; store?: Store; rejectArchivedTask?: boolean }
 ): { sessionId: string; session: Session } | Response {
     const namespace = c.get('namespace')
     const access = engine.resolveSessionAccess(sessionId, namespace)
@@ -25,6 +41,12 @@ export function requireSession(
         const status = access.reason === 'access-denied' ? 403 : 404
         const error = access.reason === 'access-denied' ? 'Session access denied' : 'Session not found'
         return c.json({ error }, status)
+    }
+    if (options?.rejectArchivedTask) {
+        const archived = rejectArchivedTaskSession(c, options.store, access.sessionId)
+        if (archived) {
+            return archived
+        }
     }
     if (options?.requireActive && !access.session.active) {
         // `code` lets the web client discriminate the inactive-session 409 from
@@ -39,11 +61,15 @@ export function requireSession(
 export function requireSessionFromParam(
     c: Context<WebAppEnv>,
     engine: SyncEngine,
-    options?: { paramName?: string; requireActive?: boolean }
+    options?: { paramName?: string; requireActive?: boolean; store?: Store; rejectArchivedTask?: boolean }
 ): { sessionId: string; session: Session } | Response {
     const paramName = options?.paramName ?? 'id'
     const sessionId = c.req.param(paramName) ?? ''
-    const result = requireSession(c, engine, sessionId, { requireActive: options?.requireActive })
+    const result = requireSession(c, engine, sessionId, {
+        requireActive: options?.requireActive,
+        store: options?.store,
+        rejectArchivedTask: options?.rejectArchivedTask
+    })
     if (result instanceof Response) {
         return result
     }

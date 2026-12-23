@@ -311,7 +311,11 @@ export function createSessionsRoutes(
             return sessionResult
         }
 
-        return c.json({ session: sessionResult.session })
+        const ownerTask = store.tasks.getOwnerBySession(sessionResult.sessionId)
+        return c.json({
+            session: sessionResult.session,
+            ...(ownerTask && ownerTask.archivedAt !== null ? { archivedTaskId: ownerTask.id } : {})
+        })
     })
 
     app.get('/sessions/:id/cursor-chat-store', async (c) => {
@@ -347,7 +351,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine)
+        const sessionResult = requireSessionFromParam(c, engine, { store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -390,7 +394,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: false })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: false, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -426,7 +430,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -464,7 +468,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -511,7 +515,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -568,7 +572,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -776,7 +780,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
@@ -813,7 +817,7 @@ export function createSessionsRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true })
+        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }

@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
@@ -41,6 +41,8 @@ import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
 import { ScratchlistDrawer } from '@/components/AssistantChat/ScratchlistPanel'
 import { useHubScratchlist } from '@/lib/use-hub-scratchlist'
 import { useSessionsReader } from '@/hooks/queries/useSessions'
+import { useTasks } from '@/hooks/queries/useTasks'
+import { Button } from '@/components/ui/button'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { formatSessionMentionTooltip } from '@/lib/sessionReference'
 import { classifySessionAttention, getSessionAttentionLabelKey } from '@/lib/sessionAttention'
@@ -501,6 +503,7 @@ type SessionChatProps = {
     api: ApiClient
     titleSuggestionAvailable?: boolean
     session: Session
+    archivedTaskId?: string | null
     cursorChatOnDisk?: boolean
     reopenDisabledReason?: string
     reopenHint?: string
@@ -586,12 +589,92 @@ function describeSideQuestionError(error: unknown, t: (key: string) => string): 
     return error instanceof Error ? error.message : String(error)
 }
 
+export function ArchivedTaskReadOnlyBar(props: {
+    isPending: boolean
+    error: string | null
+    onUnarchive?: () => void
+}) {
+    const { t } = useTranslation()
+    return (
+        <div
+            data-testid="archived-task-readonly-bar"
+            className="border-t border-[var(--app-rule)] bg-[var(--app-subtle-bg)] px-3 py-3"
+        >
+            <div className="mx-auto flex w-full max-w-content flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-center gap-2 text-[13px] text-[var(--app-hint)]">
+                    <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 16 16"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.4"
+                        aria-hidden="true"
+                        className="shrink-0"
+                    >
+                        <rect x="3.5" y="7" width="9" height="6.5" />
+                        <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+                    </svg>
+                    <span>{t('session.archived.readonlyHint')}</span>
+                </div>
+                {props.onUnarchive ? (
+                    <Button
+                        type="button"
+                        size="sm"
+                        disabled={props.isPending}
+                        onClick={props.onUnarchive}
+                        className="shrink-0"
+                    >
+                        {props.isPending ? t('session.archived.unarchiving') : t('session.archived.unarchive')}
+                    </Button>
+                ) : null}
+            </div>
+            {props.error ? (
+                <div role="alert" className="mx-auto mt-1.5 w-full max-w-content text-[12px] text-[var(--app-accent)]">
+                    {props.error}
+                </div>
+            ) : null}
+        </div>
+    )
+}
+
 function SessionChatInner(props: SessionChatProps) {
     const { haptic } = usePlatform()
     const { t } = useTranslation()
     const { codexExplorationCollapsed } = useCodexExplorationCollapse()
     const navigate = useNavigate()
+    const queryClient = useQueryClient()
     const [historyActionPending, setHistoryActionPending] = useState(false)
+    const [unarchiveError, setUnarchiveError] = useState<string | null>(null)
+    const { tasks } = useTasks(
+        typeof props.api?.getTasks === 'function' ? props.api : null,
+        { includeArchived: true }
+    )
+    const matchedTask = useMemo(
+        () => tasks.find((row) => row.currentSessionId === props.session.id) ?? null,
+        [tasks, props.session.id]
+    )
+    const archivedTaskId = matchedTask
+        ? (matchedTask.archivedAt !== null ? matchedTask.id : null)
+        : (props.archivedTaskId ?? null)
+    const isTaskArchived = archivedTaskId !== null
+    const unarchiveTaskMutation = useMutation({
+        mutationFn: async (taskId: string) => {
+            if (typeof props.api?.unarchiveTask !== 'function') {
+                throw new Error('API unavailable')
+            }
+            await props.api.unarchiveTask(taskId)
+        },
+        onSuccess: () => {
+            setUnarchiveError(null)
+            void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.session(props.session.id) })
+            props.onRefresh()
+        },
+        onError: () => {
+            setUnarchiveError(t('session.archived.unarchiveFailed'))
+        },
+    })
 
     const onForkConversation = useCallback(async (messageLocalId?: string) => {
         setHistoryActionPending(true)
@@ -1741,6 +1824,7 @@ function SessionChatInner(props: SessionChatProps) {
         scheduledAt?: number | null,
         intent: ComposerSendIntent = 'default',
     ) => {
+        if (isTaskArchived) return
         // Claude's `/btw` is TUI-only; answer it from a throwaway fork
         // instead of sending it into the conversation.
         const sideQuestionText = agentFlavor === 'claude'
@@ -1788,9 +1872,13 @@ function SessionChatInner(props: SessionChatProps) {
             updatePendingSchedule(null)
             setForceScrollToken((token) => token + 1)
         }
-    }, [agentFlavor, askSideQuestion, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
+    }, [agentFlavor, askSideQuestion, isTaskArchived, onSendForComposer, props.session.thinking, scratchlistMode, updatePendingSchedule])
 
     const attachmentAdapter = useMemo(() => {
+        if (isTaskArchived) {
+            scratchlistAdapterRef.current = null
+            return undefined
+        }
         if (props.session.active && scratchlistMode) {
             const adapter = createScratchlistAttachmentAdapter(props.api, props.session.id)
             scratchlistAdapterRef.current = adapter
@@ -1836,7 +1924,7 @@ function SessionChatInner(props: SessionChatProps) {
                 )
             },
         )
-    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume])
+    }, [props.api, props.session.id, props.session.active, props.resolveSessionIdForUpload, scratchlistMode, inactiveCanResume, isTaskArchived])
 
 
     const runtime = useHappyRuntime({
@@ -1852,7 +1940,7 @@ function SessionChatInner(props: SessionChatProps) {
         onSendMessage: handleSend,
         onAbort: handleAbort,
         attachmentAdapter,
-        allowSendWhenInactive: true,
+        allowSendWhenInactive: !isTaskArchived,
         pendingScheduleRef,
         pendingSendIntentRef,
     })
@@ -1871,7 +1959,7 @@ function SessionChatInner(props: SessionChatProps) {
                 terminalActive={terminalVisible}
                 api={props.api}
                 titleSuggestionAvailable={props.titleSuggestionAvailable}
-                canReopen={inactiveCanResume}
+                canReopen={!isTaskArchived && inactiveCanResume}
                 reopenDisabledReason={props.reopenDisabledReason}
                 reopenHint={props.reopenHint}
                 onSessionDeleted={props.onBack}
@@ -1911,7 +1999,7 @@ function SessionChatInner(props: SessionChatProps) {
                 <TeamPanel teamState={props.session.teamState} />
             )}
 
-            {sessionInactive ? (
+            {sessionInactive && !isTaskArchived ? (
                 <div className="mx-auto w-full max-w-content bg-[var(--app-subtle-bg)] p-3 text-sm text-[var(--app-hint)]">
                     {inactiveCanResume
                         ? t('session.inactive.autoResume')
@@ -1922,7 +2010,7 @@ function SessionChatInner(props: SessionChatProps) {
             <AssistantRuntimeProvider runtime={runtime}>
                 <ShareSeedConsumer sessionId={props.session.id} sessionActive={props.session.active} />
                 <AbortRestoreConsumer messages={normalizedMessages} onAbortRestore={props.onAbortRestore ?? (() => {})} />
-                <DragDropZone disabled={(!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
+                <DragDropZone disabled={isTaskArchived || (!props.session.active && !inactiveCanResume) || props.isSending || pendingSchedule != null || isScratchlistParking}>
                     <div className="relative flex min-h-0 flex-1 flex-col">
                         {canViewAgentTerminal && (
                             // SessionChatInner is keyed by session.id, so switching sessions remounts this subtree.
@@ -1947,12 +2035,12 @@ function SessionChatInner(props: SessionChatProps) {
                         serviceTier={effectiveCodexServiceTier}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
-                        disabled={sessionInactive}
+                        disabled={sessionInactive || isTaskArchived}
                         onRefresh={props.onRefresh}
-                        onRetryMessage={props.onRetryMessage}
+                        onRetryMessage={isTaskArchived ? undefined : props.onRetryMessage}
                         historyActionPending={historyActionPending}
-                        onForkConversation={controlledByUser ? undefined : onForkConversation}
-                        onRewindConversation={controlledByUser ? undefined : onRewindConversation}
+                        onForkConversation={controlledByUser || isTaskArchived ? undefined : onForkConversation}
+                        onRewindConversation={controlledByUser || isTaskArchived ? undefined : onRewindConversation}
                         isLatestCompletedBoundary={isLatestCompletedBoundary}
                         onViewModeChange={props.onViewModeChange}
                         isSyncingTail={props.isSyncingTail}
@@ -1986,6 +2074,16 @@ function SessionChatInner(props: SessionChatProps) {
                     ) : null}
 
                     <div className={outlineOpen ? 'max-sm:hidden' : undefined}>
+                        {isTaskArchived ? (
+                            <ArchivedTaskReadOnlyBar
+                                isPending={unarchiveTaskMutation.isPending}
+                                error={unarchiveError}
+                                onUnarchive={typeof props.api?.unarchiveTask === 'function' && archivedTaskId
+                                    ? () => unarchiveTaskMutation.mutate(archivedTaskId)
+                                    : undefined}
+                            />
+                        ) : (
+                        <>
                         {codexCollaborationModeSupported && codexModelsState.error ? (
                             <div className="px-3 pb-2">
                                 <div className="mx-auto w-full max-w-content rounded-md bg-[var(--app-subtle-bg)] p-3 text-sm text-red-600">
@@ -2243,6 +2341,8 @@ function SessionChatInner(props: SessionChatProps) {
                         onSuppressSendErrorRestore={props.onSuppressSendErrorRestore}
                         pendingSendIntentRef={pendingSendIntentRef}
                         />
+                        </>
+                        )}
                     </div>
                     </div>
                 </DragDropZone>

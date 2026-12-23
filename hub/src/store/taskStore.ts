@@ -13,6 +13,7 @@ import {
     getTask,
     getTaskByNamespace,
     getTaskBySession,
+    getTaskOwnerBySession,
     getTaskRun,
     hasNativeSessionSibling,
     isSessionOnBoard,
@@ -62,6 +63,10 @@ export class TaskStore {
 
     getBySession(sessionId: string): StoredTask | null {
         return getTaskBySession(this.db, sessionId)
+    }
+
+    getOwnerBySession(sessionId: string): StoredTask | null {
+        return getTaskOwnerBySession(this.db, sessionId)
     }
 
     list(namespace: string, options?: ListTasksOptions): StoredTask[] {

@@ -40,10 +40,18 @@ export function normalizeWorktreePath(path: string): string {
     return path.replace(/[\\/]+$/, '')
 }
 
-export function isFinishedReclaimCandidate(task: StoredTask): boolean {
+export function isFinishedReclaimCandidate(
+    task: StoredTask,
+    isSessionBusy?: (sessionId: string) => boolean
+): boolean {
     if (!task.worktreePath || !task.machineId) return false
-    if (task.column === 'running' || task.lastRunStatus === 'running') return false
-    return task.column === 'done' || task.archivedAt !== null
+    if (task.column === 'running') return false
+    if (task.column !== 'done' && task.archivedAt === null) return false
+    // Long-lived CLI sessions stay connected after a turn ends, so a finished
+    // or archived card routinely keeps `lastRunStatus === 'running'` while the
+    // agent sits idle. Only hold back cards whose session is actively working.
+    if (task.currentSessionId && isSessionBusy?.(task.currentSessionId)) return false
+    return true
 }
 
 /**
@@ -52,11 +60,14 @@ export function isFinishedReclaimCandidate(task: StoredTask): boolean {
  * after handing off a session to a successor card in the same worktree) must
  * never be reclaimed or torn down.
  */
-export function collectActiveWorktreeKeys(tasks: readonly StoredTask[]): Set<string> {
+export function collectActiveWorktreeKeys(
+    tasks: readonly StoredTask[],
+    isSessionBusy?: (sessionId: string) => boolean
+): Set<string> {
     const active = new Set<string>()
     for (const task of tasks) {
         if (!task.worktreePath || !task.machineId) continue
-        if (!isFinishedReclaimCandidate(task)) {
+        if (!isFinishedReclaimCandidate(task, isSessionBusy)) {
             active.add(`${task.machineId}\0${normalizeWorktreePath(task.worktreePath)}`)
         }
     }
@@ -75,6 +86,8 @@ export type TaskWorktreeReaperDeps = {
     store: Store
     worktree: Pick<TaskWorktreeService, 'teardown'>
     getOnlineMachineIds?: (namespace: string) => string[]
+    /** Returns true only while a live session is actively executing a turn or background work. */
+    isSessionBusy?: (sessionId: string) => boolean
     retireSession?: (task: StoredTask) => Promise<void>
     onTaskChanged?: (task: StoredTask) => void
     retainDays?: number
@@ -119,7 +132,7 @@ export class TaskWorktreeReaper {
         const cutoff = this.retainDays > 0 ? now - this.retainDays * DAY_MS : null
         const byMachine = new Map<string, MachineWorktreeSummary>()
         const tasks = this.deps.store.tasks.list(namespace, { includeArchived: true })
-        const activeKeys = collectActiveWorktreeKeys(tasks)
+        const activeKeys = collectActiveWorktreeKeys(tasks, this.deps.isSessionBusy)
         const seenTotal = new Map<string, Set<string>>()
         const seenReclaimable = new Map<string, Set<string>>()
         const seenAuto = new Map<string, Set<string>>()
@@ -146,7 +159,7 @@ export class TaskWorktreeReaper {
                 totalSet.add(normalizedPath)
                 entry.totalWorktrees += 1
             }
-            if (isFinishedReclaimCandidate(task) && !activeKeys.has(key)) {
+            if (isFinishedReclaimCandidate(task, this.deps.isSessionBusy) && !activeKeys.has(key)) {
                 const reclaimSet = seenReclaimable.get(task.machineId)!
                 if (!reclaimSet.has(normalizedPath)) {
                     reclaimSet.add(normalizedPath)
@@ -187,7 +200,7 @@ export class TaskWorktreeReaper {
         const shouldArchive = options?.archive === true
         const cutoff = now - this.retainDays * DAY_MS
         const allMachineTasks = this.deps.store.tasks.list(namespace, { machineId, includeArchived: true })
-        const activeKeys = collectActiveWorktreeKeys(allMachineTasks)
+        const activeKeys = collectActiveWorktreeKeys(allMachineTasks, this.deps.isSessionBusy)
         // When multiple finished cards point at the same physical worktree,
         // prefer an unarchived card (then newest update) as the representative
         // item shown to the operator; `settleRemovedWorktree` still clears all
@@ -200,7 +213,7 @@ export class TaskWorktreeReaper {
         })
         const seenPaths = new Set<string>()
         const candidates = orderedCandidates.filter((task) => {
-            if (!isFinishedReclaimCandidate(task)) return false
+            if (!isFinishedReclaimCandidate(task, this.deps.isSessionBusy)) return false
             if (activeKeys.has(worktreeKey(machineId, task.worktreePath!))) return false
             if (requestedIds && !requestedIds.has(task.id)) return false
             if (!includeRecent && !requestedIds && (this.retainDays <= 0 || finishedAtMs(task) > cutoff)) return false
@@ -215,6 +228,7 @@ export class TaskWorktreeReaper {
             scanned: candidates.length,
             removed: 0,
             prunedMissing: 0,
+            archived: 0,
             skippedDirty: 0,
             skippedUnmerged: 0,
             skippedOther: 0,
@@ -225,18 +239,25 @@ export class TaskWorktreeReaper {
         const settleRemovedWorktree = async (primary: StoredTask) => {
             const normalizedPath = normalizeWorktreePath(primary.worktreePath!)
             const affected = allMachineTasks.filter((other) =>
-                isFinishedReclaimCandidate(other)
+                isFinishedReclaimCandidate(other, this.deps.isSessionBusy)
                 && other.worktreePath !== null
                 && normalizeWorktreePath(other.worktreePath) === normalizedPath
             )
             for (const target of affected) {
                 await this.retireLingeringSession(target)
+                const activeRun = this.deps.store.tasks.getActiveRun(target.id)
+                if (activeRun) {
+                    this.deps.store.tasks.finishRun(activeRun.id, {
+                        status: target.column === 'done' ? 'succeeded' : 'canceled'
+                    })
+                }
                 let latest = this.deps.store.tasks.update(target.id, target.namespace, { worktreePath: null }) ?? target
                 if (shouldArchive && latest.archivedAt === null) {
                     if (this.deps.store.taskSchedules.get(latest.id, latest.namespace)?.enabled) {
                         this.deps.store.taskSchedules.pause(latest.id, 'archived')
                     }
                     latest = this.deps.store.tasks.archive(latest.id, latest.namespace) ?? latest
+                    result.archived = (result.archived ?? 0) + 1
                 }
                 this.deps.onTaskChanged?.(latest)
             }

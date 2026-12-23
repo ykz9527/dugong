@@ -30,7 +30,7 @@ import { matchesBugAdmin, readBugAdmins, type BugReportUpdate } from '../../bugR
 import { readScreenshot, writeScreenshots } from '../../bugReports/screenshots'
 import { readStoredPull } from '../../sync/taskReview'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
-import type { Store, StoredBugReport } from '../../store'
+import type { Store, StoredBugReport, StoredTask } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { settleDeployedFixTask, type DeployActionResult, type DeployService } from '../../deploy/service'
@@ -84,6 +84,10 @@ export type BugReportRoutesOptions = {
     getFixer?: () => BugFixService | null
     /** One-tap deploys, when `DUGONG_DEPLOY_CONFIG` is set. */
     getDeployer?: () => DeployService | null
+    /** Stop any lingering session when a deployed fix card is auto-archived. */
+    retireTaskSession?: (task: StoredTask) => Promise<void> | void
+    /** Broadcast SSE refresh when a deployed fix card is settled. */
+    onTaskChanged?: (task: StoredTask) => void
 }
 
 const DeployActionRequestSchema = z.object({
@@ -349,7 +353,10 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             return c.json({ error: 'Bug report not found' }, 404)
         }
         if (row.status === 'deployed') {
-            settleDeployedFixTask(store, row.fix?.taskId)
+            settleDeployedFixTask(store, row.fix?.taskId, {
+                retireSession: options.retireTaskSession,
+                onTaskChanged: options.onTaskChanged
+            })
         }
         options.onUpdated?.(row, {
             status: row.status !== before.status ? row.status : undefined,

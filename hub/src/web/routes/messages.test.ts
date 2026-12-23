@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
+import { Store } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { createMessagesRoutes } from './messages'
@@ -30,6 +31,7 @@ function createApp(opts: {
         invokedLocalMessages: Array<{ localId: string; invokedAt: number }>
     }
     steerQueuedMessage?: (sessionId: string, messageId: string) => Promise<unknown>
+    store?: Store
 }) {
     const sentMessages: Array<{ sessionId: string; payload: unknown }> = []
     const queuedStateCalls: Array<{ sessionId: string; localIds: string[] }> = []
@@ -81,7 +83,7 @@ function createApp(opts: {
         c.set('namespace', 'default')
         await next()
     })
-    app.route('/api', createMessagesRoutes(() => engine as SyncEngine))
+    app.route('/api', createMessagesRoutes(() => engine as SyncEngine, opts.store))
 
     return { app, sentMessages, queuedStateCalls }
 }
@@ -517,5 +519,61 @@ describe('POST /api/sessions/:id/messages/:messageId/steer', () => {
         const body = await response.json() as { error: string; code: string }
         expect(body.error).toBe('Session is inactive')
         expect(body.code).toBe('session_inactive')
+    })
+
+    it('rejects sending, steering, and retrying messages on an archived task session with task_archived 409', async () => {
+        const store = new Store(':memory:')
+        store.sessions.getOrCreateSession('session-1', { path: '/repo', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'session-1')
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'Archived conversation',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'claude' }
+        })
+        const started = store.tasks.startRun({
+            taskId: task.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'session-1',
+            column: 'done'
+        })
+        if (started.outcome === 'started') {
+            store.tasks.finishRun(started.run.id, { status: 'succeeded', column: 'done' })
+        }
+        store.tasks.archive(task.id, 'default')
+
+        // Even when the session is inactive, task_archived takes precedence over session_inactive.
+        const { app, sentMessages } = createApp({ active: false, store })
+
+        const sendRes = await app.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'hello' })
+        })
+        expect(sendRes.status).toBe(409)
+        expect(await sendRes.json()).toMatchObject({ code: 'task_archived', taskId: task.id })
+        expect(sentMessages).toHaveLength(0)
+
+        const steerRes = await app.request('/api/sessions/session-1/messages/msg-1/steer', { method: 'POST' })
+        expect(steerRes.status).toBe(409)
+        expect(await steerRes.json()).toMatchObject({ code: 'task_archived', taskId: task.id })
+
+        const retryRes = await app.request('/api/sessions/session-1/messages/msg-1/retry', { method: 'POST' })
+        expect(retryRes.status).toBe(409)
+        expect(await retryRes.json()).toMatchObject({ code: 'task_archived', taskId: task.id })
+
+        // Unarchiving allows sending again once active.
+        store.tasks.unarchive(task.id, 'default')
+        const { app: activeApp, sentMessages: sentAfter } = createApp({ active: true, store })
+        const okRes = await activeApp.request('/api/sessions/session-1/messages', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ text: 'resumed' })
+        })
+        expect(okRes.status).toBe(200)
+        expect(sentAfter).toHaveLength(1)
     })
 })

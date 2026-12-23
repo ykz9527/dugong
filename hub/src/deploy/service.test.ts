@@ -451,4 +451,40 @@ describe('one-tap deploys', () => {
         expect(cleaned).toEqual([staleReady.id])
         expect(store.bugReports.get(report.id)?.status).toBe('deployed')
     })
+
+    it('settles lingering running runs and retires sessions when reconciling already-archived deployed fix cards', async () => {
+        const retired: string[] = []
+        const changed: string[] = []
+        const { store, service } = setup({
+            retireTaskSession: (task) => { retired.push(task.id) },
+            onTaskChanged: (task) => { changed.push(task.id) }
+        })
+        const fixTask = store.tasks.create({
+            namespace: 'default',
+            title: 'fix #90',
+            prompt: 'fix',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'agy' }
+        })
+        store.sessions.getOrCreateSession('sess-fix', { path: '/wt/fix', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'sess-fix')
+        store.tasks.startRun({
+            taskId: fixTask.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-fix',
+            column: 'done',
+            worktreePath: '/wt/fix'
+        })
+        store.tasks.archive(fixTask.id, 'default')
+        const report = awaitingDeploy(store, 'already archived fix', fixTask.id)
+        store.bugReports.addEvent(report.id, { status: 'deployed', actorName: 'admin' }, 1_000_000)
+
+        expect(await service.reconcileDeployed()).toBe(1)
+        expect(store.tasks.getActiveRun(fixTask.id)).toBeNull()
+        expect(store.tasks.get(fixTask.id)?.lastRunStatus).toBe('succeeded')
+        expect(retired).toEqual([fixTask.id])
+        expect(changed).toEqual([fixTask.id])
+    })
 })

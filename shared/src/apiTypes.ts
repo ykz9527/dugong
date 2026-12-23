@@ -113,7 +113,7 @@ export type AuthResponse = {
 }
 
 export type SessionsResponse = { sessions: SessionSummary[] }
-export type SessionResponse = { session: Session }
+export type SessionResponse = { session: Session; archivedTaskId?: string | null }
 export type MessagesResponse = {
     messages: DecryptedMessage[]
     page: {
@@ -1675,6 +1675,7 @@ export const MachineWorktreeCleanupResultSchema = z.object({
     scanned: z.number().int().nonnegative(),
     removed: z.number().int().nonnegative(),
     prunedMissing: z.number().int().nonnegative(),
+    archived: z.number().int().nonnegative().optional(),
     skippedDirty: z.number().int().nonnegative(),
     skippedUnmerged: z.number().int().nonnegative(),
     skippedOther: z.number().int().nonnegative(),

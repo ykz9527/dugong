@@ -36,7 +36,7 @@ vi.mock('@assistant-ui/react', () => ({
     }),
 }))
 
-import { ScratchlistDrawerHost } from './SessionChat'
+import { ArchivedTaskReadOnlyBar, ScratchlistDrawerHost } from './SessionChat'
 
 function makeEntry(overrides: Partial<ScratchlistEntry> & { id: string }): ScratchlistEntry {
     return { text: 'note', createdAt: 1000, ...overrides }
@@ -189,5 +189,42 @@ describe('ScratchlistDrawer copy-to-clipboard action', () => {
         expect(onSend).not.toHaveBeenCalled()
         expect(setText).not.toHaveBeenCalled()
         expect(onExitScratchlistMode).not.toHaveBeenCalled()
+    })
+})
+
+describe('ArchivedTaskReadOnlyBar', () => {
+    it('renders the read-only notice and invokes onUnarchive when the operator restores the task', () => {
+        const onUnarchive = vi.fn()
+        render(
+            <I18nProvider>
+                <ArchivedTaskReadOnlyBar
+                    isPending={false}
+                    error={null}
+                    onUnarchive={onUnarchive}
+                />
+            </I18nProvider>,
+        )
+
+        expect(screen.getByText('This task is archived. Chat history is read-only; unarchive to continue.')).toBeTruthy()
+        const button = screen.getByRole('button', { name: 'Unarchive task' }) as HTMLButtonElement
+        expect(button.disabled).toBe(false)
+        fireEvent.click(button)
+        expect(onUnarchive).toHaveBeenCalledTimes(1)
+    })
+
+    it('disables the restore button while pending and shows an inline alert on failure', () => {
+        render(
+            <I18nProvider>
+                <ArchivedTaskReadOnlyBar
+                    isPending={true}
+                    error="Could not unarchive this task."
+                    onUnarchive={vi.fn()}
+                />
+            </I18nProvider>,
+        )
+
+        const button = screen.getByRole('button', { name: 'Unarchiving…' }) as HTMLButtonElement
+        expect(button.disabled).toBe(true)
+        expect(screen.getByRole('alert').textContent).toBe('Could not unarchive this task.')
     })
 })

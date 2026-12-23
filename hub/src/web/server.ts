@@ -294,7 +294,7 @@ function missingAsset(c: Context): Response {
 
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
-export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'onChanged' | 'onDeployChanged' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer'> & {
+export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'onChanged' | 'onDeployChanged' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer' | 'retireTaskSession' | 'onTaskChanged'> & {
     /** `DUGONG_BUG_INTAKE_TOKEN`: this hub accepts reports from forwarding hubs. */
     intakeToken: string | null
     /** Fix cards, when `DUGONG_BUGFIX_REPO` is set. */
@@ -433,7 +433,7 @@ export function createWebApp(options: {
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
     app.route('/api', createSessionsRoutes(options.getSyncEngine, options.store, options.getTaskOrchestrator, () => skillRepoService))
     app.route('/api', createSkillRepoRoutes({ store: options.store, skillRepoService }))
-    app.route('/api', createMessagesRoutes(options.getSyncEngine))
+    app.route('/api', createMessagesRoutes(options.getSyncEngine, options.store))
     app.route('/api', createPermissionsRoutes(options.getSyncEngine, (namespace, workspaceUserId, sessionId, tools) => {
         // Only the session the hub itself assigned as this person's assistant,
         // in this namespace, can leave grants behind.
@@ -505,7 +505,9 @@ export function createWebApp(options: {
         forwardReply: options.bugReports?.forwardReply,
         relayToFix: options.bugReports?.relayToFix,
         getFixer: options.bugReports?.getFixer,
-        getDeployer: options.bugReports?.getDeployer
+        getDeployer: options.bugReports?.getDeployer,
+        retireTaskSession: options.bugReports?.retireTaskSession,
+        onTaskChanged: options.bugReports?.onTaskChanged
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,

@@ -290,5 +290,82 @@ describe('TaskWorktreeReaper (F15)', () => {
         // standaloneDirty was both cleaned and archived in one operation.
         expect(store.tasks.get(standaloneDirty.id)?.worktreePath).toBeNull()
         expect(store.tasks.get(standaloneDirty.id)?.archivedAt).not.toBeNull()
+        expect(forced.archived).toBe(1)
+    })
+
+    it('reclaims finished/archived cards whose lingering CLI session is idle (lastRunStatus=running) while protecting actively thinking sessions', async () => {
+        const store = new Store(':memory:')
+        const idleDone = store.tasks.create({
+            namespace: 'default',
+            title: 'Done with lingering idle session',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'agy' }
+        })
+        store.sessions.getOrCreateSession('sess-idle-done', { path: '/wt/idle-done', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'sess-idle-done')
+        store.tasks.startRun({
+            taskId: idleDone.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-idle-done',
+            column: 'done',
+            worktreePath: '/wt/idle-done'
+        })
+
+        const busyDone = store.tasks.create({
+            namespace: 'default',
+            title: 'Done with actively thinking session',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'claude' }
+        })
+        store.sessions.getOrCreateSession('sess-busy-done', { path: '/wt/busy-done', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'sess-busy-done')
+        store.tasks.startRun({
+            taskId: busyDone.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-busy-done',
+            column: 'done',
+            worktreePath: '/wt/busy-done'
+        })
+
+        const retired: string[] = []
+        const reaper = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            isSessionBusy: (sessionId) => sessionId === 'sess-busy-done',
+            retireSession: async (task) => { retired.push(task.id) },
+            worktree: {
+                teardown: async (): Promise<WorktreeTeardownResult> => ({ outcome: 'removed', branch: 'deleted' })
+            },
+            log: () => {}
+        })
+
+        expect(reaper.summarizeMachine('m1', 'default')).toEqual({
+            machineId: 'm1',
+            totalWorktrees: 2,
+            reclaimableCount: 1,
+            autoReclaimableCount: 0
+        })
+
+        const result = await reaper.reclaimForMachine('m1', 'default', { includeRecent: true, archive: true })
+        expect(result.scanned).toBe(1)
+        expect(result.removed).toBe(1)
+        expect(result.archived).toBe(1)
+        expect(retired).toEqual([idleDone.id])
+
+        const settledIdle = store.tasks.get(idleDone.id)
+        expect(settledIdle?.worktreePath).toBeNull()
+        expect(settledIdle?.archivedAt).not.toBeNull()
+        expect(settledIdle?.lastRunStatus).toBe('succeeded')
+        expect(store.tasks.getActiveRun(idleDone.id)).toBeNull()
+
+        // Actively thinking session stays untouched.
+        expect(store.tasks.get(busyDone.id)?.worktreePath).toBe('/wt/busy-done')
+        expect(store.tasks.get(busyDone.id)?.archivedAt).toBeNull()
     })
 })

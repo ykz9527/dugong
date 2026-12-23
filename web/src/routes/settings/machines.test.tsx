@@ -227,9 +227,23 @@ describe('SettingsMachinesPage', () => {
         expect(screen.getByText(/6\.5 GB free of 600 GB · below 10\.0 GB worktree floor/)).toBeTruthy()
         expect(await screen.findByText('4 worktrees · 2 reclaimable')).toBeTruthy()
 
+        // Archive-after-cleanup is enabled by default.
+        const archiveCheckbox = screen.getByLabelText('Archive tasks after cleanup') as HTMLInputElement
+        expect(archiveCheckbox.checked).toBe(true)
+
+        cleanupMachineWorktreesMock.mockResolvedValueOnce({
+            result: { scanned: 2, removed: 1, prunedMissing: 0, archived: 1, skippedDirty: 1, skippedUnmerged: 0, skippedOther: 0, errors: 0 },
+            summary: { machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 1, autoReclaimableCount: 0 }
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Clean up & archive' }))
+        await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenCalledWith('machine-1', { includeRecent: true, archive: true }))
+        expect(await screen.findByText('Removed 1 and archived 1 task(s), kept 1 (dirty or unmerged).')).toBeTruthy()
+
+        // Unchecking reverts to worktree-only cleanup without archive: true.
+        fireEvent.click(archiveCheckbox)
+        expect(archiveCheckbox.checked).toBe(false)
         fireEvent.click(screen.getByRole('button', { name: 'Clean up worktrees' }))
-        await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenCalledWith('machine-1', { includeRecent: true }))
-        expect(await screen.findByText('Removed 1, kept 1 (dirty or unmerged).')).toBeTruthy()
+        await waitFor(() => expect(cleanupMachineWorktreesMock).toHaveBeenLastCalledWith('machine-1', { includeRecent: true }))
     })
 
     it('lists skipped dirty/unmerged worktrees and lets the user confirm forced removal of selected items', async () => {
@@ -269,7 +283,7 @@ describe('SettingsMachinesPage', () => {
             })
 
         renderPage()
-        fireEvent.click(await screen.findByRole('button', { name: 'Clean up worktrees' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Clean up & archive' }))
 
         expect(await screen.findByText('Old dirty task')).toBeTruthy()
         expect(screen.getByText('3 uncommitted file(s)')).toBeTruthy()
@@ -320,7 +334,7 @@ describe('SettingsMachinesPage', () => {
         })
 
         renderPage()
-        fireEvent.click(await screen.findByRole('button', { name: 'Clean up worktrees' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Clean up & archive' }))
         await screen.findByText('Stale dirty task')
 
         // One-click select stale filters to stale items and selects them.
@@ -328,10 +342,10 @@ describe('SettingsMachinesPage', () => {
         expect(screen.queryByText('Fresh unmerged task')).toBeNull()
         expect((screen.getByLabelText('Stale dirty task') as HTMLInputElement).checked).toBe(true)
 
-        // Overflow menu -> Archive only (keep directory).
+        // Overflow menu -> Archive only (keep directory) passes stopRun: true so idle lingering runs settle cleanly.
         fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
         fireEvent.click(screen.getByRole('button', { name: 'Archive only (keep directory)' }))
-        await waitFor(() => expect(archiveTaskMock).toHaveBeenCalledWith('t-stale', { keepWorktree: true, force: true }))
+        await waitFor(() => expect(archiveTaskMock).toHaveBeenCalledWith('t-stale', { keepWorktree: true, force: true, stopRun: true }))
 
         // Row primary button -> Commit & push.
         fireEvent.click(screen.getByRole('button', { name: 'Commit & push' }))
