@@ -54,6 +54,14 @@ export type DeployServiceDeps = {
     mergePull?: (taskId: string) => Promise<MergePullResult>
     /** Optional check for whether a merged PR commit is already included in the live hub build. */
     isCommitLive?: (commitSha: string) => Promise<boolean>
+    /** Optional ancestry check (`ancestor` reachable from `descendant`) for superseding older failed runs. */
+    isAncestor?: (descendantCommit: string, ancestorCommit: string) => Promise<boolean>
+    /** Optional handler to create & start an agent task investigating a failed or rolled-back deploy run. */
+    investigateFailure?: (input: {
+        run: StoredDeployRun
+        title: string
+        prompt: string
+    }) => Promise<{ ok: true; taskId: string; sessionId: string | null } | { ok: false; status?: 409 | 500 | 503; error: string }>
     launch: (runId: string, phase: DeployPhase, options?: LaunchOptions) => Promise<LaunchResult>
     isRunning: (runId: string, phase: DeployPhase) => Promise<boolean>
     /** Remove the build a run left behind. */
@@ -71,6 +79,10 @@ export type DeployServiceDeps = {
 }
 
 export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409 | 500; error: string }
+
+export type DeployInvestigateResult =
+    | { ok: true; run: StoredDeployRun; taskId: string; sessionId: string | null }
+    | { ok: false; status: 404 | 409 | 500 | 503; error: string }
 
 export type DeployReportResult =
     | { ok: true; report: StoredBugReport; run: StoredDeployRun | null; alreadyLive?: boolean }
@@ -367,6 +379,7 @@ export class DeployService {
                 count += 1
             }
         }
+        count += await this.supersedeOlderFailures(store.deployRuns.listRecent(20))
         if (count > 0) this.deps.onChanged?.()
         return count
     }
@@ -554,6 +567,112 @@ export class DeployService {
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
+    /** Retry check on a `failed` / `rolled_back` deploy run by starting a fresh check against latest main. */
+    async retry(runId: string): Promise<DeployActionResult> {
+        const { store } = this.deps
+        const existing = store.deployRuns.get(runId)
+        if (!existing) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (existing.status !== 'failed' && existing.status !== 'rolled_back') {
+            return { ok: false, status: 409, error: '只能重试失败或已回滚的部署记录' }
+        }
+        const busy = this.busy()
+        if (busy) {
+            return { ok: false, status: 409, error: busyDeployError(busy) }
+        }
+        const now = this.now()
+        const next = store.deployRuns.create({ reportIds: existing.reportIds, pulls: existing.pulls }, now)
+        console.log(`[deploy] Retry run ${next.id} replacing ${existing.id} (${pullsLabel(next)})`)
+        const launched = await this.deps.launch(next.id, 'check')
+        if (!launched.ok) {
+            const error = `没能启动部署进程：${launched.message}`
+            store.deployRuns.transition(next.id, ['checking'], 'failed', error, this.now())
+            this.deps.onChanged?.()
+            void this.sync()
+            return { ok: false, status: 500, error }
+        }
+        store.deployRuns.transition(existing.id, ['failed', 'rolled_back'], 'cancelled', '已由新一次检查接管', now)
+        store.deployRuns.markNotified(existing.id, 'cancelled')
+        this.deps.onChanged?.()
+        void this.sync()
+        return { ok: true, run: store.deployRuns.get(next.id) ?? next }
+    }
+
+    /** Create & launch an agent troubleshooting task for a `failed` / `rolled_back` deploy run. */
+    async investigate(runId: string): Promise<DeployInvestigateResult> {
+        const { store } = this.deps
+        const existing = store.deployRuns.get(runId)
+        if (!existing) return { ok: false, status: 404, error: 'Deploy run not found' }
+        if (existing.status !== 'failed' && existing.status !== 'rolled_back') {
+            return { ok: false, status: 409, error: '只能排查失败或已回滚的部署记录' }
+        }
+        if (!this.deps.investigateFailure) {
+            return { ok: false, status: 503, error: '当前 hub 未配置自动排查' }
+        }
+        const label = pullsLabel(existing)
+        const failedStep = [...existing.steps].reverse().find((step) => step.status === 'failed')
+        const title = `排查部署失败：${label}`
+        const promptLines = [
+            `部署检查失败（run ${existing.id.slice(0, 8)}），请定位根因并修复，通过验证后提 PR：`,
+            '',
+            existing.pulls.length > 0
+                ? `涉及 PR：${existing.pulls.map((p) => `#${p.number}${p.title ? ` ${p.title}` : ''} (${p.url})`).join('；')}`
+                : '涉及 PR：（无）',
+            existing.commit ? `目标提交：${existing.commit}` : null,
+            failedStep ? `失败步骤：${failedStep.label}` : null,
+            existing.error ? `\n错误信息：\n${existing.error}` : null,
+            failedStep?.detail && failedStep.detail !== existing.error ? `\n步骤日志：\n${failedStep.detail}` : null,
+            '',
+            '请先复现或核对失败原因（如果是偶发测试时序抖动请加固对应测试，如果是代码回归请修复根因），本地跑完 typecheck 和相关测试后再提 PR。'
+        ].filter((line): line is string => line !== null)
+        const result = await this.deps.investigateFailure({
+            run: existing,
+            title,
+            prompt: promptLines.join('\n')
+        })
+        if (!result.ok) {
+            return { ok: false, status: result.status ?? 500, error: result.error }
+        }
+        return { ok: true, run: existing, taskId: result.taskId, sessionId: result.sessionId }
+    }
+
+    private async isRunCoveredByCommit(run: StoredDeployRun, targetCommit: string): Promise<boolean> {
+        const checkCommit = async (candidate: string): Promise<boolean> => {
+            if (candidate === targetCommit) return true
+            if (!this.deps.isAncestor) return false
+            return await this.deps.isAncestor(targetCommit, candidate).catch(() => false)
+        }
+        if (run.commit) {
+            return await checkCommit(run.commit)
+        }
+        if (run.pulls.length === 0) return false
+        for (const pull of run.pulls) {
+            if (!(await checkCommit(pull.mergeCommit))) return false
+        }
+        return true
+    }
+
+    /** Retire earlier `failed` / `rolled_back` runs whose commits are already covered by a newer `ready` or `done` run. */
+    private async supersedeOlderFailures(recentRuns: readonly StoredDeployRun[]): Promise<number> {
+        const { store } = this.deps
+        const covering = recentRuns.find((run) => (run.status === 'ready' || run.status === 'done') && Boolean(run.commit))
+        if (!covering?.commit) return 0
+        let count = 0
+        const now = this.now()
+        const note = covering.status === 'done' ? null : `已由 ${pullsLabel(covering)} 覆盖`
+        const nextStatus = covering.status === 'done' ? 'done' : 'cancelled'
+        for (const run of recentRuns) {
+            if (run.id === covering.id || run.createdAt > covering.createdAt) continue
+            if (run.status !== 'failed' && run.status !== 'rolled_back') continue
+            if (!(await this.isRunCoveredByCommit(run, covering.commit))) continue
+            if (store.deployRuns.transition(run.id, ['failed', 'rolled_back'], nextStatus, note, now)) {
+                store.deployRuns.markNotified(run.id, nextStatus)
+                console.log(`[deploy] Superseded older ${run.status} run ${run.id} (${pullsLabel(run)}) by ${covering.id} (${pullsLabel(covering)})`)
+                count += 1
+            }
+        }
+        return count
+    }
+
     /** Follow the runs. Coalesces; a call during a pass gets one more pass. */
     sync(): Promise<void> {
         if (this.syncing) {
@@ -599,6 +718,9 @@ export class DeployService {
         for (const run of store.deployRuns.listUnnotified()) {
             await this.act(run)
             store.deployRuns.markNotified(run.id, run.status)
+            changed = true
+        }
+        if ((await this.supersedeOlderFailures(store.deployRuns.listRecent(20))) > 0) {
             changed = true
         }
         if (changed) this.deps.onChanged?.()

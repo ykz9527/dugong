@@ -113,10 +113,25 @@ export function useDeployRuns(api: ApiClient | null, workspaceUserId: string | n
 export function useDeployAction(api: ApiClient | null, workspaceUserId: string | null) {
     const queryClient = useQueryClient()
     return useMutation({
-        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss'; runId: string }) => {
+        mutationFn: async (action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss' | 'retry'; runId: string }) => {
             if (!api) throw new Error('API unavailable')
             return (await api.deployAction(action, workspaceUserId)).run
         },
         onSettled: () => void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+    })
+}
+
+export function useInvestigateDeployFailure(api: ApiClient | null, workspaceUserId: string | null) {
+    const queryClient = useQueryClient()
+    return useMutation({
+        mutationFn: async (runId: string) => {
+            if (!api?.investigateDeployFailure) throw new Error('API unavailable')
+            return await api.investigateDeployFailure(runId, workspaceUserId)
+        },
+        onSuccess: () => {
+            void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.bugReports })
+        }
     })
 }

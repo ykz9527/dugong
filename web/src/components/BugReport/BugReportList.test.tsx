@@ -213,6 +213,10 @@ describe('BugReportList simplified admin workflow', () => {
             </QueryClientProvider>
         )
 
+        // Settled runs sit under collapsible deploy history while the top bar shows the up-to-date summary.
+        expect(await screen.findByText(/当前已上线：#88 · 问题报告入口改造/)).toBeInTheDocument()
+        fireEvent.click(screen.getByTestId('deploy-history-toggle'))
+
         const rowBtn = await screen.findByRole('button', { name: /#88 · 问题报告入口改造/ })
         fireEvent.click(rowBtn)
         expect(screen.getByText('原会话')).toBeInTheDocument()
@@ -221,6 +225,86 @@ describe('BugReportList simplified admin workflow', () => {
         expect(screen.queryByText('构建程序')).toBeNull()
         fireEvent.click(screen.getByRole('button', { name: '详情' }))
         expect(screen.getByText('构建程序')).toBeInTheDocument()
+    })
+
+    it('renders actionable retry, investigate, and dismiss buttons on a failed focus run and unifies ready deploy button', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const failedRun = makeDeployRun({
+            id: 'run-fail-100',
+            status: 'failed',
+            error: 'bun run test 失败（退出码 1）\nFAIL cli/src/kimi/utils/kimiWireScanner.test.ts\nExpected: 1\nReceived: 0',
+            pulls: [{
+                url: 'https://github.com/ykz9527/dugong/pull/100',
+                number: 100,
+                mergeCommit: 'a'.repeat(40),
+                taskTitle: '品牌清理'
+            }]
+        })
+        const deployAction = vi.fn(async () => ({ run: { ...failedRun, status: 'checking' as const } }))
+        const investigateDeployFailure = vi.fn(async () => ({
+            run: failedRun,
+            taskId: 'task-inv-100',
+            sessionId: 'sess-inv-100'
+        }))
+        const api = {
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [failedRun] })),
+            deployAction,
+            investigateDeployFailure
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <DeployRunList api={api} workspaceUserId="u-admin" />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const focusCard = await screen.findByTestId('deploy-focus-run')
+        expect(focusCard).toHaveTextContent('#100 · 品牌清理')
+        expect(focusCard).toHaveTextContent('FAIL cli/src/kimi/utils/kimiWireScanner.test.ts')
+
+        fireEvent.click(screen.getByRole('button', { name: '重新检查' }))
+        await waitFor(() => {
+            expect(deployAction).toHaveBeenCalledWith({ kind: 'retry', runId: 'run-fail-100' }, 'u-admin')
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: '派智能体排查' }))
+        await waitFor(() => {
+            expect(investigateDeployFailure).toHaveBeenCalledWith('run-fail-100', 'u-admin')
+        })
+        expect(await screen.findByTestId('deploy-investigate-notice')).toHaveTextContent('打开排查会话 →')
+
+        fireEvent.click(screen.getByRole('button', { name: '忽略' }))
+        await waitFor(() => {
+            expect(deployAction).toHaveBeenCalledWith({ kind: 'dismiss', runId: 'run-fail-100' }, 'u-admin')
+        })
+
+        // Ready run with warning uses the unified "上线" button while still forwarding force: true.
+        cleanup()
+        const readyWarn = makeDeployRun({
+            id: 'run-ready-102',
+            status: 'ready',
+            error: '等了 30 分钟，还有 2 个会话在跑',
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/102', number: 102, mergeCommit: 'b'.repeat(40), taskTitle: '清理优化' }]
+        })
+        const readyApi = {
+            getDeployRuns: vi.fn(async () => ({ configured: true, paused: false, runs: [readyWarn] })),
+            deployAction
+        } as unknown as ApiClient
+        render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <I18nProvider>
+                    <DeployRunList api={readyApi} workspaceUserId="u-admin" />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        fireEvent.click(await screen.findByRole('button', { name: '上线' }))
+        await waitFor(() => {
+            expect(deployAction).toHaveBeenCalledWith({ kind: 'confirm', runId: 'run-ready-102', force: true }, 'u-admin')
+        })
     })
 
     it('shows warning and one-click Force deploy button when a ready deploy run has warnings', async () => {

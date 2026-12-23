@@ -152,7 +152,12 @@ export default function ConsoleLayout() {
                                     onClick={() => {
                                         if (tab.id === 'automation') automationFue.dismiss()
                                         if (tab.id === 'knowledge') knowledgeFue.dismiss()
-                                        void navigate({ to: tab.path })
+                                        const firstVisibleSub = (tab.subTabs ?? []).find((sub) => {
+                                            if (sub.ownerOnly && !isOwner) return false
+                                            if (sub.pilotOnly && !isPilot) return false
+                                            return true
+                                        })
+                                        void navigate({ to: firstVisibleSub?.path ?? tab.path })
                                     }}
                                     className={`relative shrink-0 cursor-pointer whitespace-nowrap rounded-full border px-3 py-1 text-[13px] font-semibold transition-colors duration-300 ease-[var(--ease)] ${
                                         active

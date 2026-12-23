@@ -45,7 +45,7 @@ export const consoleTabs: readonly ConsoleTab[] = [
     },
     {
         id: 'automation',
-        path: '/console/automation',
+        path: '/console/triggers',
         labelKey: 'console.tab.automation',
         eyebrowKey: 'console.automation.eyebrow',
         titleKey: 'console.automation.title',
@@ -53,21 +53,19 @@ export const consoleTabs: readonly ConsoleTab[] = [
         pilotOnly: true,
         matchPaths: ['/console/automation', '/console/triggers', '/console/gardener'],
         subTabs: [
-            { id: 'overview', path: '/console/automation', labelKey: 'console.automation.sub.overview' },
             { id: 'triggers', path: '/console/triggers', labelKey: 'console.automation.sub.triggers', ownerOnly: true },
             { id: 'gardener', path: '/console/gardener', labelKey: 'console.automation.sub.gardener' },
         ],
     },
     {
         id: 'knowledge',
-        path: '/console/knowledge',
+        path: '/console/skills',
         labelKey: 'console.tab.knowledge',
         eyebrowKey: 'console.knowledge.eyebrow',
         titleKey: 'console.knowledge.title',
         leadKey: 'console.knowledge.lead',
         matchPaths: ['/console/knowledge', '/console/skills', '/console/trust'],
         subTabs: [
-            { id: 'overview', path: '/console/knowledge', labelKey: 'console.knowledge.sub.overview' },
             { id: 'skills', path: '/console/skills', labelKey: 'console.knowledge.sub.skills' },
             { id: 'trust', path: '/console/trust', labelKey: 'console.knowledge.sub.trust', pilotOnly: true },
         ],

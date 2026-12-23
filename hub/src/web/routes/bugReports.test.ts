@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { SignJWT } from 'jose'
-import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest, DeployBugReportResponse } from '@hapi/protocol'
+import type { BugReportListResponse, BugReportResponse, CreateBugReportRequest, DeployBugReportResponse, DeployInvestigateResponse, DeployRunResponse } from '@hapi/protocol'
 import { BugFixService } from '../../bugReports/fixer'
 import { LogRing } from '../../bugReports/logRing'
 import type { BugReportUpdate } from '../../bugReports/notify'
@@ -408,7 +408,8 @@ describe('bug report routes', () => {
             cleanup: async () => {},
             onReportUpdated: () => {},
             notifyAdmins: async () => {},
-            sendToTask: async () => {}
+            sendToTask: async () => {},
+            investigateFailure: async () => ({ ok: true, taskId: 'task-inv-1', sessionId: 'sess-inv-1' })
         })
         const app = new Hono<WebAppEnv>()
         app.use('*', createAuthMiddleware(JWT_SECRET))
@@ -480,5 +481,33 @@ describe('bug report routes', () => {
         expect(markDeployed.status).toBe(200)
         expect(store.tasks.get(task.id)?.column).toBe('done')
         expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
+
+        // Retry and investigate endpoints on a failed deploy run require admin and delegate to DeployService.
+        store.deployRuns.transition(body.run!.id, ['deploying'], 'failed', 'bun run test 失败')
+        const retryForbidden = await app.request(`/api/bug-reports/deploys/${body.run!.id}/retry`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: alice.id })
+        })
+        expect(retryForbidden.status).toBe(403)
+
+        const invRes = await app.request(`/api/bug-reports/deploys/${body.run!.id}/investigate`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id })
+        })
+        expect(invRes.status).toBe(200)
+        const invBody = await invRes.json() as DeployInvestigateResponse
+        expect(invBody).toMatchObject({ taskId: 'task-inv-1', sessionId: 'sess-inv-1' })
+
+        const retryRes = await app.request(`/api/bug-reports/deploys/${body.run!.id}/retry`, {
+            method: 'POST',
+            headers: auth,
+            body: JSON.stringify({ workspaceUserId: kai.id })
+        })
+        expect(retryRes.status).toBe(200)
+        const retryBody = await retryRes.json() as DeployRunResponse
+        expect(retryBody.run.id).not.toBe(body.run!.id)
+        expect(retryBody.run.status).toBe('checking')
     })
 })

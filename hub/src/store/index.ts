@@ -407,10 +407,10 @@ export class Store {
         }
 
         this.db = new Database(dbPath, { create: true, readwrite: true, strict: true })
+        this.db.exec('PRAGMA busy_timeout = 5000')
         this.db.exec('PRAGMA journal_mode = WAL')
         this.db.exec('PRAGMA synchronous = NORMAL')
         this.db.exec('PRAGMA foreign_keys = ON')
-        this.db.exec('PRAGMA busy_timeout = 5000')
         this.initSchema()
 
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {

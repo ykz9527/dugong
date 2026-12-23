@@ -1269,12 +1269,18 @@ const consoleInboxRoute = createRoute({
 const consoleAutomationRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'automation',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/triggers', replace: true })
+    },
     component: ConsoleAutomationPage,
 })
 
 const consoleKnowledgeRoute = createRoute({
     getParentRoute: () => consoleRoute,
     path: 'knowledge',
+    beforeLoad: () => {
+        throw redirect({ to: '/console/skills', replace: true })
+    },
     component: ConsoleKnowledgePage,
 })
 

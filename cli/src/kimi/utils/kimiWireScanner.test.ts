@@ -126,6 +126,13 @@ describe('kimiWireScanner', () => {
         }
     });
 
+    const waitForEvents = async (expectedCount: number, timeoutMs = 5000): Promise<void> => {
+        const deadline = Date.now() + timeoutMs;
+        while (events.length < expectedCount && Date.now() < deadline) {
+            await wait(50);
+        }
+    };
+
     it('primes to EOF on attach and only emits new events', async () => {
         await writeFile(
             wirePath,
@@ -151,7 +158,7 @@ describe('kimiWireScanner', () => {
             }) + '\n'
         );
 
-        await wait(700);
+        await waitForEvents(1);
         expect(events).toHaveLength(1);
         expect(events[0]?.type).toBe('context.append_loop_event');
     });
@@ -169,7 +176,7 @@ describe('kimiWireScanner', () => {
         expect(events).toHaveLength(0);
 
         await appendFile(wirePath, line.slice(30) + '\n');
-        await wait(700);
+        await waitForEvents(1);
         expect(events).toHaveLength(1);
         expect(events[0]?.type).toBe('turn.prompt');
     });

@@ -445,7 +445,7 @@ describe('console workspace', () => {
 
         expect(await screen.findByRole('button', { name: 'Automation' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Dispatch/ })).toHaveAttribute('aria-current', 'page')
-        const reportsTab = await screen.findByRole('button', { name: /Reports/ })
+        const reportsTab = await screen.findByRole('button', { name: /Reports & Deploys/ })
         expect(within(reportsTab).getByTestId('console-reports-tab-badge')).toHaveTextContent('2')
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /System/ })).toBeInTheDocument()
@@ -454,8 +454,11 @@ describe('console workspace', () => {
         fireEvent.click(reportsTab)
         expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
 
+        fireEvent.click(screen.getByRole('button', { name: 'Automation' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/triggers' })
+
         fireEvent.click(screen.getByRole('button', { name: 'Skills & Lessons' }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/console/knowledge' })
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/skills' })
 
         fireEvent.click(screen.getByRole('button', { name: 'Preferences' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
@@ -633,44 +636,45 @@ describe('console workspace', () => {
         expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
     })
 
-    it('surfaces hub-wide admin reports progress and alert in ConsoleDispatchPage', async () => {
+    it('surfaces hub-wide admin reports via alert or compact link strip without duplicating full lists in ConsoleDispatchPage', async () => {
         setActiveWorkspaceUserId('u-pilot')
+        const reports = [
+            {
+                id: 'rep-human',
+                namespace: 'default',
+                sourceHub: '37.1',
+                forwarding: null,
+                reporterId: 'u-lee',
+                reporterName: 'lee',
+                text: 'Support LaTeX rendering',
+                status: 'needs_human' as const,
+                sessionId: null,
+                taskId: null,
+                screenshotCount: 0,
+                createdAt: 1,
+                updatedAt: 20,
+                triageClassification: 'feature_request' as const
+            },
+            {
+                id: 'rep-fixing',
+                namespace: 'default',
+                sourceHub: '37.1',
+                forwarding: null,
+                reporterId: 'u-zzh',
+                reporterName: 'zzh',
+                text: 'Message stuck sending',
+                status: 'fixing' as const,
+                sessionId: null,
+                taskId: null,
+                screenshotCount: 0,
+                createdAt: 2,
+                updatedAt: 15
+            }
+        ]
         const api = makeApi({ isAdmin: true, lowDisk: false })
         vi.mocked(api.getBugReports).mockImplementation(async ({ all }) => ({
             isAdmin: true,
-            reports: all ? [
-                {
-                    id: 'rep-human',
-                    namespace: 'default',
-                    sourceHub: '37.1',
-                    forwarding: null,
-                    reporterId: 'u-lee',
-                    reporterName: 'lee',
-                    text: 'Support LaTeX rendering',
-                    status: 'needs_human',
-                    sessionId: null,
-                    taskId: null,
-                    screenshotCount: 0,
-                    createdAt: 1,
-                    updatedAt: 20,
-                    triageClassification: 'feature_request'
-                },
-                {
-                    id: 'rep-fixing',
-                    namespace: 'default',
-                    sourceHub: '37.1',
-                    forwarding: null,
-                    reporterId: 'u-zzh',
-                    reporterName: 'zzh',
-                    text: 'Message stuck sending',
-                    status: 'fixing',
-                    sessionId: null,
-                    taskId: null,
-                    screenshotCount: 0,
-                    createdAt: 2,
-                    updatedAt: 15
-                }
-            ] : []
+            reports: all ? reports : []
         }))
         renderWithProviders(<ConsoleDispatchPage />, { api })
 
@@ -678,28 +682,27 @@ describe('console workspace', () => {
         await waitFor(() => {
             expect(alert).toHaveTextContent('1 problem report(s) waiting for admin judgment.')
         })
+        // When the top alert already points to reports, Dispatch does not duplicate another reports block below.
+        expect(screen.queryByTestId('dispatch-reports-section')).toBeNull()
         fireEvent.click(within(alert).getByRole('button', { name: 'Review →' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
 
-        const reportsSection = await screen.findByTestId('dispatch-reports-section')
-        expect(reportsSection).toHaveTextContent('1 needs admin')
-        expect(reportsSection).toHaveTextContent('1 in progress')
-        expect(within(reportsSection).getByText('Support LaTeX rendering')).toBeInTheDocument()
-        expect(within(reportsSection).getByText('Message stuck sending')).toBeInTheDocument()
+        // When a higher-priority disk alert occupies the top banner, Dispatch renders only a compact summary strip linking to /console/reports.
+        cleanup()
+        vi.clearAllMocks()
+        const diskApi = makeApi({ isAdmin: true, lowDisk: true })
+        vi.mocked(diskApi.getBugReports).mockImplementation(async ({ all }) => ({
+            isAdmin: true,
+            reports: all ? reports : []
+        }))
+        renderWithProviders(<ConsoleDispatchPage />, { api: diskApi })
 
-        // Expand inline and open Details to reclassify feature_request -> dugong_bug right inside Console.
-        fireEvent.click(within(reportsSection).getByRole('button', { name: /Support LaTeX rendering/ }))
-        fireEvent.click(await within(reportsSection).findByRole('button', { name: 'Details' }))
-        const classSelect = await within(reportsSection).findByLabelText('Class')
-        fireEvent.change(classSelect, { target: { value: 'dugong_bug' } })
-        const saveButtons = within(reportsSection).getAllByRole('button', { name: 'Save' })
-        fireEvent.click(saveButtons[0]!)
-        await waitFor(() => {
-            expect(api.updateBugReportTriage).toHaveBeenCalledWith('rep-human', expect.objectContaining({
-                workspaceUserId: 'u-pilot',
-                classification: 'dugong_bug'
-            }))
-        })
+        const reportsStrip = await screen.findByTestId('dispatch-reports-section')
+        expect(reportsStrip).toHaveTextContent('1 needs admin')
+        expect(reportsStrip).toHaveTextContent('1 in progress')
+        expect(within(reportsStrip).queryByText('Support LaTeX rendering')).toBeNull()
+        fireEvent.click(within(reportsStrip).getByRole('button', { name: 'All reports & deploys →' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
     })
 
     it('renders KPI counts, filters, deep-link expansion, and replies in ConsoleReportsPage', async () => {

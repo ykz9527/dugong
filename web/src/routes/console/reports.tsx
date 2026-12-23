@@ -4,8 +4,6 @@ import type { BugReportSummary } from '@hapi/protocol'
 import { BugReportList } from '@/components/BugReport/BugReportList'
 import { DeployRunList } from '@/components/BugReport/DeployRunList'
 import {
-    countAttentionDeployRuns,
-    countInProgressDeployRuns,
     isBugReportAdminAttention,
     isBugReportInProgress,
     isBugReportReporterAttention,
@@ -53,7 +51,6 @@ export default function ConsoleReportsPage() {
     const { report: openReportId } = useSearch({ strict: false }) as { report?: string }
 
     const [filter, setFilter] = useState<ReportsFilter>('all')
-    const [showDeployHistory, setShowDeployHistory] = useState(false)
     const redirectedNonAdminRef = useRef<string | null>(null)
     const nonAdminDeepLink = mine.data && !isAdmin && openReportId ? openReportId : null
 
@@ -91,9 +88,6 @@ export default function ConsoleReportsPage() {
     )
 
     const deployRuns = deploys.data?.runs ?? []
-    const deployAttentionCount = countAttentionDeployRuns(deployRuns)
-    const deployInProgressCount = countInProgressDeployRuns(deployRuns)
-    const hasPriorityDeploy = Boolean(deploys.data?.configured && (deployAttentionCount > 0 || deployInProgressCount > 0))
 
     if (mine.isLoading && !mine.data) {
         return (
@@ -142,30 +136,10 @@ export default function ConsoleReportsPage() {
         )
     }
 
-    const priorityDeploySection = isAdmin && hasPriorityDeploy ? (
+    const deploySection = isAdmin && deploys.data?.configured ? (
         <SettingsSection title={t('deploy.section')}>
             <DeployRunList api={api} workspaceUserId={reporterId} />
         </SettingsSection>
-    ) : null
-
-    const deployHistoryToggle = isAdmin && deploys.data?.configured && !hasPriorityDeploy ? (
-        <div className="pt-2">
-            <button
-                type="button"
-                onClick={() => setShowDeployHistory((prev) => !prev)}
-                aria-expanded={showDeployHistory}
-                className="pw-eyebrow inline-flex items-center gap-2 text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
-            >
-                <span className="pw-plus" data-open={showDeployHistory || undefined} aria-hidden="true" />
-                <span>{t('deploy.historyToggle')}</span>
-                {deployRuns.length > 0 ? <span className="tabular-nums">{deployRuns.length}</span> : null}
-            </button>
-            {showDeployHistory ? (
-                <div className="mt-3">
-                    <DeployRunList api={api} workspaceUserId={reporterId} />
-                </div>
-            ) : null}
-        </div>
     ) : null
 
     const filterOptions: Array<{ id: ReportsFilter; label: string; count: number }> = [
@@ -219,7 +193,7 @@ export default function ConsoleReportsPage() {
                 </button>
             </div>
 
-            {priorityDeploySection}
+            {deploySection}
 
             <SettingsSection title={t('bugReport.all')}>
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -264,8 +238,6 @@ export default function ConsoleReportsPage() {
                     <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">{t('loading')}</div>
                 )}
             </SettingsSection>
-
-            {deployHistoryToggle}
         </SettingsPageContent>
     )
 }
