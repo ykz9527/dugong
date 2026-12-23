@@ -52,6 +52,13 @@ export function buildReplyMessage(text: string): string {
     ].join('\n')
 }
 
+/** For a card whose turn ended before it reported anything. */
+export const CONTINUE_MESSAGE = [
+    'Your last turn ended without a `bug_report_progress` report, possibly because of a temporary model API error.',
+    'Continue from where you stopped, following the original instructions.',
+    'If you are done or cannot go on, report it with `bug_report_progress`.'
+].join(' ')
+
 /**
  * Prompt for an admin-approved feature request card: skips bug reproduction
  * and goes straight to designing, implementing, testing, and opening a PR.

@@ -3,6 +3,7 @@ import type { BugReportSeverity } from '@hapi/protocol'
 import { Store, type StoredBugReport } from '../store'
 import { BugFixService, readBugfixConfig, type BugFixServiceDeps } from './fixer'
 import type { BugReportUpdate } from './notify'
+import type { IdleTurn } from './turnState'
 
 function queued(store: Store, text: string, severity: BugReportSeverity, reporterId: string | null = 'lr', at = 1) {
     const report = store.bugReports.create({
@@ -23,6 +24,8 @@ function setup(overrides: Partial<BugFixServiceDeps> = {}, env: Record<string, s
     const sent: Array<{ taskId: string; text: string }> = []
     const pulls: Array<{ taskId: string; title: string; body: string }> = []
     const updates: Array<{ report: StoredBugReport; update: BugReportUpdate }> = []
+    const retired: string[] = []
+    const idle = new Map<string, IdleTurn>()
     const config = readBugfixConfig({ DUGONG_BUGFIX_REPO: '/srv/dugong', ...env })
     if (!config) throw new Error('config')
     const fixer = new BugFixService({
@@ -39,6 +42,10 @@ function setup(overrides: Partial<BugFixServiceDeps> = {}, env: Record<string, s
         sendToTask: async (taskId, text) => {
             sent.push({ taskId, text })
         },
+        idleTurn: (taskId) => idle.get(taskId) ?? null,
+        retireTask: async (taskId) => {
+            retired.push(taskId)
+        },
         openPullRequest: async (taskId, options) => {
             pulls.push({ taskId, ...options })
             return { ok: true, url: 'https://github.com/ykz9527/dugong/pull/99' }
@@ -47,7 +54,7 @@ function setup(overrides: Partial<BugFixServiceDeps> = {}, env: Record<string, s
         now: () => now,
         ...overrides
     })
-    return { store, fixer, started, stopped, sent, pulls, updates, advance: (ms: number) => { now += ms } }
+    return { store, fixer, started, stopped, sent, pulls, updates, retired, idle, now: () => now, advance: (ms: number) => { now += ms } }
 }
 
 /** Give the card a session the way the orchestrator would. */
@@ -202,6 +209,52 @@ describe('bug fix cards', () => {
         const sessionId = attachSession(store, taskId)
         fixer.onSessionEnded(sessionId)
         expect(store.bugReports.get(next.id)?.status).toBe('needs_human')
+    })
+
+    it('continues a card whose turn ended without a report, then switches to Claude, then asks an admin', async () => {
+        const { store, fixer, started, stopped, sent, retired, idle, updates, now, advance } = setup({}, { DUGONG_BUGFIX_FLAVOR: 'agy' })
+        const report = queued(store, 'x', 'S2')
+        await fixer.kick()
+        const first = store.bugReports.get(report.id)?.fix?.taskId as string
+        const error = '⚠ UNAUTHENTICATED (code 401)'
+
+        // Just ended: the agent may still wake itself up.
+        idle.set(first, { since: now(), lastText: error })
+        await fixer.kick()
+        expect(sent).toHaveLength(0)
+
+        advance(61_000)
+        await fixer.kick()
+        expect(sent).toMatchObject([{ taskId: first }])
+        expect(store.bugReports.get(report.id)).toMatchObject({ status: 'reproducing', fix: { taskId: first, interrupted: 1 } })
+
+        await fixer.kick()
+        const second = store.bugReports.get(report.id)?.fix?.taskId as string
+        expect(second).not.toBe(first)
+        expect(retired).toEqual([first])
+        expect(started).toEqual([first, second])
+        expect(store.tasks.get(second)?.spawn).toMatchObject({ flavor: 'claude', model: 'opus', permissionMode: 'bypassPermissions', sandbox: 'bugfix' })
+        expect(store.bugReports.get(report.id)?.status).toBe('reproducing')
+
+        idle.set(second, { since: now() - 61_000, lastText: error })
+        await fixer.kick()
+        expect(stopped).toEqual([second])
+        expect(store.bugReports.get(report.id)?.status).toBe('needs_human')
+        expect(updates.at(-1)?.update).toMatchObject({ status: 'needs_human', adminReason: error })
+    })
+
+    it('switches at once when the card cannot be continued', async () => {
+        const { store, fixer, retired, idle, now } = setup(
+            { sendToTask: async () => { throw new Error('gone') } },
+            { DUGONG_BUGFIX_FLAVOR: 'agy' }
+        )
+        const report = queued(store, 'x', 'S2')
+        await fixer.kick()
+        const first = store.bugReports.get(report.id)?.fix?.taskId as string
+        idle.set(first, { since: now() - 61_000, lastText: null })
+        await fixer.kick()
+        expect(retired).toEqual([first])
+        expect(store.tasks.get(store.bugReports.get(report.id)?.fix?.taskId as string)?.spawn).toMatchObject({ flavor: 'claude' })
     })
 
     it('puts a card that does not start in front of an admin and clears the orphan task', async () => {

@@ -1,6 +1,7 @@
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
+import { extractMessageEventType } from './notifications/eventParsing'
 import { TaskOrchestrator } from './sync/taskOrchestrator'
 import { TaskScheduler } from './sync/taskScheduler'
 import { AssistantService, ASSISTANT_DEFAULT_MODEL } from './sync/assistantService'
@@ -35,6 +36,7 @@ import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
 import { notifyBugReportUpdate, notifyFollowers, readBugAdmins, type BugReportUpdate } from './bugReports/notify'
 import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
+import { readIdleTurn } from './bugReports/turnState'
 import { readDeployConfig } from './deploy/config'
 import { cleanupBuild, isCommitAncestorOfLive } from './deploy/run'
 import { DeployService, resolveDeployRepoSlug } from './deploy/service'
@@ -777,6 +779,18 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await taskOrchestrator?.cancelTask(taskId, ownerNamespace)
         },
         sendToTask: sendToFixCard,
+        idleTurn: (taskId) => {
+            const task = store.tasks.get(taskId)
+            if (!task?.currentSessionId) return null
+            return readIdleTurn(store, task, syncEngine?.getSession(task.currentSessionId))
+        },
+        retireTask: async (taskId) => {
+            await taskOrchestrator?.cancelTask(taskId, ownerNamespace)
+            const archived = store.tasks.archive(taskId, ownerNamespace)
+            if (!archived) return
+            broadcastTaskChanged(archived)
+            await taskOrchestrator?.retireSession(archived)
+        },
         openPullRequest: async (taskId, options) => {
             if (!taskReview) return { ok: false, message: 'Hub is still starting up' }
             const result = await taskReview.openPullRequest(taskId, ownerNamespace, { ...options, untrustedWorktree: true })
@@ -788,6 +802,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (bugFixer) {
         syncEngine.subscribe((event) => {
             if (event.type === 'session-ended') bugFixer?.onSessionEnded(event.sessionId)
+            if (event.type === 'message-received' && extractMessageEventType(event) === 'ready') bugFixer?.onTurnEnded(event.sessionId)
         })
     }
 

@@ -1,10 +1,11 @@
 import type { BugfixProgressRequest, BugReportSeverity, BugReportStatus, PermissionMode } from '@hapi/protocol'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
-import type { Store, StoredBugReport } from '../store'
+import type { Store, StoredBugReport, StoredTask } from '../store'
 import type { StoredBugFix } from '../store/bugReportStore'
 import { readStoredPull } from '../sync/taskReview'
-import { buildFeaturePrompt, buildFixPrompt, buildFixPullBody, buildReplyMessage } from './fixPrompt'
+import { buildFeaturePrompt, buildFixPrompt, buildFixPullBody, buildReplyMessage, CONTINUE_MESSAGE } from './fixPrompt'
 import { FIX_ACTOR, type BugReportUpdate } from './notify'
+import type { IdleTurn } from './turnState'
 
 export { FIX_ACTOR }
 
@@ -14,9 +15,15 @@ export { FIX_ACTOR }
  * sandbox. The card reports back through `bug_report_progress`; on `fixed` the
  * hub pushes its branch and opens the pull request. One card at a time, a few
  * a day.
+ *
+ * A turn can also end without a report, usually because the model API failed.
+ * The session stays alive, so nothing else notices: the card is told to go on
+ * once, then replaced by one on Claude, then handed to an admin.
  */
 
 const TICK_MS = 5 * 60_000
+/** How long a card may sit idle before its turn counts as over: some agents wake themselves up. */
+export const IDLE_TURN_MS = 60_000
 const ACTIVE: readonly BugReportStatus[] = ['reproducing', 'fixing']
 const SEVERITIES: readonly BugReportSeverity[] = ['S1', 'S2', 'S3']
 
@@ -173,6 +180,10 @@ export type BugFixServiceDeps = {
     stopTask: (taskId: string) => Promise<void>
     /** Into the card's live session, or by continuing the card. */
     sendToTask: (taskId: string, text: string) => Promise<void>
+    /** The card's turn that ended, or null while the agent still has something to do. */
+    idleTurn: (taskId: string) => IdleTurn | null
+    /** Stop a card that another one replaces, and put it away. */
+    retireTask: (taskId: string) => Promise<void>
     openPullRequest: (taskId: string, options: { title: string; body: string }) => Promise<PullRequestResult>
     onUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
     now?: () => number
@@ -200,6 +211,7 @@ export class BugFixService {
     private timer: ReturnType<typeof setInterval> | null = null
     private ticking: Promise<void> | null = null
     private again = false
+    private readonly idleChecks = new Map<string, ReturnType<typeof setTimeout>>()
 
     constructor(private readonly deps: BugFixServiceDeps) {}
 
@@ -212,6 +224,8 @@ export class BugFixService {
     stop(): void {
         if (this.timer) clearInterval(this.timer)
         this.timer = null
+        for (const check of this.idleChecks.values()) clearTimeout(check)
+        this.idleChecks.clear()
     }
 
     /** Look for timed-out cards and the next report to fix. Coalesces. */
@@ -266,6 +280,49 @@ export class BugFixService {
         return updated
     }
 
+    /** Create the task card and link it to the report; the caller starts it. */
+    private createCard(
+        report: StoredBugReport,
+        machineId: string,
+        profile: BugfixProfile,
+        options?: { interrupted?: number; worktreeSuffix?: string }
+    ): { task: StoredTask; agent: string } {
+        const { store, config } = this.deps
+        const replies = store.bugReports.listEvents(report.id)
+            .filter((event) => event.kind === 'reply' && event.note)
+            .map((event) => event.note as string)
+        const short = report.id.slice(0, 8)
+        const isFeature = report.triage?.classification === 'feature_request'
+        const flavor = profile.flavor ?? config.flavor
+        const summary = report.triage?.summary ?? report.text.slice(0, 60)
+        const task = store.tasks.create({
+            namespace: GIT_HOST_OWNER_NAMESPACE,
+            title: isFeature ? `需求 ${short}：${summary}` : `bug ${short}：${summary}`,
+            prompt: isFeature ? buildFeaturePrompt(report, replies) : buildFixPrompt(report, replies),
+            workdir: config.repo,
+            spawn: {
+                flavor,
+                ...(profile.model ? { model: profile.model } : {}),
+                ...(profile.effort ? { effort: profile.effort } : {}),
+                // No one is there to approve: the sandbox is the boundary.
+                permissionMode: bugfixPermissionModeForFlavor(flavor),
+                sandbox: 'bugfix'
+            },
+            machineId,
+            isolation: 'worktree',
+            worktreeName: `${isFeature ? 'feat' : 'bugfix'}-${short}${options?.worktreeSuffix ?? ''}`,
+            baseRef: config.baseRef
+        })
+        store.bugReports.setFix(report.id, {
+            taskId: task.id,
+            startedAt: this.now(),
+            cannotReproduce: 0,
+            interrupted: options?.interrupted ?? 0,
+            pullRequestUrl: null
+        })
+        return { task, agent: `${flavor}${profile.model ? `/${profile.model}` : ''}` }
+    }
+
     /**
      * Admin one-click start: immediately create and launch a worktree task card
      * for a report (feature request or bug), without waiting for the scheduler
@@ -287,33 +344,9 @@ export class BugFixService {
         const machineId = config.machineId ?? this.deps.pickMachine()
         if (!machineId) return { ok: false, status: 503, error: '没有在线的可用执行机器' }
 
-        const replies = store.bugReports.listEvents(report.id)
-            .filter((event) => event.kind === 'reply' && event.note)
-            .map((event) => event.note as string)
-        const short = report.id.slice(0, 8)
         const isFeature = report.triage?.classification === 'feature_request'
         const severity: BugReportSeverity = report.triage?.severity ?? 'S2'
-        const profile = config.profiles[severity] ?? {}
-        const flavor = profile.flavor ?? config.flavor
-        const summary = report.triage?.summary ?? report.text.slice(0, 60)
-        const task = store.tasks.create({
-            namespace: GIT_HOST_OWNER_NAMESPACE,
-            title: isFeature ? `需求 ${short}：${summary}` : `bug ${short}：${summary}`,
-            prompt: isFeature ? buildFeaturePrompt(report, replies) : buildFixPrompt(report, replies),
-            workdir: config.repo,
-            spawn: {
-                flavor,
-                ...(profile.model ? { model: profile.model } : {}),
-                ...(profile.effort ? { effort: profile.effort } : {}),
-                permissionMode: bugfixPermissionModeForFlavor(flavor),
-                sandbox: 'bugfix'
-            },
-            machineId,
-            isolation: 'worktree',
-            worktreeName: isFeature ? `feat-${short}` : `bugfix-${short}`,
-            baseRef: config.baseRef
-        })
-        store.bugReports.setFix(report.id, { taskId: task.id, startedAt: this.now(), cannotReproduce: 0, pullRequestUrl: null })
+        const { task, agent } = this.createCard(report, machineId, config.profiles[severity] ?? {})
         const targetStatus: BugReportStatus = isFeature ? 'fixing' : 'reproducing'
         const startNote = isFeature ? '管理员已采纳，开始开发' : '管理员已启动修复任务'
         const moved = this.move(report, targetStatus, startNote, null, {
@@ -321,7 +354,7 @@ export class BugFixService {
             userId: actorUserId,
             source: 'admin'
         })
-        console.log(`[bugReports] Admin-approved ${isFeature ? 'feature' : 'fix'} card ${task.id} started for ${report.id} (${flavor}${profile.model ? `/${profile.model}` : ''})`)
+        console.log(`[bugReports] Admin-approved ${isFeature ? 'feature' : 'fix'} card ${task.id} started for ${report.id} (${agent})`)
         const result = await this.deps.startTask(task.id)
         if (!result.ok) {
             console.warn(`[bugReports] Approved card ${task.id} did not start: ${result.message}`)
@@ -402,7 +435,9 @@ export class BugFixService {
                 console.warn(`[bugReports] Fix card ${report.fix.taskId} for ${report.id} timed out`)
                 await this.deps.stopTask(report.fix.taskId).catch(() => {})
                 this.move(report, 'needs_human', '修复超时，交给管理员')
+                continue
             }
+            await this.recoverIdleTurn(report)
         }
         // The hub could not open the PR, so an admin opened it from the card:
         // carry on as if the hub had, so the merge still gets deployed.
@@ -443,37 +478,61 @@ export class BugFixService {
         }
     }
 
+    /** The card's turn ended without a report: go on, then switch to Claude, then ask an admin. */
+    private async recoverIdleTurn(report: StoredBugReport): Promise<void> {
+        const { store, config } = this.deps
+        if (!report.fix) return
+        const idle = this.deps.idleTurn(report.fix.taskId)
+        if (!idle || this.now() - idle.since < IDLE_TURN_MS) return
+        const taskId = report.fix.taskId
+        const reason = idle.lastText?.slice(0, 300) ?? null
+        const interrupted = (report.fix.interrupted ?? 0) + 1
+        console.warn(`[bugReports] Fix card ${taskId} for ${report.id} stopped without a report (${interrupted}): ${reason ?? 'no message'}`)
+
+        if (interrupted === 1) {
+            store.bugReports.setFix(report.id, { ...report.fix, interrupted })
+            try {
+                await this.deps.sendToTask(taskId, CONTINUE_MESSAGE)
+                this.move(report, report.status, '修复中途停下，已让它继续')
+                return
+            } catch (error) {
+                console.warn(`[bugReports] Fix card ${taskId} could not be continued:`, error)
+            }
+        }
+
+        const machineId = config.machineId ?? this.deps.pickMachine()
+        if ((store.tasks.get(taskId)?.spawn as BugfixProfile | null | undefined)?.flavor === 'claude' || !machineId) {
+            await this.deps.stopTask(taskId).catch(() => {})
+            this.move(report, 'needs_human', '修复多次中途停下，交给管理员', reason)
+            return
+        }
+        const { task, agent } = this.createCard(
+            report,
+            machineId,
+            { flavor: 'claude', ...DEFAULT_PROFILES_BY_FLAVOR.claude[report.triage?.severity ?? 'S2'] },
+            { interrupted, worktreeSuffix: '-claude' }
+        )
+        await this.deps.retireTask(taskId).catch((error) => {
+            console.warn(`[bugReports] Replaced fix card ${taskId} could not be put away:`, error)
+        })
+        const isFeature = report.triage?.classification === 'feature_request'
+        const moved = this.move(report, isFeature ? 'fixing' : 'reproducing', '修复又停下了，改用 Claude 重新修')
+        console.log(`[bugReports] Fix card ${task.id} (${agent}) replaces ${taskId} for ${report.id}`)
+        const result = await this.deps.startTask(task.id)
+        if (!result.ok) {
+            store.bugReports.clearFix(report.id)
+            store.tasks.delete(task.id, GIT_HOST_OWNER_NAMESPACE)
+            this.move(moved, 'needs_human', `改用 Claude 没能启动：${result.message}`, reason)
+        }
+    }
+
     private async startFix(report: StoredBugReport, severity: BugReportSeverity): Promise<void> {
         const { store, config } = this.deps
         const machineId = config.machineId ?? this.deps.pickMachine()
         if (!machineId) return
-        const replies = store.bugReports.listEvents(report.id)
-            .filter((event) => event.kind === 'reply' && event.note)
-            .map((event) => event.note as string)
-        const short = report.id.slice(0, 8)
-        const profile = config.profiles[severity] ?? {}
-        const flavor = profile.flavor ?? config.flavor
-        const task = store.tasks.create({
-            namespace: GIT_HOST_OWNER_NAMESPACE,
-            title: `bug ${short}：${report.triage?.summary ?? report.text.slice(0, 60)}`,
-            prompt: buildFixPrompt(report, replies),
-            workdir: config.repo,
-            spawn: {
-                flavor,
-                ...(profile.model ? { model: profile.model } : {}),
-                ...(profile.effort ? { effort: profile.effort } : {}),
-                // No one is there to approve: the sandbox is the boundary.
-                permissionMode: bugfixPermissionModeForFlavor(flavor),
-                sandbox: 'bugfix'
-            },
-            machineId,
-            isolation: 'worktree',
-            worktreeName: `bugfix-${short}`,
-            baseRef: config.baseRef
-        })
-        store.bugReports.setFix(report.id, { taskId: task.id, startedAt: this.now(), cannotReproduce: 0, pullRequestUrl: null })
+        const { task, agent } = this.createCard(report, machineId, config.profiles[severity] ?? {})
         const reproducing = this.move(report, 'reproducing', null)
-        console.log(`[bugReports] Fix card ${task.id} started for ${report.id} (${severity}, ${flavor}${profile.model ? `/${profile.model}` : ''})`)
+        console.log(`[bugReports] Fix card ${task.id} started for ${report.id} (${severity}, ${agent})`)
         const result = await this.deps.startTask(task.id)
         if (!result.ok) {
             console.warn(`[bugReports] Fix card ${task.id} did not start: ${result.message}`)
@@ -548,6 +607,18 @@ export class BugFixService {
             console.warn(`[bugReports] Passing a reply to fix card ${report.fix.taskId} failed:`, error)
             this.move(moved, 'needs_human', '转发回复到修复卡失败，交给管理员')
         }
+    }
+
+    /** A turn ended. Look again shortly: if the card is still idle then, the tick deals with it. */
+    onTurnEnded(sessionId: string): void {
+        const task = this.deps.store.tasks.getBySession(sessionId)
+        const report = task ? this.deps.store.bugReports.getByFixTask(task.id) : null
+        if (!report || !ACTIVE.includes(report.status)) return
+        clearTimeout(this.idleChecks.get(sessionId))
+        this.idleChecks.set(sessionId, setTimeout(() => {
+            this.idleChecks.delete(sessionId)
+            void this.kick()
+        }, IDLE_TURN_MS + 5_000))
     }
 
     /** The card's session ended. If it never said how it went, an admin looks. */
