@@ -36,10 +36,35 @@ export function readWorktreeRetainDays(env: NodeJS.ProcessEnv = process.env): nu
     return parsed
 }
 
-function isFinishedReclaimCandidate(task: StoredTask): boolean {
+export function normalizeWorktreePath(path: string): string {
+    return path.replace(/[\\/]+$/, '')
+}
+
+export function isFinishedReclaimCandidate(task: StoredTask): boolean {
     if (!task.worktreePath || !task.machineId) return false
     if (task.column === 'running' || task.lastRunStatus === 'running') return false
     return task.column === 'done' || task.archivedAt !== null
+}
+
+/**
+ * Keys (`machineId\0normalizedWorktreePath`) currently held by any unfinished
+ * or running task. A finished/archived card sharing one of these paths (e.g.
+ * after handing off a session to a successor card in the same worktree) must
+ * never be reclaimed or torn down.
+ */
+export function collectActiveWorktreeKeys(tasks: readonly StoredTask[]): Set<string> {
+    const active = new Set<string>()
+    for (const task of tasks) {
+        if (!task.worktreePath || !task.machineId) continue
+        if (!isFinishedReclaimCandidate(task)) {
+            active.add(`${task.machineId}\0${normalizeWorktreePath(task.worktreePath)}`)
+        }
+    }
+    return active
+}
+
+function worktreeKey(machineId: string, worktreePath: string): string {
+    return `${machineId}\0${normalizeWorktreePath(worktreePath)}`
 }
 
 function finishedAtMs(task: StoredTask): number {
@@ -94,9 +119,15 @@ export class TaskWorktreeReaper {
         const cutoff = this.retainDays > 0 ? now - this.retainDays * DAY_MS : null
         const byMachine = new Map<string, MachineWorktreeSummary>()
         const tasks = this.deps.store.tasks.list(namespace, { includeArchived: true })
+        const activeKeys = collectActiveWorktreeKeys(tasks)
+        const seenTotal = new Map<string, Set<string>>()
+        const seenReclaimable = new Map<string, Set<string>>()
+        const seenAuto = new Map<string, Set<string>>()
 
         for (const task of tasks) {
             if (!task.worktreePath || !task.machineId) continue
+            const normalizedPath = normalizeWorktreePath(task.worktreePath)
+            const key = worktreeKey(task.machineId, normalizedPath)
             let entry = byMachine.get(task.machineId)
             if (!entry) {
                 entry = {
@@ -106,12 +137,27 @@ export class TaskWorktreeReaper {
                     autoReclaimableCount: 0
                 }
                 byMachine.set(task.machineId, entry)
+                seenTotal.set(task.machineId, new Set())
+                seenReclaimable.set(task.machineId, new Set())
+                seenAuto.set(task.machineId, new Set())
             }
-            entry.totalWorktrees += 1
-            if (isFinishedReclaimCandidate(task)) {
-                entry.reclaimableCount += 1
+            const totalSet = seenTotal.get(task.machineId)!
+            if (!totalSet.has(normalizedPath)) {
+                totalSet.add(normalizedPath)
+                entry.totalWorktrees += 1
+            }
+            if (isFinishedReclaimCandidate(task) && !activeKeys.has(key)) {
+                const reclaimSet = seenReclaimable.get(task.machineId)!
+                if (!reclaimSet.has(normalizedPath)) {
+                    reclaimSet.add(normalizedPath)
+                    entry.reclaimableCount += 1
+                }
                 if (cutoff !== null && finishedAtMs(task) <= cutoff) {
-                    entry.autoReclaimableCount += 1
+                    const autoSet = seenAuto.get(task.machineId)!
+                    if (!autoSet.has(normalizedPath)) {
+                        autoSet.add(normalizedPath)
+                        entry.autoReclaimableCount += 1
+                    }
                 }
             }
         }
@@ -130,7 +176,7 @@ export class TaskWorktreeReaper {
     async reclaimForMachine(
         machineId: string,
         namespace: string,
-        options?: { includeRecent?: boolean; taskIds?: readonly string[]; force?: boolean }
+        options?: { includeRecent?: boolean; taskIds?: readonly string[]; force?: boolean; archive?: boolean }
     ): Promise<MachineWorktreeCleanupResult> {
         const now = (this.deps.now ?? Date.now)()
         const includeRecent = options?.includeRecent === true
@@ -138,15 +184,31 @@ export class TaskWorktreeReaper {
         // Forced teardown is only ever honored for an explicit subset of finished
         // task IDs chosen by the operator, never for a broad sweep.
         const force = options?.force === true && requestedIds !== null && requestedIds.size > 0
+        const shouldArchive = options?.archive === true
         const cutoff = now - this.retainDays * DAY_MS
-        const candidates = this.deps.store.tasks
-            .list(namespace, { machineId, includeArchived: true })
-            .filter((task) => {
-                if (!isFinishedReclaimCandidate(task)) return false
-                if (requestedIds && !requestedIds.has(task.id)) return false
-                if (!includeRecent && !requestedIds && (this.retainDays <= 0 || finishedAtMs(task) > cutoff)) return false
-                return true
-            })
+        const allMachineTasks = this.deps.store.tasks.list(namespace, { machineId, includeArchived: true })
+        const activeKeys = collectActiveWorktreeKeys(allMachineTasks)
+        // When multiple finished cards point at the same physical worktree,
+        // prefer an unarchived card (then newest update) as the representative
+        // item shown to the operator; `settleRemovedWorktree` still clears all
+        // finished cards sharing the path.
+        const orderedCandidates = [...allMachineTasks].sort((a, b) => {
+            const aArchived = a.archivedAt !== null ? 1 : 0
+            const bArchived = b.archivedAt !== null ? 1 : 0
+            if (aArchived !== bArchived) return aArchived - bArchived
+            return b.updatedAt - a.updatedAt
+        })
+        const seenPaths = new Set<string>()
+        const candidates = orderedCandidates.filter((task) => {
+            if (!isFinishedReclaimCandidate(task)) return false
+            if (activeKeys.has(worktreeKey(machineId, task.worktreePath!))) return false
+            if (requestedIds && !requestedIds.has(task.id)) return false
+            if (!includeRecent && !requestedIds && (this.retainDays <= 0 || finishedAtMs(task) > cutoff)) return false
+            const normalizedPath = normalizeWorktreePath(task.worktreePath!)
+            if (seenPaths.has(normalizedPath)) return false
+            seenPaths.add(normalizedPath)
+            return true
+        })
 
         const skippedItems: MachineWorktreeSkippedItem[] = []
         const result: MachineWorktreeCleanupResult = {
@@ -160,6 +222,40 @@ export class TaskWorktreeReaper {
             skippedItems
         }
 
+        const settleRemovedWorktree = async (primary: StoredTask) => {
+            const normalizedPath = normalizeWorktreePath(primary.worktreePath!)
+            const affected = allMachineTasks.filter((other) =>
+                isFinishedReclaimCandidate(other)
+                && other.worktreePath !== null
+                && normalizeWorktreePath(other.worktreePath) === normalizedPath
+            )
+            for (const target of affected) {
+                await this.retireLingeringSession(target)
+                let latest = this.deps.store.tasks.update(target.id, target.namespace, { worktreePath: null }) ?? target
+                if (shouldArchive && latest.archivedAt === null) {
+                    if (this.deps.store.taskSchedules.get(latest.id, latest.namespace)?.enabled) {
+                        this.deps.store.taskSchedules.pause(latest.id, 'archived')
+                    }
+                    latest = this.deps.store.tasks.archive(latest.id, latest.namespace) ?? latest
+                }
+                this.deps.onTaskChanged?.(latest)
+            }
+        }
+
+        const buildSkippedItem = (
+            task: StoredTask,
+            extra: Pick<MachineWorktreeSkippedItem, 'reason' | 'changedFiles' | 'message'>
+        ): MachineWorktreeSkippedItem => ({
+            taskId: task.id,
+            title: task.title,
+            branch: task.branch,
+            worktreePath: task.worktreePath!,
+            sessionId: task.currentSessionId,
+            updatedAt: finishedAtMs(task),
+            archived: task.archivedAt !== null,
+            ...extra
+        })
+
         for (const task of candidates) {
             const pull = readStoredPull(task)
             const mergedHeadSha = pull?.state === 'merged' && pull.headSha ? pull.headSha : undefined
@@ -171,52 +267,36 @@ export class TaskWorktreeReaper {
             switch (outcome.outcome) {
                 case 'removed': {
                     result.removed += 1
-                    await this.retireLingeringSession(task)
-                    const updated = this.deps.store.tasks.update(task.id, task.namespace, { worktreePath: null })
-                    if (updated) this.deps.onTaskChanged?.(updated)
+                    await settleRemovedWorktree(task)
                     break
                 }
                 case 'not-a-worktree': {
                     result.prunedMissing += 1
-                    await this.retireLingeringSession(task)
-                    const updated = this.deps.store.tasks.update(task.id, task.namespace, { worktreePath: null })
-                    if (updated) this.deps.onTaskChanged?.(updated)
+                    await settleRemovedWorktree(task)
                     break
                 }
                 case 'dirty':
                     result.skippedDirty += 1
-                    skippedItems.push({
-                        taskId: task.id,
-                        title: task.title,
-                        branch: task.branch,
-                        worktreePath: task.worktreePath!,
+                    skippedItems.push(buildSkippedItem(task, {
                         reason: 'dirty',
                         changedFiles: outcome.changedFiles
-                    })
+                    }))
                     break
                 case 'unmerged':
                     result.skippedUnmerged += 1
-                    skippedItems.push({
-                        taskId: task.id,
-                        title: task.title,
-                        branch: task.branch,
-                        worktreePath: task.worktreePath!,
+                    skippedItems.push(buildSkippedItem(task, {
                         reason: 'unmerged'
-                    })
+                    }))
                     break
                 case 'skipped':
                     result.skippedOther += 1
                     break
                 case 'error':
                     result.errors += 1
-                    skippedItems.push({
-                        taskId: task.id,
-                        title: task.title,
-                        branch: task.branch,
-                        worktreePath: task.worktreePath!,
+                    skippedItems.push(buildSkippedItem(task, {
                         reason: 'error',
                         message: outcome.message
-                    })
+                    }))
                     this.log(`reclaim ${task.id} (${task.worktreePath}) failed: ${outcome.message}`)
                     break
             }

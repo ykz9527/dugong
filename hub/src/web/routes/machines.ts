@@ -70,7 +70,8 @@ export function createMachinesRoutes(
         const result = await reaper.reclaimForMachine(machineId, namespace, {
             includeRecent: parsed.data.includeRecent ?? true,
             ...(parsed.data.taskIds ? { taskIds: parsed.data.taskIds } : {}),
-            ...(parsed.data.force ? { force: true } : {})
+            ...(parsed.data.force ? { force: true } : {}),
+            ...(parsed.data.archive ? { archive: true } : {})
         })
         const summary = reaper.summarizeMachine(machineId, namespace)
         return c.json({ result, summary })

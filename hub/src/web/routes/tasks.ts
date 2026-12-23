@@ -2,6 +2,7 @@ import {
     AdoptTaskRequestSchema,
     ArchiveTaskRequestSchema,
     CreateTaskRequestSchema,
+    FinishTaskWorktreeRequestSchema,
     MergeTaskPullRequestSchema,
     MoveTaskRequestSchema,
     RejectTaskHandoffRequestSchema,
@@ -38,6 +39,7 @@ import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskReviewFailure, TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
+import { normalizeWorktreePath } from '../../sync/taskWorktreeReaper'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireMachine, requireSyncEngine } from './guards'
 import { resolveWorkspaceScope, taskInScope, type WorkspaceScope } from './workspaceScope'
@@ -310,6 +312,23 @@ export function createTasksRoutes(options: {
     const requireReview = (c: Context<WebAppEnv>): TaskReviewService | Response => {
         const review = getTaskReview()
         return review ?? c.json({ error: 'Not connected' }, 503)
+    }
+
+    const hasOtherTaskSharingWorktree = (
+        task: StoredTask,
+        options?: { unarchivedOnly?: boolean }
+    ): boolean => {
+        if (!task.worktreePath || !task.machineId) return false
+        const targetPath = normalizeWorktreePath(task.worktreePath)
+        const others = store.tasks.list(task.namespace, {
+            machineId: task.machineId,
+            includeArchived: !options?.unarchivedOnly
+        })
+        return others.some((other) =>
+            other.id !== task.id
+            && other.worktreePath !== null
+            && normalizeWorktreePath(other.worktreePath) === targetPath
+        )
     }
 
     /** Uncommitted file count in the task's worktree, or null when it is clean
@@ -685,12 +704,16 @@ export function createTasksRoutes(options: {
         const canceller = activeRun ? requireOrchestrator(c, getTaskOrchestrator) : null
         if (canceller instanceof Response) return canceller
 
+        // Never tear down a worktree that another unarchived card (e.g. a
+        // session hand-off successor) is still actively using.
+        const effectiveKeepWorktree = keepWorktree || hasOtherTaskSharingWorktree(resolved.row, { unarchivedOnly: true })
+
         // Asked before anything is stopped: refusing over uncommitted work
         // after the agent had been killed would cost the operator the session
         // for nothing. The same rule as deleting a task -- uncommitted work
         // stops the request instead of being reported -- and the task stays
         // reachable, so the operator can still commit or discard.
-        if (!keepWorktree && !forceWorktree) {
+        if (!effectiveKeepWorktree && !forceWorktree) {
             const dirty = await probeDirtyWorktree(resolved.row)
             if (dirty !== null) {
                 return c.json({
@@ -743,7 +766,7 @@ export function createTasksRoutes(options: {
         // branch is `DELETE /tasks/:id`'s job, and that one is not reversible.
         let worktree: WorktreeTeardownResult = { outcome: 'skipped', reason: 'no-worktree' }
         const service = getTaskWorktree()
-        if (!keepWorktree && service) {
+        if (!effectiveKeepWorktree && service) {
             worktree = await service.teardown(resolved.row, {
                 force: forceWorktree,
                 deleteBranch: false
@@ -1016,6 +1039,77 @@ export function createTasksRoutes(options: {
             : c.json({ error: 'Task row is not readable' }, 500)
     })
 
+    /** Resume a finished task's agent to commit/push uncommitted or unmerged worktree changes. */
+    app.post('/tasks/:id/finish-worktree', async (c) => {
+        const resolved = requireTask(c, store)
+        if (resolved instanceof Response) return resolved
+
+        const json = await c.req.json().catch(() => ({}))
+        const parsed = FinishTaskWorktreeRequestSchema.safeParse(json)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+        if (!resolved.row.worktreePath) {
+            return c.json({ error: 'Task has no active worktree' }, 409)
+        }
+
+        const namespace = c.get('namespace')
+        const wasArchived = resolved.row.archivedAt !== null
+        if (wasArchived) {
+            store.tasks.unarchive(resolved.row.id, namespace)
+        }
+        const restoreArchived = () => {
+            if (wasArchived) {
+                store.tasks.archive(resolved.row.id, namespace)
+            }
+        }
+        const reason = parsed.data.reason ?? 'dirty'
+        const prompt = reason === 'unmerged'
+            ? '该任务分支仍有未合入主线的本地提交。请检查 git status 与近期提交记录，确认无误后推送当前分支到远端并打开或更新 PR，完成后汇报结果。'
+            : '该任务工作区仍有未提交改动。请检查 git status 与 git diff，清理临时垃圾文件后将有效改动整理提交，推送当前分支到远端并打开或更新 PR，完成后汇报结果。'
+
+        const engine = getSyncEngine()
+        const orchestrator = getTaskOrchestrator()
+        const live = resolved.row.currentSessionId ? engine?.getSession(resolved.row.currentSessionId) : undefined
+        let sessionId: string | null = resolved.row.currentSessionId
+        if (live?.active && engine) {
+            try {
+                await engine.sendMessage(live.id, { text: prompt, sentFrom: 'webapp' })
+            } catch (error) {
+                restoreArchived()
+                return c.json({
+                    error: `Failed to deliver worktree finish request: ${error instanceof Error ? error.message : String(error)}`
+                }, 502)
+            }
+        } else if (orchestrator) {
+            const resumed = await orchestrator.continueTask(resolved.row.id, namespace, {
+                origin: 'followup',
+                prompt
+            })
+            if (resumed.outcome !== 'started') {
+                restoreArchived()
+                return c.json({
+                    error: 'message' in resumed ? resumed.message : `Could not resume task (${resumed.outcome})`,
+                    code: resumed.outcome
+                }, 409)
+            }
+            sessionId = resumed.sessionId
+        } else {
+            restoreArchived()
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
+        if (current.column !== 'running') {
+            current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
+        }
+        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        const task = toTask(current)
+        return task
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), sessionId })
+            : c.json({ error: 'Task row is not readable' }, 500)
+    })
+
     /** Merge the task's PR on the forge, mark handoff merged, and optionally kick off the deploy check pipeline. */
     app.post('/tasks/:id/handoff/merge', async (c) => {
         const resolved = requireTask(c, store)
@@ -1086,6 +1180,7 @@ export function createTasksRoutes(options: {
 
         const query = c.req.query()
         const keepWorktree = query.worktree === 'keep'
+        const effectiveKeepWorktree = keepWorktree || hasOtherTaskSharingWorktree(resolved.row)
         const force = query.force === 'true'
         const stopRun = query.stopRun === 'true'
 
@@ -1099,7 +1194,7 @@ export function createTasksRoutes(options: {
         // Uncommitted work is the one thing that stops a delete, and it is
         // asked about before the run is cancelled or the agent stopped: a
         // refused delete must leave the task exactly as it was.
-        if (!keepWorktree && !force) {
+        if (!effectiveKeepWorktree && !force) {
             const dirty = await probeDirtyWorktree(resolved.row)
             if (dirty !== null) {
                 return c.json({
@@ -1126,7 +1221,7 @@ export function createTasksRoutes(options: {
 
         let worktree: WorktreeTeardownResult = { outcome: 'skipped', reason: 'no-worktree' }
         const service = getTaskWorktree()
-        if (!keepWorktree && service) {
+        if (!effectiveKeepWorktree && service) {
             worktree = await service.teardown(resolved.row, { force })
 
             // Probed clean above, but the agent may have written since. Every

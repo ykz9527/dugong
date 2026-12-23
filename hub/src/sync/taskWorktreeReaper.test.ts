@@ -217,4 +217,78 @@ describe('TaskWorktreeReaper (F15)', () => {
         expect(store.tasks.get(dirtyCard.id)?.worktreePath).toBeNull()
         expect(store.tasks.get(activeCard.id)?.worktreePath).toBe('/wt/active')
     })
+
+    it('never reclaims or counts a finished worktree shared with an active/in-review successor card, and supports archive on forced discard', async () => {
+        const store = new Store(':memory:')
+        const oldDone = store.tasks.create({
+            namespace: 'default',
+            title: 'Old card before handoff',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'agy' }
+        })
+        store.tasks.update(oldDone.id, 'default', { branch: 'dugong-shared', worktreePath: '/wt/shared' })
+        store.tasks.archive(oldDone.id, 'default')
+
+        const successorReview = store.tasks.create({
+            namespace: 'default',
+            title: 'Claude Code handoff successor',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' }
+        })
+        store.tasks.update(successorReview.id, 'default', { branch: 'dugong-shared', worktreePath: '/wt/shared/' })
+
+        const standaloneDirty = store.tasks.create({
+            namespace: 'default',
+            title: 'Standalone finished dirty card',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'agy' }
+        })
+        store.tasks.update(standaloneDirty.id, 'default', { branch: 'dugong-solo', worktreePath: '/wt/solo' })
+
+        const torndown: string[] = []
+        const reaper = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            worktree: {
+                teardown: async (task, options): Promise<WorktreeTeardownResult> => {
+                    torndown.push(task.id)
+                    return options?.force ? { outcome: 'removed', branch: 'kept-unmerged' } : { outcome: 'dirty', changedFiles: 4 }
+                }
+            },
+            log: () => {}
+        })
+
+        // Shared physical path counts once in totalWorktrees and is excluded from reclaimableCount.
+        expect(reaper.summarizeMachine('m1', 'default')).toEqual({
+            machineId: 'm1',
+            totalWorktrees: 2,
+            reclaimableCount: 1,
+            autoReclaimableCount: 0
+        })
+
+        // Even explicit force on oldDone must refuse to touch the shared active worktree.
+        const forced = await reaper.reclaimForMachine('m1', 'default', {
+            includeRecent: true,
+            taskIds: [oldDone.id, standaloneDirty.id],
+            force: true,
+            archive: true
+        })
+        expect(forced.scanned).toBe(1)
+        expect(forced.removed).toBe(1)
+        expect(torndown).toEqual([standaloneDirty.id])
+        expect(store.tasks.get(oldDone.id)?.worktreePath).toBe('/wt/shared')
+        expect(store.tasks.get(successorReview.id)?.worktreePath).toBe('/wt/shared/')
+        // standaloneDirty was both cleaned and archived in one operation.
+        expect(store.tasks.get(standaloneDirty.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(standaloneDirty.id)?.archivedAt).not.toBeNull()
+    })
 })
