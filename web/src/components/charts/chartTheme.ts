@@ -26,21 +26,36 @@ function readTheme(): ChartTheme {
 }
 
 let current: ChartTheme | null = null
+let observer: MutationObserver | null = null
+const listeners = new Set<() => void>()
 
 function getSnapshot(): ChartTheme {
     current ??= readTheme()
     return current
 }
 
+function refresh(): void {
+    const next = readTheme()
+    if (JSON.stringify(next) === JSON.stringify(current)) return
+    current = next
+    for (const listener of listeners) listener()
+}
+
+/** One observer for every chart: they share `current`, so whoever sees the change must tell the rest. */
 function subscribe(onChange: () => void): () => void {
-    const observer = new MutationObserver(() => {
-        const next = readTheme()
-        if (JSON.stringify(next) === JSON.stringify(current)) return
-        current = next
-        onChange()
-    })
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] })
-    return () => observer.disconnect()
+    listeners.add(onChange)
+    if (!observer) {
+        observer = new MutationObserver(refresh)
+        observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class', 'style'] })
+        // The theme may have changed while no chart was on the page.
+        refresh()
+    }
+    return () => {
+        listeners.delete(onChange)
+        if (listeners.size > 0) return
+        observer?.disconnect()
+        observer = null
+    }
 }
 
 export function useChartTheme(): ChartTheme {
