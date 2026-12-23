@@ -828,6 +828,47 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isCommitLive: liveBuildCommit
             ? (commitSha) => isCommitAncestorOfLive(deploySetup.config.repo, liveBuildCommit, commitSha)
             : undefined,
+        isAncestor: (descendantCommit, ancestorCommit) =>
+            isCommitAncestorOfLive(deploySetup.config.repo, descendantCommit, ancestorCommit),
+        investigateFailure: async ({ title, prompt }) => {
+            if (!syncEngine || !taskOrchestrator) {
+                return { ok: false, status: 503, error: 'Hub 正在启动，请稍后再试' }
+            }
+            const machine = pickHostMachine(syncEngine)
+            if (!machine) {
+                return { ok: false, status: 503, error: '当前没有在线执行机，无法启动排查任务' }
+            }
+            const profile = bugfixConfig?.profiles.S2
+            const flavor = profile?.flavor ?? bugfixConfig?.flavor ?? 'claude'
+            const created = store.tasks.create({
+                namespace: ownerNamespace,
+                title,
+                prompt,
+                workdir: deploySetup.config.repo,
+                machineId: machine.id,
+                isolation: 'worktree',
+                ...(bugfixConfig?.baseRef ? { baseRef: bugfixConfig.baseRef } : {}),
+                column: 'ready',
+                spawn: {
+                    flavor,
+                    ...(profile?.model ? { model: profile.model } : {}),
+                    ...(profile?.effort ? { effort: profile.effort } : {}),
+                    permissionMode: flavor === 'agy' ? 'always-proceed' : 'bypassPermissions'
+                }
+            })
+            broadcastTaskChanged(created)
+            const started = await taskOrchestrator.startTask(created.id, ownerNamespace, { origin: 'user' })
+            if (started.outcome !== 'started') {
+                return {
+                    ok: false,
+                    status: 500,
+                    error: 'message' in started && typeof started.message === 'string'
+                        ? started.message
+                        : `启动排查任务失败（${started.outcome}）`
+                }
+            }
+            return { ok: true, taskId: created.id, sessionId: started.sessionId ?? null }
+        },
         launch: (runId, phase, options) => launchDeployRun({
             runId,
             phase,

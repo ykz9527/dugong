@@ -18,6 +18,7 @@ import {
     type BugReportResponse,
     type BugReportSummary,
     type DeployBugReportResponse,
+    type DeployInvestigateResponse,
     type DeployRunListResponse,
     type DeployRunResponse
 } from '@hapi/protocol'
@@ -294,6 +295,25 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
     app.post('/bug-reports/deploys/:id/confirm', deployAction((deployer, id, input) => deployer.confirm(id, { force: input.force === true })))
     app.post('/bug-reports/deploys/:id/cancel', deployAction((deployer, id) => deployer.cancel(id)))
     app.post('/bug-reports/deploys/:id/dismiss', deployAction((deployer, id) => deployer.dismiss(id)))
+    app.post('/bug-reports/deploys/:id/retry', deployAction((deployer, id) => deployer.retry(id)))
+    app.post('/bug-reports/deploys/:id/investigate', async (c) => {
+        const parsed = DeployActionRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+        if (!parsed.success) return c.json({ error: 'Invalid request' }, 400)
+        const viewer = resolveViewer(c, parsed.data.workspaceUserId)
+        if (!viewer.isAdmin) return c.json({ error: 'Only admins can deploy' }, 403)
+        const deployer = options.getDeployer?.() ?? null
+        if (!deployer) return c.json({ error: 'Deploys are not configured on this hub' }, 503)
+        const result = await deployer.investigate(c.req.param('id') ?? '')
+        if (!result.ok) return c.json({ error: result.error }, result.status)
+        console.log(`[deploy] ${viewer.user?.name ?? 'admin'}: investigate ${result.run.id} -> task ${result.taskId}`)
+        options.onDeployChanged?.()
+        const response: DeployInvestigateResponse = {
+            run: toDeployRun(result.run),
+            taskId: result.taskId,
+            sessionId: result.sessionId
+        }
+        return c.json(response)
+    })
 
     app.get('/bug-reports/:id', (c) => {
         const viewer = resolveViewer(c, c.req.query('workspaceUser'))

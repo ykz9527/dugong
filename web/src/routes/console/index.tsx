@@ -2,13 +2,10 @@ import { lazy, Suspense, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { readableError } from '@/api/client'
-import { BugReportList } from '@/components/BugReport/BugReportList'
-import { DeployRunList } from '@/components/BugReport/DeployRunList'
 import {
     countAttentionDeployRuns,
     countInProgressDeployRuns,
     isBugReportSettled,
-    sortAdminBugReports,
     summarizeAdminBugReports
 } from '@/components/BugReport/bugReportStatus'
 import { StatusDot } from '@/components/Tasks/StatusDot'
@@ -114,8 +111,8 @@ export default function ConsoleDispatchPage() {
         [allReports.data?.reports]
     )
 
-    const activeAdminReports = useMemo(
-        () => sortAdminBugReports((allReports.data?.reports ?? []).filter((report) => !isBugReportSettled(report.status))),
+    const activeAdminReportCount = useMemo(
+        () => (allReports.data?.reports ?? []).filter((report) => !isBugReportSettled(report.status)).length,
         [allReports.data?.reports]
     )
 
@@ -484,69 +481,49 @@ export default function ConsoleDispatchPage() {
                 </div>
             </section>
 
-            {isAdmin && allReports.data && (allReports.data.reports.length > 0 || pendingDeploys > 0) ? (
-                <section className="pw-section" data-testid="dispatch-reports-section">
-                    <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                            <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
-                                {t('console.dispatch.reports.title')}
-                            </h3>
-                            <div className="flex flex-wrap items-baseline gap-2 text-[12px] tabular-nums">
-                                {adminReportsSummary.needsHuman > 0 ? (
-                                    <span className="font-semibold text-[var(--app-accent)]">
-                                        {t('console.dispatch.reports.needsHuman', { count: adminReportsSummary.needsHuman })}
-                                    </span>
-                                ) : null}
-                                {adminReportsSummary.awaitingDeploy > 0 ? (
-                                    <span className="font-semibold text-[var(--app-accent)]">
-                                        {t('console.dispatch.reports.awaitingDeploy', { count: adminReportsSummary.awaitingDeploy })}
-                                    </span>
-                                ) : null}
-                                {adminReportsSummary.inProgress > 0 ? (
-                                    <span className="font-medium text-[var(--app-fg)]">
-                                        {t('console.dispatch.reports.inProgress', { count: adminReportsSummary.inProgress })}
-                                    </span>
-                                ) : null}
-                                {adminReportsSummary.waitingReporter > 0 ? (
-                                    <span className="text-[var(--app-hint)]">
-                                        {t('console.dispatch.reports.waitingReporter', { count: adminReportsSummary.waitingReporter })}
-                                    </span>
-                                ) : null}
-                            </div>
-                        </div>
-                        <button
-                            type="button"
-                            onClick={() => void navigate({ to: '/console/reports' })}
-                            className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                        >
-                            {t('console.dispatch.reports.openAll')}
-                        </button>
+            {isAdmin && allReports.data && (activeAdminReportCount > 0 || pendingDeploys > 0) && systemAlert?.kind !== 'reports' ? (
+                <div
+                    data-testid="dispatch-reports-section"
+                    className="flex flex-wrap items-center justify-between gap-3 border border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-3"
+                >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2.5 gap-y-1 text-[13px] tabular-nums">
+                        <span className="font-semibold text-[var(--app-fg)]">
+                            {t('console.dispatch.reports.title')}
+                        </span>
+                        {pendingDeploys > 0 ? (
+                            <span className="font-semibold text-[var(--app-accent)]">
+                                {t('console.dispatch.reports.pendingDeploys', { count: pendingDeploys })}
+                            </span>
+                        ) : null}
+                        {adminReportsSummary.needsHuman > 0 ? (
+                            <span className="font-semibold text-[var(--app-accent)]">
+                                {t('console.dispatch.reports.needsHuman', { count: adminReportsSummary.needsHuman })}
+                            </span>
+                        ) : null}
+                        {adminReportsSummary.awaitingDeploy > 0 ? (
+                            <span className="font-semibold text-[var(--app-accent)]">
+                                {t('console.dispatch.reports.awaitingDeploy', { count: adminReportsSummary.awaitingDeploy })}
+                            </span>
+                        ) : null}
+                        {adminReportsSummary.inProgress > 0 ? (
+                            <span className="font-medium text-[var(--app-fg)]">
+                                {t('console.dispatch.reports.inProgress', { count: adminReportsSummary.inProgress })}
+                            </span>
+                        ) : null}
+                        {adminReportsSummary.waitingReporter > 0 ? (
+                            <span className="text-[var(--app-hint)]">
+                                {t('console.dispatch.reports.waitingReporter', { count: adminReportsSummary.waitingReporter })}
+                            </span>
+                        ) : null}
                     </div>
-
-                    {deploys.data?.configured && pendingDeploys > 0 ? (
-                        <div className="mt-3">
-                            <DeployRunList api={api} workspaceUserId={reporterId} />
-                        </div>
-                    ) : null}
-
-                    {activeAdminReports.length > 0 ? (
-                        <BugReportList
-                            api={api}
-                            reports={activeAdminReports}
-                            workspaceUserId={reporterId}
-                            isAdmin
-                            showReporter
-                            toneRole="admin"
-                            deployRuns={deployRuns}
-                            deployConfigured={deploys.data?.configured}
-                            emptyText={t('console.dispatch.reports.emptyActive')}
-                        />
-                    ) : (
-                        <div className="pw-ledger py-3 text-[13px] text-[var(--app-hint)]">
-                            {t('console.dispatch.reports.allSettled', { total: adminReportsSummary.total })}
-                        </div>
-                    )}
-                </section>
+                    <button
+                        type="button"
+                        onClick={() => void navigate({ to: '/console/reports' })}
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-fg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)]"
+                    >
+                        {t('console.dispatch.reports.openAll')}
+                    </button>
+                </div>
             ) : null}
 
             <section className="pw-section" data-testid="dispatch-projects-section">

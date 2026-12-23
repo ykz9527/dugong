@@ -84,3 +84,9 @@ export type DeployRunListResponse = {
 }
 
 export type DeployRunResponse = { run: DeployRun }
+
+export type DeployInvestigateResponse = {
+    run: DeployRun
+    taskId: string
+    sessionId: string | null
+}

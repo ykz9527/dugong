@@ -487,4 +487,116 @@ describe('one-tap deploys', () => {
         expect(retired).toEqual([fixTask.id])
         expect(changed).toEqual([fixTask.id])
     })
+
+    it('retries a failed deploy run by launching a fresh check and cancelling the superseded failure', async () => {
+        const { store, service, launched } = setup()
+        const failedRun = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/100', number: 100, mergeCommit: '100'.padEnd(40, 'a') }]
+        }, 1_000_000)
+        store.deployRuns.transition(failedRun.id, ['checking'], 'failed', 'bun run test 失败（退出码 1）')
+
+        const retried = await service.retry(failedRun.id)
+        expect(retried.ok).toBe(true)
+        if (!retried.ok) throw new Error(retried.error)
+        expect(retried.run.id).not.toBe(failedRun.id)
+        expect(retried.run.status).toBe('checking')
+        expect(retried.run.pulls).toEqual(failedRun.pulls)
+        expect(launched).toEqual([{ runId: retried.run.id, phase: 'check' }])
+        expect(store.deployRuns.get(failedRun.id)).toMatchObject({
+            status: 'cancelled',
+            error: '已由新一次检查接管'
+        })
+
+        // Cannot retry again while the new check is already running.
+        const anotherFailed = store.deployRuns.create({ reportIds: [], pulls: [] }, 1_000_005)
+        store.deployRuns.transition(anotherFailed.id, ['checking'], 'failed', 'error')
+        expect(await service.retry(anotherFailed.id)).toMatchObject({ ok: false, status: 409 })
+    })
+
+    it('spawns an agent troubleshooting task for a failed deploy run via investigate()', async () => {
+        const requests: Array<{ title: string; prompt: string }> = []
+        const { store, service } = setup({
+            investigateFailure: async ({ title, prompt }) => {
+                requests.push({ title, prompt })
+                return { ok: true, taskId: 'task-investigate-1', sessionId: 'sess-investigate-1' }
+            }
+        })
+        const failedRun = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/100', number: 100, mergeCommit: '100'.padEnd(40, 'a'), title: 'brand cleanup' }]
+        }, 1_000_000)
+        store.deployRuns.update(failedRun.id, { commit: '100'.padEnd(40, 'a') })
+        store.deployRuns.setSteps(failedRun.id, [
+            { key: 'test', label: '跑测试', status: 'failed', startedAt: 1000, endedAt: 2000, detail: 'kimiWireScanner.test.ts failed' }
+        ])
+        store.deployRuns.transition(failedRun.id, ['checking'], 'failed', 'bun run test 失败（退出码 1）\nExpected: 1\nReceived: 0')
+
+        const result = await service.investigate(failedRun.id)
+        expect(result).toMatchObject({
+            ok: true,
+            taskId: 'task-investigate-1',
+            sessionId: 'sess-investigate-1'
+        })
+        expect(requests).toHaveLength(1)
+        expect(requests[0].title).toBe('排查部署失败：#100')
+        expect(requests[0].prompt).toContain('#100 brand cleanup')
+        expect(requests[0].prompt).toContain('跑测试')
+        expect(requests[0].prompt).toContain('kimiWireScanner.test.ts failed')
+
+        // Non-failed runs cannot be investigated.
+        store.deployRuns.transition(failedRun.id, ['failed'], 'cancelled')
+        expect(await service.investigate(failedRun.id)).toMatchObject({ ok: false, status: 409 })
+    })
+
+    it('automatically supersedes earlier failed runs once a newer ready or done run covers their commit', async () => {
+        const sha100 = '100'.padEnd(40, 'a')
+        const sha102 = '102'.padEnd(40, 'b')
+        const sha103 = '103'.padEnd(40, 'c')
+        const { store, service } = setup({
+            isAncestor: async (descendant, ancestor) =>
+                (descendant === sha102 && ancestor === sha100)
+                || (descendant === sha103 && (ancestor === sha102 || ancestor === sha100))
+        })
+
+        const failed100 = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/100', number: 100, mergeCommit: sha100 }]
+        }, 1_000_000)
+        store.deployRuns.update(failed100.id, { commit: sha100 })
+        store.deployRuns.transition(failed100.id, ['checking'], 'failed', 'flaky test timeout')
+
+        const ready102 = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/102', number: 102, mergeCommit: sha102 }]
+        }, 1_000_010)
+        store.deployRuns.update(ready102.id, { commit: sha102 })
+        store.deployRuns.transition(ready102.id, ['checking'], 'ready')
+
+        // A newer failed run AFTER ready102 must not be touched.
+        const failed103 = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/103', number: 103, mergeCommit: sha103 }]
+        }, 1_000_020)
+        store.deployRuns.update(failed103.id, { commit: sha103 })
+        store.deployRuns.transition(failed103.id, ['checking'], 'failed', 'new build error')
+
+        await service.sync()
+        expect(store.deployRuns.get(failed100.id)).toMatchObject({
+            status: 'cancelled',
+            error: '已由 #102 覆盖'
+        })
+        expect(store.deployRuns.get(failed103.id)?.status).toBe('failed')
+
+        // When a newer done run covers failed103, reconcileDeployed settles failed103 as done.
+        const done103 = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/103', number: 103, mergeCommit: sha103 }]
+        }, 1_000_030)
+        store.deployRuns.update(done103.id, { commit: sha103 })
+        store.deployRuns.transition(done103.id, ['checking'], 'done')
+
+        expect(await service.reconcileDeployed()).toBe(1)
+        expect(store.deployRuns.get(failed103.id)).toMatchObject({ status: 'done', error: null })
+    })
 })

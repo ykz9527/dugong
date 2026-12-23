@@ -95,6 +95,7 @@ import type {
     ApplyCorrectionResponse,
     BugReportListResponse,
     BugReportResponse,
+    DeployInvestigateResponse,
     DeployRunListResponse,
     DeployRunResponse,
     CreateBugReportRequest,
@@ -2051,7 +2052,7 @@ export class ApiClient {
 
     /** `check` starts a run over merged fixes; `confirm`, `cancel`, and `dismiss` act on a run. */
     async deployAction(
-        action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss'; runId: string },
+        action: { kind: 'check' } | { kind: 'confirm'; runId: string; force?: boolean } | { kind: 'cancel' | 'dismiss' | 'retry'; runId: string },
         workspaceUserId: string | null
     ): Promise<DeployRunResponse> {
         const path = action.kind === 'check'
@@ -2064,6 +2065,19 @@ export class ApiClient {
                 ...(action.kind === 'confirm' && action.force ? { force: true } : {})
             })
         })
+    }
+
+    async investigateDeployFailure(
+        runId: string,
+        workspaceUserId: string | null
+    ): Promise<DeployInvestigateResponse> {
+        return await this.request<DeployInvestigateResponse>(
+            `/api/bug-reports/deploys/${encodeURIComponent(runId)}/investigate`,
+            {
+                method: 'POST',
+                body: JSON.stringify({ workspaceUserId })
+            }
+        )
     }
 
     async fetchBugReportScreenshot(id: string, index: number, workspaceUserId: string | null): Promise<Blob> {
