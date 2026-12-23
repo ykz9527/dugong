@@ -363,17 +363,36 @@ function requiredParkMsForToolCalls(
     return waitMs;
 }
 
+function isAgyVersionAtLeast(
+    version: string | null | undefined,
+    minMajor: number,
+    minMinor: number,
+    minPatch: number
+): boolean {
+    const match = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(version ?? '');
+    if (!match) return false;
+    const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
+    if (major !== minMajor) return major > minMajor;
+    if (minor !== minMinor) return minor > minMinor;
+    // Prereleases sort below their release (e.g. 1.5.10-beta < 1.5.10).
+    return patch > minPatch || (patch === minPatch && !match[4]);
+}
+
 /**
  * `agy acp` streams reactive wakeup updates live from 1.5.10 on
  * (google-antigravity/antigravity-cli#1461); an unknown or unparseable version
  * keeps the transcript-rendered behavior.
  */
 export function supportsAgyLiveIdleWakeups(version: string | null | undefined): boolean {
-    const match = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/.exec(version ?? '');
-    if (!match) return false;
-    const [major, minor, patch] = [Number(match[1]), Number(match[2]), Number(match[3])];
-    // 1.5.10-beta sorts below 1.5.10.
-    return major !== 1 ? major > 1 : minor !== 5 ? minor > 5 : patch > 10 || (patch === 10 && !match[4]);
+    return isAgyVersionAtLeast(version, 1, 5, 10);
+}
+
+/**
+ * `agy acp` suppresses `user_message_chunk` for the client's own
+ * `session/prompt` from 1.5.11 on, including soft-steer prompts.
+ */
+export function suppressesAgyUserMessageEcho(version: string | null | undefined): boolean {
+    return isAgyVersionAtLeast(version, 1, 5, 11);
 }
 
 /**

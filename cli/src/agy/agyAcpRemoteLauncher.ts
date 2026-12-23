@@ -61,6 +61,7 @@ import {
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
     supportsAgyLiveIdleWakeups,
+    suppressesAgyUserMessageEcho,
     type AgyOpenBackgroundCommand,
     type AgyReactiveTimingConfig
 } from './agyReactiveWakeup';
@@ -2052,6 +2053,15 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             }
             await restoreQueued();
             return { steered: false, error: 'Failed to steer into the active turn' };
+        }
+
+        // agy 1.5.11+ suppresses `user_message_chunk` for the client's own
+        // `session/prompt`, including soft steers. Waiting for an echo or for
+        // turn completion leaves a delivered steer stuck in `dispatching`
+        // (which the hub surfaces as "unknown" on reconnect/reload and blocks
+        // cancel/edit).
+        if (suppressesAgyUserMessageEcho(backend.getAgentVersion()) && this.turn === turn && !turn.aborted && !this.shouldExit) {
+            accept();
         }
 
         void steer.completed.then((stopReason) => {

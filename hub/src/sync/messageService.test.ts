@@ -609,6 +609,74 @@ describe('MessageService.cancelQueuedMessage race scenarios', () => {
         })
     })
 
+    describe('dispatching cancel ack handling', () => {
+        it('keeps delivery_state as dispatching without emitting indeterminate when CLI reports in-flight', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'dispatching-in-flight')
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'steer in flight' } },
+                'local-dispatching-in-flight'
+            )
+            store.messages.setMessagesDeliveryState(session.id, [msg.localId!], 'dispatching')
+            const publisher = makePublisher()
+            const service = new MessageService(store, makeIo((callback) => {
+                callback(null, [{ removed: false, inFlight: true }])
+            }), publisher as any)
+
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toEqual({ status: 'busy', localId: 'local-dispatching-in-flight' })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toMatchObject({
+                status: 'dispatching',
+                localId: 'local-dispatching-in-flight'
+            })
+            expect(publisher.events.some((event) => event.type === 'messages-indeterminate')).toBe(false)
+        })
+
+        it('deletes the row when CLI confirms removal of a dispatching message', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'dispatching-removed')
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'steer rolled back' } },
+                'local-dispatching-removed'
+            )
+            store.messages.setMessagesDeliveryState(session.id, [msg.localId!], 'dispatching')
+            const publisher = makePublisher()
+            const service = new MessageService(store, makeIo((callback) => {
+                callback(null, [{ removed: true }])
+            }), publisher as any)
+
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toEqual({ status: 'cancelled', localId: 'local-dispatching-removed' })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toEqual({ status: 'absent' })
+            expect(publisher.events.some((event) => event.type === 'message-cancelled')).toBe(true)
+        })
+
+        it('transitions dispatching to indeterminate on timeout so a second explicit cancel can discard it', async () => {
+            const store = makeStore()
+            const session = makeSession(store, 'dispatching-timeout')
+            const msg = store.messages.addMessage(
+                session.id,
+                { role: 'user', content: { type: 'text', text: 'lost steer' } },
+                'local-dispatching-timeout'
+            )
+            store.messages.setMessagesDeliveryState(session.id, [msg.localId!], 'dispatching')
+            const publisher = makePublisher()
+            const service = new MessageService(store, makeIo((callback) => {
+                callback(new Error('operation has timed out'), [])
+            }), publisher as any)
+
+            const result = await service.cancelQueuedMessage(session.id, msg.id)
+            expect(result).toEqual({ status: 'busy', localId: 'local-dispatching-timeout' })
+            expect(store.messages.lookupQueuedMessage(session.id, msg.id)).toMatchObject({
+                status: 'indeterminate',
+                localId: 'local-dispatching-timeout'
+            })
+            expect(publisher.events.some((event) => event.type === 'messages-indeterminate')).toBe(true)
+        })
+    })
+
     describe('Race-A: CLI ack removed:true → DELETE + status=cancelled', () => {
         it('returns cancelled and emits message-cancelled SSE after CLI confirms removal', async () => {
             const store = makeStore()

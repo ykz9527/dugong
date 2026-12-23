@@ -93,11 +93,15 @@ class FakeAgyBackend {
         if (this.initializeGate) await this.initializeGate;
     }
     alive = true;
+    agentVersion: string | null = null;
     isTransportAlive(): boolean {
         return this.alive;
     }
     getAgentVersion(): string | null {
-        return null;
+        return this.agentVersion;
+    }
+    hasMessageHandler(): boolean {
+        return false;
     }
     async flushPendingMessageBuffers(): Promise<void> {}
     supportsSessionResume(): boolean {
@@ -206,6 +210,7 @@ class FakeAgyBackend {
     onCancel: (() => void) | null = null;
     readonly steerPrompts: PromptContent[][] = [];
     steerDispatchError: Error | null = null;
+    steerDispatchGate: Promise<void> | null = null;
     steerStartError: Error | null = null;
     steerCompletions: Array<{
         resolve: (stopReason: string | null) => void;
@@ -232,7 +237,11 @@ class FakeAgyBackend {
         const answered = new Promise<void>((res) => { answer = res; });
         void completed.then(answer, answer);
         this.steerCompletions.push({ resolve, reject, answer, onUsage: options?.onUsage });
-        const dispatched = this.steerDispatchError ? Promise.reject(this.steerDispatchError) : Promise.resolve();
+        const dispatched = this.steerDispatchError
+            ? Promise.reject(this.steerDispatchError)
+            : this.steerDispatchGate
+                ? this.steerDispatchGate
+                : Promise.resolve();
         void dispatched.catch(() => {});
         return { dispatched, answered, completed };
     }
@@ -1668,6 +1677,57 @@ describe('AgyAcpRemoteLauncher steer', () => {
         await run;
 
         expect(client.emitMessagesConsumed.mock.calls.filter(([ids]) => (ids as string[])[0] === 'steer-1')).toHaveLength(1);
+    });
+
+    it('acknowledges a steer on dispatch for agy >= 1.5.11 when user_message_chunk is suppressed', async () => {
+        const backend = new FakeAgyBackend();
+        backend.agentVersion = '1.5.16';
+        const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
+
+        queue.push('switch focus', REVIEW, 'steer-1');
+        const result = await handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' });
+
+        expect(result).toEqual({ steered: true });
+        // agy >= 1.5.11 does not echo user_message_chunk for client session/prompt,
+        // so the steer must be acknowledged on dispatch instead of staying in-flight
+        // until the entire turn finishes.
+        expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['steer-1'], { steered: true });
+        expect(queue.cancelByLocalId('steer-1')).toBe('consumed');
+
+        releaseFirst();
+        backend.steerCompletions[0]!.resolve('end_turn');
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        queue.close();
+        await run;
+
+        expect(client.emitMessagesConsumed.mock.calls.filter(([ids]) => (ids as string[])[0] === 'steer-1')).toHaveLength(1);
+    });
+
+    it('holds a steer as indeterminate for agy >= 1.5.11 when Stop aborts the turn before dispatch resolves', async () => {
+        const backend = new FakeAgyBackend();
+        backend.agentVersion = '1.5.16';
+        let releaseDispatch!: () => void;
+        backend.steerDispatchGate = new Promise<void>((resolve) => { releaseDispatch = resolve; });
+        const { queue, client, run, handlers, releaseFirst } = await startHeldTurn(backend);
+
+        queue.push('switch focus', REVIEW, 'steer-1');
+        const steerPromise = handlers.get(RPC_METHODS.SteerQueuedMessage)!({ localId: 'steer-1' });
+        await vi.waitFor(() => expect(backend.steerPrompts).toHaveLength(1));
+
+        backend.onCancel = () => {
+            releaseFirst();
+            backend.steerCompletions[0]!.resolve('cancelled');
+        };
+        const abortPromise = handlers.get(RPC_METHODS.Abort)!();
+        releaseDispatch();
+
+        expect(await steerPromise).toEqual({ steered: true });
+        await abortPromise;
+        await vi.waitFor(() => expect(sessionEvents(client)).toContainEqual({ type: 'ready' }));
+        expect(client.emitMessagesConsumed).not.toHaveBeenCalledWith(['steer-1'], { steered: true });
+        expect(client.emitSteerIndeterminate).toHaveBeenCalledWith(['steer-1']);
+        queue.close();
+        await run;
     });
 });
 

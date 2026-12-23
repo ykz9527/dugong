@@ -543,12 +543,29 @@ export class MessageService {
             return { status: 'cancelled', localId: null }
         }
 
-        // A live dispatch is not cancellable by timeout. Convert it to the
-        // durable unknown state and require a second explicit resolution.
+        // A live dispatch is not cancellable by timeout. Only convert to the
+        // durable unknown state when the CLI cannot confirm it is still
+        // in-flight (or already removed/consumed).
         if (isDispatching) {
             const ackResult = await this.requestCliCancelAck(sessionId, localId, messageId, 500)
             if (ackResult === 'consumed') {
                 return this.recordConsumedAcknowledgement(sessionId, localId)
+            }
+            if (ackResult === 'in-flight') {
+                return { status: 'busy', localId }
+            }
+            if (ackResult === 'removed') {
+                this.store.messages.deleteQueuedMessageById(sessionId, resolvedId)
+                const recheck = this.store.messages.lookupQueuedMessage(sessionId, resolvedId)
+                if (recheck.status === 'invoked') {
+                    return recheck
+                }
+                if (recheck.status !== 'absent') {
+                    return { status: 'busy', localId }
+                }
+                this.forgetScheduledMatureNotified([localId])
+                this.publisher.emit({ type: 'message-cancelled', sessionId, messageId, localId })
+                return { status: 'cancelled', localId }
             }
             // The native request may have reached the agent while the cancel
             // round-trip was pending. Never delete a live dispatch; hold it as
