@@ -36,15 +36,14 @@ export function createCliBugfixRoutes(options: {
     })
 
     /**
-     * What the deploy process needs to pick a quiet moment and watch the
-     * hub after a swap (design §4.3, §4.4). Owner namespace only.
+     * What the deploy process needs to watch the hub after a swap
+     * (design §4.4). Owner namespace only.
      */
     app.get('/deploy/status', (c) => {
         const engine = options.getSyncEngine()
         if (!engine) return c.json({ error: 'Not ready' }, 503)
         if (c.get('namespace') !== GIT_HOST_OWNER_NAMESPACE) return c.json({ error: 'Not found' }, 404)
         return c.json({
-            busySessions: engine.getSessions().filter((session) => session.active && session.thinking).length,
             machines: engine.getMachines().map((machine) => ({ id: machine.id, active: machine.active }))
         })
     })
