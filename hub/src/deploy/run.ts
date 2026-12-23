@@ -27,7 +27,7 @@ class StepFailure extends Error {}
 /** Broke after the swap; the old programs were put back. */
 class RolledBack extends Error {}
 
-/** Nothing was touched yet (quiet window, disk, backup): the build stays, the run goes back to ready. */
+/** Nothing was touched yet (artifact, disk, backup): the build stays, the run goes back to ready. */
 let swapStarted = false
 
 type Exec = { code: number; stdout: string; stderr: string }
@@ -156,15 +156,6 @@ class Recorder {
             this.save()
         }
     }
-
-    /** Replace the active step's live detail line (writes only when the text changes). */
-    progress(detail: string): void {
-        const last = this.steps[this.steps.length - 1]
-        if (last && last.detail !== detail) {
-            last.detail = detail
-            this.save()
-        }
-    }
 }
 
 type Context = {
@@ -190,7 +181,7 @@ async function readHealth(url: string): Promise<Health> {
     }
 }
 
-type HubStatus = { busySessions: number; machines: Array<{ id: string; active: boolean }> }
+type HubStatus = { machines: Array<{ id: string; active: boolean }> }
 
 async function readHubStatus(url: string, token: string): Promise<HubStatus | null> {
     try {
@@ -643,7 +634,11 @@ export async function checkLiveBeforeSwap(
     return { liveCommit, alreadyLive }
 }
 
-async function deployPhase(ctx: Context, options: { force: boolean } = { force: false }): Promise<void> {
+/**
+ * Swaps without waiting for sessions to go idle: they run outside the hub and
+ * runner processes, keep going through the restart and reconnect on their own.
+ */
+async function deployPhase(ctx: Context): Promise<void> {
     const { config, run, record, store } = ctx
     const artifact = run.artifact
     if (!artifact || !run.commit || !run.scope) throw new StepFailure('检查阶段没有留下程序')
@@ -662,33 +657,6 @@ async function deployPhase(ctx: Context, options: { force: boolean } = { force: 
         return check.liveCommit ? `线上 ${check.liveCommit.slice(0, 8)} → ${commit.slice(0, 8)}` : `准备部署 ${commit.slice(0, 8)}`
     })
     if (alreadyLive) return
-
-    if (options.force) {
-        record.skip('quiet', '等没有会话在跑', '管理员强制上线，跳过空闲等待')
-    } else {
-        await record.step('quiet', '等没有会话在跑', async () => {
-            const startedAt = Date.now()
-            const until = startedAt + 30 * MINUTE
-            while (true) {
-                const status = await readHubStatus(config.hub.url, ctx.token)
-                if (!status) throw new StepFailure('读不到 hub 状态')
-                if (status.busySessions === 0) return null
-                if (Date.now() > until) throw new StepFailure(`等了 30 分钟，还有 ${status.busySessions} 个会话在跑`)
-                const waitedMin = Math.floor((Date.now() - startedAt) / MINUTE)
-                record.progress(
-                    waitedMin > 0
-                        ? `还有 ${status.busySessions} 个会话在跑（已等 ${waitedMin} 分钟 / 上限 30 分钟）`
-                        : `还有 ${status.busySessions} 个会话在跑（等待空闲，上限 30 分钟）`
-                )
-                await sleep(15_000)
-            }
-        })
-        const recheck = await checkLiveBeforeSwap(config.repo, config.hub.url, commit)
-        if (recheck.alreadyLive && recheck.liveCommit) {
-            record.skip('swap-hub', '跳过替换', `等待期间线上已切到 ${recheck.liveCommit.slice(0, 8)}，已包含 ${commit.slice(0, 8)}`)
-            return
-        }
-    }
 
     await record.step('artifact', '核对程序', async () => {
         if (!existsSync(artifact.path) || await sha256(artifact.path) !== artifact.sha256) throw new StepFailure('构建好的程序不见了或被改过')
@@ -880,12 +848,12 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
             // admin can review the warning and tap Force deploy without rebuilding.
             if (args.autoDeploy && (warnings.length === 0 || args.force) && store.transition(run.id, ['ready'], 'deploying')) {
                 ctx.run = store.get(run.id) ?? run
-                await deployPhase(ctx, { force: args.force })
+                await deployPhase(ctx)
                 store.transition(run.id, ['deploying', 'watching'], 'done')
                 await cleanup(config, store.get(run.id) ?? ctx.run)
             }
         } else {
-            await deployPhase(ctx, { force: args.force })
+            await deployPhase(ctx)
             store.transition(run.id, ['deploying', 'watching'], 'done')
             await cleanup(config, store.get(run.id) ?? run)
         }
