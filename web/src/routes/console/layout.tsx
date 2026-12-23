@@ -7,6 +7,7 @@ import {
 } from '@/components/BugReport/bugReportStatus'
 import { FueDot } from '@/components/Fue'
 import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
@@ -14,6 +15,7 @@ import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
+import { useConsoleChrome } from '@/lib/consoleChrome'
 import { useFue } from '@/lib/use-fue'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
@@ -41,6 +43,7 @@ export default function ConsoleLayout() {
     const { t } = useTranslation()
     const { api, token } = useAppContext()
     const navigate = useNavigate()
+    const chrome = useConsoleChrome()
     const pathname = useLocation({ select: (location) => location.pathname })
     const { activeUser } = useActiveWorkspaceUser(api)
     const { machines } = useMachines(api, true)
@@ -121,22 +124,24 @@ export default function ConsoleLayout() {
 
     return (
         <div className="flex h-full min-h-0 flex-col bg-[var(--app-bg)]" data-testid="console-layout">
-            <header className="shrink-0 border-b border-[var(--app-border)] bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
-                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2.5 sm:flex-nowrap lg:px-6">
+            <header className="@container/console shrink-0 border-b border-[var(--app-border)] bg-[var(--app-bg)] pt-[env(safe-area-inset-top)]">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-2 px-3 py-2.5 @[1000px]/console:flex-nowrap lg:px-6">
                     <button
                         type="button"
-                        onClick={() => void navigate({ to: '/sessions' })}
-                        aria-label={t('common.back')}
-                        className="order-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] split:hidden"
+                        onClick={() => chrome ? chrome.onBack() : void navigate({ to: '/sessions' })}
+                        aria-label={t('console.back')}
+                        title={t('console.back')}
+                        className="order-1 flex h-8 shrink-0 items-center justify-center gap-0.5 rounded-full text-[13px] font-semibold text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] max-split:w-8 split:pr-2"
                     >
                         <BackIcon />
+                        <span className="max-split:hidden">{t('console.back')}</span>
                     </button>
-                    <h1 className="order-1 mr-auto shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[-0.02em] text-[var(--app-fg)] sm:mr-1">
+                    <h1 className="order-1 mr-auto shrink-0 whitespace-nowrap text-[16px] font-semibold tracking-[-0.02em] text-[var(--app-fg)] @[1000px]/console:mr-1">
                         {t('console.title')}
                     </h1>
                     <nav
                         aria-label={t('console.title')}
-                        className="order-3 flex w-full min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 sm:order-2 sm:w-auto sm:flex-1"
+                        className="order-3 flex w-full min-w-0 items-center gap-1.5 overflow-x-auto py-0.5 @[1000px]/console:order-2 @[1000px]/console:w-auto @[1000px]/console:flex-1"
                     >
                         {visibleTabs.map((tab) => {
                             const active = activeTab.id === tab.id
@@ -211,19 +216,27 @@ export default function ConsoleLayout() {
                             )
                         })}
                     </nav>
+                    <div className="order-2 flex min-w-0 shrink items-center gap-1 @[1000px]/console:order-3 @[1000px]/console:shrink-0">
+                    <WorkspaceUserPicker
+                        api={api}
+                        className="mr-1 min-w-0 max-w-[88px] border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-[14px] text-[var(--app-fg)] focus:outline-none focus-visible:border-[var(--app-accent)] sm:max-w-[140px]"
+                    />
                     <button
                         type="button"
                         onClick={() => void navigate({ to: '/settings' })}
-                        className="pw-ghost-sweep order-2 inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)] sm:order-3"
+                        aria-label={t('console.preferences')}
+                        className="pw-ghost-sweep inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] hover:text-[var(--app-bg)] max-sm:border-transparent max-sm:px-1.5"
                     >
                         <GearIcon />
                         <span className="hidden sm:inline">{t('console.preferences')}</span>
                     </button>
+                    {chrome?.actions}
+                    </div>
                 </div>
             </header>
 
-            <main ref={mainRef} className="app-scroll-y min-h-0 flex-1 [--settings-max-w:920px]">
-                <div className="mx-auto w-full max-w-[920px] px-4 pt-6 lg:px-8 lg:pt-7">
+            <main ref={mainRef} className={`app-scroll-y relative min-h-0 flex-1 ${activeTab.id === 'dispatch' ? '[--settings-max-w:1320px]' : '[--settings-max-w:920px]'}`}>
+                <div className="mx-auto w-full max-w-[var(--settings-max-w)] px-4 pt-6 lg:px-8 lg:pt-7">
                     <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[var(--app-rule)] pb-4">
                         <div className="min-w-0 max-w-[66ch]">
                             <p className="pw-eyebrow text-[var(--app-hint)]">{t(activeTab.eyebrowKey)}</p>

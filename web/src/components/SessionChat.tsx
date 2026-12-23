@@ -521,6 +521,10 @@ type SessionChatProps = {
     historyVersion: number
     tailRevision: number
     onBack: () => void
+    /** Hosted inside another page's frame, which brings its own title bar. */
+    embedded?: boolean
+    /** A request or a handoff was answered successfully. */
+    onSettled?: () => void
     onRefresh: () => void
     onLoadMore: (onBeforeApply?: (historyVersion: number) => boolean) => Promise<OlderLoadOutcome>
     onCancelLoadMore: () => void
@@ -699,6 +703,14 @@ function SessionChatInner(props: SessionChatProps) {
             setHistoryActionPending(false)
         }
     }, [props.api, props.onRefresh, props.session.id])
+    // The thread only refreshes after one of its requests was answered. With
+    // several pending, the conversation is settled once the last one is.
+    const pendingRequestCount = Object.keys(props.session.agentState?.requests ?? {}).length
+    const { onRefresh, onSettled } = props
+    const handleRequestAnswered = useCallback(() => {
+        onRefresh()
+        if (pendingRequestCount <= 1) onSettled?.()
+    }, [onRefresh, onSettled, pendingRequestCount])
     const sessionInactive = !props.session.active
     const inactiveCanResume = inactiveSessionCanResume(
         props.session,
@@ -1947,7 +1959,7 @@ function SessionChatInner(props: SessionChatProps) {
 
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <SessionHeader
+            {props.embedded ? null : <SessionHeader
                 session={props.session}
                 serviceTier={effectiveCodexServiceTier}
                 onBack={props.onBack}
@@ -1982,7 +1994,7 @@ function SessionChatInner(props: SessionChatProps) {
                         ...PRESERVE_SESSION_SIDEBAR_SCROLL,
                     })
                 }}
-            />
+            />}
 
             <CursorMigrationBanner metadata={props.session.metadata} />
 
@@ -1990,6 +2002,7 @@ function SessionChatInner(props: SessionChatProps) {
                 api={props.api}
                 sessionId={props.session.id}
                 onOpenDeploys={() => void navigate({ to: '/console/deploy' })}
+                onSettled={props.onSettled}
             />
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
@@ -2036,7 +2049,7 @@ function SessionChatInner(props: SessionChatProps) {
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
                         disabled={sessionInactive || isTaskArchived}
-                        onRefresh={props.onRefresh}
+                        onRefresh={handleRequestAnswered}
                         onRetryMessage={isTaskArchived ? undefined : props.onRetryMessage}
                         historyActionPending={historyActionPending}
                         onForkConversation={controlledByUser || isTaskArchived ? undefined : onForkConversation}

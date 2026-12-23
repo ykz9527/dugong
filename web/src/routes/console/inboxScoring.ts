@@ -1,4 +1,4 @@
-import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
+import { getTaskKind, type TaskPullRequest, type TaskSummary } from '@hapi/protocol'
 import { laneForTask, type TaskLane } from '@/components/Tasks/lanes'
 
 /**
@@ -34,7 +34,7 @@ export type InboxItem = {
     canQuickAccept: boolean
 }
 
-function repoBasename(workdir: string): string {
+export function repoBasename(workdir: string): string {
     const trimmed = workdir.replace(/\/+$/, '')
     const idx = trimmed.lastIndexOf('/')
     return idx >= 0 ? trimmed.slice(idx + 1) : trimmed
@@ -106,7 +106,14 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
         tags.push({ key: reviewClean ? 'lanes.note.mergeableReviewed' : 'lanes.note.mergeable' })
     }
 
-    if (handoff) {
+    // A conversation card has nothing to show evidence for until it hands work
+    // over; between rounds it is simply waiting for the next message.
+    const awaitingReply = lane === 'in-review'
+        && getTaskKind(task) === 'conversation'
+        && (!handoff || handoff.decision !== null)
+    if (awaitingReply) {
+        tags.push({ key: 'console.inbox.tag.awaitingReply' })
+    } else if (handoff) {
         if (evidenceCount > 0) {
             tags.push({ key: 'lanes.badge.evidence', params: { n: evidenceCount } })
         } else {

@@ -46,6 +46,8 @@ export function TaskHandoffBanner(props: {
     api: ApiClient | null
     sessionId: string
     onOpenDeploys?: () => void
+    /** Accepted, sent back or merged, with nothing left to answer here. */
+    onSettled?: () => void
 }) {
     const { api, sessionId, onOpenDeploys } = props
     const { t } = useTranslation()
@@ -209,6 +211,7 @@ export function TaskHandoffBanner(props: {
                 onDismissRejectPrompt={() => setPostRejectPrompt(null)}
                 onOpenCorrection={openCorrection}
                 onOpenDeploys={onOpenDeploys}
+                onSettled={props.onSettled}
                 onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
                 onRejected={(reason, saveAsRule) => {
                     if (saveAsRule) {
@@ -230,6 +233,7 @@ export function TaskHandoffBannerInner(props: {
     onDismissRejectPrompt?: () => void
     onOpenCorrection?: (text: string) => void
     onOpenDeploys?: () => void
+    onSettled?: () => void
     onMergeNotice?: (notice: { text: string; isError: boolean; showDeployLink?: boolean; showMarkDone?: boolean } | null) => void
     onRejected?: (reason: string, saveAsRule: boolean) => void
 }) {
@@ -240,6 +244,7 @@ export function TaskHandoffBannerInner(props: {
         onDismissRejectPrompt,
         onOpenCorrection,
         onOpenDeploys,
+        onSettled,
         onMergeNotice,
         onRejected
     } = props
@@ -356,6 +361,7 @@ export function TaskHandoffBannerInner(props: {
                 onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
+            onSettled?.()
         } catch (error) {
             setActionError(readableError(error))
         } finally {
@@ -377,6 +383,8 @@ export function TaskHandoffBannerInner(props: {
             setRejectOpen(false)
             onRejected?.(trimmed, shouldSaveRule)
             await refreshTaskQueries()
+            // Saving a rule opens its dialog next; that is still to answer.
+            if (!shouldSaveRule) onSettled?.()
         } catch (error) {
             setActionError(readableError(error))
         } finally {
@@ -416,6 +424,7 @@ export function TaskHandoffBannerInner(props: {
                 onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
+            if (!deploy || result.deploy?.started) onSettled?.()
         } catch (error) {
             setActionError(readableError(error))
         } finally {

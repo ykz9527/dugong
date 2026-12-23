@@ -16,7 +16,7 @@ import { getConsoleTab } from './tabs'
 
 const { navigate, locationState, searchState } = vi.hoisted(() => ({
     navigate: vi.fn(),
-    locationState: { pathname: '/console' },
+    locationState: { pathname: '/console', search: {} } as { pathname: string; search: { open?: string } },
     searchState: {} as { report?: string }
 }))
 
@@ -39,13 +39,25 @@ vi.mock('@tanstack/react-router', () => ({
         <div data-testid="mock-navigate" data-to={to} data-search={JSON.stringify(search ?? {})} />
     ),
     useNavigate: () => navigate,
-    useLocation: <T,>(opts?: { select?: (loc: { pathname: string }) => T }) =>
+    useLocation: <T,>(opts?: { select?: (loc: typeof locationState) => T }) =>
         opts?.select ? opts.select(locationState) : locationState,
     useSearch: () => searchState
 }))
 
+vi.mock('@/components/SessionView', () => ({
+    SessionView: (props: { sessionId: string; onSettled?: () => void; onSessionChange: (id: string) => void }) => (
+        <div data-testid="session-view" data-session={props.sessionId}>
+            <input aria-label="draft" />
+            <button type="button" onClick={props.onSettled}>settle</button>
+            <button type="button" onClick={() => props.onSessionChange('s-resumed')}>resume</button>
+        </div>
+    )
+}))
+
 afterEach(() => {
     cleanup()
+    locationState.search = {}
+    navigate.mockReset()
     setActiveWorkspaceUserId(null)
 })
 
@@ -583,6 +595,52 @@ describe('console workspace', () => {
         await waitFor(() => {
             expect(api.spawnGardenerCard).toHaveBeenCalledWith('rep-1', 'docs:broken-links')
         })
+    })
+
+    it('opens a card in place, keeps it there while it changes lane or session, and folds once answered', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        const { tasks } = await api.getTasks({} as never)
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        const page = () => (
+            <QueryClientProvider client={queryClient}>
+                <AppContextProvider value={{ api, token: makeToken('default'), baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider><ConsoleDispatchPage /></I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+        const view = render(page())
+        navigate.mockImplementation((to: { to: string; search?: { open?: string } }) => {
+            if (to.to === '/console') locationState.search = to.search ?? {}
+        })
+
+        const waiting = await screen.findByTestId('dispatch-waiting-section')
+        fireEvent.click(await within(waiting).findByRole('button', { name: 'Fix failing CI' }))
+        expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ to: '/console', search: { open: 's-red' } }))
+        view.rerender(page())
+        const opened = within(waiting).getByTestId('dispatch-session-window')
+        fireEvent.change(within(opened).getByLabelText('draft'), { target: { value: 'half a reply' } })
+
+        // The agent starts working and the send resumed into a new session row,
+        // which the task list only learns of later: same window, same draft.
+        fireEvent.click(within(opened).getByText('resume'))
+        view.rerender(page())
+        api.getTasks = vi.fn(async () => ({
+            tasks: tasks.map((task) => task.id === 't-red' ? { ...task, column: 'running' } : task),
+            counts: {}
+        })) as unknown as ApiClient['getTasks']
+        await queryClient.invalidateQueries()
+        await waitFor(() => expect(api.getTasks).toHaveBeenCalled())
+        view.rerender(page())
+        expect(within(waiting).getByTestId('dispatch-session-window')).toBe(opened)
+        expect(within(opened).getByLabelText('draft')).toHaveValue('half a reply')
+        expect(within(opened).getByTestId('session-view')).toHaveAttribute('data-session', 's-resumed')
+
+        fireEvent.click(within(opened).getByText('settle'))
+        expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ to: '/console', search: {}, replace: true }))
+        view.rerender(page())
+        expect(screen.queryByTestId('dispatch-session-window')).not.toBeInTheDocument()
+        expect(within(screen.getByTestId('dispatch-working-section')).getByRole('button', { name: 'Fix failing CI' })).toBeInTheDocument()
     })
 
     it('opens TaskDetailPanel for sessionless blocked tasks in ConsoleDispatchPage', async () => {
