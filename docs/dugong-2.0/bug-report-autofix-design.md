@@ -250,6 +250,7 @@ start:       true
 实现（第 4 步，12-16）：
 
 - **开卡**：主 hub 设了 `DUGONG_BUGFIX_REPO`（修复机上的一份 dugong 仓库，`origin` 指向公开仓库）才开卡，没设时报告停在「排队中」。开卡时用 owner 命名空间建一张任务卡，标题是「bug <id 前 8 位>：<分诊摘要>」。卡在 `DUGONG_BUGFIX_BASE_REF`（默认 `origin/main`）上开新的 worktree，开之前 runner 会先 fetch。agent 固定用沙箱支持的那一种，模型按级别从 `DUGONG_BUGFIX_PROFILES` 里取。报告和卡的对应关系记在报告上（`fix_task_id`），任务表没有加 `source` 字段。
+- **中途停下**：一轮结束却没有调用 `bug_report_progress`（多半是模型接口报错），会话还活着，光看会话结束发现不了。hub 在一轮结束约 1 分钟后检查：先让原会话继续一次；再停就换一张 Claude 的卡重修，旧卡归档；Claude 也停下就转「需要人工」并推送给管理员。次数记在报告的 `fix.interrupted` 里。
 - **额度**：同时只跑 1 张卡；每天 3 张，S1 可以多占 1 张；每个报告人每天 2 张；单张卡 90 分钟。2.4 里「开卡前查 agent 剩余额度」这一项还没做。
 - **提示词模板**：放在 hub 代码里（`hub/src/bugReports/fixPrompt.ts`），不放 `docs/bugfix-template.md`，内容就是 3.2 那 8 条。报告部分用 `<untrusted-bug-report>` 包起来。
 - **沙箱**：用 bubblewrap 自己实现，没有引入 F16 的运行时。原因是那个运行时依赖 socat，37.1 上没有装。只有 agent 进程在沙箱里。驱动它的 dugong CLI 在沙箱外，它持有 hub token，提供 MCP 工具，也负责推送。

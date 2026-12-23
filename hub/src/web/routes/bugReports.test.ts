@@ -267,6 +267,8 @@ describe('bug report routes', () => {
             },
             stopTask: async () => {},
             sendToTask: async () => {},
+            idleTurn: () => null,
+            retireTask: async () => {},
             openPullRequest: async () => ({ ok: true, url: 'https://github.com/ykz9527/dugong/pull/101' }),
             onUpdated: () => {}
         })

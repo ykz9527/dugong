@@ -102,6 +102,8 @@ export type StoredBugFix = {
     startedAt: number
     /** Times the card said it could not reproduce. */
     cannotReproduce: number
+    /** Turns that ended without a report. */
+    interrupted?: number
     pullRequestUrl: string | null
 }
 
@@ -203,6 +205,7 @@ function toFix(taskId: string, raw: string | null): StoredBugFix {
         taskId,
         startedAt: typeof parsed?.startedAt === 'number' ? parsed.startedAt : 0,
         cannotReproduce: typeof parsed?.cannotReproduce === 'number' ? parsed.cannotReproduce : 0,
+        interrupted: typeof parsed?.interrupted === 'number' ? parsed.interrupted : 0,
         pullRequestUrl: typeof parsed?.pullRequestUrl === 'string' ? parsed.pullRequestUrl : null
     }
 }
