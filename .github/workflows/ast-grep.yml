@@ -2,7 +2,13 @@ name: ast-grep
 
 on:
     push:
+        branches:
+            - main
     pull_request:
+
+concurrency:
+    group: ast-grep-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
     contents: read
@@ -14,9 +20,7 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.3.14
+            - uses: ./.github/actions/setup-bun-deps
             - name: Install ast-grep
               run: |
                   curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip
@@ -31,9 +35,7 @@ jobs:
             - name: Run hub ast-grep integration tests
               env:
                   REQUIRE_AST_GREP: "1"
-              run: |
-                  bun install --frozen-lockfile
-                  bun test hub/src/sync/taskAutoReviewRules.test.ts
+              run: bun test hub/src/sync/taskAutoReviewRules.test.ts
             - name: Set up reviewdog
               if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
               uses: reviewdog/action-setup@v1

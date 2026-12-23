@@ -2,21 +2,70 @@ name: Test
 
 on:
     push:
+        branches:
+            - main
     pull_request:
 
+concurrency:
+    group: test-${{ github.event.pull_request.number || github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
-    test:
+    typecheck:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.3.14
-            - run: bun install --frozen-lockfile
+            - uses: ./.github/actions/setup-bun-deps
             - run: bun typecheck
-            - run: bunx playwright install --with-deps chromium
+
+    test-hub-shared-relay:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ./.github/actions/setup-bun-deps
+            - run: bun run test:hub && bun run test:shared && bun run test:relay
+
+    test-cli:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ./.github/actions/setup-bun-deps
+            - run: bun run test:cli
+
+    test-web:
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                shard: [1, 2]
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ./.github/actions/setup-bun-deps
+            - name: Run web tests (shard ${{ matrix.shard }}/2)
+              run: cd web && bunx vitest run --shard=${{ matrix.shard }}/2
+
+    e2e-and-verify:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: ./.github/actions/setup-bun-deps
+            - name: Resolve Playwright version
+              id: pw-version
+              run: echo "version=$(bun -p "require('./node_modules/playwright/package.json').version")" >> "$GITHUB_OUTPUT"
+            - name: Cache Playwright Chromium
+              id: playwright-cache
+              uses: actions/cache@v4
+              with:
+                  path: ~/.cache/ms-playwright
+                  key: playwright-${{ runner.os }}-${{ steps.pw-version.outputs.version }}
+            - name: Install Chromium (cache miss)
+              if: steps.playwright-cache.outputs.cache-hit != 'true'
+              run: bunx playwright install --with-deps chromium
+            - name: Install Chromium system deps (cache hit)
+              if: steps.playwright-cache.outputs.cache-hit == 'true'
+              run: bunx playwright install-deps chromium
             - run: bun run test:e2e -- terminal-wrap-fidelity.spec.ts composer-copy.spec.ts
-            - run: bun run test
+            - run: bun run test:verify
 
     # Serial runner-integration suite: starts real detached runner/session
     # process trees against an isolated temp hub, so it runs in its own job
@@ -25,8 +74,5 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
-            - uses: oven-sh/setup-bun@v2
-              with:
-                  bun-version: 1.3.14
-            - run: bun install --frozen-lockfile
+            - uses: ./.github/actions/setup-bun-deps
             - run: bun run test:cli:integration
