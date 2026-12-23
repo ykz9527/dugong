@@ -334,6 +334,36 @@ export function getMessagesAfterSeq(
     return rows.map(toStoredMessage)
 }
 
+/**
+ * The minutes (epoch minutes, ascending) a session had any message in, from
+ * `since` on, plus the last one before it. Both reads stay inside
+ * `idx_messages_session_position`: message bodies are compressed and large.
+ */
+export function getActiveMinutes(db: Database, sessionId: string, since: number): number[] {
+    const before = db.prepare(`
+        SELECT MAX(COALESCE(invoked_at, created_at)) AS at FROM messages
+        WHERE session_id = ? AND COALESCE(invoked_at, created_at) < ?
+    `).get(sessionId, since) as { at: number | null }
+    const rows = db.prepare(`
+        SELECT DISTINCT COALESCE(invoked_at, created_at) / 60000 AS minute FROM messages
+        WHERE session_id = ? AND COALESCE(invoked_at, created_at) >= ?
+        ORDER BY minute
+    `).all(sessionId, since) as Array<{ minute: number }>
+    const minutes = rows.map((row) => row.minute)
+    if (before.at !== null) minutes.unshift(Math.floor(before.at / 60_000))
+    return minutes
+}
+
+/** When people sent messages. Agent rows that carry a local id namespace it with ':'. */
+export function getUserTurnTimes(db: Database, sessionId: string, since: number): number[] {
+    const rows = db.prepare(`
+        SELECT COALESCE(invoked_at, created_at) AS at FROM messages
+        WHERE session_id = ? AND local_id IS NOT NULL AND instr(local_id, ':') = 0
+            AND COALESCE(invoked_at, created_at) >= ?
+    `).all(sessionId, since) as Array<{ at: number }>
+    return rows.map((row) => row.at).sort((a, b) => a - b)
+}
+
 /** Current seq for a message that still lives on this session (merge-stable id). */
 export function getMessageSeqById(
     db: Database,

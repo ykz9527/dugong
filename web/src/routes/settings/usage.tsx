@@ -5,16 +5,11 @@ import { Button } from '@/components/ui/button'
 import { SettingsPageContent, SettingsRow, SettingsSection, settingsPillClass, settingsRowClass } from '@/components/settings/SettingsPrimitives'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
+import { formatTokens } from '@/lib/formatTokens'
+import { bucketName, formatResetTime } from '@/lib/quotaText'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 
 type UsageRange = '7d' | '30d' | 'all'
-
-function formatTokens(value: number): string {
-    if (value < 1000) return value.toLocaleString()
-    if (value < 1_000_000) return `${(value / 1000).toFixed(value < 10_000 ? 1 : 0)}K`
-    if (value < 1_000_000_000) return `${(value / 1_000_000).toFixed(value < 10_000_000 ? 1 : 0)}M`
-    return `${(value / 1_000_000_000).toFixed(1)}B`
-}
 
 const AGENT_LABELS: Record<string, string> = {
     codex: 'Codex',
@@ -23,28 +18,6 @@ const AGENT_LABELS: Record<string, string> = {
 }
 
 type Translate = (key: string, params?: Record<string, string | number>) => string
-
-function formatResetTime(timestampMs: number, locale: Locale): string {
-    try {
-        return new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(timestampMs))
-    } catch {
-        return new Date(timestampMs).toISOString()
-    }
-}
-
-/** "weekly", "5h", "24h", "7d", "90m" from the runner; null for anything else. */
-function windowName(window: string | null | undefined, t: Translate): string | null {
-    if (window === 'weekly') return t('settings.usage.quotas.window.weekly')
-    const match = window ? /^(\d+)([mhd])$/.exec(window) : null
-    return match ? t(`settings.usage.quotas.window.${match[2]}`, { count: match[1] }) : null
-}
-
-function bucketName(bucket: AgentQuotaBucket, t: Translate): string {
-    const window = windowName(bucket.window, t)
-    if (window) return bucket.group ? `${bucket.group} · ${window}` : window
-    if (!bucket.window && !bucket.group) return t('settings.usage.quotas.window.limit')
-    return bucket.label
-}
 
 function creditsText(credits: AgentQuotaCredits | null | undefined, locale: Locale, t: Translate): string | null {
     if (!credits) return null

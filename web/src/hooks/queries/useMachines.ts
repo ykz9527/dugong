@@ -1,10 +1,14 @@
 import { useQuery } from '@tanstack/react-query'
+import type { OfflineMachine } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { queryKeys } from '@/lib/query-keys'
 
+const NO_OFFLINE: OfflineMachine[] = []
+
 export function useMachines(api: ApiClient | null, enabled: boolean): {
     machines: Machine[]
+    offline: OfflineMachine[]
     isLoading: boolean
     error: string | null
     refetch: () => Promise<unknown>
@@ -22,6 +26,7 @@ export function useMachines(api: ApiClient | null, enabled: boolean): {
 
     return {
         machines: query.data?.machines ?? [],
+        offline: query.data?.offline ?? NO_OFFLINE,
         isLoading: query.isLoading,
         error: query.error instanceof Error ? query.error.message : query.error ? 'Failed to load machines' : null,
         refetch: query.refetch,

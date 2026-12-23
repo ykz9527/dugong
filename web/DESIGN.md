@@ -135,6 +135,17 @@ Two CSS rules (both bit us once):
 | Star button | in the header the pill needs ≥380px of room (container query), narrower gets a plain ☆ icon like its neighbours (under 320px the header icons drop their gaps and half their padding to fit); 1px black pill `☆ Star │ n`, `.pw-ghost-sweep`; star outline draws in, fills red on hover; count rolls up once; no count when the hub can't reach GitHub | GitHub-stars buttons (ReUI, shadcn.io) | `GitHubStar.tsx` |
 | Star invite | under the sidebar header once, a week after the first task: black top rule draws in, red 12px label, black pill + grey text button; either retires it | Docusaurus announcement bar | `GitHubStar.tsx` `StarInvite` |
 
+### 6.1 Charts (2026-12-23, owner asked for data views on the dispatch page)
+
+ECharts, SVG renderer, always through `components/charts/EChart.tsx`; colours come from the page tokens at draw time (`chartTheme.ts`), never from an ECharts theme.
+
+- Series are told apart by tone and texture, not hue: solid black, 45° hatch, outline, then grey. Red only for what waits for a person.
+- This period is a solid black line or dot, the one before a dashed grey line or hollow dot.
+- Marks are thin: 2px lines, 5–11px bars, 1px grey rails; no gradients, shadows, rounded bars or 3D. Direct labels before legends.
+- Tooltip: black box, white 12px text, no radius, no shadow. The charts sit in 1px grey frames under a 1px black rule.
+- Updates move from the old values in 450ms (`--dur`), first draw 700ms, ease in-out; none with reduced motion.
+- A click filters the list below; the same click again, or the filter's chip, lifts it.
+
 ## 7. Layout
 
 - Light by default; dark and OLED are the same design inverted.
@@ -217,3 +228,4 @@ Two CSS rules (both bit us once):
 | Machines auto-archive toggle & archived-chat read-only lock | `/console/machines`, `/sessions/$id` | 2026-12-22 (owner picked sections 2 & 3 from live demo). Adds a default-checked monochrome `Archive tasks after cleanup` checkbox beside the Machines cleanup pill (`Clean up & archive` when checked) so cleaned finished worktrees archive their cards in one click. Replaces the composer on archived tasks with a 0px hairline-topped `--app-subtle-bg` read-only strip + solid black `Unarchive task` pill (and suppresses the auto-resume banner / send actions) until the card is restored. Removed: none. |
 | Console deduplication & single-focus deploy bar (Option B) | `/console/*`, `DeployRunList` | 2026-12-22 (owner picked Option B from live demo). Keeps the 5 top-level Console sections (`Dispatch`, `Reports & Deploys`, `Automation`, `Skills & Lessons`, `System`), removes duplicated inline `DeployRunList`/`BugReportList` from Dispatch (leaving a single hairline summary strip linking to `Reports & Deploys`), drops the two redundant `Overview` shell sub-tabs under Automation and Skills & Lessons (redirecting directly to `Triggers`/`Gardener` and `Skills`/`Trust`), and streamlines `DeployRunList` into a single-focus 0px command strip (unified `Deploy` button on ready, `Retry check` + `Ask agent to fix` + `Dismiss` with inline error excerpt on failed/rolled-back) plus a collapsible `Deploy history (n)` ledger. Removed: redundant shell overview sub-tabs and duplicated Dispatch report lists (all features remain reachable). |
 | Console session window & own top bar | `/console` | 2026-12-23 (owner picked variant E over five live-demo rounds). A card under `等你处理` or the new `在干活` list opens its conversation in place of its row: 1px `--app-fg` frame, black title bar (caption + title, ⓘ details, `打开完整会话`, collapse), as tall as the visible page, thread scrolling inside and composer fixed. Folds itself only after a send, answer, accept, send-back or merge succeeded. The task sidebar is hidden inside the console (kept on `/sessions/$id`); its assistant, problem-report, browse, new-task and user-picker controls moved to the console's top bar. Conversation cards between rounds read `等你回复` instead of `无证据`. Removed: none; the GitHub star stays in the sidebar and Settings → About. |
+| Console: dispatch | `/console` | 2026-12-23 (owner picked from live demos). Added: chart strip above the list (needs you, hours per day, breakdown) and below it (matrix, busy or waiting, flow), All users for admins at the bottom; both hide behind one button. Changed: the single system alert is now one row per problem, three shown and the rest named on a fold line; Working is one line until opened. Removed: none. |

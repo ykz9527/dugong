@@ -54,6 +54,17 @@ vi.mock('@/components/SessionView', () => ({
     )
 }))
 
+// ECharts needs a real layout; these stand in for a click on a mark.
+vi.mock('@/components/charts/DispatchCharts', () => ({
+    OverviewCharts: (props: { onFilter: (patch: { agent: string }) => void }) => (
+        <button type="button" onClick={() => props.onFilter({ agent: 'Claude' })}>chart: Claude</button>
+    ),
+    DetailCharts: () => null
+}))
+vi.mock('@/components/charts/UserUsage', () => ({
+    default: (props: { rows: unknown[] }) => <div>users: {props.rows.length}</div>
+}))
+
 afterEach(() => {
     cleanup()
     locationState.search = {}
@@ -499,7 +510,7 @@ describe('console workspace', () => {
         renderWithProviders(<ConsoleDispatchPage />, { api })
 
         expect(await screen.findByTestId('dispatch-system-alert')).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: 'Open System →' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Clean up' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console/machines' })
 
         const projectsSection = await screen.findByTestId('dispatch-projects-section')
@@ -640,7 +651,35 @@ describe('console workspace', () => {
         expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({ to: '/console', search: {}, replace: true }))
         view.rerender(page())
         expect(screen.queryByTestId('dispatch-session-window')).not.toBeInTheDocument()
-        expect(within(screen.getByTestId('dispatch-working-section')).getByRole('button', { name: 'Fix failing CI' })).toBeInTheDocument()
+        const working = screen.getByTestId('dispatch-working-section')
+        expect(working).toHaveTextContent('Fix failing CI')
+        fireEvent.click(within(working).getByRole('button', { expanded: false }))
+        expect(within(working).getByRole('button', { name: 'Fix failing CI' })).toBeInTheDocument()
+    })
+
+    it('filters the waiting list from the charts and shows usage to admins only', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        const zeros = new Array(28).fill(0)
+        const today = [...zeros.slice(1), 60]
+        api.getDispatchInsights = vi.fn(async () => ({
+            days: zeros.map((_, index) => `2026-12-${String(index + 1).padStart(2, '0')}`),
+            sessions: ['t-red', 't-green'].map((taskId, index) => ({
+                sessionId: `s-${index}`, taskId, title: null, workdir: '/home/kzz/dugong', agent: index === 0 ? 'claude' : 'agy', model: null,
+                machineId: 'm1', machineName: '37.1', ownerId: 'u-pilot', column: 'review', archived: false, lastActiveAt: 1,
+                work: today, wait: zeros, tokens: zeros, turns: zeros, waiting: zeros, hours7: new Array(24).fill(0), hours14: new Array(24).fill(0)
+            })),
+            isAdmin: true,
+            updatedAt: 1
+        }))
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+        const waiting = await screen.findByTestId('dispatch-waiting-section')
+        expect(await screen.findByText('users: 2')).toBeInTheDocument()
+        fireEvent.click(await screen.findByRole('button', { name: 'chart: Claude' }))
+        expect(within(waiting).getByText('Fix failing CI')).toBeInTheDocument()
+        expect(within(waiting).queryByText('Clean polish PR')).toBeNull()
+        fireEvent.click(within(waiting).getByRole('button', { name: 'Clear filter Claude' }))
+        expect(within(waiting).getByText('Clean polish PR')).toBeInTheDocument()
     })
 
     it('opens TaskDetailPanel for sessionless blocked tasks in ConsoleDispatchPage', async () => {
@@ -678,7 +717,8 @@ describe('console workspace', () => {
 
         const detailsButton = await screen.findByRole('button', { name: 'Details' })
         fireEvent.click(detailsButton)
-        expect(await screen.findByRole('dialog')).toBeInTheDocument()
+        // First use loads the panel's own chunk, which takes over a second on a busy machine.
+        expect(await screen.findByRole('dialog', undefined, { timeout: 4000 })).toBeInTheDocument()
         await waitFor(() => {
             expect(api.getTask).toHaveBeenCalledWith('t-blocked')
         })
@@ -745,7 +785,7 @@ describe('console workspace', () => {
         fireEvent.click(within(alert).getByRole('button', { name: 'Review →' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
 
-        // When a higher-priority disk alert occupies the top banner, Dispatch renders only a compact summary strip linking to /console/reports.
+        // A full disk no longer hides the reports: both are listed, and the strip stays away.
         cleanup()
         vi.clearAllMocks()
         const diskApi = makeApi({ isAdmin: true, lowDisk: true })
@@ -755,10 +795,22 @@ describe('console workspace', () => {
         }))
         renderWithProviders(<ConsoleDispatchPage />, { api: diskApi })
 
+        const both = await screen.findByTestId('dispatch-system-alert')
+        await waitFor(() => {
+            expect([...both.querySelectorAll('[data-alert]')].map((row) => row.getAttribute('data-alert'))).toEqual(['disk', 'reports'])
+        })
+        expect(screen.queryByTestId('dispatch-reports-section')).toBeNull()
+
+        // Nothing for a person to do, but reports are moving: only the strip.
+        cleanup()
+        const quietApi = makeApi({ isAdmin: true, lowDisk: true })
+        vi.mocked(quietApi.getBugReports).mockImplementation(async ({ all }) => ({
+            isAdmin: true,
+            reports: all ? reports.filter((report) => report.status === 'fixing') : []
+        }))
+        renderWithProviders(<ConsoleDispatchPage />, { api: quietApi })
         const reportsStrip = await screen.findByTestId('dispatch-reports-section')
-        expect(reportsStrip).toHaveTextContent('1 needs admin')
         expect(reportsStrip).toHaveTextContent('1 in progress')
-        expect(within(reportsStrip).queryByText('Support LaTeX rendering')).toBeNull()
         fireEvent.click(within(reportsStrip).getByRole('button', { name: 'All reports & deploys →' }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
     })

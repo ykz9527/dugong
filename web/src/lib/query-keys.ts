@@ -9,6 +9,7 @@ export const queryKeys = {
     hubSettings: ['hub-settings'] as const,
     githubStars: ['github-stars'] as const,
     usageSummary: (range: string, timeZone: string) => ['usage-summary', range, timeZone] as const,
+    dispatchInsights: (workspaceUserId: string, timeZone: string) => ['dispatch-insights', workspaceUserId, timeZone] as const,
     usageQuotas: ['usage-quotas'] as const,
     trustSummary: (workspaceUserId: string, window: string) => ['trust', 'summary', workspaceUserId, window] as const,
     taskTriggers: (workspaceUserId: string) => ['task-triggers', workspaceUserId] as const,

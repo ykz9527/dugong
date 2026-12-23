@@ -51,7 +51,8 @@
     },
     "overrides": {
         "ws": "8.21.0",
-        "katex": "0.18.2"
+        "katex": "0.18.2",
+        "tslib": "2.8.1"
     },
     "devDependencies": {
         "@biomejs/biome": "2.6.11",

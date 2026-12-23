@@ -15,6 +15,8 @@ import {
     getMessagesByPosition,
     getMessagesAfterPosition,
     getNewestMessagePosition,
+    getActiveMinutes,
+    getUserTurnTimes,
     getMessageEpoch,
     bumpMessageEpoch,
     getLocalMessageStates,
@@ -122,6 +124,14 @@ export class MessageStore {
 
     getNewestMessagePosition(sessionId: string): MessagePosition | null {
         return getNewestMessagePosition(this.db, sessionId)
+    }
+
+    getActiveMinutes(sessionId: string, since: number): number[] {
+        return getActiveMinutes(this.db, sessionId, since)
+    }
+
+    getUserTurnTimes(sessionId: string, since: number): number[] {
+        return getUserTurnTimes(this.db, sessionId, since)
     }
 
     getMessageEpoch(sessionId: string): number {

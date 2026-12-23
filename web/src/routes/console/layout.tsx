@@ -20,6 +20,7 @@ import { useFue } from '@/lib/use-fue'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
 import { buildReviewInbox } from './inboxScoring'
+import { isDiskLow } from './alerts'
 import { consoleTabs, getConsoleTab, isConsoleSubTabActive } from './tabs'
 
 function BackIcon() {
@@ -95,19 +96,7 @@ export default function ConsoleLayout() {
         }
     }, [isAdmin, allReports.data, deploys.data])
 
-    const hasSystemAlert = useMemo(() => {
-        for (const machine of machines) {
-            if (!machine.active) continue
-            const health = machine.health
-            if (health?.diskFreeBytes !== undefined && health?.diskTotalBytes !== undefined && health.diskTotalBytes > 0) {
-                const usedPct = Math.round(((health.diskTotalBytes - health.diskFreeBytes) / health.diskTotalBytes) * 100)
-                if (((health.diskMinFreeBytes ?? 0) > 0 && health.diskFreeBytes < health.diskMinFreeBytes!) || usedPct >= 95) {
-                    return true
-                }
-            }
-        }
-        return false
-    }, [machines])
+    const hasSystemAlert = machines.some((machine) => machine.active && isDiskLow(machine.health))
 
     const visibleTabs = consoleTabs.filter((tab) => {
         if (tab.adminOnly && !isAdmin) return false
