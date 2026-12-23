@@ -61,6 +61,10 @@ export type DeployServiceDeps = {
     onReportUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
     /** Optional hook when any deploy run is created or changes state (drives SSE refresh). */
     onChanged?: () => void
+    /** Optional hook to stop any lingering agent session when a deployed fix card is archived. */
+    retireTaskSession?: (task: StoredTask) => Promise<void> | void
+    /** Optional hook when a deployed fix card is settled so SSE clients refresh immediately. */
+    onTaskChanged?: (task: StoredTask) => void
     notifyAdmins: (payload: PushPayload) => Promise<void>
     sendToTask: (taskId: string, text: string) => Promise<void>
     now?: () => number
@@ -99,19 +103,44 @@ function firstLine(text: string | null): string {
     return (text ?? '').split('\n')[0].slice(0, 120)
 }
 
-/** Move a deployed bug report's fix card to `done` and archive it so it does not linger in `review`. */
-export function settleDeployedFixTask(store: Store, taskId: string | null | undefined): boolean {
+/** Move a deployed bug report's fix card to `done`, settle any lingering run, and archive it. */
+export function settleDeployedFixTask(
+    store: Store,
+    taskId: string | null | undefined,
+    options?: {
+        retireSession?: (task: StoredTask) => Promise<void> | void
+        onTaskChanged?: (task: StoredTask) => void
+    }
+): boolean {
     if (!taskId) return false
-    const task = store.tasks.get(taskId)
+    let task = store.tasks.get(taskId)
     if (!task) return false
     let changed = false
+    const activeRun = store.tasks.getActiveRun(task.id)
+    if (activeRun) {
+        const finished = store.tasks.finishRun(activeRun.id, { status: 'succeeded' })
+        if (finished.outcome === 'finished' && finished.task) {
+            task = finished.task
+        }
+        changed = true
+    }
     if (task.column !== 'done') {
-        store.tasks.move(task.id, task.namespace, 'done')
+        task = store.tasks.move(task.id, task.namespace, 'done') ?? task
         changed = true
     }
     if (task.archivedAt === null) {
-        store.tasks.archive(task.id, task.namespace)
+        if (store.taskSchedules.get(task.id, task.namespace)?.enabled) {
+            store.taskSchedules.pause(task.id, 'archived')
+        }
+        task = store.tasks.archive(task.id, task.namespace) ?? task
         changed = true
+    }
+    if (changed) {
+        const latest = store.tasks.get(task.id) ?? task
+        void Promise.resolve(options?.retireSession?.(latest)).catch((error) => {
+            console.warn(`[deploy] Failed to retire session for fix card ${latest.id}:`, error)
+        })
+        options?.onTaskChanged?.(latest)
     }
     return changed
 }
@@ -330,7 +359,10 @@ export class DeployService {
             }
         }
         for (const report of store.bugReports.listDeployedWithFix()) {
-            if (settleDeployedFixTask(store, report.fix?.taskId)) {
+            if (settleDeployedFixTask(store, report.fix?.taskId, {
+                retireSession: this.deps.retireTaskSession,
+                onTaskChanged: this.deps.onTaskChanged
+            })) {
                 console.log(`[deploy] Settled deployed fix card ${report.fix?.taskId} for report ${report.id}`)
                 count += 1
             }
@@ -582,7 +614,10 @@ export class DeployService {
         const updated = this.deps.store.bugReports.addEvent(report.id, { status, note: note ?? undefined, actorName: DEPLOY_ACTOR }, this.now())
         if (!updated) return report
         if (status === 'deployed') {
-            settleDeployedFixTask(this.deps.store, updated.fix?.taskId)
+            settleDeployedFixTask(this.deps.store, updated.fix?.taskId, {
+                retireSession: this.deps.retireTaskSession,
+                onTaskChanged: this.deps.onTaskChanged
+            })
         }
         this.deps.onReportUpdated(updated, {
             status: updated.status !== report.status ? updated.status : undefined,

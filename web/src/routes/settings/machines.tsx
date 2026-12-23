@@ -53,6 +53,7 @@ function MachineRow(props: {
     const [editing, setEditing] = useState(false)
     const [draft, setDraft] = useState('')
     const [error, setError] = useState<string | null>(null)
+    const [archiveOnCleanup, setArchiveOnCleanup] = useState(true)
     const [cleanupNotice, setCleanupNotice] = useState<string | null>(null)
     const [skippedItems, setSkippedItems] = useState<MachineWorktreeSkippedItem[]>([])
     const [selectedTaskIds, setSelectedTaskIds] = useState<Set<string>>(() => new Set())
@@ -110,23 +111,32 @@ function MachineRow(props: {
         void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
     }
 
+    const formatCleanupSummary = (removed: number, archived: number, skipped: number): string => {
+        if (removed === 0 && skipped === 0) return t('settings.machines.cleanupNone')
+        if (archived > 0) {
+            return skipped > 0
+                ? t('settings.machines.cleanupSummaryArchived', { removed, archived, skipped })
+                : t('settings.machines.cleanupSummaryArchivedAll', { removed, archived })
+        }
+        return t('settings.machines.cleanupSummary', { removed, skipped })
+    }
+
     const cleanupMutation = useMutation({
-        mutationFn: async (): Promise<MachineWorktreeCleanupResult> => {
+        mutationFn: async (archive: boolean): Promise<MachineWorktreeCleanupResult> => {
             if (!props.api?.cleanupMachineWorktrees) {
                 throw new Error('API unavailable')
             }
-            const response = await props.api.cleanupMachineWorktrees(props.machine.id, { includeRecent: true })
+            const response = await props.api.cleanupMachineWorktrees(props.machine.id, {
+                includeRecent: true,
+                ...(archive ? { archive: true } : {})
+            })
             return response.result
         },
         onSuccess: (result) => {
             setError(null)
             const removed = result.removed + result.prunedMissing
             const skipped = result.skippedDirty + result.skippedUnmerged
-            setCleanupNotice(
-                removed === 0 && skipped === 0
-                    ? t('settings.machines.cleanupNone')
-                    : t('settings.machines.cleanupSummary', { removed, skipped })
-            )
+            setCleanupNotice(formatCleanupSummary(removed, result.archived ?? 0, skipped))
             setSkippedItems(result.skippedItems ?? [])
             setSelectedTaskIds(new Set())
             setFilter('all')
@@ -176,11 +186,7 @@ function MachineRow(props: {
             setConfirmingRowId(null)
             setOpenMenuId(null)
             const stillKept = result.skippedDirty + result.skippedUnmerged + result.errors
-            setCleanupNotice(
-                removed === 0 && stillKept === 0
-                    ? t('settings.machines.cleanupNone')
-                    : t('settings.machines.cleanupSummary', { removed, skipped: stillKept })
-            )
+            setCleanupNotice(formatCleanupSummary(removed, result.archived ?? 0, stillKept))
             refreshAfterCleanup()
         },
         onError: () => setError(t('settings.machines.cleanupError')),
@@ -195,7 +201,7 @@ function MachineRow(props: {
             let failed = false
             for (const taskId of taskIds) {
                 try {
-                    await props.api.archiveTask(taskId, { keepWorktree: true, force: true })
+                    await props.api.archiveTask(taskId, { keepWorktree: true, force: true, stopRun: true })
                     archived.push(taskId)
                 } catch {
                     failed = true
@@ -448,16 +454,32 @@ function MachineRow(props: {
                     ) : null}
                 </div>
                 {summary && summary.reclaimableCount > 0 && props.api?.cleanupMachineWorktrees ? (
-                    <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={isCleaning}
-                        onClick={() => cleanupMutation.mutate()}
-                        className="shrink-0"
-                    >
-                        {isCleaning ? t('settings.machines.cleaning') : t('settings.machines.cleanup')}
-                    </Button>
+                    <div className="flex shrink-0 flex-wrap items-center justify-end gap-2.5">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-[12.5px] text-[var(--app-fg)]">
+                            <input
+                                type="checkbox"
+                                checked={archiveOnCleanup}
+                                disabled={isCleaning}
+                                onChange={(event) => setArchiveOnCleanup(event.target.checked)}
+                                className="h-3.5 w-3.5 cursor-pointer accent-[var(--app-fg)]"
+                            />
+                            <span>{t('settings.machines.archiveOnCleanup')}</span>
+                        </label>
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={isCleaning}
+                            onClick={() => cleanupMutation.mutate(archiveOnCleanup)}
+                            className="shrink-0"
+                        >
+                            {isCleaning
+                                ? t('settings.machines.cleaning')
+                                : archiveOnCleanup
+                                    ? t('settings.machines.cleanupAndArchive')
+                                    : t('settings.machines.cleanup')}
+                        </Button>
+                    </div>
                 ) : null}
             </div>
             {cleanupNotice ? (

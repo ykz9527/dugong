@@ -214,6 +214,10 @@ export default {
   // Session inactive
   'session.inactive.autoResume': '此会话已停止。发送消息即可恢复。',
   'session.inactive.cannotResume': '此会话已停止，无法恢复。',
+  'session.archived.readonlyHint': '任务已归档，聊天记录仅可浏览。如需继续对话，请先恢复任务。',
+  'session.archived.unarchive': '恢复任务',
+  'session.archived.unarchiving': '恢复中…',
+  'session.archived.unarchiveFailed': '恢复任务失败。',
 
   // Session header
   'session.title': '文件',
@@ -1790,9 +1794,13 @@ export default {
   'settings.machines.worktrees': '{total} 个 worktree · {reclaimable} 个可回收',
   'settings.machines.worktreesClean': '{total} 个 worktree',
   'settings.machines.cleanup': '清理 worktree',
+  'settings.machines.cleanupAndArchive': '清理并归档',
+  'settings.machines.archiveOnCleanup': '清理后同时归档任务',
   'settings.machines.cleaning': '清理中…',
   'settings.machines.cleanupError': '清理 worktree 失败。',
   'settings.machines.cleanupSummary': '已清理 {removed} 个，保留 {skipped} 个（有未提交或未合并改动）。',
+  'settings.machines.cleanupSummaryArchived': '已清理 {removed} 个并归档 {archived} 个任务，保留 {skipped} 个（有未提交或未合并改动）。',
+  'settings.machines.cleanupSummaryArchivedAll': '已清理 {removed} 个并归档 {archived} 个任务。',
   'settings.machines.cleanupNone': '没有可安全回收的 worktree。',
   'settings.machines.skippedHint': '以下已完成任务的工作区被安全策略跳过。可一键让智能体提交并推送，或直接放弃改动并归档清理。',
   'settings.machines.selectAll': '全选（{count}）',

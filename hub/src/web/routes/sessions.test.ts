@@ -1676,4 +1676,88 @@ describe('sessions routes', () => {
         expect(body.sessions.map((s) => s.id)).toEqual(['new-inactive'])
     })
 
+    it('exposes archivedTaskId on GET and rejects reopen/resume/rewind/btw/upload for archived task sessions', async () => {
+        const store = new Store(':memory:')
+        store.sessions.getOrCreateSession('sess-arch', { path: '/repo', host: 'm1' }, null, 'default', undefined, undefined, undefined, 'sess-arch')
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'Archived work',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'claude' }
+        })
+        const started = store.tasks.startRun({
+            taskId: task.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-arch',
+            column: 'done'
+        })
+        if (started.outcome === 'started') {
+            store.tasks.finishRun(started.run.id, { status: 'succeeded', column: 'done' })
+        }
+        store.tasks.archive(task.id, 'default')
+
+        const session = createSession({ id: 'sess-arch', active: true, metadata: { path: '/repo', host: 'm1', flavor: 'claude' } })
+        let reopenCalls = 0
+        let resumeCalls = 0
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'sess-arch', session }),
+            reopenSession: async () => { reopenCalls += 1; return { type: 'success' as const, sessionId: 'sess-arch', resumed: true } },
+            resumeSession: async () => { resumeCalls += 1; return { type: 'success' as const, sessionId: 'sess-arch' } },
+            rewindConversation: async () => ({ type: 'success' as const }),
+            askSideQuestion: async () => ({ answer: 'ok' }),
+            uploadFile: async () => ({ success: true })
+        } as unknown as Partial<SyncEngine>
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine, store))
+
+        const getRes = await app.request('/api/sessions/sess-arch')
+        expect(getRes.status).toBe(200)
+        expect(await getRes.json()).toMatchObject({ archivedTaskId: task.id })
+
+        const reopenRes = await app.request('/api/sessions/sess-arch/reopen', { method: 'POST' })
+        expect(reopenRes.status).toBe(409)
+        expect(await reopenRes.json()).toMatchObject({ code: 'task_archived', taskId: task.id })
+        expect(reopenCalls).toBe(0)
+
+        const resumeRes = await app.request('/api/sessions/sess-arch/resume', { method: 'POST' })
+        expect(resumeRes.status).toBe(409)
+        expect(await resumeRes.json()).toMatchObject({ code: 'task_archived', taskId: task.id })
+        expect(resumeCalls).toBe(0)
+
+        const rewindRes = await app.request('/api/sessions/sess-arch/rewind', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ messageLocalId: 'm1' })
+        })
+        expect(rewindRes.status).toBe(409)
+        expect(await rewindRes.json()).toMatchObject({ code: 'task_archived' })
+
+        const btwRes = await app.request('/api/sessions/sess-arch/btw', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ question: 'hi' })
+        })
+        expect(btwRes.status).toBe(409)
+        expect(await btwRes.json()).toMatchObject({ code: 'task_archived' })
+
+        // Unarchiving lifts the lock immediately.
+        store.tasks.unarchive(task.id, 'default')
+        const getUnarchived = await app.request('/api/sessions/sess-arch')
+        expect(getUnarchived.status).toBe(200)
+        expect((await getUnarchived.json() as { archivedTaskId?: string }).archivedTaskId).toBeUndefined()
+
+        const reopenAfter = await app.request('/api/sessions/sess-arch/reopen', { method: 'POST' })
+        expect(reopenAfter.status).toBe(200)
+        expect(reopenCalls).toBe(1)
+    })
+
 })

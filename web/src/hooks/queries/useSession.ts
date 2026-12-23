@@ -21,6 +21,7 @@ export const SESSION_DETAIL_STALE_TIME_MS = 30_000
 
 export function useSession(api: ApiClient | null, sessionId: string | null): {
     session: Session | null
+    archivedTaskId: string | null
     isLoading: boolean
     error: string | null
     notFound: boolean
@@ -47,6 +48,7 @@ export function useSession(api: ApiClient | null, sessionId: string | null): {
 
     return {
         session: query.data?.session ?? null,
+        archivedTaskId: query.data?.archivedTaskId ?? null,
         isLoading: query.isLoading,
         error: query.error instanceof Error ? query.error.message : query.error ? 'Failed to load session' : null,
         notFound: isSessionNotFoundError(query.error) && !query.isFetching,

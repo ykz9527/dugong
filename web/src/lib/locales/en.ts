@@ -214,6 +214,10 @@ export default {
   // Session inactive
   'session.inactive.autoResume': 'This session is inactive. Send a message to resume.',
   'session.inactive.cannotResume': 'This session is inactive and cannot be resumed.',
+  'session.archived.readonlyHint': 'This task is archived. Chat history is read-only; unarchive to continue.',
+  'session.archived.unarchive': 'Unarchive task',
+  'session.archived.unarchiving': 'Unarchiving…',
+  'session.archived.unarchiveFailed': 'Could not unarchive this task.',
 
   // Session header
   'session.title': 'Files',
@@ -1786,9 +1790,13 @@ export default {
   'settings.machines.worktrees': '{total} worktrees · {reclaimable} reclaimable',
   'settings.machines.worktreesClean': '{total} worktrees',
   'settings.machines.cleanup': 'Clean up worktrees',
+  'settings.machines.cleanupAndArchive': 'Clean up & archive',
+  'settings.machines.archiveOnCleanup': 'Archive tasks after cleanup',
   'settings.machines.cleaning': 'Cleaning…',
   'settings.machines.cleanupError': 'Could not clean up worktrees.',
   'settings.machines.cleanupSummary': 'Removed {removed}, kept {skipped} (dirty or unmerged).',
+  'settings.machines.cleanupSummaryArchived': 'Removed {removed} and archived {archived} task(s), kept {skipped} (dirty or unmerged).',
+  'settings.machines.cleanupSummaryArchivedAll': 'Removed {removed} and archived {archived} task(s).',
   'settings.machines.cleanupNone': 'No safe worktrees to remove.',
   'settings.machines.skippedHint': 'Finished worktrees skipped by safe cleanup. Ask the agent to commit and push, or discard changes and archive in one click.',
   'settings.machines.selectAll': 'Select all ({count})',

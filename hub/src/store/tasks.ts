@@ -194,6 +194,23 @@ export function getTaskBySession(db: Database, sessionId: string): StoredTask | 
 }
 
 /**
+ * Resolve the task owning `sessionId`, covering both the task's current session
+ * pointer and any earlier run session still linked via `sessions.task_id`.
+ */
+export function getTaskOwnerBySession(db: Database, sessionId: string): StoredTask | null {
+    const direct = getTaskBySession(db, sessionId)
+    if (direct) return direct
+    const row = db.prepare(
+        `SELECT t.*
+         FROM sessions s
+         JOIN tasks t ON t.id = s.task_id
+         WHERE s.id = ?
+         LIMIT 1`
+    ).get(sessionId) as DbTaskRow | undefined
+    return row ? toStoredTask(row) : null
+}
+
+/**
  * Cards whose current session is named something other than the card.
  *
  * A card and the conversation it runs carry one name. These are the pairs

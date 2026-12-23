@@ -504,6 +504,7 @@ function SessionPage() {
     const { outline } = useSearch({ from: '/sessions/$sessionId' })
     const {
         session,
+        archivedTaskId,
         error: sessionError,
         refetch: refetchSession,
     } = useSession(api, sessionId)
@@ -949,6 +950,7 @@ function SessionPage() {
                 api={api}
                 titleSuggestionAvailable={titleSuggestionAvailable}
                 session={session}
+                archivedTaskId={archivedTaskId}
                 cursorChatOnDisk={cursorChatStoreStatus?.onDisk}
                 reopenDisabledReason={cursorReopenDisabledReason}
                 reopenHint={cursorReopenUnverifiedHint}

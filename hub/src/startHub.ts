@@ -430,19 +430,31 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             return await syncEngine.removeWorktree(machineId, request)
         }
     })
+    const retireTaskSession = async (task: StoredTask): Promise<void> => {
+        if (!task.currentSessionId) return
+        if (syncEngine?.getSession(task.currentSessionId)?.active === true) {
+            await syncEngine.archiveSession(task.currentSessionId).catch(() => {})
+        }
+        await taskOrchestrator?.retireSession(task)
+    }
+    const broadcastTaskChanged = (task: StoredTask): void => {
+        sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+    }
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
         worktree: taskWorktree,
         getOnlineMachineIds: (namespace) =>
             syncEngine?.getOnlineMachinesByNamespace(namespace).map((machine) => machine.id) ?? [],
-        retireSession: async (task) => {
-            if (!task.currentSessionId) return
-            if (syncEngine?.getSession(task.currentSessionId)?.active === true) {
-                await syncEngine.archiveSession(task.currentSessionId).catch(() => {})
-            }
-            await taskOrchestrator?.retireSession(task)
+        isSessionBusy: (sessionId) => {
+            const session = syncEngine?.getSession(sessionId)
+            if (!session?.active) return false
+            if (session.thinking) return true
+            if ((session.backgroundAgentCount ?? 0) > 0) return true
+            if ((session.backgroundAwaitedCount ?? 0) > 0) return true
+            return false
         },
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        retireSession: retireTaskSession,
+        onTaskChanged: broadcastTaskChanged
     })
     taskWorktreeReaper.start()
     skillRepoService = new SkillRepoService(store, config.dataDir)
@@ -831,6 +843,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         cleanup: (run) => cleanupBuild(deploySetup.config, run),
         onReportUpdated: onBugReportUpdated,
         onChanged: () => broadcastBugReportsUpdated(),
+        retireTaskSession,
+        onTaskChanged: broadcastTaskChanged,
         notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
         sendToTask: sendToFixCard
     }) : null
@@ -869,7 +883,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             forwardReply: bugForwarder ? (report, text, actorName, eventId) => bugForwarder.reply(report, text, actorName, eventId) : undefined,
             relayToFix: (report, text) => void bugFixer?.relayReply(report, text),
             getFixer: () => bugFixer,
-            getDeployer: () => deployer
+            getDeployer: () => deployer,
+            retireTaskSession,
+            onTaskChanged: broadcastTaskChanged
         },
         pilot,
         isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
