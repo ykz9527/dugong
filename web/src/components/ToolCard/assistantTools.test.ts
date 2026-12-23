@@ -10,7 +10,7 @@ const t = (key: string, params?: Record<string, string | number>) =>
 describe('task assistant tool cards', () => {
     it('give the assistant\'s MCP tools their own titles instead of the generic MCP card', () => {
         const write = getToolPresentation({
-            toolName: 'mcp__hapi__memory_write',
+            toolName: 'mcp__dugong__memory_write',
             input: { description: '发布前比对 schema' },
             result: null,
             childrenCount: 0,

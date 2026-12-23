@@ -237,6 +237,8 @@ describe('startHappyServer skill_lookup', () => {
         const tools = await mcp.listTools()
 
         expect(server.toolNames).toEqual(['display_image', 'display_video', 'display_media', 'list_peers', 'ping_peer', 'inspect_peer', 'await_background_task', 'submit_handoff', 'memory_read', 'report_progress'])
+        // The schemas agents read must not carry the product's former names.
+        expect(JSON.stringify(tools.tools)).not.toMatch(/hapi|pitwall/i)
         expect(tools.tools.map((tool) => tool.name)).toEqual([
             'display_image',
             'display_video',
@@ -284,14 +286,14 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'skill_lookup',
             'await_background_task'
         ])).toEqual([
-            'mcp__hapi__change_title',
-            'mcp__hapi__display_image',
-            'mcp__hapi__list_peers',
-            'mcp__hapi__skill_lookup',
-            'mcp__hapi__await_background_task'
+            'mcp__dugong__change_title',
+            'mcp__dugong__display_image',
+            'mcp__dugong__list_peers',
+            'mcp__dugong__skill_lookup',
+            'mcp__dugong__await_background_task'
         ])
-        expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__hapi__display_video')
-        expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__hapi__display_media')
+        expect(toClaudeAllowedHapiMcpTools(['display_video'])).not.toContain('mcp__dugong__display_video')
+        expect(toClaudeAllowedHapiMcpTools(['display_media'])).not.toContain('mcp__dugong__display_media')
     })
 
     it('lets a task assistant look at sessions freely but asks before it acts on other work', () => {
@@ -300,9 +302,9 @@ describe('toClaudeAllowedHapiMcpTools', () => {
             'task_list', 'task_get', 'ping_peer', 'task_move', 'task_start', 'task_cancel', 'peer_respond'
         ], { assistant: true })
         expect(allowed).toEqual([
-            'mcp__hapi__inspect_peer', 'mcp__hapi__list_peers',
-            'mcp__hapi__memory_list', 'mcp__hapi__memory_read', 'mcp__hapi__memory_write', 'mcp__hapi__memory_delete',
-            'mcp__hapi__task_list', 'mcp__hapi__task_get'
+            'mcp__dugong__inspect_peer', 'mcp__dugong__list_peers',
+            'mcp__dugong__memory_list', 'mcp__dugong__memory_read', 'mcp__dugong__memory_write', 'mcp__dugong__memory_delete',
+            'mcp__dugong__task_list', 'mcp__dugong__task_get'
         ])
     })
 })

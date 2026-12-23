@@ -175,9 +175,9 @@ describe('task assistant tool routes', () => {
     it('reports standing grants for the calling assistant\'s person', async () => {
         const check = async (tool: string) =>
             ((await (await app.request(`/cli/assistant/tools/grants?sessionId=assistant&tool=${tool}`, { headers })).json()) as { granted: boolean }).granted
-        expect(await check('mcp__hapi__ping_peer')).toBe(false)
-        store.assistant.addGrant(kaiId, 'mcp__hapi__ping_peer')
-        expect(await check('mcp__hapi__ping_peer')).toBe(true)
+        expect(await check('mcp__dugong__ping_peer')).toBe(false)
+        store.assistant.addGrant(kaiId, 'mcp__dugong__ping_peer')
+        expect(await check('mcp__dugong__ping_peer')).toBe(true)
         expect(await check('ping_peer')).toBe(true)
     })
 })

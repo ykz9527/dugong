@@ -161,7 +161,7 @@ A bug fix card (spawned by a hub with `DUGONG_BUGFIX_REPO`) runs Claude Code ins
   Example (shell fallback when MCP is unavailable) — path-only, self-targets the current session:
 
   ```bash
-  bun scripts/tooling/hapi-display-image.mjs /absolute/path/to/image.png "optional title"
+  bun scripts/tooling/dugong-display-image.mjs /absolute/path/to/image.png "optional title"
   ```
 
   Explicit other session (prefix or full uuid) still works; that path may list sessions.

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
+import { renameLegacyAssistantGrants } from './assistant'
 import { Store } from './index'
 import { AssistantMemoryNameTakenError } from './assistant'
 
@@ -117,11 +118,11 @@ describe('assistant memories', () => {
 
 describe('assistant grants and session pointer', () => {
     it('grants once per tool and revokes per person', () => {
-        const first = store.assistant.addGrant(kaiId, 'mcp__hapi__ping_peer')
-        const again = store.assistant.addGrant(kaiId, 'mcp__hapi__ping_peer')
+        const first = store.assistant.addGrant(kaiId, 'mcp__dugong__ping_peer')
+        const again = store.assistant.addGrant(kaiId, 'mcp__dugong__ping_peer')
         expect(again.id).toBe(first.id)
-        expect(store.assistant.hasGrant(kaiId, 'mcp__hapi__ping_peer')).toBe(true)
-        expect(store.assistant.hasGrant(mingId, 'mcp__hapi__ping_peer')).toBe(false)
+        expect(store.assistant.hasGrant(kaiId, 'mcp__dugong__ping_peer')).toBe(true)
+        expect(store.assistant.hasGrant(mingId, 'mcp__dugong__ping_peer')).toBe(false)
 
         expect(store.assistant.deleteGrant(first.id, mingId)).toBe(false)
         expect(store.assistant.deleteGrant(first.id, kaiId)).toBe(true)
@@ -129,14 +130,28 @@ describe('assistant grants and session pointer', () => {
     })
 
     it('never grants peer_respond, and drops a grant row left from before', () => {
-        expect(() => store.assistant.addGrant(kaiId, 'mcp__hapi__peer_respond')).toThrow()
+        expect(() => store.assistant.addGrant(kaiId, 'mcp__dugong__peer_respond')).toThrow()
 
         const db = (store as unknown as { db: Database }).db
         db.prepare('INSERT INTO assistant_grants (id, workspace_user_id, tool, created_at) VALUES (?, ?, ?, ?)')
-            .run('old-grant', kaiId, 'mcp__hapi__peer_respond', 1)
-        expect(store.assistant.hasGrant(kaiId, 'mcp__hapi__peer_respond')).toBe(false)
+            .run('old-grant', kaiId, 'mcp__dugong__peer_respond', 1)
+        expect(store.assistant.hasGrant(kaiId, 'mcp__dugong__peer_respond')).toBe(false)
         expect(store.assistant.listGrants(kaiId)).toEqual([])
         expect(db.prepare('SELECT 1 FROM assistant_grants WHERE id = ?').get('old-grant')).toBeNull()
+    })
+
+    it('keeps a grant made under the old MCP server name, also when both names were granted', () => {
+        const db = (store as unknown as { db: Database }).db
+        const insert = db.prepare('INSERT INTO assistant_grants (id, workspace_user_id, tool, created_at) VALUES (?, ?, ?, ?)')
+        insert.run('old-ping', kaiId, 'mcp__hapi__ping_peer', 1)
+        insert.run('old-start', kaiId, 'mcp__hapi__task_start', 2)
+        insert.run('new-start', kaiId, 'mcp__dugong__task_start', 3)
+
+        renameLegacyAssistantGrants(db)
+
+        expect(store.assistant.listGrants(kaiId).map((grant) => grant.tool)).toEqual(['mcp__dugong__ping_peer', 'mcp__dugong__task_start'])
+        // A session started before the upgrade still asks by the old name.
+        expect(store.assistant.hasGrant(kaiId, 'mcp__hapi__ping_peer')).toBe(true)
     })
 
     it('records which session is the person\'s assistant', () => {

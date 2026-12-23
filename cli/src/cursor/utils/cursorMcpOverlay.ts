@@ -2,7 +2,7 @@
  * Cursor ACP does not connect MCP servers passed on session/new (upstream limitation).
  * The working path is user-level `~/.cursor/mcp.json` + `agent mcp enable <id>` (spawned
  * with the session cwd). Project `.cursor/mcp.json` is intentionally avoided so ephemeral
- * `hapi-<sessionId>` bridges cannot be `git add`ed from the checked-out tree.
+ * `dugong-<sessionId>` bridges cannot be `git add`ed from the checked-out tree.
  * See https://forum.cursor.com/t/acp-agent-silently-ignores-mcpservers-in-session-new/153623
  */
 
@@ -27,6 +27,10 @@ import { logger } from '@/ui/logger';
 /** Historical fixed id — prefer {@link cursorHapiMcpServerId} so concurrent sessions do not share one key. */
 export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
 
+const SERVER_ID_PREFIX = 'dugong-';
+/** Entries written before the rename; a crashed session of that age still needs pruning. */
+const LEGACY_SERVER_ID_PREFIX = 'hapi-';
+
 /**
  * Per-session MCP server id for user-level `~/.cursor/mcp.json`.
  * Concurrent sessions must not share a single `hapi` key — cleanup of an
@@ -35,9 +39,9 @@ export const CURSOR_HAPI_MCP_SERVER_ID = 'hapi';
 export function cursorHapiMcpServerId(sessionId: string): string {
     const trimmed = sessionId.trim();
     if (!trimmed) {
-        throw new Error('sessionId is required for Cursor HAPI MCP overlay');
+        throw new Error('sessionId is required for Cursor dugong MCP overlay');
     }
-    return `hapi-${trimmed}`;
+    return `${SERVER_ID_PREFIX}${trimmed}`;
 }
 
 /** Resolve the Cursor MCP config directory (override for tests; default `~/.cursor`). */
@@ -52,7 +56,7 @@ type McpServerEntry = {
     env?: Record<string, string>;
 };
 
-/** Marks HAPI-owned overlay entries so a later launch can prune dead PIDs. */
+/** Marks dugong-owned overlay entries so a later launch can prune dead PIDs. */
 export const DUGONG_MCP_OVERLAY_PID_ENV = 'DUGONG_MCP_OVERLAY_PID';
 
 type CursorMcpJson = {
@@ -241,7 +245,7 @@ export function withMcpJsonLock(lockPath: string, fn: () => void): void {
 }
 
 function comparableMcpEnv(env?: Record<string, string>): string {
-    // Ignore the HAPI PID stamp (rewritten on install / crash-recovery), but
+    // Ignore the dugong PID stamp (rewritten on install / crash-recovery), but
     // treat any other env edit as a concurrent user change that must survive cleanup.
     return JSON.stringify(
         Object.entries(env ?? {})
@@ -260,7 +264,7 @@ function sameMcpEntry(a: McpServerEntry | undefined, b: McpServerEntry | undefin
 }
 
 /**
- * Merge the per-session HAPI stdio bridge into `~/.cursor/mcp.json` (or
+ * Merge the per-session dugong stdio bridge into `~/.cursor/mcp.json` (or
  * `options.mcpConfigDir`) and approve it for Cursor's native MCP loader.
  *
  * Cleanup undoes only the exact entry this session installed under `serverId` (or restores a
@@ -268,7 +272,7 @@ function sameMcpEntry(a: McpServerEntry | undefined, b: McpServerEntry | undefin
  * this id when it no longer matches the installed overlay — survive the session.
  *
  * Install and cleanup serialize via a lockfile and write mcp.json atomically so concurrent
- * CLI processes cannot clobber each other's `hapi-*` entries.
+ * CLI processes cannot clobber each other's entries.
  */
 export function installCursorMcpOverlay(
     cwd: string,
@@ -282,11 +286,12 @@ export function installCursorMcpOverlay(
 ): CursorMcpOverlayHandle {
     const serverId = options.serverId.trim();
     if (!serverId) {
-        throw new Error('serverId is required for Cursor HAPI MCP overlay');
+        throw new Error('serverId is required for Cursor dugong MCP overlay');
     }
 
     const cursorDir = resolveCursorMcpConfigDir(options.mcpConfigDir);
     const mcpJsonPath = join(cursorDir, 'mcp.json');
+    // Kept from before the rename: old and new processes must take the same lock.
     const lockPath = `${mcpJsonPath}.hapi.lock`;
     const cursorDirEntry = lstatSync(cursorDir, { throwIfNoEntry: false });
     if (cursorDirEntry?.isSymbolicLink()) {
@@ -309,10 +314,10 @@ export function installCursorMcpOverlay(
         const previous = hadFile ? readMcpJson(mcpJsonPath) : { mcpServers: {} as Record<string, McpServerEntry> };
         previous.mcpServers ??= {};
 
-        // Crash recovery: drop prior hapi-* overlays whose owner PID is gone.
+        // Crash recovery: drop prior overlays whose owner PID is gone.
         // Only prune entries we stamped with DUGONG_MCP_OVERLAY_PID — never user-owned keys.
         for (const [id, entry] of Object.entries(previous.mcpServers)) {
-            if (!id.startsWith('hapi-')) {
+            if (!id.startsWith(SERVER_ID_PREFIX) && !id.startsWith(LEGACY_SERVER_ID_PREFIX)) {
                 continue;
             }
             const pidRaw = entry.env?.[DUGONG_MCP_OVERLAY_PID_ENV];

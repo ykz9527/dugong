@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { SessionMetadataSummary } from '@/types/api'
-import { isObject } from '@hapi/protocol'
+import { canonicalHubMcpToolId, HUB_MCP_SERVER_NAME, isObject } from '@hapi/protocol'
 import { AlertTriangleIcon, BulbIcon, ClipboardIcon, EyeIcon, FileDiffIcon, GlobeIcon, MessageSquareIcon, PuzzleIcon, QuestionIcon, RocketIcon, SearchIcon, TerminalIcon, UsersIcon, WrenchIcon } from '@/components/ToolCard/icons'
 import type { ChecklistItem } from '@/components/ToolCard/checklist'
 import { assistantKnownTools } from '@/components/ToolCard/assistantTools'
@@ -104,7 +104,7 @@ function formatMCPTitle(toolName: string): string {
     const withoutPrefix = toolName.replace(/^mcp__/, '')
     const parts = withoutPrefix.split('__')
     if (parts.length >= 2) {
-        const serverName = snakeToTitleWithSpaces(parts[0])
+        const serverName = parts[0] === HUB_MCP_SERVER_NAME ? HUB_MCP_SERVER_NAME : snakeToTitleWithSpaces(parts[0])
         const toolPart = snakeToTitleWithSpaces(parts.slice(1).join('_'))
         return `MCP: ${serverName} ${toolPart}`
     }
@@ -128,7 +128,7 @@ export const knownTools: Record<string, {
     subtitle?: (opts: ToolOpts) => string | null
     minimal?: boolean | ((opts: ToolOpts) => boolean)
 }> = {
-    // The task assistant's hapi tools (MCP, but with their own cards).
+    // The task assistant's hub tools (MCP, but with their own cards).
     ...assistantKnownTools,
     // agy transitional "Inside the task-NNN log…" narration → compact chip.
     // description carries the short "task-NNN log" label from normalizeAgent.
@@ -686,18 +686,19 @@ export function getToolPresentation(
     opts: Omit<ToolOpts, 'metadata'> & { metadata: SessionMetadataSummary | null },
     t?: Translator
 ): ToolPresentation {
-    // An MCP tool with its own entry (the assistant's hapi tools) renders as
+    const toolName = canonicalHubMcpToolId(opts.toolName)
+    // An MCP tool with its own entry (the assistant's hub tools) renders as
     // that entry; any other MCP tool gets the generic puzzle card.
-    if (opts.toolName.startsWith('mcp__') && !knownTools[opts.toolName]) {
+    if (toolName.startsWith('mcp__') && !knownTools[toolName]) {
         return {
             icon: <PuzzleIcon className={DEFAULT_ICON_CLASS} />,
-            title: formatMCPTitle(opts.toolName),
+            title: formatMCPTitle(toolName),
             subtitle: null,
             minimal: true
         }
     }
 
-    const known = knownTools[opts.toolName]
+    const known = knownTools[toolName]
     if (known) {
         const withT = { ...opts, t }
         const minimal = typeof known.minimal === 'function' ? known.minimal(withT) : (known.minimal ?? false)

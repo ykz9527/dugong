@@ -172,7 +172,7 @@ describe('PermissionHandler — task assistant', () => {
         const handler = new PermissionHandler(session);
 
         const result = await handler.handleToolCall(
-            'mcp__hapi__ping_peer',
+            'mcp__dugong__ping_peer',
             { sessionId: 's', message: 'hi' },
             { permissionMode: 'default' } as never,
             { signal: new AbortController().signal }
@@ -192,13 +192,13 @@ describe('PermissionHandler — task assistant', () => {
             type: 'assistant',
             message: {
                 role: 'assistant',
-                content: [{ type: 'tool_use', id: 'call-1', name: 'mcp__hapi__peer_respond', input }]
+                content: [{ type: 'tool_use', id: 'call-1', name: 'mcp__dugong__peer_respond', input }]
             }
         } as never);
         const controller = new AbortController();
 
         const result = handler.handleToolCall(
-            'mcp__hapi__peer_respond',
+            'mcp__dugong__peer_respond',
             input,
             { permissionMode: 'bypassPermissions' } as never,
             { signal: controller.signal }

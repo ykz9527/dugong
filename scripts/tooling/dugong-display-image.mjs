@@ -1,17 +1,17 @@
 #!/usr/bin/env bun
 /**
- * Post a local file to a HAPI session via display_image / display_video / display_media MCP.
+ * Post a local file to a dugong session via display_image / display_video / display_media MCP.
  *
  * Uses session.metadata.hapiMcpUrl (published at MCP server start) so we hit the MCP
  * endpoint, not the session hook server on another loopback port in the same process.
  *
  * Usage:
  *   # inside a wrapped session (self-targets via $DUGONG_SESSION_ID — no list):
- *   bun scripts/tooling/hapi-display-image.mjs <media-path> [title]
+ *   bun scripts/tooling/dugong-display-image.mjs <media-path> [title]
  *   # explicit self:
- *   bun scripts/tooling/hapi-display-image.mjs self <media-path> [title]
+ *   bun scripts/tooling/dugong-display-image.mjs self <media-path> [title]
  *   # explicit other session:
- *   bun scripts/tooling/hapi-display-image.mjs <session-id-prefix> <media-path> [title]
+ *   bun scripts/tooling/dugong-display-image.mjs <session-id-prefix> <media-path> [title]
  *
  * Self-resolution (tiann/hapi#1119): $DUGONG_SESSION_ID → GET /api/sessions/:id directly.
  * Picks the strict image/video tool when recognized, else display_media.
@@ -23,7 +23,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
 const DUGONG_HOST = process.env.DUGONG_HOST ?? 'http://localhost:3006'
-const SETTINGS = process.env.DUGONG_SETTINGS ?? `${process.env.HOME}/.hapi/settings.json`
+const SETTINGS = process.env.DUGONG_SETTINGS ?? `${process.env.HOME}/.dugong/settings.json`
 
 const SELF_TOKENS = new Set(['self', '@self', '@me', 'current', '-'])
 
@@ -112,8 +112,8 @@ if (args.length > 0 && isFile(args[0]) && !SELF_TOKENS.has(args[0])) {
 }
 
 if (!imagePath) {
-    console.error('usage: hapi-display-image.mjs [<session-id-prefix>|self] <media-path> [title]')
-    console.error('  or: DUGONG_SESSION_ID=<uuid> hapi-display-image.mjs <media-path> [title]')
+    console.error('usage: dugong-display-image.mjs [<session-id-prefix>|self] <media-path> [title]')
+    console.error('  or: DUGONG_SESSION_ID=<uuid> dugong-display-image.mjs <media-path> [title]')
     process.exit(2)
 }
 
@@ -166,7 +166,7 @@ if (wantsSelf) {
     if (!hapiSessionId) {
         console.error(
             'cannot self-resolve session: $DUGONG_SESSION_ID is not set. '
-            + 'Pass an explicit <session-id-prefix>, or run inside a HAPI-wrapped agent session.',
+            + 'Pass an explicit <session-id-prefix>, or run inside a dugong-wrapped agent session.',
         )
         process.exit(4)
     }
@@ -178,7 +178,7 @@ if (wantsSelf) {
     }
 } else {
     // Explicit id/prefix: full uuid → direct GET; otherwise list + prefix match
-    // (HAPI id or agent session ids such as cursorSessionId).
+    // (dugong id or agent session ids such as cursorSessionId).
     const looksFull = /^[0-9a-f-]{36}$/i.test(sessionArg)
     if (looksFull) {
         session = await fetchSessionDetail(sessionArg)
@@ -189,8 +189,8 @@ if (wantsSelf) {
         if (matches.length !== 1) {
             console.error(
                 matches.length === 0
-                    ? `no session for prefix ${sessionArg} (use HAPI session id from /sessions/<uuid>, not cursorSessionId alone)`
-                    : `ambiguous session prefix ${sessionArg} (${matches.length} matches); use a full HAPI session id`,
+                    ? `no session for prefix ${sessionArg} (use dugong session id from /sessions/<uuid>, not cursorSessionId alone)`
+                    : `ambiguous session prefix ${sessionArg} (${matches.length} matches); use a full dugong session id`,
             )
             process.exit(4)
         }
@@ -206,10 +206,10 @@ if (!mcpUrl) {
     process.exit(5)
 }
 
-console.error(`hapi-display-image: session=${session.id} mcp=${mcpUrl}`)
+console.error(`dugong-display-image: session=${session.id} mcp=${mcpUrl}`)
 
 const mediaTool = detectMediaTool(imagePath)
-const client = new Client({ name: 'hapi-display-image', version: '1.0.0' }, { capabilities: {} })
+const client = new Client({ name: 'dugong-display-image', version: '1.0.0' }, { capabilities: {} })
 const transport = new StreamableHTTPClientTransport(new URL(mcpUrl))
 await client.connect(transport)
 const result = await client.callTool({

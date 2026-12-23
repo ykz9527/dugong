@@ -218,7 +218,7 @@ dugong claude --resume <uuid>
 上下文是真的接上（实测问它之前说过的口令词，答得出来）。两点注意：
 
 - **必须带 UUID**。终端里 `claude --resume` 不带参数会进选择器，remote 模式不支持。
-- 恢复的是 **Claude Code 的对话历史**，HAPI 侧是一条新 session。这样起的会话也会出现在任务列表里（每个会话都有一个任务）。没经过 dugong、用裸 `claude` / `codex` 开的对话，可以在「新建任务 → 接管已有会话」里收编成任务。
+- 恢复的是 **Claude Code 的对话历史**，dugong 侧是一条新 session。这样起的会话也会出现在任务列表里（每个会话都有一个任务）。没经过 dugong、用裸 `claude` / `codex` 开的对话，可以在「新建任务 → 接管已有会话」里收编成任务。
 
 ---
 

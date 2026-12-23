@@ -20,8 +20,8 @@ export type AutoApprovalRuleSet = {
 
 const AUTO_APPROVE_TOOL_NAME_HINTS = [
     'change_title',
-    'happy__change_title',
-    'hapi_change_title',  // OpenCode MCP tool pattern
+    'dugong__change_title',
+    'dugong_change_title',  // OpenCode MCP tool pattern
     'geminireasoning',
     'codexreasoning',
     'think',
@@ -29,33 +29,33 @@ const AUTO_APPROVE_TOOL_NAME_HINTS = [
 ];
 const AUTO_APPROVE_EXACT_TOOL_NAMES = new Set([
     'skill_lookup',
-    'hapi_skill_lookup',
-    'happy__skill_lookup',
-    'mcp__hapi__skill_lookup',
+    'dugong_skill_lookup',
+    'dugong__skill_lookup',
+    'mcp__dugong__skill_lookup',
     // Discovery shortlist only (id/active/flavor/name) - same as ping-peer --list.
     'list_peers',
-    'hapi_list_peers',
-    'happy__list_peers',
-    'mcp__hapi__list_peers',
+    'dugong_list_peers',
+    'dugong__list_peers',
+    'mcp__dugong__list_peers',
     // ACP permission requests often surface MCP tool title, not the snake_case name.
     'list peer sessions',
     // Self-reporting handoff card scoped server-side to the session's own pilot task.
     'submit_handoff',
-    'hapi_submit_handoff',
-    'happy__submit_handoff',
-    'mcp__hapi__submit_handoff',
+    'dugong_submit_handoff',
+    'dugong__submit_handoff',
+    'mcp__dugong__submit_handoff',
     'submit task handoff',
     // Read-only memory lookup scoped server-side to the session's own pilot task or assistant.
     'memory_read',
-    'hapi_memory_read',
-    'happy__memory_read',
-    'mcp__hapi__memory_read',
+    'dugong_memory_read',
+    'dugong__memory_read',
+    'mcp__dugong__memory_read',
     'read memory',
     // Self-reported semantic task progress scoped server-side to the session's own pilot task.
     'report_progress',
-    'hapi_report_progress',
-    'happy__report_progress',
-    'mcp__hapi__report_progress',
+    'dugong_report_progress',
+    'dugong__report_progress',
+    'mcp__dugong__report_progress',
     'report task progress'
 ]);
 // ping_peer / inspect_peer intentionally omitted from always-approve: they can

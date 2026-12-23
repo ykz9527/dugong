@@ -537,7 +537,7 @@ export class AcpVerifyProbe {
                 fs: { readTextFile: false, writeTextFile: false },
                 terminal: false
             },
-            clientInfo: { name: 'hapi-cursor-legacy-migrator-verify', version: '1' }
+            clientInfo: { name: 'dugong-cursor-legacy-migrator-verify', version: '1' }
         }, timeoutMs)
     }
 

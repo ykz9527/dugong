@@ -33,7 +33,7 @@ import { listSkills, type SkillSummary } from '@/modules/common/skills';
 import { answerSideQuestionRpc } from './sideQuestion';
 import { SideQuestionRequestSchema } from '@hapi/protocol/apiTypes';
 import { prependTaskContext, setAssistantRole, type AssistantRole } from './assistantRole';
-import { ASSISTANT_CONFIRM_TOOLS, toAssistantToolId } from '@hapi/protocol';
+import { ASSISTANT_CONFIRM_TOOLS, HUB_MCP_SERVER_NAME, toAssistantToolId } from '@hapi/protocol';
 
 export interface StartOptions {
     model?: string
@@ -647,7 +647,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
                 syncSessionModes();
             },
             mcpServers: {
-                'hapi': {
+                [HUB_MCP_SERVER_NAME]: {
                     type: 'http' as const,
                     url: happyServer.url,
                 }

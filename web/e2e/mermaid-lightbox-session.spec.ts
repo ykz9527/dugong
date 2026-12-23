@@ -15,7 +15,7 @@ const MIN_EXPAND_RATIO = Number(process.env.MERMAID_E2E_MIN_EXPAND_RATIO ?? '1.2
 
 test.describe.configure({ mode: 'serial' })
 
-test.describe('mermaid lightbox (live HAPI session)', () => {
+test.describe('mermaid lightbox (live dugong session)', () => {
     test.skip(!liveEnabled, 'Set DUGONG_LIVE=1 to run against a real hub session')
 
     test.beforeAll(() => {

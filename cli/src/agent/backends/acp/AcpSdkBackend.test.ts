@@ -333,7 +333,7 @@ describe('AcpSdkBackend', () => {
             sessionId: 'session-1',
             toolCall: {
                 toolCallId: 'tool-approve',
-                title: 'hapi_change_title',
+                title: 'dugong_change_title',
                 rawInput: { title: 'Rename chat' }
             },
             options: [

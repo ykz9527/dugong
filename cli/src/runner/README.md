@@ -1,6 +1,6 @@
-# HAPI CLI Runner: Control Flow and Lifecycle
+# dugong CLI Runner: Control Flow and Lifecycle
 
-The runner is a persistent background process that manages HAPI sessions, enables remote control from the mobile app, and handles auto-updates when the CLI version changes.
+The runner is a persistent background process that manages dugong sessions, enables remote control from the mobile app, and handles auto-updates when the CLI version changes.
 
 ## 1. Runner Lifecycle
 
@@ -26,8 +26,8 @@ Control Flow:
    - Heartbeat loop: every 60s (or `DUGONG_RUNNER_HEARTBEAT_INTERVAL`) checks for version updates, prunes dead sessions, verifies PID ownership
 5. Awaits shutdown promise which resolves when:
    - OS signal received (SIGINT/SIGTERM) - source: `os-signal`
-   - HTTP `/stop` endpoint called - source: `hapi-cli`
-   - RPC `stop-runner` invoked - source: `hapi-app`
+   - HTTP `/stop` endpoint called - source: `dugong-cli`
+   - RPC `stop-runner` invoked - source: `dugong-app`
    - Uncaught exception occurs - source: `exception`
 6. On shutdown, `cleanupAndShutdown()` performs:
    - Clears heartbeat interval
@@ -40,7 +40,7 @@ Control Flow:
 
 ### Version Detection & Auto-Update
 
-The runner detects when CLI binary changes (e.g., after `npm upgrade hapi`):
+The runner detects when CLI binary changes (e.g., after `npm upgrade dugong`):
 1. At startup, records `startedWithCliMtimeMs` (file modification time of CLI binary)
 2. Heartbeat compares current CLI mtime with recorded mtime via `getInstalledCliMtimeMs()`
 3. If mtime changed:
@@ -67,7 +67,7 @@ Command: `dugong runner stop`
 Control Flow:
 1. `stopRunner()` in `controlClient.ts` reads runner.state.json
 2. Attempts graceful shutdown via HTTP POST to `/stop`
-3. Runner receives request, triggers shutdown with source `hapi-cli`
+3. Runner receives request, triggers shutdown with source `dugong-cli`
 4. `cleanupAndShutdown()` executes:
    - Updates backend status to "shutting-down"
    - Closes WebSocket connection
@@ -105,10 +105,10 @@ Initiated by mobile app via backend RPC:
 3. `spawnSession()`:
    - Validates/creates directory (with approval flow)
    - Configures agent-specific token environment
-   - Spawns detached HAPI process with `--hapi-starting-mode remote --started-by runner`
+   - Spawns detached dugong process with `--hapi-starting-mode remote --started-by runner`
    - Adds to `pidToTrackedSession` map
    - Sets up 15-second awaiter for session webhook
-4. New HAPI process:
+4. New dugong process:
    - Creates session with backend, receives `happySessionId`
    - Calls `notifyRunnerSessionStarted()` to POST to runner's `/session-started`
 5. Runner updates tracking with `happySessionId`, resolves awaiter
@@ -116,10 +116,10 @@ Initiated by mobile app via backend RPC:
 
 ### Terminal-Spawned Sessions
 
-User runs `hapi` directly:
+User runs `dugong` directly:
 1. CLI auto-starts runner if configured
-2. HAPI process calls `notifyRunnerSessionStarted()`
-3. Runner receives webhook, creates `TrackedSession` with `startedBy: 'hapi directly - likely by user from terminal'`
+2. dugong process calls `notifyRunnerSessionStarted()`
+3. Runner receives webhook, creates `TrackedSession` with `startedBy: 'dugong directly - likely by user from terminal'`
 4. Session tracked for health monitoring
 
 ### Directory Creation Approval
@@ -265,8 +265,8 @@ All data is plain JSON over TLS; authentication is `CLI_API_TOKEN` (no end-to-en
 
 ### Doctor Command
 
-`dugong doctor` uses `ps aux | grep` to find all HAPI processes:
-- Production: matches `hapi` binary, `happy-coder`
+`dugong doctor` uses `ps aux | grep` to find all dugong processes:
+- Production: matches `dugong` binary, `happy-coder`
 - Development: matches `src/index.ts` (run via `bun`)
 - Categorizes by command args: runner, runner-spawned, user-session, doctor
 
@@ -283,8 +283,8 @@ All data is plain JSON over TLS; authentication is `CLI_API_TOKEN` (no end-to-en
 
 ### Test Environment
 - Requires `.env.integration-test`
-- Uses local hapi-hub (http://localhost:3006)
-- Separate `~/.hapi-dev-test` home directory
+- Uses local hub (http://localhost:3006)
+- Separate `~/.dugong-dev-test` home directory
 
 ### Key Test Scenarios
 - Session listing, spawning, stopping
@@ -299,7 +299,7 @@ All data is plain JSON over TLS; authentication is `CLI_API_TOKEN` (no end-to-en
 
 # Machine Sync Architecture - Separated Metadata & Runner State
 
-> Direct-connect note: the "hub" is `hapi-hub`, payloads are plain JSON (no base64/encryption),
+> Direct-connect note: the "hub" is `hub`, payloads are plain JSON (no base64/encryption),
 > and authentication uses `CLI_API_TOKEN` (REST `Authorization: Bearer ...` + Socket.IO `handshake.auth.token`).
 
 ## Data Structure (Similar to Session's metadata + agentState)
@@ -322,7 +322,7 @@ interface RunnerState {
   httpPort?: number;
   startedAt?: number;
   shutdownRequestedAt?: number;
-  shutdownSource?: 'hapi-app' | 'hapi-cli' | 'os-signal' | 'exception';
+  shutdownSource?: 'dugong-app' | 'dugong-cli' | 'os-signal' | 'exception';
 }
 ```
 
@@ -344,8 +344,8 @@ Checks if machine ID exists in settings:
     "platform": "darwin",
     "happyCliVersion": "1.0.0",
     "homeDir": "/Users/john",
-    "happyHomeDir": "/Users/john/.hapi",
-    "happyLibDir": "/usr/local/lib/node_modules/hapi"
+    "happyHomeDir": "/Users/john/.dugong",
+    "happyLibDir": "/usr/local/lib/node_modules/dugong"
   },
   "runnerState": {
     "status": "running",
@@ -410,7 +410,7 @@ socket.emit('machine-update-state', {
     "httpPort": 8080,
     "startedAt": 1703001234567,
     "shutdownRequestedAt": 1703001244567,
-    "shutdownSource": "hapi-app"
+    "shutdownSource": "dugong-app"
   },
   "expectedVersion": 1
 }, callback)
@@ -441,16 +441,16 @@ socket.emit('machine-update-metadata', {
     "platform": "darwin",
     "happyCliVersion": "1.0.1",
     "homeDir": "/Users/john",
-    "happyHomeDir": "/Users/john/.hapi"
+    "happyHomeDir": "/Users/john/.dugong"
   },
   "expectedVersion": 1
 }, callback)
 ```
 
-## 5. Mini App RPC Calls (via hapi-hub)
+## 5. Mini App RPC Calls (via hub)
 
-The Telegram Mini App calls REST endpoints on `hapi-hub` (for example `POST /api/machines/:id/spawn`).
-`hapi-hub` then relays those requests to the runner via Socket.IO `rpc-request` on the `/cli` namespace.
+The Telegram Mini App calls REST endpoints on `hub` (for example `POST /api/machines/:id/spawn`).
+`hub` then relays those requests to the runner via Socket.IO `rpc-request` on the `/cli` namespace.
 
 RPC method naming (machine-scoped) uses a `${machineId}:` prefix, for example:
 - `${machineId}:spawn-happy-session`

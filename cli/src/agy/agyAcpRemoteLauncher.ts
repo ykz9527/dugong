@@ -2,7 +2,7 @@ import React from 'react';
 import { randomUUID } from 'node:crypto';
 import type { RawJSONLines } from '@/claude/types';
 import { statSync, watch, type BigIntStats, type FSWatcher } from 'node:fs';
-import { RPC_METHODS, splitAgyModelSelection } from '@hapi/protocol';
+import { HUB_MCP_SERVER_NAME, RPC_METHODS, splitAgyModelSelection, toHubMcpToolId } from '@hapi/protocol';
 import type { PermissionMode as ProtocolPermissionMode } from '@hapi/protocol/types';
 import { getBuiltinSlashCommands, mergeSlashCommands } from '@hapi/protocol/slashCommands';
 import { logger } from '@/ui/logger';
@@ -198,7 +198,7 @@ export function isAgyQuestionRequest(request: PermissionRequest): boolean {
 const AGY_SAFE_HAPI_MCP_TOOL_NAMES = new Set<string>(AGY_SAFE_HAPI_MCP_TOOLS);
 
 const AGY_SAFE_DIRECT_HAPI_MCP_NAMES = new Set(
-    [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map((tool) => `mcp__hapi__${tool}`)
+    [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map(toHubMcpToolId)
 );
 
 function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
@@ -211,7 +211,7 @@ function toAcpMcpServers(config: Record<string, { command: string; args: string[
 }
 
 /**
- * Auto-approves only verified safe HAPI MCP tools on the `hapi` server while
+ * Auto-approves only verified safe tools on the hub MCP server while
  * never matching free-text `run_command` titles or mutating/peer tools
  * (`ping_peer`, `inspect_peer`, `spawn_peer`, `link_pr`, `display_*`).
  */
@@ -234,7 +234,7 @@ export function resolveAgyHapiMcpAutoApproval(
     if (rawInput && typeof rawInput.ServerName === 'string' && typeof rawInput.ToolName === 'string') {
         const server = rawInput.ServerName.trim().toLowerCase();
         const tool = rawInput.ToolName.trim().toLowerCase();
-        if (server === 'hapi' && AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(tool)) {
+        if (server === HUB_MCP_SERVER_NAME && AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(tool)) {
             return 'approved';
         }
         return null;

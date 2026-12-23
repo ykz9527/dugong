@@ -161,7 +161,7 @@ describe('registerAppServerPermissionHandlers', () => {
         await expect(handler?.({
             threadId: 'thread-1',
             turnId: 'turn-1',
-            serverName: 'hapi',
+            serverName: 'dugong',
             mode: 'form',
             message: 'Approve MCP tool call?',
             _meta: null,

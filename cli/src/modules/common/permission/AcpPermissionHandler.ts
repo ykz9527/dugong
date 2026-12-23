@@ -59,10 +59,10 @@ function sessionApprovalKey(request: PermissionRequest, toolName: string): strin
 
 /**
  * The hub tool an ACP request is for, when it is one: agy titles MCP calls
- * `mcp_<server>_<tool>` ("Run mcp_hapi_ping_peer").
+ * `mcp_<server>_<tool>` ("Run mcp_dugong_ping_peer").
  */
 export function hapiToolOfAcpRequest(request: Pick<PermissionRequest, 'title'>, toolName: string): string | null {
-    const match = /\bmcp_hapi_([a-z_]+)/.exec(`${request.title ?? ''} ${toolName}`)
+    const match = /\bmcp_dugong_([a-z_]+)/.exec(`${request.title ?? ''} ${toolName}`)
     return match ? match[1] : null
 }
 
@@ -70,7 +70,7 @@ export function hapiToolOfAcpRequest(request: Pick<PermissionRequest, 'title'>, 
 const ASKING_HAPI_TOOLS = new Set(['display_media', 'display_video'])
 
 /** Requests raised by `askHapiTool` carry this tool-name prefix. */
-const HAPI_TOOL_ID_PREFIX = 'mcp__hapi__'
+const HAPI_TOOL_ID_PREFIX = 'mcp__dugong__'
 
 /** Shared HAPI permission bridge for ACP agents with one-shot choices. */
 export class AcpPermissionHandler extends BasePermissionHandler<PermissionResponseMessage, PermissionCompletion> {
@@ -167,7 +167,7 @@ export class AcpPermissionHandler extends BasePermissionHandler<PermissionRespon
     }
 
     /**
-     * Ask the person about a hub tool (`mcp__hapi__<name>`) the agent is
+     * Ask the person about a hub tool (`mcp__dugong__<name>`) the agent is
      * calling. Settles with their answer; rejects when it is canceled. Outlives
      * the turn that asked: only an abort or the session's end cancels it.
      */

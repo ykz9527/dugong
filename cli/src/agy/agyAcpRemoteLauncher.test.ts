@@ -35,7 +35,7 @@ const mcpBridgeHarness = vi.hoisted(() => ({
     calls: [] as Array<{ client: unknown; options: unknown }>,
     stop: vi.fn(),
     mcpServers: {
-        hapi: {
+        dugong: {
             command: 'hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:0/mcp']
         }
@@ -3173,7 +3173,7 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         });
 
         const expectedMcpServers = [{
-            name: 'hapi',
+            name: 'dugong',
             command: 'hapi',
             args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'],
             env: []
@@ -3231,23 +3231,23 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
             ]
         });
 
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('1', 'hapi', 'change_title'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('2', 'hapi', 'skill_lookup'), 'request-review')).toBe('approved');
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('3', 'hapi', 'list_peers'), 'request-review')).toBe('approved');
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('4', 'hapi', 'session_job'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('5', 'hapi', 'ping_peer'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('6', 'hapi', 'inspect_peer'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('7', 'hapi', 'spawn_peer'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('8', 'hapi', 'link_pr'), 'request-review')).toBeNull();
-        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('9', 'hapi', 'display_image'), 'request-review')).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('1', 'dugong', 'change_title'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('2', 'dugong', 'skill_lookup'), 'request-review')).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('3', 'dugong', 'list_peers'), 'request-review')).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('4', 'dugong', 'session_job'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('5', 'dugong', 'ping_peer'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('6', 'dugong', 'inspect_peer'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('7', 'dugong', 'spawn_peer'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('8', 'dugong', 'link_pr'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('9', 'dugong', 'display_image'), 'request-review')).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('10', 'other', 'skill_lookup'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval({
             id: 'cmd',
             sessionId: 'agy-conv-new',
             toolCallId: 'call_cmd',
-            title: 'mcp__hapi__skill_lookup change_title session_job',
+            title: 'mcp__dugong__skill_lookup change_title session_job',
             kind: 'execute',
-            rawInput: { CommandLine: 'echo mcp__hapi__skill_lookup' },
+            rawInput: { CommandLine: 'echo mcp__dugong__skill_lookup' },
             options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
         }, 'request-review')).toBeNull();
 
@@ -3261,18 +3261,18 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
                 status: 'pending',
                 input: {},
                 nativeName: 'call_mcp_tool',
-                nativeArgs: { ServerName: 'hapi', ToolName: 'skill_lookup', Arguments: { query: 'Test' } }
+                nativeArgs: { ServerName: 'dugong', ToolName: 'skill_lookup', Arguments: { query: 'Test' } }
             });
-            backend.permissionHandler!(mkMcpReq('p-safe', 'hapi', 'skill_lookup'));
-            backend.permissionHandler!(mkMcpReq('p-peer', 'hapi', 'ping_peer'));
+            backend.permissionHandler!(mkMcpReq('p-safe', 'dugong', 'skill_lookup'));
+            backend.permissionHandler!(mkMcpReq('p-peer', 'dugong', 'ping_peer'));
             backend.permissionHandler!(mkMcpReq('p-foreign', 'other', 'skill_lookup'));
             backend.permissionHandler!({
                 id: 'p-cmd',
                 sessionId: 'agy-conv-new',
                 toolCallId: 'call_cmd',
-                title: 'mcp__hapi__skill_lookup',
+                title: 'mcp__dugong__skill_lookup',
                 kind: 'execute',
-                rawInput: { CommandLine: 'echo mcp__hapi__skill_lookup' },
+                rawInput: { CommandLine: 'echo mcp__dugong__skill_lookup' },
                 options: [
                     { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
                     { optionId: 'deny', name: 'Deny', kind: 'reject_once' }
@@ -3614,7 +3614,7 @@ describe('AgyAcpRemoteLauncher as a task assistant', () => {
             expect(options).toMatchObject({ assistant: true, enableChangeTitle: false });
             const meta = backend.newSessionConfigs[0]?.meta as { antigravity?: { systemPrompt?: { append?: string } } };
             const append = meta?.antigravity?.systemPrompt?.append ?? '';
-            expect(append).toContain('mcp_hapi_<name>');
+            expect(append).toContain('mcp_dugong_<name>');
             expect(append).toContain('# Running on agy');
 
             let endTurn!: () => void;
@@ -3629,7 +3629,7 @@ describe('AgyAcpRemoteLauncher as a task assistant', () => {
             const result = options.confirmTool!('task_move', { taskId: 't-1' }, action);
             await vi.waitFor(() => expect(Object.keys(agentState(client).requests ?? {})).toHaveLength(1));
             const [id, request] = Object.entries(agentState(client).requests ?? {})[0]!;
-            expect(request).toMatchObject({ tool: 'mcp__hapi__task_move', arguments: { taskId: 't-1' } });
+            expect(request).toMatchObject({ tool: 'mcp__dugong__task_move', arguments: { taskId: 't-1' } });
 
             // The turn ends while the person has not answered yet.
             endTurn();

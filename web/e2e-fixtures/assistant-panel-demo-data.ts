@@ -429,7 +429,7 @@ export const NEW_MEMORY: AssistantMemory = memory('mem-2', 'repo', REPO_KEY, 'ru
 
 export const PING_TOOL_ID = 'ta-4'
 export const PING_REQUEST = {
-    tool: 'mcp__hapi__ping_peer',
+    tool: 'mcp__dugong__ping_peer',
     arguments: {
         sessionIdPrefix: 's-handoff',
         message: L(
@@ -454,12 +454,12 @@ export function buildBeats(at: () => number): Beat[] {
         {
             prompt: L('这个任务现在什么情况？能合了吗？', 'Where is this one at? Can it merge?'),
             steps: [
-                { delayMs: 900, message: () => assistant([{ type: 'tool_use', id: 'ta-1', name: 'mcp__hapi__inspect_peer', input: { sessionIdPrefix: 's-handoff' } }], at()) },
+                { delayMs: 900, message: () => assistant([{ type: 'tool_use', id: 'ta-1', name: 'mcp__dugong__inspect_peer', input: { sessionIdPrefix: 's-handoff' } }], at()) },
                 { delayMs: 700, message: () => toolResult('ta-1', L(
                     '修复 runner 交接丢新会话句柄 · 待审阅 · 7 条消息 · 最后一条：已修复，runner 相关测试 86 个全部通过。',
                     'Fix runner handoff losing new sessions · Review · 7 messages · last: Fixed. All 86 runner tests pass.'
                 ), at()) },
-                { delayMs: 600, message: () => assistant([{ type: 'tool_use', id: 'ta-2', name: 'mcp__hapi__memory_read', input: { name: 'restart-runner-only-when-idle' } }], at()) },
+                { delayMs: 600, message: () => assistant([{ type: 'tool_use', id: 'ta-2', name: 'mcp__dugong__memory_read', input: { name: 'restart-runner-only-when-idle' } }], at()) },
                 { delayMs: 600, message: () => toolResult('ta-2', RESTART_RULE_BODY, at()) },
                 { delayMs: 1500, message: () => assistant([{ type: 'text', text: L(
                     '代码改完了，runner 测试 86 个都过了。问题是**新会话没落盘**，修法是 spawn 后立即写文件。\n\n还不建议直接合：\n\n1. 测试只覆盖了 spawn，**没有覆盖"交接后停会话"这条路径**，这正是 bug 本身。\n2. 按你记下的规矩（重启 runner 前先查活跃会话），验证前要先确认没有活跃会话再重启。\n\n要我让它补一个交接场景的测试吗？',
@@ -470,7 +470,7 @@ export function buildBeats(at: () => number): Beat[] {
         {
             prompt: L('补。另外记住：以后 runner 相关的改动都要补交接测试。', 'Yes. And from now on, runner changes need a handoff test.'),
             steps: [
-                { delayMs: 1100, message: () => assistant([{ type: 'tool_use', id: 'ta-3', name: 'mcp__hapi__memory_write', input: {
+                { delayMs: 1100, message: () => assistant([{ type: 'tool_use', id: 'ta-3', name: 'mcp__dugong__memory_write', input: {
                     scope: 'repo',
                     scopeRef: REPO_KEY,
                     name: NEW_MEMORY.name,

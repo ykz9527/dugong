@@ -10,7 +10,7 @@ import {
 import { codexSystemPrompt } from './systemPrompt';
 
 describe('appServerConfig', () => {
-    const mcpServers = { hapi: { command: 'node', args: ['mcp'] } };
+    const mcpServers = { dugong: { command: 'node', args: ['mcp'] } };
     const withCollaborationInstructions = (developerInstructions: string): string => {
         return `${developerInstructions}\n\n${codexCollaborationSpawnAgentInstructions}`;
     };
@@ -52,7 +52,7 @@ describe('appServerConfig', () => {
         expect(params.baseInstructions).toBeUndefined();
         expect(params.developerInstructions).toBe(codexSystemPrompt);
         expect(params.config).toEqual({
-            'mcp_servers.hapi': {
+            'mcp_servers.dugong': {
                 command: 'node',
                 args: ['mcp']
             },
@@ -76,7 +76,7 @@ describe('appServerConfig', () => {
             cwd: '/workspace/project',
             mode: { permissionMode: 'default', collaborationMode: 'default' },
             mcpServers: {
-                hapi: {
+                dugong: {
                     command: 'node',
                     args: ['mcp'],
                     tools: {
@@ -89,7 +89,7 @@ describe('appServerConfig', () => {
         });
 
         expect(params.config).toEqual({
-            'mcp_servers.hapi': {
+            'mcp_servers.dugong': {
                 command: 'node',
                 args: ['mcp'],
                 tools: {
@@ -163,7 +163,7 @@ describe('appServerConfig', () => {
         expect(params.baseInstructions).toBeUndefined();
         expect(params.developerInstructions).toBe(`${codexSystemPrompt}\n\nOnly respond in Chinese.`);
         expect(params.config).toEqual({
-            'mcp_servers.hapi': {
+            'mcp_servers.dugong': {
                 command: 'node',
                 args: ['mcp']
             },
@@ -179,7 +179,7 @@ describe('appServerConfig', () => {
         });
 
         expect(params.config).toEqual({
-            'mcp_servers.hapi': {
+            'mcp_servers.dugong': {
                 command: 'node',
                 args: ['mcp']
             },

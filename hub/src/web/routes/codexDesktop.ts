@@ -8,7 +8,7 @@ import type { CodexCollaborationMode } from '@hapi/protocol/types'
 import { Hono } from 'hono'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { Store, StoredMessage } from '../../store'
-import { truncateOversizedMessageContent } from '../../store/contentCodec'
+import { canonicalTruncationMarker, truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { WebAppEnv } from '../middleware/auth'
 import { resolveWorkspaceScope } from './workspaceScope'
 
@@ -1039,7 +1039,7 @@ function stableSerialize(value: unknown): string {
         return String(value)
     }
     if (typeof value === 'string') {
-        return JSON.stringify(value)
+        return JSON.stringify(canonicalTruncationMarker(value))
     }
     if (typeof value === 'number' || typeof value === 'boolean') {
         return JSON.stringify(value)
@@ -1323,7 +1323,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
 
     const canonical = sessionStates[0]
     if (!canonical) {
-        throw new Error(`No duplicate Hapi session found for Codex thread: ${options.group.codexSessionId}`)
+        throw new Error(`No duplicate dugong session found for Codex thread: ${options.group.codexSessionId}`)
     }
 
     const knownKeys = new Set(canonical.comparableKeys)
@@ -1356,7 +1356,7 @@ async function mergeSingleDuplicateCodexSessionGroup(options: {
         } else {
             const deleted = options.store.sessions.deleteSession(source.sessionId, options.namespace)
             if (!deleted) {
-                throw new Error(`Failed to delete duplicate Hapi session: ${source.sessionId}`)
+                throw new Error(`Failed to delete duplicate dugong session: ${source.sessionId}`)
             }
         }
         removedSessionIds.push(source.sessionId)
@@ -1960,7 +1960,7 @@ function createImportErrorResponse(
 
 function parseImportedHapiSessionId(output?: string): string | null {
     if (!output) return null
-    const match = /^Hapi session:\s*(.+)$/m.exec(output)
+    const match = /^dugong session:\s*(.+)$/m.exec(output)
     return match?.[1]?.trim() || null
 }
 
@@ -1976,7 +1976,7 @@ function createImportSuccessResponse(
     )
     return {
         success: true,
-        message: `Imported ${results.length} Codex session(s) into Hapi`,
+        message: `Imported ${results.length} Codex session(s) into dugong`,
         pid: 0,
         command: DIRECT_IMPORT_COMMAND,
         cwd: workspace,
@@ -2080,7 +2080,7 @@ function importSingleCodexSession(options: {
                 options.namespace
             )
             if (updatedMetadata.result !== 'success') {
-                throw new Error(`Failed to update metadata for Hapi session: ${existingStored.id}`)
+                throw new Error(`Failed to update metadata for dugong session: ${existingStored.id}`)
             }
             if (options.model !== undefined) {
                 options.store.sessions.setSessionModel(existingStored.id, options.model, options.namespace, { touchUpdatedAt: false })
@@ -2092,7 +2092,7 @@ function importSingleCodexSession(options: {
         }
 
         if (!sessionId) {
-            throw new Error(`Failed to determine target Hapi session for Codex thread: ${options.codexSessionId}`)
+            throw new Error(`Failed to determine target dugong session for Codex thread: ${options.codexSessionId}`)
         }
 
         const comparablePrefixCount = sessionId ? target.comparablePrefixCount : 0
@@ -2116,7 +2116,7 @@ function importSingleCodexSession(options: {
 
         const output = [
             `Codex thread: ${options.codexSessionId}`,
-            `Hapi session: ${sessionId}`,
+            `dugong session: ${sessionId}`,
             `Action: ${created ? 'created' : 'updated'}`,
             `Appended messages: ${appendedMessages.length}`
         ].join('\n')
@@ -2129,7 +2129,7 @@ function importSingleCodexSession(options: {
 
         return {
             success: true,
-            message: created ? 'Codex session imported into a new Hapi session' : 'Codex session appended to existing Hapi session',
+            message: created ? 'Codex session imported into a new dugong session' : 'Codex session appended to existing dugong session',
             pid: 0,
             command: DIRECT_IMPORT_COMMAND,
             cwd: getDirectImportRouteContext().workspace,
@@ -2413,7 +2413,7 @@ export function createCodexDesktopRoutes(options: {
             appendScriptLog(
                 workspace,
                 'sync',
-                `SUCCESS: merged duplicate Hapi sessions for selected codexSessionIds=${parsed.sessionIds.join(',')}`
+                `SUCCESS: merged duplicate dugong sessions for selected codexSessionIds=${parsed.sessionIds.join(',')}`
             )
             return c.json(result satisfies CodexMergeDuplicateSessionsResponse)
         } catch (error) {

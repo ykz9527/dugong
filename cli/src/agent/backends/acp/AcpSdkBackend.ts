@@ -360,7 +360,7 @@ export class AcpSdkBackend implements AgentBackend {
                     }
                 },
                 clientInfo: {
-                    name: 'hapi',
+                    name: 'dugong',
                     version: packageJson.version
                 }
             }),

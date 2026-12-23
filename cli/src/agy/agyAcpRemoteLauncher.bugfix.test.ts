@@ -43,7 +43,7 @@ describe('AgyAcpRemoteLauncher bugfix sandbox', () => {
         const stopServer = vi.fn()
         const buildMcpBridge = vi.fn(async () => ({
             server: { url: 'http://127.0.0.1:43123/', stop: stopServer },
-            mcpServers: { hapi: { command: 'dugong', args: ['mcp', '--url', 'http://127.0.0.1:43123/', '--tools', 'bug_report_progress'] } }
+            mcpServers: { dugong: { command: 'dugong', args: ['mcp', '--url', 'http://127.0.0.1:43123/', '--tools', 'bug_report_progress'] } }
         }))
         const prepareSandbox = vi.fn(async () => {
             throw new Error('bwrap unavailable')
@@ -96,7 +96,7 @@ describe('AgyAcpRemoteLauncher bugfix sandbox', () => {
         const launcher = new AgyAcpRemoteLauncher(session, {
             buildMcpBridge: vi.fn(async () => ({
                 server: { url: 'http://127.0.0.1:43124/', stop: stopServer },
-                mcpServers: { hapi: { command: 'dugong', args: ['mcp', '--url', 'http://127.0.0.1:43124/', '--tools', 'bug_report_progress'] } }
+                mcpServers: { dugong: { command: 'dugong', args: ['mcp', '--url', 'http://127.0.0.1:43124/', '--tools', 'bug_report_progress'] } }
             })),
             prepareSandbox: vi.fn(async () => ({
                 wrap: (spec: SpawnSpec) => spec,
@@ -113,7 +113,7 @@ describe('AgyAcpRemoteLauncher bugfix sandbox', () => {
                 meta: {
                     antigravity: {
                         systemPrompt: {
-                            append: expect.stringContaining('mcp_hapi_bug_report_progress')
+                            append: expect.stringContaining('mcp_dugong_bug_report_progress')
                         }
                     }
                 }

@@ -23,14 +23,14 @@ export const AGY_SAFE_HAPI_MCP_TOOLS: readonly string[] = [
 ];
 
 const AGY_BUGFIX_TOOLS_INSTRUCTION = trimIdent(`
-    ## HAPI Bugfix Tool
-    The "hapi" MCP server gives you the "bug_report_progress" tool; agy shows it as mcp_hapi_bug_report_progress. When instructions tell you to call \`bug_report_progress\`, call \`mcp_hapi_bug_report_progress\`.
+    ## dugong Bugfix Tool
+    The "dugong" MCP server gives you the "bug_report_progress" tool; agy shows it as mcp_dugong_bug_report_progress. When instructions tell you to call \`bug_report_progress\`, call \`mcp_dugong_bug_report_progress\`.
 `);
 
 const AGY_HAPI_TOOLS_INSTRUCTION = trimIdent(`
-    ## HAPI Session Tools
-    The "hapi" MCP server gives you HAPI session tools; agy shows them as mcp_hapi_<name>.
-    When you create or find a local image file that the human user should see, call "display_image" with the absolute filesystem path so HAPI can show it inline. It does not give you the image to read. Use "display_video" for mp4 or webm files and "display_media" for other files the user should receive.
+    ## dugong Session Tools
+    The "dugong" MCP server gives you dugong session tools; agy shows them as mcp_dugong_<name>.
+    When you create or find a local image file that the human user should see, call "display_image" with the absolute filesystem path so dugong can show it inline. It does not give you the image to read. Use "display_video" for mp4 or webm files and "display_media" for other files the user should receive.
     ${buildSessionCitationSteerInstruction({
         inspectTool: 'inspect_peer',
         pingTool: 'ping_peer',
@@ -40,7 +40,7 @@ const AGY_HAPI_TOOLS_INSTRUCTION = trimIdent(`
 `);
 
 /**
- * HAPI guidance appended to agy's own system prompt through ACP
+ * dugong guidance appended to agy's own system prompt through ACP
  * `_meta.antigravity.systemPrompt.append`, on new and loaded sessions alike,
  * so it is not repeated in user messages. The task assistant gets its prompt
  * here too.
@@ -55,8 +55,8 @@ export function getAgySystemPromptAppend(
     const base = getAssistantRole()
         ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
         : withTaskMemoryInstruction(
-            withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_hapi_submit_handoff', env),
-            'mcp_hapi_memory_read',
+            withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_dugong_submit_handoff', env),
+            'mcp_dugong_memory_read',
             env
         );
     return withSessionSummaryInstruction(base, env);

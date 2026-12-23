@@ -106,6 +106,8 @@ One hub shared by several people. A user owns a set of directories; picking a us
 
 The rebrand renamed what users see, and dugong's own internals: the `dugong` binary and npm package, `DUGONG_*` environment variables, `~/.dugong`, the database file (`dugong.db`; a data directory that still has `pitwall.db` or `hapi.db` gets it renamed when the hub starts), the workspace packages `dugong-hub`, `dugong-web`, `dugong-docs` and `dugong-website`, and the `--dugong-role`, `--dugong-workspace-user` and `--dugong-add-dir` flags the runner passes to an assistant.
 
+The MCP server the CLI gives every agent was called `hapi` until 2026-12-22 and is now `dugong`, so its tools are `mcp__dugong__*`. Old messages, standing grants and still-running sessions are read under both names (`shared/src/hubMcp.ts`). Claude Code permission rules you wrote yourself for `mcp__hapi__*` are not: rename them in your `settings.json`, `deny` rules above all, because they no longer match anything.
+
 dugong was called pitwall until November 2026. The data directory is not moved for you: to keep an old install, stop the hub and the runner, `mv ~/.pitwall ~/.dugong`, and rename any `PITWALL_*` variables to `DUGONG_*`.
 
 Some upstream names stay, on purpose:
@@ -113,7 +115,8 @@ Some upstream names stay, on purpose:
 | Name | Why it stays |
 |---|---|
 | `@hapi/protocol` (the `shared` package) | Imported in hundreds of files; renaming it would make every upstream change that touches an import conflict |
-| The MCP server id `hapi` (tools are `mcp__hapi__*`) | Users' Claude Code permission rules name these tools; a rename would silently stop matching them |
+| `--hapi-starting-mode`, `--hapi-session-id` | Internal flags between the runner and the CLI. A runner started before an update launches the new binary with them |
+| `/tmp/hapi-blobs` | Messages already sent point at uploads there, and resumed sessions must still be allowed to read them |
 | `hapi-push-relay` (`relay/`) | It is HAPI's iOS push relay, unchanged |
 | `x-hapi-hook-token`, `hapi-hub:scratchlist/…` storage keys and similar wire or data formats | Changing them breaks running sessions and stored data for no visible gain |
 

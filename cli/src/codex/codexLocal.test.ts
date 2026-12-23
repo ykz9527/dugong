@@ -108,7 +108,7 @@ describe('codexLocal', () => {
             path: workspacePath,
             onSessionFound: vi.fn(),
             mcpServers: {
-                hapi: {
+                dugong: {
                     command: hapiCommandPath,
                     args: ['mcp', '--url', 'http://127.0.0.1:63995/'],
                     tools: {
@@ -144,8 +144,8 @@ describe('codexLocal', () => {
         expect(hookArg).toContain('{ hooks = [{ type = "command", command = "');
         expect(args.some((arg) => arg.startsWith('hooks.PreToolUse='))).toBe(true);
         expect(args.some((arg) => arg.startsWith('hooks.PostToolUse='))).toBe(true);
-        expect(args).toContain("mcp_servers.hapi.args=['mcp','--url','http://127.0.0.1:63995/']");
-        expect(args).toContain('mcp_servers.hapi.tools.change_title.approval_mode="approve"');
+        expect(args).toContain("mcp_servers.dugong.args=['mcp','--url','http://127.0.0.1:63995/']");
+        expect(args).toContain('mcp_servers.dugong.tools.change_title.approval_mode="approve"');
     });
 
     it('passes reasoning effort through Codex config instead of an unsupported CLI flag', async () => {

@@ -24,9 +24,9 @@ import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryIn
 export const TITLE_INSTRUCTION = trimIdent(`
     ${DUGONG_MCP_BRIDGE_PROMPT}
     ${buildSessionCitationSteerInstruction({
-        inspectTool: 'hapi_inspect_peer',
-        pingTool: 'hapi_ping_peer',
-        listPeersTool: 'hapi_list_peers',
+        inspectTool: 'dugong_inspect_peer',
+        pingTool: 'dugong_ping_peer',
+        listPeersTool: 'dugong_list_peers',
     })}
     ${SKILL_LOOKUP_INSTRUCTION}
 `);
@@ -34,8 +34,8 @@ export const TITLE_INSTRUCTION = trimIdent(`
 export function getTitleInstruction(env: NodeJS.ProcessEnv = process.env): string {
     return withSessionSummaryInstruction(
         withTaskMemoryInstruction(
-            withPilotHandoffInstruction(TITLE_INSTRUCTION, 'hapi_submit_handoff', env),
-            'hapi_memory_read',
+            withPilotHandoffInstruction(TITLE_INSTRUCTION, 'dugong_submit_handoff', env),
+            'dugong_memory_read',
             env
         ),
         env
@@ -51,9 +51,9 @@ export const OPENCODE_NATIVE_TOOL_INSTRUCTION = trimIdent(`
     ${DISPLAY_VIDEO_PROMPT_HAPI_MCP}
     ${DISPLAY_MEDIA_PROMPT_HAPI_MCP}
     ${buildSessionCitationSteerInstruction({
-        inspectTool: 'hapi_inspect_peer',
-        pingTool: 'hapi_ping_peer',
-        listPeersTool: 'hapi_list_peers',
+        inspectTool: 'dugong_inspect_peer',
+        pingTool: 'dugong_ping_peer',
+        listPeersTool: 'dugong_list_peers',
     })}
     ${SKILL_LOOKUP_INSTRUCTION}
 `);
@@ -61,8 +61,8 @@ export const OPENCODE_NATIVE_TOOL_INSTRUCTION = trimIdent(`
 export function getOpencodeNativeToolInstruction(env: NodeJS.ProcessEnv = process.env): string {
     return withSessionSummaryInstruction(
         withTaskMemoryInstruction(
-            withPilotHandoffInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION, 'hapi_submit_handoff', env),
-            'hapi_memory_read',
+            withPilotHandoffInstruction(OPENCODE_NATIVE_TOOL_INSTRUCTION, 'dugong_submit_handoff', env),
+            'dugong_memory_read',
             env
         ),
         env

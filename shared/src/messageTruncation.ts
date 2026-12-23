@@ -13,12 +13,21 @@ export const TRUNCATE_STRING_LIMIT = 64 * 1024
 const TRUNCATE_HEAD = 48 * 1024
 const TRUNCATE_TAIL = 12 * 1024
 
+/** The marker's opening before the rename; rows stored back then still carry it. */
+const LEGACY_TRUNCATION_MARKER = '\n…[hapi: truncated '
+const TRUNCATION_MARKER = '\n…[dugong: truncated '
+
+/** Stored text with today's truncation marker, for comparing it with freshly truncated text. */
+export function canonicalTruncationMarker(value: string): string {
+    return value.replace(LEGACY_TRUNCATION_MARKER, TRUNCATION_MARKER)
+}
+
 function truncateString(value: string): string {
     const removed = value.length - TRUNCATE_HEAD - TRUNCATE_TAIL
     // head + tail + marker stays well under TRUNCATE_STRING_LIMIT so the
     // function is idempotent — codexDesktop compares stored rows against
     // freshly-normalized transcripts and must get identical strings on both sides.
-    return `${value.slice(0, TRUNCATE_HEAD)}\n…[hapi: truncated ${removed} chars]…\n${value.slice(value.length - TRUNCATE_TAIL)}`
+    return `${value.slice(0, TRUNCATE_HEAD)}${TRUNCATION_MARKER}${removed} chars]…\n${value.slice(value.length - TRUNCATE_TAIL)}`
 }
 
 /** Returns the same reference when nothing was truncated so callers can use

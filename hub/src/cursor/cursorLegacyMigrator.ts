@@ -986,7 +986,7 @@ export class CursorLegacyMigrator {
             if (updateResult.reason === 'session_active') {
                 return refusal(session.id, 'session_resumed_during_migrate', 'session became active inside the metadata flip (atomic check); rolled back ACP placement', start, this.deps.now)
             }
-            return refusal(session.id, 'metadata_write_failed', `hapi.db write failed: ${updateResult.reason}`, start, this.deps.now)
+            return refusal(session.id, 'metadata_write_failed', `database write failed: ${updateResult.reason}`, start, this.deps.now)
         }
 
         // Remove source unless --keep-source. The cleanup is the LAST step;

@@ -15,7 +15,7 @@ vi.mock('@/ui/logger', () => ({ logger: { debug: vi.fn(), warn: vi.fn(), info: v
 vi.mock('@/codex/utils/buildHapiMcpBridge', () => ({
     buildHapiMcpBridge: vi.fn(async () => ({
         server: { url: 'http://127.0.0.1:0/mcp', stop: vi.fn() },
-        mcpServers: { hapi: { command: 'hapi', args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'] } }
+        mcpServers: { dugong: { command: 'hapi', args: ['mcp', '--url', 'http://127.0.0.1:0/mcp'] } }
     }))
 }));
 

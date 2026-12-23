@@ -172,7 +172,7 @@ describe('runAgentSession', () => {
         expect(harness.newSessionOptions).toMatchObject({
             cwd: '/tmp/project',
             mcpServers: [{
-                name: 'happy',
+                name: 'dugong',
                 command: 'hapi',
                 args: harness.bridgeArgs
             }]

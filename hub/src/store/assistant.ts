@@ -5,6 +5,7 @@ import {
     ASSISTANT_AGENTS,
     AssistantMemorySnapshotSchema,
     DEFAULT_ASSISTANT_AGENT,
+    canonicalHubMcpToolId,
     isAssistantGrantableTool,
     type AssistantAgent,
     type AssistantMemoryAuthor,
@@ -315,6 +316,20 @@ function toStoredGrant(row: DbGrantRow): StoredAssistantGrant {
 }
 
 /**
+ * Move grants recorded under the hub MCP server's old name to today's name.
+ * Runs on every start, without a schema version of its own: the table keeps
+ * its shape, so an older hub can still open the database after a rollback.
+ */
+export function renameLegacyAssistantGrants(db: Database): void {
+    const rows = db.prepare("SELECT * FROM assistant_grants WHERE tool LIKE 'mcp\\_\\_%' ESCAPE '\\'").all() as DbGrantRow[]
+    for (const row of rows) {
+        const tool = canonicalHubMcpToolId(row.tool)
+        if (tool === row.tool) continue
+        db.prepare('UPDATE OR REPLACE assistant_grants SET tool = ? WHERE id = ?').run(tool, row.id)
+    }
+}
+
+/**
  * The person's standing grants. Rows for tools that are not (or no longer)
  * grantable are dropped here rather than filtered, so a tool moved to
  * always-ask cannot linger as a grant anywhere.
@@ -331,7 +346,8 @@ export function listAssistantGrants(db: Database, workspaceUserId: string): Stor
 }
 
 /** Idempotent: granting a tool twice returns the first grant. Throws for a tool that is not grantable. */
-export function addAssistantGrant(db: Database, workspaceUserId: string, tool: string): StoredAssistantGrant {
+export function addAssistantGrant(db: Database, workspaceUserId: string, toolId: string): StoredAssistantGrant {
+    const tool = canonicalHubMcpToolId(toolId)
     if (!isAssistantGrantableTool(tool)) {
         throw new Error(`${tool} cannot be granted for good`)
     }
@@ -349,7 +365,7 @@ export function addAssistantGrant(db: Database, workspaceUserId: string, tool: s
 export function hasAssistantGrant(db: Database, workspaceUserId: string, tool: string): boolean {
     if (!isAssistantGrantableTool(tool)) return false
     return db.prepare('SELECT 1 FROM assistant_grants WHERE workspace_user_id = ? AND tool = ?')
-        .get(workspaceUserId, tool) !== null
+        .get(workspaceUserId, canonicalHubMcpToolId(tool)) !== null
 }
 
 export function deleteAssistantGrant(db: Database, id: string, workspaceUserId: string): boolean {

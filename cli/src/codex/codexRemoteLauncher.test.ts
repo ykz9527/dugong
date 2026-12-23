@@ -433,7 +433,7 @@ vi.mock('./codexAppServerClient', () => {
                         item: {
                             id: 'title-parent',
                             type: 'mcpToolCall',
-                            server: 'hapi',
+                            server: 'dugong',
                             tool: 'change_title',
                             arguments: { title: 'Parent Title' }
                         },
@@ -447,7 +447,7 @@ vi.mock('./codexAppServerClient', () => {
                         item: {
                             id: 'title-parent',
                             type: 'mcpToolCall',
-                            server: 'hapi',
+                            server: 'dugong',
                             tool: 'change_title',
                             result: {
                                 content: [
@@ -782,7 +782,7 @@ vi.mock('./codexAppServerClient', () => {
                     item: {
                         id: 'title-child',
                         type: 'mcpToolCall',
-                        server: 'hapi',
+                        server: 'dugong',
                         tool: 'change_title',
                         arguments: { title: 'Child Title' }
                     },
@@ -796,7 +796,7 @@ vi.mock('./codexAppServerClient', () => {
                     item: {
                         id: 'title-child',
                         type: 'mcpToolCall',
-                        server: 'hapi',
+                        server: 'dugong',
                         tool: 'change_title',
                         result: {
                             content: [
@@ -1516,7 +1516,7 @@ describe('codexRemoteLauncher', () => {
         expect(harness.startThreadParams[0]?.threadSource).toBe('user');
         expect(harness.initializeCalls).toEqual([{
             clientInfo: {
-                name: 'hapi-codex-client',
+                name: 'dugong-codex-client',
                 version: '1.0.0'
             },
             capabilities: {
@@ -3255,7 +3255,7 @@ describe('codexRemoteLauncher', () => {
         }));
         expect(codexMessages).toContainEqual(expect.objectContaining({
             type: 'tool-call',
-            name: 'mcp__hapi__change_title',
+            name: 'mcp__dugong__change_title',
             callId: 'title-parent',
             input: { title: 'Parent Title' }
         }));
