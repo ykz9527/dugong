@@ -142,7 +142,22 @@ export type UserTurn = {
 
 export type UserTurnsResponse = { turns: UserTurn[] }
 
-export type MachinesResponse = { machines: Machine[] }
+/** A machine that dropped off, for the console's alerts. */
+export type OfflineMachine = { id: string; name: string; lastSeenAt: number }
+
+export function toOfflineMachine(machine: Machine): OfflineMachine {
+    return {
+        id: machine.id,
+        name: machine.metadata?.displayName?.trim() || machine.metadata?.host?.trim() || machine.id,
+        lastSeenAt: machine.activeAt
+    }
+}
+
+export type MachinesResponse = {
+    machines: Machine[]
+    /** Seen within the last week, not connected now. */
+    offline?: OfflineMachine[]
+}
 
 export type SpawnResponse =
     | { type: 'success'; sessionId: string }
@@ -1401,6 +1416,52 @@ export type UsageSummaryResponse = {
     daily: Array<UsageSummaryBucket & { key: string }>
     byAgent: UsageSummaryBucket[]
     byModel: UsageSummaryBucket[]
+    updatedAt: number
+}
+
+/** Local days covered: the current 14 plus the 14 before them. */
+export const INSIGHT_DAYS = 28
+
+/**
+ * One session's activity for the dispatch page's charts. The arrays hold one
+ * value per local day, oldest first, `INSIGHT_DAYS` long, today last.
+ */
+export type SessionInsight = {
+    sessionId: string
+    taskId: string | null
+    title: string | null
+    /** The repo the work belongs to, not the worktree it ran in. */
+    workdir: string
+    agent: string
+    model: string | null
+    machineId: string | null
+    machineName: string | null
+    /** The workspace user whose directories it ran under. */
+    ownerId: string | null
+    /** The task's column, or null for a session without a task. */
+    column: string | null
+    archived: boolean
+    lastActiveAt: number
+    /** Minutes the agent was working. */
+    work: number[]
+    /** Minutes between the agent going quiet and a person answering. */
+    wait: number[]
+    tokens: number[]
+    /** Messages people sent. */
+    turns: number[]
+    /** 1 when the task was waiting for a person at the end of that day. */
+    waiting: number[]
+    /** Messages people sent per local hour, over the last 7 and 14 days. */
+    hours7: number[]
+    hours14: number[]
+}
+
+export type DispatchInsightsResponse = {
+    /** `YYYY-MM-DD`, aligned with the arrays above. */
+    days: string[]
+    sessions: SessionInsight[]
+    /** The viewer may see everyone's usage; otherwise `sessions` is only theirs. */
+    isAdmin: boolean
     updatedAt: number
 }
 

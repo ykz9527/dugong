@@ -219,6 +219,7 @@ everything not running under them. Anyone in the namespace can read and edit the
 
 ### Usage (`src/web/routes/usage.ts`)
 
+- `GET /api/insights` - Work, waiting, tokens and turns per session and day for the last 28 days (`timeZone`, `workspaceUser`; cached 5 minutes). Bug admins get every user, others only their own.
 - `GET /api/usage/summary` - Get cache-aware token usage for the owner namespace (`range=7d|30d|all`).
 
 ### Git/Files (`src/web/routes/git.ts`)

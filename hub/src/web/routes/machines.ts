@@ -5,8 +5,10 @@ import {
     MachinePathsExistsRequestSchema,
     MachineWorktreeCleanupRequestSchema,
     RenameMachineRequestSchema,
-    SpawnSessionRequestSchema
+    SpawnSessionRequestSchema,
+    toOfflineMachine
 } from '@hapi/protocol'
+import type { MachinesResponse } from '@hapi/protocol/apiTypes'
 import { Hono } from 'hono'
 import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import type { SyncEngine } from '../../sync/syncEngine'
@@ -14,6 +16,9 @@ import type { TaskWorktreeReaper } from '../../sync/taskWorktreeReaper'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireMachine } from './guards'
+
+/** Longer gone than this, a machine is retired rather than down. */
+const OFFLINE_LISTED_MS = 7 * 24 * 60 * 60 * 1000
 
 export function createMachinesRoutes(
     getSyncEngine: () => SyncEngine | null,
@@ -28,8 +33,14 @@ export function createMachinesRoutes(
         }
 
         const namespace = c.get('namespace')
-        const machines = engine.getOnlineMachinesByNamespace(namespace)
-        return c.json({ machines })
+        const all = engine.getMachinesByNamespace(namespace)
+        const response: MachinesResponse = {
+            machines: all.filter((machine) => machine.active),
+            offline: all
+                .filter((machine) => !machine.active && machine.activeAt > Date.now() - OFFLINE_LISTED_MS)
+                .map(toOfflineMachine)
+        }
+        return c.json(response)
     })
 
     app.get('/machines/worktrees', (c) => {

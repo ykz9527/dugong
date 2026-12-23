@@ -75,6 +75,7 @@ import type {
     HubSettingsResponse,
     UpdateHubSettingsRequest,
     UsageQuotasResponse,
+    DispatchInsightsResponse,
     UsageSummaryResponse,
     UploadFileResponse,
     AdoptTaskRequest,
@@ -1213,6 +1214,12 @@ export class ApiClient {
 
     async getUsageQuotas(refresh?: boolean): Promise<UsageQuotasResponse> {
         return await this.request<UsageQuotasResponse>(`/api/usage/quotas${refresh ? '?refresh=1' : ''}`)
+    }
+
+    async getDispatchInsights(workspaceUserId: string | null, timeZone: string): Promise<DispatchInsightsResponse> {
+        const params = new URLSearchParams({ timeZone })
+        if (workspaceUserId) params.set('workspaceUser', workspaceUserId)
+        return await this.request<DispatchInsightsResponse>(`/api/insights?${params.toString()}`)
     }
 
     async getUsageSummary(

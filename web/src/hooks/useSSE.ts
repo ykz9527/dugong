@@ -7,6 +7,7 @@ import {
     computeTodoProgress,
     isObject,
     isOwnedByWorkspaceUser,
+    toOfflineMachine,
     toSessionSummary,
     toSessionSummaryMetadata
 } from '@hapi/protocol'
@@ -831,7 +832,11 @@ export function useSSE(options: {
                 if (!machine.active) {
                     if (index >= 0) {
                         nextMachines.splice(index, 1)
-                        return { ...previous, machines: nextMachines }
+                        return {
+                            ...previous,
+                            machines: nextMachines,
+                            offline: [...(previous.offline ?? []).filter((item) => item.id !== machine.id), toOfflineMachine(machine)]
+                        }
                     }
                     return previous
                 }
@@ -848,7 +853,11 @@ export function useSSE(options: {
                 } else {
                     nextMachines.push(machine)
                 }
-                return { ...previous, machines: nextMachines }
+                return {
+                    ...previous,
+                    machines: nextMachines,
+                    offline: previous.offline?.filter((item) => item.id !== machine.id)
+                }
             })
         }
 

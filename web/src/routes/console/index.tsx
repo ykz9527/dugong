@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { TaskSummary } from '@hapi/protocol'
@@ -19,14 +19,32 @@ import {
 } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
+import { useDispatchInsights } from '@/hooks/queries/useDispatchInsights'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
+import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
+import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
+import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
+import { bucketName, formatResetTime } from '@/lib/quotaText'
+import { formatRelativeTime } from '@/lib/relativeTime'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
+import { buildDispatchAlerts, type AlertMessage, type DispatchAlert } from './alerts'
+import { DispatchAlerts } from './DispatchAlerts'
+import { FilterChips, InsightsToolbar } from './InsightControls'
+import {
+    buildInsightRows,
+    DIMENSIONS,
+    filteredTaskIds,
+    type Dimension,
+    type InsightFilters,
+    type Metric,
+    type Range
+} from './insights'
 import {
     buildReviewInbox,
     filterReviewInbox,
@@ -40,17 +58,19 @@ import { buildProjectOverview, type ProjectGroup } from './projectOverview'
 
 const TaskDetailPanel = lazy(() => import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
 
-const BYTES_PER_GIB = 1024 * 1024 * 1024
+// Their own chunk, outside `routes/`: ECharts is large and only this page draws.
+const OverviewCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.OverviewCharts })))
+const DetailCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.DetailCharts })))
+const UserUsage = lazy(() => import('@/components/charts/UserUsage'))
+
+const CHARTS_HIDDEN_KEY = 'dugong.console.chartsHidden'
+/** A running agent silent for this long has probably hung. */
+const QUIET_MS = 60 * 60 * 1000
 const MAX_PREVIEW_TASKS_PER_PROJECT = 4
 
 type BatchResult = {
     succeeded: number
     failed: Array<{ title: string; error: string }>
-}
-
-function formatGiB(bytes: number): string {
-    const gib = bytes / BYTES_PER_GIB
-    return gib >= 100 ? `${Math.round(gib)} GB` : `${gib.toFixed(1)} GB`
 }
 
 function laneChipClass(lane: TaskLane): string {
@@ -76,10 +96,10 @@ function laneLabelKey(lane: TaskLane): string {
 
 export default function ConsoleDispatchPage() {
     const { api } = useAppContext()
-    const { t } = useTranslation()
+    const { t, locale } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
-    const { machines } = useMachines(api, true)
+    const { machines, offline } = useMachines(api, true)
     const { tasks, isLoading: tasksLoading } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
     const reporterId = useBugReporterId()
@@ -132,76 +152,41 @@ export default function ConsoleDispatchPage() {
     const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
     const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
-    const systemAlert = useMemo(() => {
-        const online = machines.filter((m) => m.active)
-        let worstName: string | null = null
-        let worstFreeBytes: number | null = null
-        let worstUsedPct: number | null = null
-        let lowDisk = false
-        for (const machine of online) {
-            const health = machine.health
-            if (health?.diskFreeBytes !== undefined && health?.diskTotalBytes !== undefined && health.diskTotalBytes > 0) {
-                const usedPct = Math.round(((health.diskTotalBytes - health.diskFreeBytes) / health.diskTotalBytes) * 100)
-                if (worstFreeBytes === null || health.diskFreeBytes < worstFreeBytes) {
-                    worstFreeBytes = health.diskFreeBytes
-                    worstUsedPct = usedPct
-                    worstName = machine.metadata?.displayName || machine.metadata?.host || machine.id
-                }
-                if (((health.diskMinFreeBytes ?? 0) > 0 && health.diskFreeBytes < health.diskMinFreeBytes!) || usedPct >= 95) {
-                    lowDisk = true
-                }
-            }
-        }
-        const reclaimable = (worktreesQuery.data?.summaries ?? []).reduce(
-            (sum, entry) => sum + entry.reclaimableCount,
-            0
-        )
+    const quotasQuery = useQuery({
+        queryKey: queryKeys.usageQuotas,
+        queryFn: async () => await api!.getUsageQuotas(false),
+        enabled: Boolean(api?.getUsageQuotas),
+        // Reading a quota starts the agent's CLI on every machine.
+        staleTime: 5 * 60_000,
+        refetchOnWindowFocus: false,
+        retry: false,
+    })
+    const schedules = useTaskSchedules(api)
 
-        if (lowDisk && worstFreeBytes !== null && worstUsedPct !== null) {
-            return {
-                kind: 'disk' as const,
-                target: '/console/machines' as const,
-                ctaKey: 'console.dispatch.alert.cta' as const,
-                message: t('console.dispatch.alert.lowDisk', {
-                    machine: worstName ?? '',
-                    free: formatGiB(worstFreeBytes),
-                    pct: worstUsedPct,
-                    reclaimable,
-                }),
-            }
-        }
-        if (isAdmin && (adminReportsSummary.attention > 0 || pendingDeploys > 0)) {
-            const deployNeedCount = adminReportsSummary.awaitingDeploy + attentionDeployCount
-            let message: string
-            if (adminReportsSummary.needsHuman > 0 && deployNeedCount > 0) {
-                message = t('console.dispatch.alert.reportsBoth', {
-                    needsHuman: adminReportsSummary.needsHuman,
-                    deploy: deployNeedCount,
-                })
-            } else if (adminReportsSummary.needsHuman > 0) {
-                message = t('console.dispatch.alert.reportsNeedsHuman', { count: adminReportsSummary.needsHuman })
-            } else if (adminReportsSummary.awaitingDeploy > 0) {
-                message = t('console.dispatch.alert.reportsAwaitingDeploy', { count: adminReportsSummary.awaitingDeploy })
-            } else {
-                message = t('console.dispatch.alert.pendingDeploy', { count: pendingDeploys })
-            }
-            return {
-                kind: 'reports' as const,
-                target: '/console/reports' as const,
-                ctaKey: 'console.dispatch.alert.reportsCta' as const,
-                message,
-            }
-        }
-        if (reclaimable > 0) {
-            return {
-                kind: 'worktrees' as const,
-                target: '/console/machines' as const,
-                ctaKey: 'console.dispatch.alert.cta' as const,
-                message: t('console.dispatch.alert.reclaimable', { count: reclaimable }),
-            }
-        }
-        return null
-    }, [machines, worktreesQuery.data, isAdmin, adminReportsSummary, attentionDeployCount, pendingDeploys, t])
+    const reportsAlert = useMemo((): AlertMessage | null => {
+        if (!isAdmin || (adminReportsSummary.attention === 0 && pendingDeploys === 0)) return null
+        const { needsHuman, awaitingDeploy } = adminReportsSummary
+        const deploy = awaitingDeploy + attentionDeployCount
+        if (needsHuman > 0 && deploy > 0) return { key: 'console.dispatch.alert.reportsBoth', params: { needsHuman, deploy } }
+        if (needsHuman > 0) return { key: 'console.dispatch.alert.reportsNeedsHuman', params: { count: needsHuman } }
+        if (awaitingDeploy > 0) return { key: 'console.dispatch.alert.reportsAwaitingDeploy', params: { count: awaitingDeploy } }
+        return { key: 'console.dispatch.alert.pendingDeploy', params: { count: pendingDeploys } }
+    }, [isAdmin, adminReportsSummary, attentionDeployCount, pendingDeploys])
+
+    const now = useMinuteClock()
+    const alerts = useMemo(() => buildDispatchAlerts({
+        now,
+        machines,
+        offline,
+        worktrees: worktreesQuery.data?.summaries ?? [],
+        quotas: quotasQuery.data?.machines ?? [],
+        schedules: [...schedules.values()],
+        tasks,
+        reports: reportsAlert,
+        formatAgo: (at) => formatRelativeTime(at, t) ?? '',
+        formatReset: (at) => formatResetTime(at, locale),
+        bucketName: (bucket) => bucketName(bucket, t),
+    }), [now, machines, offline, worktreesQuery.data, quotasQuery.data, schedules, tasks, reportsAlert, t, locale])
 
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
@@ -213,9 +198,51 @@ export default function ConsoleDispatchPage() {
         [tasks, pendingBySession]
     )
 
+    const activeUserId = useActiveWorkspaceUserId()
+    const { workspaceUsers } = useWorkspaceUsers(api)
+    const { data: insights, isLoading: insightsLoading, isAvailable: hasInsights } = useDispatchInsights(api)
+    const [chartsHidden, setChartsHidden] = useState(() => localStorage.getItem(CHARTS_HIDDEN_KEY) === '1')
+    const [range, setRange] = useState<Range>(14)
+    const [dimension, setDimension] = useState<Dimension>('project')
+    const [metric, setMetric] = useState<Metric>('work')
+    const [insightFilters, setInsightFilters] = useState<InsightFilters>({})
+    const isNarrow = !useIsWide()
+
+    const allRows = useMemo(() => insights ? buildInsightRows({
+        sessions: insights.sessions,
+        tasks,
+        laneOf: (task) => laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0),
+        users: workspaceUsers,
+        unknownLabel: t('console.charts.unknown'),
+    }) : [], [insights, tasks, pendingBySession, workspaceUsers, t])
+    // The charts look through the same lens as the list; only the users section shows everyone.
+    const rows = useMemo(() => {
+        const listed = new Set(tasks.map((task) => task.id))
+        return activeUserId
+            ? allRows.filter((row) => row.ownerId === activeUserId || (row.taskId !== null && listed.has(row.taskId)))
+            : allRows
+    }, [allRows, activeUserId, tasks])
+    const dimensions = useMemo(
+        () => DIMENSIONS.filter((value) => value !== 'member' || new Set(rows.map((row) => row.member)).size > 1),
+        [rows]
+    )
+    const shownDimension = dimensions.includes(dimension) ? dimension : 'project'
+    const matchingTaskIds = useMemo(() => filteredTaskIds(rows, insightFilters), [rows, insightFilters])
+    // Choosing the same value again lifts the filter.
+    const toggleFilter = useCallback((patch: InsightFilters) => {
+        setInsightFilters((current) => {
+            const next = { ...current }
+            for (const [key, value] of Object.entries(patch) as Array<[keyof InsightFilters, never]>) {
+                if (current[key] === value) delete next[key]
+                else next[key] = value
+            }
+            return next
+        })
+    }, [])
+
     const visibleInboxItems = useMemo(
-        () => filterReviewInbox(allInboxItems, filter),
-        [allInboxItems, filter]
+        () => filterReviewInbox(allInboxItems, filter).filter((item) => !matchingTaskIds || matchingTaskIds.has(item.task.id)),
+        [allInboxItems, filter, matchingTaskIds]
     )
 
     const inboxByTaskId = useMemo(() => new Map(allInboxItems.map((item) => [item.task.id, item])), [allInboxItems])
@@ -223,13 +250,26 @@ export default function ConsoleDispatchPage() {
     const workingTasks = useMemo(
         () => tasks
             .filter((task) => task.archivedAt === null
+                && (!matchingTaskIds || matchingTaskIds.has(task.id))
                 && laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0) === 'working')
             .sort((a, b) => b.updatedAt - a.updatedAt),
-        [tasks, pendingBySession]
+        [tasks, pendingBySession, matchingTaskIds]
     )
     const openCard = useOpenCard(tasks, { waiting: waitingTasks, working: workingTasks })
     const waitingRows = withOpenCard(waitingTasks, openCard.card, 'waiting')
     const workingRows = withOpenCard(workingTasks, openCard.card, 'working')
+
+    const [workingToggled, setWorkingToggled] = useState(false)
+    const workingExpanded = workingToggled || insightFilters.status === 'working' || openCard.card?.section === 'working'
+    const quietCount = useMemo(() => {
+        const lastActive = new Map<string, number>()
+        for (const row of rows) if (row.taskId && row.sessionId) lastActive.set(row.taskId, Math.max(row.lastActiveAt, lastActive.get(row.taskId) ?? 0))
+        const readAt = insights?.updatedAt ?? 0
+        return workingTasks.filter((task) => {
+            const at = Math.max(lastActive.get(task.id) ?? 0, task.updatedAt)
+            return task.column === 'running' && lastActive.has(task.id) && readAt - at > QUIET_MS
+        }).length
+    }, [rows, workingTasks, insights])
 
     // Folding a tall window leaves the page scrolled past its row; bring the
     // row back into view, wherever the card is listed now.
@@ -340,6 +380,26 @@ export default function ConsoleDispatchPage() {
         })
     }
 
+    const actOnAlert = (alert: DispatchAlert) => {
+        if ('to' in alert.action) void navigate({ to: alert.action.to })
+        else openTaskTarget(alert.action.taskId, alert.action.sessionId)
+    }
+
+    const toggleCharts = () => {
+        setChartsHidden((hidden) => {
+            if (hidden) localStorage.removeItem(CHARTS_HIDDEN_KEY)
+            else localStorage.setItem(CHARTS_HIDDEN_KEY, '1')
+            return !hidden
+        })
+        // A filter whose chart is hidden would look like missing cards.
+        setInsightFilters({})
+    }
+
+    const chartsProps = insights ? {
+        rows, days: insights.days, range, filters: insightFilters, dimension: shownDimension, dimensions, metric, isNarrow,
+        onFilter: toggleFilter, onDimension: setDimension, onMetric: setMetric, onOpenTask: openTaskTarget,
+    } : null
+
     const openTask = (task: TaskSummary) => openTaskTarget(task.id, task.currentSessionId)
 
     const renderWindow = (card: OpenCard) => {
@@ -449,25 +509,29 @@ export default function ConsoleDispatchPage() {
 
     return (
         <SettingsPageContent>
-            {systemAlert ? (
-                <div
-                    role="status"
-                    data-testid="dispatch-system-alert"
-                    className="flex flex-wrap items-center justify-between gap-3 border-l-2 border-[var(--app-accent)] bg-[var(--app-subtle-bg)] px-3.5 py-2.5 text-[13px]"
-                >
-                    <div className="min-w-0 flex-1 text-[var(--app-fg)]">
-                        <span className="font-semibold text-[var(--app-accent)]">{t('console.dispatch.alert.prefix')}</span>
-                        <span className="mx-1.5 text-[var(--app-hint)]">·</span>
-                        <span>{systemAlert.message}</span>
-                    </div>
-                    <button
-                        type="button"
-                        onClick={() => void navigate({ to: systemAlert.target })}
-                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                    >
-                        {t(systemAlert.ctaKey)}
-                    </button>
-                </div>
+            <DispatchAlerts alerts={alerts} onAct={actOnAlert} />
+
+            {hasInsights ? (
+                <section className="pw-section" data-testid="dispatch-charts-section">
+                    <InsightsToolbar
+                        range={range}
+                        hidden={chartsHidden}
+                        onRange={(next) => {
+                            setRange(next)
+                            setInsightFilters(({ day: _day, ...rest }) => rest)
+                        }}
+                        onToggle={toggleCharts}
+                    />
+                    {chartsHidden ? null : chartsProps ? (
+                        <Suspense fallback={<div className="h-[231px] border border-t-0 border-[var(--app-border)]" />}>
+                            <OverviewCharts {...chartsProps} />
+                        </Suspense>
+                    ) : (
+                        <div className="flex h-[231px] items-center justify-center border border-t-0 border-[var(--app-border)] text-[13px] text-[var(--app-hint)]">
+                            {insightsLoading ? t('common.loading') : t('console.charts.failed')}
+                        </div>
+                    )}
+                </section>
             ) : null}
 
             <section className="pw-section" data-testid="dispatch-waiting-section">
@@ -514,6 +578,8 @@ export default function ConsoleDispatchPage() {
                     </div>
                 ) : null}
 
+                {insights ? <FilterChips filters={insightFilters} days={insights.days} onClear={toggleFilter} /> : null}
+
                 {batchResult ? (
                     <div role="status" className="mt-3 border-l-2 border-[var(--app-fg)] bg-[var(--app-subtle-bg)] px-3 py-2 text-[12.5px]">
                         <div className="font-medium text-[var(--app-fg)]">
@@ -537,7 +603,7 @@ export default function ConsoleDispatchPage() {
                         </div>
                     ) : waitingRows.length === 0 ? (
                         <div className={`${settingsRowClass} text-[13.5px] text-[var(--app-hint)]`}>
-                            {t('console.dispatch.waiting.empty')}
+                            {matchingTaskIds ? t('console.dispatch.waiting.noMatch') : t('console.dispatch.waiting.empty')}
                         </div>
                     ) : (
                         waitingRows.map((task) => {
@@ -551,15 +617,31 @@ export default function ConsoleDispatchPage() {
 
             {workingRows.length > 0 ? (
                 <section className="pw-section" data-testid="dispatch-working-section">
-                    <div className="flex items-baseline gap-2.5 border-b border-[var(--app-rule)] pb-2.5">
-                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
-                            {t('console.dispatch.working.title')}
-                        </h3>
-                        <span className="pw-eyebrow tabular-nums text-[var(--app-hint)]">
-                            {t('console.dispatch.working.count', { count: workingTasks.length })}
-                        </span>
-                    </div>
-                    <div className="border-b border-[var(--app-border)]">
+                    <h3>
+                        <button
+                            type="button"
+                            aria-expanded={workingExpanded}
+                            onClick={() => {
+                                setWorkingToggled(!workingExpanded)
+                                if (!workingExpanded) return
+                                setInsightFilters(({ status, ...rest }) => status === 'working' ? rest : { status, ...rest })
+                                if (openCard.card?.section === 'working') foldWindow()
+                            }}
+                            className="flex w-full cursor-pointer items-baseline gap-2.5 border-y border-[var(--app-border)] py-3 text-left text-[13px]"
+                        >
+                            <span className="shrink-0 text-[14px] font-semibold tabular-nums text-[var(--app-fg)]">
+                                {t('console.dispatch.working.title')} {workingTasks.length}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-[var(--app-hint)]">
+                                {quietCount > 0 ? <span className="mr-2 font-semibold text-[var(--app-accent)]">{t('console.dispatch.working.quiet', { count: quietCount })}</span> : null}
+                                {workingExpanded ? null : workingTasks.map((task) => task.title).join(t('console.dispatch.alert.separator'))}
+                            </span>
+                            <span className="shrink-0 font-semibold text-[var(--app-fg)]">
+                                {t(workingExpanded ? 'console.dispatch.working.collapse' : 'console.dispatch.working.expand')}
+                            </span>
+                        </button>
+                    </h3>
+                    {workingExpanded ? <div className="border-b border-[var(--app-border)]">
                         {workingRows.map((task) => {
                             if (openCard.card?.task.id === task.id) return renderWindow(openCard.card)
                             const note = noteForTask(task, 'working')
@@ -591,11 +673,20 @@ export default function ConsoleDispatchPage() {
                                 </div>
                             )
                         })}
-                    </div>
+                    </div> : null}
                 </section>
             ) : null}
 
-            {isAdmin && allReports.data && (activeAdminReportCount > 0 || pendingDeploys > 0) && systemAlert?.kind !== 'reports' ? (
+            {chartsProps && !chartsHidden ? (
+                <section className="pw-section">
+                    <h3 className="border-b border-[var(--app-rule)] pb-2.5 text-[15px] font-semibold text-[var(--app-fg)]">{t('console.charts.detail.title')}</h3>
+                    <Suspense fallback={<div className="h-[680px]" />}>
+                        <DetailCharts {...chartsProps} />
+                    </Suspense>
+                </section>
+            ) : null}
+
+            {isAdmin && allReports.data && (activeAdminReportCount > 0 || pendingDeploys > 0) && !reportsAlert ? (
                 <div
                     data-testid="dispatch-reports-section"
                     className="flex flex-wrap items-center justify-between gap-3 border border-[var(--app-border)] bg-[var(--app-bg)] px-4 py-3"
@@ -692,6 +783,12 @@ export default function ConsoleDispatchPage() {
                 )}
             </section>
 
+            {insights?.isAdmin && workspaceUsers.length > 0 ? (
+                <Suspense fallback={null}>
+                    <UserUsage rows={allRows} users={workspaceUsers} days={insights.days} range={range} onOpenTask={openTaskTarget} />
+                </Suspense>
+            ) : null}
+
             {detailTaskId ? (
                 <Suspense fallback={null}>
                     <TaskDetailPanel
@@ -705,6 +802,26 @@ export default function ConsoleDispatchPage() {
             ) : null}
         </SettingsPageContent>
     )
+}
+
+/** Re-renders once a minute, for what depends on how long ago something was. */
+function useMinuteClock(): number {
+    const [now, setNow] = useState(() => Date.now())
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 60_000)
+        return () => clearInterval(timer)
+    }, [])
+    return now
+}
+
+const WIDE_QUERY = '(min-width: 1024px)'
+
+function useIsWide(): boolean {
+    return useSyncExternalStore((onChange) => {
+        const query = window.matchMedia(WIDE_QUERY)
+        query.addEventListener('change', onChange)
+        return () => query.removeEventListener('change', onChange)
+    }, () => window.matchMedia(WIDE_QUERY).matches)
 }
 
 function ProjectOverviewCard(props: {

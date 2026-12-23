@@ -247,7 +247,7 @@ function parseUsageEvent(session: StoredSession, message: StoredMessage): UsageE
     return null
 }
 
-function collectUsageEvents(store: Store, sessions: StoredSession[]): void {
+export function collectUsageEvents(store: Store, sessions: StoredSession[]): void {
     const scanStates = store.usage.getScanStates(sessions.map((session) => session.id))
     for (const session of sessions) {
         const messageEpoch = store.messages.getMessageEpoch(session.id)
@@ -338,58 +338,18 @@ function cumulativeSnapshotDelta(
     return current.map((value, index) => value - previous[index]) as UsageSnapshot
 }
 
-function toBucket(key: string, totals: Totals): UsageSummaryBucket {
-    return { key, ...totals }
+export type UsageDelta = {
+    event: UsageEvent
+    inputTokens: number
+    outputTokens: number
+    cacheReadTokens: number
+    cacheCreationTokens: number
 }
 
-function createDayFormatter(timeZone: string): Intl.DateTimeFormat {
-    return new Intl.DateTimeFormat('en-CA', {
-        timeZone,
-        calendar: 'iso8601',
-        numberingSystem: 'latn',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit'
-    })
-}
-
-function dayKey(timestamp: number, formatter: Intl.DateTimeFormat): string {
-    const parts = formatter.formatToParts(new Date(timestamp))
-    const year = parts.find((part) => part.type === 'year')?.value
-    const month = parts.find((part) => part.type === 'month')?.value
-    const day = parts.find((part) => part.type === 'day')?.value
-    if (!year || !month || !day) throw new Error('Failed to format usage day')
-    return `${year}-${month}-${day}`
-}
-
-export function getUsageSummary(
-    store: Store,
-    namespace: string,
-    range: string | undefined,
-    timeZone: string = 'UTC'
-): UsageSummaryResponse {
-    const sessions = store.sessions.getSessionsByNamespace(namespace)
-    // This is intentionally lazy. Existing HAPI databases have no usage table;
-    // the first dashboard request backfills history, while later requests only
-    // update the idempotent event rows.
-    collectUsageEvents(store, sessions)
-
-    const now = Date.now()
-    const days = range === '30d' ? 30 : range === 'all' ? null : 7
-    const from = days === null ? null : now - days * 24 * 60 * 60 * 1000
-    const sessionIds = new Set(sessions.map((session) => session.id))
-    const events = store.usage.getEvents(Array.from(sessionIds))
-    const isInRange = (event: UsageEvent) => (from === null || event.createdAt >= from) && event.createdAt <= now
-
-    const totals = emptyTotals()
-    const daily = new Map<string, Totals>()
-    const byAgent = new Map<string, Totals>()
-    const byModel = new Map<string, Totals>()
-    const sessionsWithUsage = new Set<string>()
+/** What each stored event added. Pass a session's whole history: cumulative streams need their baseline. */
+export function* usageDeltas(events: UsageEvent[]): Generator<UsageDelta> {
     const cumulativePrevious = new Map<string, UsageSnapshot>()
     const cumulativeFingerprints = new Set<string>()
-    const dayFormatter = createDayFormatter(timeZone)
-
     for (const event of events) {
         let inputTokens = event.inputTokens
         let outputTokens = event.outputTokens
@@ -441,7 +401,7 @@ export function getUsageSummary(
                 cumulativeFingerprints.add(fingerprint)
             }
         }
-        if (duplicateCumulativeEvent || !isInRange(event) || inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) continue
+        if (duplicateCumulativeEvent || inputTokens + outputTokens + cacheReadTokens + cacheCreationTokens <= 0) continue
         // Cache reads and writes partition processed input. Preserve the
         // request and its primary token counts when a provider emits an
         // impossible partition, but conservatively decline to credit either
@@ -450,6 +410,62 @@ export function getUsageSummary(
             cacheReadTokens = 0
             cacheCreationTokens = 0
         }
+        yield { event, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens }
+    }
+}
+
+function toBucket(key: string, totals: Totals): UsageSummaryBucket {
+    return { key, ...totals }
+}
+
+function createDayFormatter(timeZone: string): Intl.DateTimeFormat {
+    return new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        calendar: 'iso8601',
+        numberingSystem: 'latn',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    })
+}
+
+function dayKey(timestamp: number, formatter: Intl.DateTimeFormat): string {
+    const parts = formatter.formatToParts(new Date(timestamp))
+    const year = parts.find((part) => part.type === 'year')?.value
+    const month = parts.find((part) => part.type === 'month')?.value
+    const day = parts.find((part) => part.type === 'day')?.value
+    if (!year || !month || !day) throw new Error('Failed to format usage day')
+    return `${year}-${month}-${day}`
+}
+
+export function getUsageSummary(
+    store: Store,
+    namespace: string,
+    range: string | undefined,
+    timeZone: string = 'UTC'
+): UsageSummaryResponse {
+    const sessions = store.sessions.getSessionsByNamespace(namespace)
+    // This is intentionally lazy. Existing HAPI databases have no usage table;
+    // the first dashboard request backfills history, while later requests only
+    // update the idempotent event rows.
+    collectUsageEvents(store, sessions)
+
+    const now = Date.now()
+    const days = range === '30d' ? 30 : range === 'all' ? null : 7
+    const from = days === null ? null : now - days * 24 * 60 * 60 * 1000
+    const sessionIds = new Set(sessions.map((session) => session.id))
+    const events = store.usage.getEvents(Array.from(sessionIds))
+    const isInRange = (event: UsageEvent) => (from === null || event.createdAt >= from) && event.createdAt <= now
+
+    const totals = emptyTotals()
+    const daily = new Map<string, Totals>()
+    const byAgent = new Map<string, Totals>()
+    const byModel = new Map<string, Totals>()
+    const sessionsWithUsage = new Set<string>()
+    const dayFormatter = createDayFormatter(timeZone)
+
+    for (const { event, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens } of usageDeltas(events)) {
+        if (!isInRange(event)) continue
         addTotals(totals, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens)
         const eventDayKey = dayKey(event.createdAt, dayFormatter)
         const dailyTotals = daily.get(eventDayKey) ?? emptyTotals()
