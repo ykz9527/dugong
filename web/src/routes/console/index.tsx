@@ -1,6 +1,7 @@
-import { lazy, Suspense, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
+import type { TaskSummary } from '@hapi/protocol'
 import { readableError } from '@/api/client'
 import {
     countAttentionDeployRuns,
@@ -9,7 +10,7 @@ import {
     summarizeAdminBugReports
 } from '@/components/BugReport/bugReportStatus'
 import { StatusDot } from '@/components/Tasks/StatusDot'
-import type { TaskLane } from '@/components/Tasks/lanes'
+import { formatTaskProgress, laneForTask, noteForTask, type TaskLane } from '@/components/Tasks/lanes'
 import { useTaskLifecycle } from '@/components/Tasks/useTaskLifecycle'
 import {
     SettingsPageContent,
@@ -29,9 +30,12 @@ import { useTranslation } from '@/lib/use-translation'
 import {
     buildReviewInbox,
     filterReviewInbox,
+    repoBasename,
     type InboxFilter,
     type InboxItem
 } from './inboxScoring'
+import { SessionWindow } from './SessionWindow'
+import { useOpenCard, withOpenCard, type OpenCard } from './useOpenCard'
 import { buildProjectOverview, type ProjectGroup } from './projectOverview'
 
 const TaskDetailPanel = lazy(() => import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
@@ -214,6 +218,36 @@ export default function ConsoleDispatchPage() {
         [allInboxItems, filter]
     )
 
+    const inboxByTaskId = useMemo(() => new Map(allInboxItems.map((item) => [item.task.id, item])), [allInboxItems])
+    const waitingTasks = useMemo(() => visibleInboxItems.map((item) => item.task), [visibleInboxItems])
+    const workingTasks = useMemo(
+        () => tasks
+            .filter((task) => task.archivedAt === null
+                && laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0) === 'working')
+            .sort((a, b) => b.updatedAt - a.updatedAt),
+        [tasks, pendingBySession]
+    )
+    const openCard = useOpenCard(tasks, { waiting: waitingTasks, working: workingTasks })
+    const waitingRows = withOpenCard(waitingTasks, openCard.card, 'waiting')
+    const workingRows = withOpenCard(workingTasks, openCard.card, 'working')
+
+    // Folding a tall window leaves the page scrolled past its row; bring the
+    // row back into view, wherever the card is listed now.
+    const [foldedTaskId, setFoldedTaskId] = useState<string | null>(null)
+    const openTaskId = openCard.card?.task.id ?? null
+    const { close: closeCard } = openCard
+    const foldWindow = useCallback(() => {
+        setFoldedTaskId(openTaskId)
+        closeCard()
+    }, [openTaskId, closeCard])
+    useEffect(() => {
+        if (!foldedTaskId || openTaskId) return
+        const row = document.querySelector<HTMLElement>(`[data-dispatch-row="${CSS.escape(foldedTaskId)}"]`)
+        row?.scrollIntoView?.({ block: 'nearest' })
+        row?.querySelector('button')?.focus({ preventScroll: true })
+        setFoldedTaskId(null)
+    }, [foldedTaskId, openTaskId])
+
     const highRiskCount = useMemo(
         () => allInboxItems.filter((item) => item.riskLevel === 'high').length,
         [allInboxItems]
@@ -290,15 +324,127 @@ export default function ConsoleDispatchPage() {
     }
 
     const openTaskTarget = (taskId: string, sessionId: string | null) => {
-        if (sessionId) {
-            void navigate({
-                to: '/sessions/$sessionId',
-                params: { sessionId },
-                ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-            })
+        if (!sessionId) {
+            setDetailTaskId(taskId)
             return
         }
-        setDetailTaskId(taskId)
+        // Cards listed above open in place; the rest (parked, done) on their page.
+        if (waitingTasks.some((task) => task.id === taskId) || workingTasks.some((task) => task.id === taskId)) {
+            openCard.open(sessionId)
+            return
+        }
+        void navigate({
+            to: '/sessions/$sessionId',
+            params: { sessionId },
+            ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+        })
+    }
+
+    const openTask = (task: TaskSummary) => openTaskTarget(task.id, task.currentSessionId)
+
+    const renderWindow = (card: OpenCard) => {
+        const lane = laneForTask(card.task, card.task.currentSessionId ? pendingBySession.get(card.task.currentSessionId) ?? 0 : 0)
+        return (
+            <SessionWindow
+                key={card.task.id}
+                task={card.task}
+                sessionId={card.sessionId}
+                caption={`${t(lane === 'done' ? 'lanes.done' : laneLabelKey(lane))} · ${repoBasename(card.task.workdir)}`}
+                onClose={foldWindow}
+                onSettled={foldWindow}
+                onSessionChange={openCard.changeSession}
+                onOpenFull={() => void navigate({
+                    to: '/sessions/$sessionId',
+                    params: { sessionId: card.sessionId },
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                })}
+                onOpenDetails={() => setDetailTaskId(card.task.id)}
+            />
+        )
+    }
+
+    const renderInboxRow = (item: InboxItem) => {
+        const isBusy = batchBusy || busyTaskId === item.task.id
+        const errorForRow = rowError?.taskId === item.task.id ? rowError.message : null
+        return (
+            <div key={item.task.id} data-dispatch-row={item.task.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
+                <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <StatusDot column={item.task.column} />
+                        <button
+                            type="button"
+                            onClick={() => openTask(item.task)}
+                            className="min-w-0 cursor-pointer truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline"
+                        >
+                            {item.task.title}
+                        </button>
+                        {item.tags.slice(0, 2).map((tag) => (
+                            <span
+                                key={tag.key}
+                                className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                    tag.red
+                                        ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+                                        : item.lane === 'mergeable'
+                                            ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+                                            : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                }`}
+                            >
+                                {t(tag.key, tag.params)}
+                            </span>
+                        ))}
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--app-hint)]">
+                        <span>{item.repoName}</span>
+                        {item.openPull ? (
+                            <>
+                                <span>·</span>
+                                <span className="font-mono">PR #{item.openPull.number}</span>
+                            </>
+                        ) : null}
+                        {item.task.progress?.text ? (
+                            <>
+                                <span>·</span>
+                                <span className="truncate">{item.task.progress.text}</span>
+                            </>
+                        ) : null}
+                    </div>
+                    {errorForRow ? (
+                        <p className="mt-1 text-[12px] text-[var(--app-accent)]">{errorForRow}</p>
+                    ) : null}
+                </div>
+
+                <div className="flex shrink-0 items-center gap-1.5">
+                    {item.canQuickMerge ? (
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => void handleSingleAction(item, 'merge')}
+                        >
+                            {t('console.inbox.action.merge')}
+                        </Button>
+                    ) : item.canQuickAccept && item.task.handoffSummary && item.task.handoffSummary.decision === null ? (
+                        <Button
+                            type="button"
+                            size="sm"
+                            disabled={isBusy}
+                            onClick={() => void handleSingleAction(item, 'accept')}
+                        >
+                            {t('console.inbox.action.accept')}
+                        </Button>
+                    ) : null}
+                    <button
+                        type="button"
+                        onClick={() => openTask(item.task)}
+                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                    >
+                        {item.task.currentSessionId
+                            ? t('console.dispatch.action.openSession')
+                            : t('console.dispatch.action.details')}
+                    </button>
+                </div>
+            </div>
+        )
     }
 
     return (
@@ -389,97 +535,65 @@ export default function ConsoleDispatchPage() {
                         <div className={`${settingsRowClass} text-[13px] text-[var(--app-hint)]`}>
                             {t('common.loading')}
                         </div>
-                    ) : visibleInboxItems.length === 0 ? (
+                    ) : waitingRows.length === 0 ? (
                         <div className={`${settingsRowClass} text-[13.5px] text-[var(--app-hint)]`}>
                             {t('console.dispatch.waiting.empty')}
                         </div>
                     ) : (
-                        visibleInboxItems.map((item) => {
-                            const isBusy = batchBusy || busyTaskId === item.task.id
-                            const errorForRow = rowError?.taskId === item.task.id ? rowError.message : null
-                            return (
-                                <div key={item.task.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
-                                    <div className="min-w-0 flex-1">
-                                        <div className="flex flex-wrap items-center gap-2">
-                                            <StatusDot column={item.task.column} />
-                                            <button
-                                                type="button"
-                                                onClick={() => openTaskTarget(item.task.id, item.task.currentSessionId)}
-                                                className="min-w-0 cursor-pointer truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline"
-                                            >
-                                                {item.task.title}
-                                            </button>
-                                            {item.tags.slice(0, 2).map((tag) => (
-                                                <span
-                                                    key={tag.key}
-                                                    className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                                        tag.red
-                                                            ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
-                                                            : item.lane === 'mergeable'
-                                                                ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
-                                                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
-                                                    }`}
-                                                >
-                                                    {t(tag.key, tag.params)}
-                                                </span>
-                                            ))}
-                                        </div>
-                                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--app-hint)]">
-                                            <span>{item.repoName}</span>
-                                            {item.openPull ? (
-                                                <>
-                                                    <span>·</span>
-                                                    <span className="font-mono">PR #{item.openPull.number}</span>
-                                                </>
-                                            ) : null}
-                                            {item.task.progress?.text ? (
-                                                <>
-                                                    <span>·</span>
-                                                    <span className="truncate">{item.task.progress.text}</span>
-                                                </>
-                                            ) : null}
-                                        </div>
-                                        {errorForRow ? (
-                                            <p className="mt-1 text-[12px] text-[var(--app-accent)]">{errorForRow}</p>
-                                        ) : null}
-                                    </div>
-
-                                    <div className="flex shrink-0 items-center gap-1.5">
-                                        {item.canQuickMerge ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                disabled={isBusy}
-                                                onClick={() => void handleSingleAction(item, 'merge')}
-                                            >
-                                                {t('console.inbox.action.merge')}
-                                            </Button>
-                                        ) : item.canQuickAccept && item.task.handoffSummary && item.task.handoffSummary.decision === null ? (
-                                            <Button
-                                                type="button"
-                                                size="sm"
-                                                disabled={isBusy}
-                                                onClick={() => void handleSingleAction(item, 'accept')}
-                                            >
-                                                {t('console.inbox.action.accept')}
-                                            </Button>
-                                        ) : null}
-                                        <button
-                                            type="button"
-                                            onClick={() => openTaskTarget(item.task.id, item.task.currentSessionId)}
-                                            className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                                        >
-                                            {item.task.currentSessionId
-                                                ? t('console.dispatch.action.openSession')
-                                                : t('console.dispatch.action.details')}
-                                        </button>
-                                    </div>
-                                </div>
-                            )
+                        waitingRows.map((task) => {
+                            if (openCard.card?.task.id === task.id) return renderWindow(openCard.card)
+                            const item = inboxByTaskId.get(task.id)
+                            return item ? renderInboxRow(item) : null
                         })
                     )}
                 </div>
             </section>
+
+            {workingRows.length > 0 ? (
+                <section className="pw-section" data-testid="dispatch-working-section">
+                    <div className="flex items-baseline gap-2.5 border-b border-[var(--app-rule)] pb-2.5">
+                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                            {t('console.dispatch.working.title')}
+                        </h3>
+                        <span className="pw-eyebrow tabular-nums text-[var(--app-hint)]">
+                            {t('console.dispatch.working.count', { count: workingTasks.length })}
+                        </span>
+                    </div>
+                    <div className="border-b border-[var(--app-border)]">
+                        {workingRows.map((task) => {
+                            if (openCard.card?.task.id === task.id) return renderWindow(openCard.card)
+                            const note = noteForTask(task, 'working')
+                            return (
+                                <div key={task.id} data-dispatch-row={task.id} className={`${settingsRowClass} flex items-center justify-between gap-3`}>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex items-center gap-2">
+                                            <StatusDot column={task.column} />
+                                            <button
+                                                type="button"
+                                                onClick={() => openTask(task)}
+                                                className="min-w-0 cursor-pointer truncate text-left text-[14px] font-medium text-[var(--app-fg)] hover:underline"
+                                            >
+                                                {task.title}
+                                            </button>
+                                        </div>
+                                        <p className="mt-1 truncate text-[12px] text-[var(--app-hint)]">
+                                            {repoBasename(task.workdir)}
+                                            {note ? ` · ${'key' in note ? t(note.key) : formatTaskProgress(task.progress!)}` : null}
+                                        </p>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => openTask(task)}
+                                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                                    >
+                                        {task.currentSessionId ? t('console.dispatch.action.view') : t('console.dispatch.action.details')}
+                                    </button>
+                                </div>
+                            )
+                        })}
+                    </div>
+                </section>
+            ) : null}
 
             {isAdmin && allReports.data && (activeAdminReportCount > 0 || pendingDeploys > 0) && systemAlert?.kind !== 'reports' ? (
                 <div

@@ -105,6 +105,15 @@ describe('inboxScoring', () => {
         expect(item.canQuickMerge).toBe(true)
     })
 
+    it('labels a conversation between rounds as waiting for a reply, not as missing evidence', () => {
+        const conversation = { flavor: 'claude', kind: 'conversation' } as TaskSummary['spawn']
+        const keys = buildReviewInbox([
+            makeTask({ id: 'open', spawn: conversation }),
+            makeTask({ id: 'settled', spawn: conversation, handoffSummary: { version: 1, evidenceCount: 0, questionCount: 0, decision: 'accepted' } })
+        ], () => 0).map((item) => item.tags.map((tag) => tag.key))
+        expect(keys).toEqual([['console.inbox.tag.awaitingReply'], ['console.inbox.tag.awaitingReply']])
+    })
+
     it('marks evidenced non-PR review handoffs as batch-acceptable and filters cleanly', () => {
         const items = buildReviewInbox([
             makeTask({
