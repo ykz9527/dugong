@@ -23,6 +23,7 @@ import {
     readLatestAgyTranscriptStepIndex,
     resolveAgyBackgroundTaskIds,
     supportsAgyLiveIdleWakeups,
+    suppressesAgyUserMessageEcho,
     type AgyOpenBackgroundCommand,
     type AgyReactiveTimingConfig,
     type AgyTranscriptStep
@@ -4167,6 +4168,19 @@ describe('AgyAcpRemoteLauncher reactive wakeup integration', () => {
         expect(supportsAgyLiveIdleWakeups(undefined)).toBe(false);
         expect(supportsAgyLiveIdleWakeups('')).toBe(false);
         expect(supportsAgyLiveIdleWakeups('unknown')).toBe(false);
+    });
+
+    it('parses agy agentInfo.version for >= 1.5.11 suppressed user_message_chunk echo', () => {
+        expect(suppressesAgyUserMessageEcho('1.5.11')).toBe(true);
+        expect(suppressesAgyUserMessageEcho('1.5.16')).toBe(true);
+        expect(suppressesAgyUserMessageEcho('1.5.11+build.1')).toBe(true);
+        expect(suppressesAgyUserMessageEcho('1.6.0-beta.1')).toBe(true);
+        expect(suppressesAgyUserMessageEcho('2.0.0')).toBe(true);
+        expect(suppressesAgyUserMessageEcho('1.5.10')).toBe(false);
+        expect(suppressesAgyUserMessageEcho('1.5.11-rc.1')).toBe(false);
+        expect(suppressesAgyUserMessageEcho('1.5.2')).toBe(false);
+        expect(suppressesAgyUserMessageEcho(null)).toBe(false);
+        expect(suppressesAgyUserMessageEcho(undefined)).toBe(false);
     });
 
     it('renders idle agy >= 1.5.10 wakeup once via live ACP and flushes buffers before ready without leaking into Turn 2', async () => {
