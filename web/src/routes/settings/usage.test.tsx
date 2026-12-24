@@ -91,4 +91,28 @@ describe('SettingsUsagePage account quotas', () => {
             localStorage.removeItem('hapi-lang')
         }
     })
+
+    it('shows the last reading when one fails, and turns sign-in warnings off and on', async () => {
+        const base = { available: true, buckets: [], updatedAt: 1700000000000 }
+        getUsageQuotas.mockResolvedValueOnce({
+            machines: [{
+                machineId: 'machine-1', machineName: 'Dev Box', supported: true, fetchedAt: 1700000000000,
+                accounts: [
+                    { ...base, agent: 'agy', status: 'error', note: 'timed out', lastKnown: {
+                        buckets: [{ id: 'weekly', label: 'Weekly', window: 'weekly', usedPercent: 82, remainingPercent: 18, resetsAt: null }], updatedAt: Date.now() - 3 * 3_600_000
+                    } },
+                    { ...base, agent: 'claude', status: 'unauthenticated' }
+                ]
+            }],
+            updatedAt: 1700000000000
+        })
+        renderPage(<SettingsUsagePage />)
+        expect(await screen.findByText('Last reading (3h ago)')).toBeInTheDocument()
+        expect(screen.getByText('18% left')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Stop warning on the dispatch page' }))
+        expect(localStorage.getItem('dugong.console.mutedSignIns')).toBe('machine-1:claude')
+        fireEvent.click(screen.getByRole('button', { name: 'Warn again' }))
+        expect(localStorage.getItem('dugong.console.mutedSignIns')).toBeNull()
+    })
 })

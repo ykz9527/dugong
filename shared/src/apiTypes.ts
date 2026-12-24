@@ -1055,6 +1055,8 @@ export const AgentQuotaAccountSchema = z.object({
     spendControlReached: z.boolean().optional(),
     buckets: z.array(AgentQuotaBucketSchema),
     note: z.string().nullable().optional(),
+    /** The hub's last good reading, when this one failed. */
+    lastKnown: z.object({ buckets: z.array(AgentQuotaBucketSchema), updatedAt: z.number() }).optional(),
     updatedAt: z.number()
 })
 export type AgentQuotaAccount = z.infer<typeof AgentQuotaAccountSchema>

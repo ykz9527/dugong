@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
 import { Hono } from 'hono'
 import { MACHINE_CAPABILITIES } from '@hapi/protocol'
+import type { UsageQuotasResponse } from '@hapi/protocol/apiTypes'
 import { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 import { createUsageRoutes } from './usage'
@@ -115,6 +116,39 @@ describe('GET /api/usage/summary', () => {
             expect(body.machines[0]?.machineId).toBe('machine-1')
             expect(body.machines[0]?.machineName).toBe('Dev Box')
             expect(body.machines[0]?.accounts[0]?.planLabel).toBe('Pro (Refreshed)')
+        } finally {
+            store.close()
+        }
+    })
+
+    it('attaches the last good reading to a failed one, without windows that have reset', async () => {
+        const store = new Store(':memory:')
+        try {
+            const bucket = (id: string, resetsAt: number) => ({ id, label: id, usedPercent: 80, remainingPercent: 20, resetsAt })
+            const good = {
+                agent: 'agy' as const, available: true, status: 'ok' as const, updatedAt: 5,
+                buckets: [bucket('weekly', Date.now() + 60_000), bucket('5h', Date.now() - 1)]
+            }
+            let read: () => Promise<unknown> = async () => ({ fetchedAt: 5, accounts: [good] })
+            const engine = {
+                getOnlineMachinesByNamespace: () => [{ id: 'm1', active: true, metadata: { host: 'box', capabilities: [MACHINE_CAPABILITIES.AgentQuotas] } }],
+                getAgentQuotas: () => read()
+            }
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => { c.set('namespace', 'default'); await next() })
+            app.route('/api', createUsageRoutes(store, () => engine as never))
+            const account = async () => {
+                const body = await (await app.request('/api/usage/quotas')).json() as UsageQuotasResponse
+                return body.machines[0].accounts[0]
+            }
+            expect(await account()).toEqual(good)
+
+            read = async () => ({ fetchedAt: 6, accounts: [{ agent: 'agy', available: true, status: 'error', buckets: [], note: 'timed out', updatedAt: 6 }] })
+            const lastKnown = { buckets: [good.buckets[0]], updatedAt: 5 }
+            expect(await account()).toMatchObject({ status: 'error', buckets: [], lastKnown })
+
+            read = async () => { throw new Error('RPC timeout') }
+            expect(await account()).toMatchObject({ agent: 'agy', status: 'error', note: 'RPC timeout', lastKnown })
         } finally {
             store.close()
         }

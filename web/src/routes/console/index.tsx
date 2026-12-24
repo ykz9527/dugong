@@ -29,11 +29,12 @@ import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
+import { setSignInsMuted, useMutedSignIns } from '@/lib/mutedSignIns'
 import { bucketName, formatResetTime } from '@/lib/quotaText'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { buildDispatchAlerts, type AlertMessage, type DispatchAlert } from './alerts'
+import { buildDispatchAlerts, quotaRetryInterval, type AlertMessage, type DispatchAlert } from './alerts'
 import { DispatchAlerts } from './DispatchAlerts'
 import { FilterChips, InsightsToolbar } from './InsightControls'
 import {
@@ -152,12 +153,14 @@ export default function ConsoleDispatchPage() {
     const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
     const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
+    const mutedSignIns = useMutedSignIns()
     const quotasQuery = useQuery({
         queryKey: queryKeys.usageQuotas,
         queryFn: async () => await api!.getUsageQuotas(false),
         enabled: Boolean(api?.getUsageQuotas),
         // Reading a quota starts the agent's CLI on every machine.
         staleTime: 5 * 60_000,
+        refetchInterval: (query) => quotaRetryInterval(query.state.data?.machines ?? [], mutedSignIns),
         refetchOnWindowFocus: false,
         retry: false,
     })
@@ -180,13 +183,15 @@ export default function ConsoleDispatchPage() {
         offline,
         worktrees: worktreesQuery.data?.summaries ?? [],
         quotas: quotasQuery.data?.machines ?? [],
+        mutedSignIns,
         schedules: [...schedules.values()],
         tasks,
         reports: reportsAlert,
         formatAgo: (at) => formatRelativeTime(at, t) ?? '',
         formatReset: (at) => formatResetTime(at, locale),
         bucketName: (bucket) => bucketName(bucket, t),
-    }), [now, machines, offline, worktreesQuery.data, quotasQuery.data, schedules, tasks, reportsAlert, t, locale])
+        formatLastKnown: (agent, left, at) => t('console.dispatch.alert.quotaLastKnown', { agent, left, ago: formatRelativeTime(at, t) ?? '' }),
+    }), [now, machines, offline, worktreesQuery.data, quotasQuery.data, mutedSignIns, schedules, tasks, reportsAlert, t, locale])
 
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
@@ -509,7 +514,7 @@ export default function ConsoleDispatchPage() {
 
     return (
         <SettingsPageContent>
-            <DispatchAlerts alerts={alerts} onAct={actOnAlert} />
+            <DispatchAlerts alerts={alerts} onAct={actOnAlert} onMute={(keys) => setSignInsMuted(keys, true)} />
 
             {hasInsights ? (
                 <section className="pw-section" data-testid="dispatch-charts-section">

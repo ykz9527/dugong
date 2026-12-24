@@ -14,7 +14,7 @@ components:
 ## 子功能
 
 - `/settings/storage`：展示 hub SQLite 数据库体积、表记录数统计（会话、消息、任务等）与本地缓存清理入口。
-- `/settings/usage`：按时间范围、agent 类型与模型汇总 token 用量统计、会话用量明细及手动刷新。
+- `/settings/usage`：按时间范围、agent 类型与模型汇总 token 用量统计、会话用量明细及手动刷新；账号额度读失败时显示上次读到的数，未登录的 agent 可在这里关闭或恢复调度台提醒。
 
 ## 怎么到达
 

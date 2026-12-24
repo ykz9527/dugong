@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentQuotaAccount, TaskSchedule, TaskSummary } from '@hapi/protocol'
 import type { Machine } from '@/types/api'
-import { buildDispatchAlerts, isDiskLow, OFFLINE_AFTER_MS, type AlertInput } from './alerts'
+import { signInKey } from '@/lib/mutedSignIns'
+import { buildDispatchAlerts, isDiskLow, quotaRetryInterval, OFFLINE_AFTER_MS, type AlertInput } from './alerts'
 
 const GIB = 1024 ** 3
 const NOW = 1_800_000_000_000
@@ -20,8 +21,8 @@ function bucket(remainingPercent: number) {
 
 function build(patch: Partial<AlertInput>) {
     return buildDispatchAlerts({
-        now: NOW, machines: [], offline: [], worktrees: [], quotas: [], schedules: [], tasks: [], reports: null,
-        formatAgo: () => 'ago', formatReset: () => 'reset', bucketName: (entry) => entry.label, ...patch
+        now: NOW, machines: [], offline: [], worktrees: [], quotas: [], mutedSignIns: new Set(), schedules: [], tasks: [], reports: null,
+        formatAgo: () => 'ago', formatReset: () => 'reset', bucketName: (entry) => entry.label, formatLastKnown: (agent, left) => `${agent} ${left}%`, ...patch
     })
 }
 
@@ -62,6 +63,26 @@ describe('buildDispatchAlerts', () => {
             machineId: id, machineName: id, supported: true, fetchedAt: NOW, accounts: [account({ accountLabel: 'one@example.com', buckets: [bucket(0)] })]
         }))
         expect(build({ quotas })).toHaveLength(1)
+    })
+
+    it('names what was left before a reading failed', () => {
+        const quotas = [{ machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW, accounts: [
+            account({ agent: 'agy', status: 'error', lastKnown: { buckets: [bucket(90), bucket(18.3)], updatedAt: NOW } }), account({ agent: 'codex', status: 'error' })
+        ] }]
+        expect(build({ quotas }).map((alert) => alert.message.params?.agents)).toEqual(['Antigravity 18%, Codex'])
+    })
+
+    it('stays quiet about a muted sign-in, also when the CLI only times out, and stops re-reading for it', () => {
+        const quotas = (status: AgentQuotaAccount['status']) => [{ machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW, accounts: [account({ status })] }]
+        const [alert] = build({ quotas: quotas('unauthenticated') })
+        expect(alert.mutes).toEqual([signInKey('a', 'claude')])
+        const mutedSignIns = new Set(alert.mutes)
+        expect(build({ quotas: quotas('unauthenticated'), mutedSignIns })).toEqual([])
+        expect(build({ quotas: quotas('error'), mutedSignIns })).toEqual([])
+
+        expect(quotaRetryInterval(quotas('error'), new Set())).toBeGreaterThan(0)
+        expect(quotaRetryInterval(quotas('error'), mutedSignIns)).toBe(false)
+        expect(quotaRetryInterval(quotas('ok'), new Set())).toBe(false)
     })
 
     it('warns about schedules the hub paused, not ones paused by hand', () => {

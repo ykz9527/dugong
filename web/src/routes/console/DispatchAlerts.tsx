@@ -5,10 +5,10 @@ import type { DispatchAlert } from './alerts'
 const VISIBLE = 3
 
 /** Every problem on its own row; the rest fold behind a line that names them. */
-export function DispatchAlerts(props: { alerts: DispatchAlert[]; onAct: (alert: DispatchAlert) => void }) {
+export function DispatchAlerts(props: { alerts: DispatchAlert[]; onAct: (alert: DispatchAlert) => void; onMute: (keys: string[]) => void }) {
     const { t } = useTranslation()
     const [expanded, setExpanded] = useState(false)
-    const { alerts, onAct } = props
+    const { alerts, onAct, onMute } = props
     if (alerts.length === 0) return null
     const hidden = alerts.slice(VISIBLE)
     const visible = expanded ? alerts : alerts.slice(0, VISIBLE)
@@ -26,13 +26,25 @@ export function DispatchAlerts(props: { alerts: DispatchAlert[]; onAct: (alert: 
                     <span className="order-last col-span-2 min-w-0 text-[var(--app-fg)] [overflow-wrap:anywhere] sm:order-none sm:col-span-1">
                         {t(alert.message.key, alert.message.params)}
                     </span>
-                    <button
-                        type="button"
-                        onClick={() => onAct(alert)}
-                        className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                    >
-                        {t(alert.action.labelKey)}
-                    </button>
+                    <span className="flex shrink-0 items-center gap-3">
+                        {alert.mutes ? (
+                            <button
+                                type="button"
+                                title={t('console.dispatch.alert.muteHint')}
+                                onClick={() => onMute(alert.mutes ?? [])}
+                                className="cursor-pointer whitespace-nowrap text-[12px] font-semibold text-[var(--app-hint)] underline-offset-4 transition-colors hover:text-[var(--app-fg)] hover:underline"
+                            >
+                                {t('console.dispatch.alert.mute')}
+                            </button>
+                        ) : null}
+                        <button
+                            type="button"
+                            onClick={() => onAct(alert)}
+                            className="cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] bg-[var(--app-bg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
+                        >
+                            {t(alert.action.labelKey)}
+                        </button>
+                    </span>
                 </div>
             ))}
             {hidden.length > 0 ? (

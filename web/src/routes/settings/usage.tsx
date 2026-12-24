@@ -6,7 +6,9 @@ import { SettingsPageContent, SettingsRow, SettingsSection, settingsPillClass, s
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { formatTokens } from '@/lib/formatTokens'
+import { setSignInsMuted, signInKey, useMutedSignIns } from '@/lib/mutedSignIns'
 import { bucketName, formatResetTime } from '@/lib/quotaText'
+import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 
 type UsageRange = '7d' | '30d' | 'all'
@@ -66,9 +68,12 @@ function QuotaBucketRow(props: { bucket: AgentQuotaBucket }) {
     )
 }
 
-function AccountQuotaRow(props: { account: AgentQuotaAccount; machineLabel: string | null; index: number }) {
+function AccountQuotaRow(props: { account: AgentQuotaAccount; machineId: string; machineLabel: string | null; index: number }) {
     const { t, locale } = useTranslation()
     const { account } = props
+    const muteKey = signInKey(props.machineId, account.agent)
+    const muted = useMutedSignIns().has(muteKey)
+    const { lastKnown } = account
     // The runner's own notes are English; only an error's detail is worth showing.
     const note = account.status === 'unauthenticated'
         ? t('settings.usage.quotas.status.unauthenticated')
@@ -102,12 +107,30 @@ function AccountQuotaRow(props: { account: AgentQuotaAccount; machineLabel: stri
             {note ? (
                 <div className={`mt-1.5 text-[13px] leading-snug ${noteIsAlert ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>{note}</div>
             ) : null}
+            {lastKnown ? (
+                <div className="mt-2.5 space-y-2.5">
+                    <div className="text-[13px] text-[var(--app-hint)]">{t('settings.usage.quotas.lastKnown', { ago: formatRelativeTime(lastKnown.updatedAt, t) ?? '' })}</div>
+                    {lastKnown.buckets.map((bucket) => <QuotaBucketRow key={bucket.id} bucket={bucket} />)}
+                </div>
+            ) : null}
+            {muted || account.status === 'unauthenticated' ? (
+                <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 text-[13px] text-[var(--app-hint)]">
+                    {muted ? <span>{t('settings.usage.quotas.muted')}</span> : null}
+                    <button
+                        type="button"
+                        onClick={() => setSignInsMuted([muteKey], !muted)}
+                        className="cursor-pointer font-semibold text-[var(--app-fg)] underline-offset-4 hover:underline"
+                    >
+                        {t(muted ? 'settings.usage.quotas.unmute' : 'settings.usage.quotas.mute')}
+                    </button>
+                </div>
+            ) : null}
         </div>
     )
 }
 
 type QuotaItem =
-    | { kind: 'account'; key: string; account: AgentQuotaAccount; machineLabel: string | null }
+    | { kind: 'account'; key: string; account: AgentQuotaAccount; machineId: string; machineLabel: string | null }
     | { kind: 'machine'; key: string; machineLabel: string; message: string; error: boolean }
 
 function quotaItems(data: UsageQuotasResponse | undefined, unsupported: string): QuotaItem[] {
@@ -126,7 +149,7 @@ function quotaItems(data: UsageQuotasResponse | undefined, unsupported: string):
         }
         for (const account of machine.accounts) {
             if (!account.available && account.status === 'unavailable') continue
-            items.push({ kind: 'account', key: `${machine.machineId}:${account.agent}`, account, machineLabel: showMachine ? label : null })
+            items.push({ kind: 'account', key: `${machine.machineId}:${account.agent}`, account, machineId: machine.machineId, machineLabel: showMachine ? label : null })
         }
     }
     return items
@@ -182,7 +205,7 @@ function AccountQuotasSection() {
                     <div className={`mt-0.5 text-[13px] leading-snug ${item.error ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>{item.message}</div>
                 </div>
             ) : (
-                <AccountQuotaRow key={item.key} account={item.account} machineLabel={item.machineLabel} index={index} />
+                <AccountQuotaRow key={item.key} account={item.account} machineId={item.machineId} machineLabel={item.machineLabel} index={index} />
             ))}
             <div className="flex justify-end py-3">
                 <Button type="button" size="sm" onClick={() => void refresh()} disabled={query.isLoading || refreshing}>
