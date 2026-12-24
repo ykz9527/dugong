@@ -173,12 +173,24 @@ function alerts(){
 }
 function goalSection(){
   const list=goals.filter(G=>G.status!=='done')
+  const items=inbox()
   let h=`<section><h3><span class="t">目标</span><span class="c">${list.length} 个 · ${list.filter(G=>G.status==='active').length} 个在跑</span></h3>`
   for(const G of list){
     const [n,red,tone]=gState(G)
-    h+=`<div class="row click" data-toggle="${G.id}"><span class="plus">${openGoal[G.id]?'−':'+'}</span><div class="t"><div class="l1">${esc(G.title)}</div><div class="l2">${esc(G.project)}</div></div>${seg(G)}<span class="note ${red&&tone==='r'||G.status==='draft'?'red':''}" style="min-width:110px;text-align:right">${esc(n)}</span><span class="note">${doneN(G)}/${G.steps.length}</span></div>`
-    if(openGoal[G.id])h+=`<div class="steps">${G.steps.map((s,i)=>`<div class="row"><span class="n">${i+1}</span><span class="dot ${sDot[s.s]}"></span><div class="t"><div class="l1">${esc(s.t)}</div></div><span class="note ${s.s==='review'||s.s==='blocked'?'red':''}">${sNote[s.s]}</span></div>`).join('')}
-      <div style="display:flex;gap:6px;padding-top:8px">${G.status==='active'?'<button class="btn o">暂停</button>':G.status==='paused'?`<button class="btn" data-resume="${G.id}">继续</button>`:G.status==='draft'?`<button class="btn" data-start="${G.id}">开始</button>`:''}<button class="btn q">打开目标页</button></div></div>`
+    const it=items.find(x=>x.G===G)
+    const rowAct=it?`<div class="act" style="display:flex;gap:6px">${it.act}</div>`:''
+    h+=`<div class="row click" data-toggle="${G.id}"><span class="plus">${openGoal[G.id]?'−':'+'}</span><div class="t"><div class="l1">${esc(G.title)}</div><div class="l2">${esc(G.project)}${it&&it.then?' · <span class="'+(it.red?'red':'')+'" style="font-weight:600">'+esc(it.then)+'</span>':''}</div></div>${seg(G)}<span class="note ${red&&tone==='r'||G.status==='draft'?'red':''}" style="min-width:110px;text-align:right">${esc(n)}</span><span class="note">${doneN(G)}/${G.steps.length}</span>${openGoal[G.id]?'':rowAct}</div>`
+    if(!openGoal[G.id]&&it&&openWin===it.key)h+=win(it.title)
+    if(openGoal[G.id]){
+      h+=`<div class="steps">`
+      G.steps.forEach((st,i)=>{
+        const mine=it&&it.i===i
+        h+=`<div class="row"><span class="n">${i+1}</span><span class="dot ${sDot[st.s]}"></span><div class="t"><div class="l1">${esc(st.t)}</div>${mine?`<div class="l2">${it.then?'<span class="'+(it.red?'red':'')+'" style="font-weight:600">'+esc(it.then)+'</span> · ':''}${esc(it.l2||'')}</div>`:''}</div><span class="note ${st.s==='review'||st.s==='blocked'?'red':''}">${sNote[st.s]}</span>${mine?`<div class="act" style="display:flex;gap:6px">${it.act}</div>`:''}</div>`
+        if(mine&&openWin===it.key)h+=win(it.title)
+      })
+      const ctl=G.status==='active'?`<button class="btn o" data-pause="${G.id}">暂停</button>`:G.status==='paused'?`<button class="btn" data-resume="${G.id}">继续</button>`:G.status==='draft'?`<button class="btn" data-start="${G.id}">开始</button><button class="btn o">改草稿</button>`:G.status==='review'?`<button class="btn" data-accept="${G.id}">验收</button>`:''
+      h+=`<div style="display:flex;gap:6px;padding-top:8px">${ctl}<a class="btn q" href="./">打开目标页</a></div></div>`
+    }
   }
   return h+`</section>`
 }
@@ -236,6 +248,7 @@ function bind(){
   all('[data-close]',()=>{openWin=null})
   all('[data-merge]',e=>{const G=goals.find(x=>x.id===e.dataset.merge),i=cur(G);G.steps[i].s='done';if(G.steps[i+1]){G.steps[i+1].s='running';logMsg=`已合并第 ${i+1} 张 → hub 自动开始第 ${i+2} 张「${G.steps[i+1].t}」`}else{G.status='review';logMsg='最后一张已合并 → 目标待验收'};openWin=null})
   all('[data-resume]',e=>{const G=goals.find(x=>x.id===e.dataset.resume),i=cur(G);G.status='active';G.steps[i].s='running';logMsg=`继续：重新启动第 ${i+1} 张`})
+  all('[data-pause]',e=>{const G=goals.find(x=>x.id===e.dataset.pause);G.status='paused';G.pause='人工暂停：当前卡做完也不放行下一张';logMsg='已暂停'})
   all('[data-start]',e=>{const G=goals.find(x=>x.id===e.dataset.start);G.status='active';G.steps[0].s='running';logMsg='目标开始：第 1 张已启动'})
   all('[data-accept]',e=>{goals.find(x=>x.id===e.dataset.accept).status='done';logMsg='目标已验收'})
   all('[data-acceptx]',e=>{loose.find(x=>x.id===e.dataset.acceptx).s='done';logMsg='已接受'})
