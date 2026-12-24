@@ -7,6 +7,7 @@ import {
     type TaskSummary,
     type UsageQuotasResponse
 } from '@hapi/protocol'
+import { signInKey } from '@/lib/mutedSignIns'
 import type { Machine } from '@/types/api'
 
 /**
@@ -25,6 +26,8 @@ export type DispatchAlert = {
     kind: AlertKind
     minor: boolean
     message: AlertMessage
+    /** `signInKey`s to silence; only sign-in problems can be. */
+    mutes?: string[]
     action: { labelKey: string } & ({ to: '/console/machines' | '/console/usage' | '/console/reports' } | { taskId: string; sessionId: string | null })
 }
 
@@ -42,12 +45,28 @@ export type AlertInput = {
     offline: readonly OfflineMachine[]
     worktrees: MachineWorktreesResponse['summaries']
     quotas: UsageQuotasResponse['machines']
+    mutedSignIns: ReadonlySet<string>
     schedules: readonly TaskSchedule[]
     tasks: readonly TaskSummary[]
     reports: AlertMessage | null
     formatAgo: (at: number) => string
     formatReset: (at: number) => string
     bucketName: (bucket: AgentQuotaBucket) => string
+    /** An agent whose quota could not be read, with what was left at `at`. */
+    formatLastKnown: (agent: string, left: number, at: number) => string
+}
+
+const QUOTA_RETRY_MS = 3 * 60 * 1000
+
+/**
+ * When to read the quotas again. A failed reading, or a sign-in somebody may be
+ * fixing, must not stay on an open page; anything else is not worth starting
+ * every agent's CLI for.
+ */
+export function quotaRetryInterval(machines: UsageQuotasResponse['machines'], muted: ReadonlySet<string>): number | false {
+    const failing = machines.some((machine) => machine.error || machine.accounts.some((account) =>
+        (account.status === 'error' || account.status === 'unauthenticated') && !muted.has(signInKey(machine.machineId, account.agent))))
+    return failing ? QUOTA_RETRY_MS : false
 }
 
 function formatGiB(bytes: number): string {
@@ -93,11 +112,23 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
     const reported = new Set<string>()
     for (const machine of input.quotas) {
         const signedOut: string[] = []
+        const signedOutKeys: string[] = []
         const unread: string[] = []
         for (const account of machine.accounts) {
             const agent = getFlavorLabel(account.agent)
-            if (account.status === 'unauthenticated') signedOut.push(agent)
-            if (account.status === 'error') unread.push(agent)
+            const muteKey = signInKey(machine.machineId, account.agent)
+            // A signed-out CLI may also just time out, so muting covers both.
+            const muted = input.mutedSignIns.has(muteKey)
+            if (account.status === 'unauthenticated' && !muted) {
+                signedOut.push(agent)
+                signedOutKeys.push(muteKey)
+            }
+            if (account.status === 'error' && !muted) {
+                const { buckets, updatedAt } = account.lastKnown ?? { buckets: [], updatedAt: 0 }
+                unread.push(buckets.length > 0
+                    ? input.formatLastKnown(agent, Math.round(Math.min(...buckets.map((bucket) => bucket.remainingPercent))), updatedAt)
+                    : agent)
+            }
             for (const bucket of account.buckets) {
                 if (bucket.remainingPercent > QUOTA_LOW_REMAINING_PCT) continue
                 const isOut = bucket.remainingPercent <= 0
@@ -123,10 +154,10 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
             alerts.push({
                 id: `signedOut:${machine.machineId}`, kind: 'signedOut', minor: false,
                 message: { key: 'console.dispatch.alert.signedOut', params: { machine: machine.machineName, agents: signedOut.join(', ') } },
-                action: usage
+                action: usage, mutes: signedOutKeys
             })
         }
-        if (unread.length > 0 || machine.error) {
+        if (unread.length > 0 || (machine.error && machine.accounts.length === 0)) {
             unknown.push({
                 id: `quotaUnknown:${machine.machineId}`, kind: 'quotaUnknown', minor: true,
                 message: unread.length > 0

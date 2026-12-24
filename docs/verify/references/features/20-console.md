@@ -52,6 +52,8 @@ bun run verify -- screenshot console-automation
 
 ## 哪里容易骗人
 
+- 登录失效的提醒可点「不再提醒」，按机器 + agent 记在浏览器 `localStorage`（`dugong.console.mutedSignIns`），换浏览器不同步；在「系统 → 模型配额」点「恢复提醒」撤销。
+- 额度读失败时每 3 分钟自动重读，并显示上次读到的数；上次的数只存在 hub 内存里，hub 重启后要先成功读一次才有。
 - 图表数据来自 `GET /api/insights`，hub 缓存 5 分钟；工作时长按消息写入时间推算（间隔 30 分钟内算在干活，由人发消息结束的间隔算等人），不读正文。用量各家口径不同且含缓存，只适合看趋势。
 - 种子数据里会话很少，图表多半显示「这段时间没有记录」，不是坏了。
 - `/console` 与 `/sessions/$id` 共用外层 `SessionsPage` 壳体，控制台里左侧栏只是隐藏、没有卸载，切回会话时滚动位置还在。
