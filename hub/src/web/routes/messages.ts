@@ -7,7 +7,9 @@ import { requireSessionFromParam, requireSyncEngine } from './guards'
 
 export function createMessagesRoutes(
     getSyncEngine: () => SyncEngine | null,
-    store?: Store
+    store?: Store,
+    /** A person wrote to a session from the web (goal leads close their questions on it). */
+    onPersonMessage?: (sessionId: string) => void
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -166,6 +168,7 @@ export function createMessagesRoutes(
             scheduledAt: parsed.data.scheduledAt,
             deliveryMode: parsed.data.deliveryMode
         })
+        onPersonMessage?.(sessionId)
         return c.json({ ok: true })
     })
 

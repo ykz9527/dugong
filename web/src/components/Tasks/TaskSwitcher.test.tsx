@@ -115,33 +115,32 @@ describe('dugong 2.0 lanes', () => {
         expect(headings()).toEqual(['Needs you1', 'In review1'])
     })
 
-    it('shows a pilot user\'s goal with its card in front, and keeps the goal\'s cards out of the lanes', async () => {
+    it('shows a pilot user\'s goal with its open cards, and keeps the goal\'s cards and lead out of the lanes', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([
             ...tasks,
-            makeTask({ id: 'g-done', column: 'done', title: 'Goal card one' }),
-            makeTask({ id: 'g-now', column: 'review', title: 'Goal card two' }),
-            makeTask({ id: 'g-next', column: 'backlog', title: 'Goal card three' })
+            makeTask({ id: 'g-lead', column: 'running', title: 'Goal lead' }),
+            makeTask({ id: 'g-merged', column: 'done', title: 'Goal card one', pullRequest: { number: 1, url: 'u', state: 'merged' } as never }),
+            makeTask({ id: 'g-now', column: 'running', title: 'Goal card two' })
         ])
         vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
         ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
             goals: [{
                 id: 'goal-1', namespace: 'default', workspaceUserId: 'u1', title: 'Ship exports', status: 'active',
-                pauseReason: null, machineId: 'box-1', workdir: '/srv/repo', createdAt: 1, updatedAt: 1,
-                steps: [
-                    { taskId: 'g-done', position: 0, doneWhen: 'merged', startedAt: 1 },
-                    { taskId: 'g-now', position: 1, doneWhen: 'merged', startedAt: 2 },
-                    { taskId: 'g-next', position: 2, doneWhen: 'merged', startedAt: null }
-                ]
+                pauseReason: null, machineId: 'box-1', workdir: '/srv/repo',
+                brief: { goal: 'g', accept: 'a', dont: '' }, briefConfirmedAt: 1, pendingBrief: null, grantLevel: 2,
+                leadTaskId: 'g-lead', taskIds: ['g-merged', 'g-now'], cardBudget: 12, wakesToday: 1, asks: [],
+                createdAt: 1, updatedAt: 1, doneAt: null
             }]
         }))
         renderSwitcher(api)
 
         await screen.findByText('Ship exports')
-        expect(screen.getByText('Card 2 needs you')).toBeTruthy()
-        expect(screen.getByText('1/3')).toBeTruthy()
+        expect(screen.getByText('Active · 1 running')).toBeTruthy()
+        expect(screen.getByText('1/2')).toBeTruthy()
         expect(screen.getByText('Goal card two')).toBeTruthy()
-        expect(screen.queryByText('Goal card three')).toBeNull()
+        expect(screen.queryByText('Goal card one')).toBeNull()
+        expect(screen.queryByText('Goal lead')).toBeNull()
         expect(headings()).toEqual(['Goals1', 'Needs you1', 'In review1'])
     })
 

@@ -56,7 +56,7 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
-import { TaskGoalRunner, readGoalMaxRunning } from './sync/taskGoalRunner'
+import { GoalLead, readGoalWakeDebounceMs } from './sync/goalLead'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
 import QRCode from 'qrcode'
@@ -165,7 +165,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let skillRepoService: SkillRepoService | null = null
     let taskScheduler: TaskScheduler | null = null
     let taskTriggers: TaskTriggerService | null = null
-    let taskGoalRunner: TaskGoalRunner | null = null
+    let goalLead: GoalLead | null = null
     let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
@@ -270,6 +270,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
     // Accountable principal for A2A work-graph notify ingest (P3).
     syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
+    // A goal's lead keeps its tools when its session is reopened.
+    syncEngine.setGoalLeadPolicy(({ existingSessionId }) => {
+        if (!existingSessionId) return null
+        const task = store.tasks.getBySession(existingSessionId)
+        const goal = task ? store.taskGoals.getByLeadTask(task.id) : null
+        return goal ? store.taskGoals.leadMarker(goal.id) : null
+    })
 
     const pilot = createPilot(store.workspaceUsers, readPilotUsers())
     if (pilot.enabled) {
@@ -334,7 +341,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                     worktreeBaseRef: input.worktreeBaseRef,
                     sandbox: input.sandbox,
                     pilotHandoff: input.pilotHandoff,
-                    taskMemoryIndex: input.taskMemoryIndex
+                    taskMemoryIndex: input.taskMemoryIndex,
+                    goalLead: input.goalLead
                 }
             )
         },
@@ -369,6 +377,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         subscribe: (listener) => syncEngine?.subscribe(listener) ?? (() => {}),
         isPilotTask: (task) => pilot.includesTask(task),
         getTaskMemoryIndex: (task) => buildTaskMemoryIndex(store, pilot, task),
+        goalLeadFor: (task) => {
+            const goal = store.taskGoals.getByLeadTask(task.id)
+            return goal ? store.taskGoals.leadMarker(goal.id) : null
+        },
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
 
@@ -443,7 +455,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     const broadcastTaskChanged = (task: StoredTask): void => {
         sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-        taskGoalRunner?.pokeTask(task.id)
+        goalLead?.onTaskChanged(task)
     }
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
@@ -626,31 +638,6 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
     taskTriggers.start()
 
-    // Goals: start a goal's next card once the one before is done (pilot only).
-    taskGoalRunner = new TaskGoalRunner({
-        store,
-        startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
-        isPilotUser: (namespace, workspaceUserId) => {
-            const user = store.workspaceUsers.get(workspaceUserId, namespace)
-            return user !== null && pilot.includesUser(user)
-        },
-        notify: (goal, title, body) => {
-            void pushService.sendToWorkspaceUser(goal.namespace, goal.workspaceUserId, {
-                title,
-                body,
-                tag: `goal-${goal.id}`,
-                data: { type: 'goal', url: `/sessions/goals/${goal.id}` }
-            }).catch((error) => console.warn('[goals] push failed:', error))
-        },
-        onGoalChanged: (goal) => sseManager?.broadcast({
-            type: 'goals-updated',
-            namespace: goal.namespace,
-            goalId: goal.id,
-            workspaceUserId: goal.workspaceUserId
-        }),
-        maxRunning: readGoalMaxRunning()
-    })
-    taskGoalRunner.start()
 
     // dugong 2.0 F11: periodic repository hygiene gardener (pilot only).
     gardenerService = new GardenerService({
@@ -927,12 +914,90 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isRunning: (runId, phase) => isDeployRunActive(runId, phase),
         cleanup: (run) => cleanupBuild(deploySetup.config, run),
         onReportUpdated: onBugReportUpdated,
-        onChanged: () => broadcastBugReportsUpdated(),
+        onChanged: () => {
+            broadcastBugReportsUpdated()
+            goalLead?.onDeploysChanged()
+        },
         retireTaskSession,
         onTaskChanged: broadcastTaskChanged,
         notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
         sendToTask: sendToFixCard
     }) : null
+
+    // Goals: a lead conversation per goal that opens and drives its cards (pilot only).
+    goalLead = new GoalLead({
+        store,
+        isPilotUser: (namespace, workspaceUserId) => {
+            const user = store.workspaceUsers.get(workspaceUserId, namespace)
+            return user !== null && pilot.includesUser(user)
+        },
+        startTask: (taskId, namespace, prompt) => orchestrator.startTask(taskId, namespace, { origin: 'user', ...(prompt ? { prompt } : {}) }),
+        continueTask: (taskId, namespace, prompt) => orchestrator.continueTask(taskId, namespace, { origin: 'followup', prompt }),
+        cancelTask: (taskId, namespace) => orchestrator.cancelTask(taskId, namespace),
+        getSession: (sessionId) => {
+            const session = syncEngine?.getSession(sessionId)
+            return session ? { active: session.active, thinking: session.thinking === true, requests: session.agentState?.requests ?? {} } : null
+        },
+        sendMessage: async (sessionId, text) => {
+            if (!syncEngine) throw new Error('Hub is still starting up')
+            await syncEngine.sendMessage(sessionId, { text, sentFrom: 'webapp' })
+        },
+        answerRequest: async (sessionId, requestId, decision, answers) => {
+            if (!syncEngine) throw new Error('Hub is still starting up')
+            if (decision === 'approve') {
+                await syncEngine.approvePermission(sessionId, requestId, undefined, undefined, undefined, answers)
+            } else {
+                await syncEngine.denyPermission(sessionId, requestId, 'denied')
+            }
+        },
+        mergePull: async (taskId, namespace) => {
+            if (!taskReview) return { ok: false, error: 'Hub is still starting up' }
+            const result = await taskReview.mergePullRequest(taskId, namespace, { method: 'squash' })
+            if (result.outcome === 'ok') return { ok: true, pull: result.value }
+            return { ok: false, error: 'message' in result && typeof result.message === 'string' ? result.message : result.outcome }
+        },
+        getDeployer: () => deployer ? {
+            matchesPullUrl: (url) => deployer.matchesPullUrl(url),
+            startCheckForPull: async (pull) => {
+                const result = await deployer.startCheckForPull(pull)
+                return result.ok ? { ok: true, run: { id: result.run.id } } : { ok: false, error: result.error }
+            },
+            confirm: async (runId) => {
+                const result = await deployer.confirm(runId)
+                return result.ok ? { ok: true } : { ok: false, error: result.error }
+            },
+            listRuns: () => deployer.list().runs,
+            commitsBetween: (base, head) => {
+                if (!deploySetup || !/^[0-9a-f]{40}$/.test(base) || !/^[0-9a-f]{40}$/.test(head)) return null
+                const result = Bun.spawnSync(['git', '-C', deploySetup.config.repo, 'rev-list', '--first-parent', `${base}..${head}`], { stdout: 'pipe', stderr: 'ignore' })
+                if (result.exitCode !== 0) return null
+                return result.stdout.toString().split('\n').map((line) => line.trim()).filter(Boolean)
+            }
+        } : null,
+        notify: (goal, title, body) => {
+            void pushService.sendToWorkspaceUser(goal.namespace, goal.workspaceUserId, {
+                title,
+                body,
+                tag: `goal-${goal.id}`,
+                data: { type: 'goal', url: `/sessions/goals/${goal.id}` }
+            }).catch((error) => console.warn('[goals] push failed:', error))
+        },
+        publishGoal: (goal) => sseManager?.broadcast({
+            type: 'goals-updated',
+            namespace: goal.namespace,
+            goalId: goal.id,
+            workspaceUserId: goal.workspaceUserId
+        }),
+        publishTask: broadcastTaskChanged,
+        wakeDebounceMs: readGoalWakeDebounceMs()
+    })
+    goalLead.start()
+    // A card waiting on a permission prompt is news even when its column stays put.
+    syncEngine.subscribe((event) => {
+        if (event.type !== 'session-updated') return
+        const task = store.tasks.getBySession(event.sessionId)
+        if (task && store.taskGoals.goalIdForTask(task.id)) goalLead?.onTaskChanged(task)
+    })
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
@@ -944,7 +1009,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getTaskWorktreeReaper: () => taskWorktreeReaper,
         getTaskScheduler: () => taskScheduler,
         getTaskTriggers: () => taskTriggers,
-        getTaskGoalRunner: () => taskGoalRunner,
+        getGoalLead: () => goalLead,
         getGardenerService: () => gardenerService,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
@@ -1079,7 +1144,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             deployer?.stop()
             taskScheduler?.stop()
             taskTriggers?.stop()
-            taskGoalRunner?.stop()
+            goalLead?.stop()
             gardenerService?.stop()
             taskWorktreeReaper?.stop()
             skillRepoService?.stop()

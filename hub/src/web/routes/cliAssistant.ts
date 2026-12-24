@@ -4,9 +4,6 @@ import {
     AssistantToolPeerRespondSchema,
     AssistantToolQuestionAddSchema,
     MoveTaskRequestSchema,
-    AddTaskToGoalRequestSchema,
-    CreateTaskGoalRequestSchema,
-    UpdateTaskGoalRequestSchema,
     assistantRepoKey,
     isAssistantMemoryInContext,
     isOwnedByWorkspaceUser,
@@ -26,7 +23,7 @@ import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { Pilot } from '../../pilot'
-import { addTaskToGoal, createGoal, describeGoal, updateGoal, type GoalEditResult } from '../../sync/taskGoalService'
+import type { GoalLead } from '../../sync/goalLead'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import { cliAuth, type CliEnv } from './cli'
 
@@ -62,8 +59,9 @@ export function createCliAssistantRoutes(options: {
     publish: (event: SyncEvent) => void
     /** Goals are for pilot users only; absent means nobody. */
     pilot?: Pilot
+    getGoalLead?: () => GoalLead | null
 }): Hono<CliEnv> {
-    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish, pilot } = options
+    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish, pilot, getGoalLead } = options
     const app = new Hono<CliEnv>()
     app.use('*', cliAuth)
 
@@ -339,93 +337,31 @@ export function createCliAssistantRoutes(options: {
         return c.json({ outcome: 'canceled' })
     })
 
-    // Goals. The assistant drafts and pauses; only the person starts,
-    // resumes, accepts or cancels, on the goal page.
+    // Goals: the assistant can read them; each goal's own lead conversation
+    // drives it, and only the owner starts one (+ → 目标).
     const requireGoalCaller = (c: Context<CliEnv>, sessionId: string | undefined): AssistantCaller | Response => {
         const caller = resolveCaller(c, sessionId)
         if (caller instanceof Response) return caller
         if (!pilot?.includesUser(caller.user)) return c.json({ error: 'Goals are only enabled for pilot users' }, 403)
         return caller
     }
-    const requireOwnGoal = (c: Context<CliEnv>, caller: AssistantCaller, goalId: string) => {
-        const goal = store.taskGoals.getByNamespace(goalId, caller.session.namespace)
-        if (!goal || goal.workspaceUserId !== caller.user.id) return c.json({ error: 'Goal not found among this person\'s goals' }, 404)
-        return goal
-    }
-    const replyGoal = (c: Context<CliEnv>, result: GoalEditResult, status: 200 | 201 = 200) => {
-        if (result.outcome === 'error') return c.json({ error: result.message }, result.status)
-        for (const task of [...result.createdTasks, ...result.changedTasks]) publish(buildHydratedTaskUpdatedEvent(store, task, isReviewing))
-        for (const taskId of result.deletedTaskIds ?? []) publish({ type: 'task-updated', taskId, namespace: result.goal.namespace, data: null })
-        publish({ type: 'goals-updated', namespace: result.goal.namespace, goalId: result.goal.id, workspaceUserId: result.goal.workspaceUserId })
-        return c.json({ goal: describeGoal(store, result.goal), note: result.goal.status === 'draft' ? 'Draft: nothing runs until the person presses Start on the goal page.' : undefined }, status)
-    }
 
     app.get('/assistant/tools/goals', (c) => {
         const caller = requireGoalCaller(c, c.req.query('sessionId'))
         if (caller instanceof Response) return caller
+        const lead = getGoalLead?.()
         const goals = store.taskGoals.list(caller.session.namespace, caller.user.id)
-            .filter((goal) => goal.status !== 'cancelled')
-            .map((goal) => describeGoal(store, goal))
+            .map((goal) => lead ? lead.describe(goal) : goal)
         return c.json({ goals })
     })
 
     app.get('/assistant/tools/goals/:id', (c) => {
         const caller = requireGoalCaller(c, c.req.query('sessionId'))
         if (caller instanceof Response) return caller
-        const goal = requireOwnGoal(c, caller, c.req.param('id') ?? '')
-        if (goal instanceof Response) return goal
-        return c.json({ goal: describeGoal(store, goal) })
-    })
-
-    app.post('/assistant/tools/goals', async (c) => {
-        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
-        const caller = requireGoalCaller(c, body?.sessionId as string | undefined)
-        if (caller instanceof Response) return caller
-        const parsed = CreateTaskGoalRequestSchema.safeParse({ ...body, workspaceUserId: caller.user.id })
-        if (!parsed.success) return c.json({ error: 'Invalid goal', issues: parsed.error.flatten() }, 400)
-        const machine = getSyncEngine()?.getMachineByNamespace(parsed.data.machineId, caller.session.namespace)
-        if (!machine) return c.json({ error: 'Machine not found' }, 404)
-        return replyGoal(c, createGoal(store, caller.session.namespace, caller.user, parsed.data), 201)
-    })
-
-    app.post('/assistant/tools/goals/:id/update', async (c) => {
-        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
-        const caller = requireGoalCaller(c, body?.sessionId as string | undefined)
-        if (caller instanceof Response) return caller
-        const goal = requireOwnGoal(c, caller, c.req.param('id') ?? '')
-        if (goal instanceof Response) return goal
-        if (goal.status !== 'draft') {
-            return c.json({ error: 'This goal has started; only the person can change it now, on the goal page. Tell them what you would change.' }, 409)
-        }
-        const parsed = UpdateTaskGoalRequestSchema.safeParse(body)
-        if (!parsed.success) return c.json({ error: 'Invalid update', issues: parsed.error.flatten() }, 400)
-        return replyGoal(c, updateGoal(store, goal, parsed.data))
-    })
-
-    app.post('/assistant/tools/goals/:id/add-task', async (c) => {
-        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
-        const caller = requireGoalCaller(c, body?.sessionId as string | undefined)
-        if (caller instanceof Response) return caller
-        const goal = requireOwnGoal(c, caller, c.req.param('id') ?? '')
-        if (goal instanceof Response) return goal
-        if (goal.status !== 'draft') {
-            return c.json({ error: 'This goal has started; only the person can add cards to it now, on the goal page.' }, 409)
-        }
-        const parsed = AddTaskToGoalRequestSchema.safeParse(body)
-        if (!parsed.success) return c.json({ error: 'Invalid card', issues: parsed.error.flatten() }, 400)
-        return replyGoal(c, addTaskToGoal(store, goal, caller.user, parsed.data.taskId, parsed.data.doneWhen))
-    })
-
-    app.post('/assistant/tools/goals/:id/pause', async (c) => {
-        const body = await c.req.json().catch(() => null) as { sessionId?: string } | null
-        const caller = requireGoalCaller(c, body?.sessionId)
-        if (caller instanceof Response) return caller
-        const goal = requireOwnGoal(c, caller, c.req.param('id') ?? '')
-        if (goal instanceof Response) return goal
-        if (!store.taskGoals.transition(goal.id, ['active'], 'paused')) return c.json({ error: `Goal is ${goal.status}` }, 409)
-        const paused = store.taskGoals.get(goal.id) ?? goal
-        publish({ type: 'goals-updated', namespace: paused.namespace, goalId: paused.id, workspaceUserId: paused.workspaceUserId })
-        return c.json({ goal: describeGoal(store, paused) })
+        const goal = store.taskGoals.getByNamespace(c.req.param('id') ?? '', caller.session.namespace)
+        if (!goal || goal.workspaceUserId !== caller.user.id) return c.json({ error: 'Goal not found among this person\'s goals' }, 404)
+        const lead = getGoalLead?.()
+        return c.json({ goal: lead ? lead.describe(goal) : goal })
     })
 
     app.post('/assistant/tools/peer-respond', async (c) => {

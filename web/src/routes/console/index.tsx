@@ -25,7 +25,7 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
-import { buildGoalView, isLiveGoal, nextAfter, type GoalStepView, type GoalView } from '@/components/Goals/goalView'
+import { buildGoalView, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { useAppContext } from '@/lib/app-context'
@@ -38,7 +38,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 import { buildDispatchAlerts, quotaRetryInterval, type AlertMessage, type DispatchAlert } from './alerts'
 import { DispatchAlerts } from './DispatchAlerts'
-import { DispatchGoals, type GoalAction } from './DispatchGoals'
+import { DispatchGoals, type GoalOwnerAction } from './DispatchGoals'
 import { FilterChips, InsightsToolbar } from './InsightControls'
 import {
     buildInsightRows,
@@ -259,19 +259,21 @@ export default function ConsoleDispatchPage() {
         const byId = new Map(tasks.map((task) => [task.id, task]))
         return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, byId))
     }, [goals, tasks])
-    const goalStepByTask = useMemo(() => {
-        const map = new Map<string, { view: GoalView; step: GoalStepView }>()
-        for (const view of goalViews) for (const step of view.steps) map.set(step.step.taskId, { view, step })
+    const goalByTask = useMemo(() => {
+        const map = new Map<string, GoalView>()
+        for (const view of goalViews) for (const card of view.cards) map.set(card.task.id, view)
         return map
     }, [goalViews])
     const [goalBusy, setGoalBusy] = useState(false)
     const [goalError, setGoalError] = useState<string | null>(null)
-    const runGoalAction = async (goalId: string, action: GoalAction) => {
+    const runGoalAction = async (goalId: string, action: GoalOwnerAction) => {
         if (!api) return
         setGoalBusy(true)
         setGoalError(null)
         try {
-            const { goal } = await api.taskGoalAction(goalId, action)
+            const { goal } = action.kind === 'resume'
+                ? await api.taskGoalAction(goalId, 'resume')
+                : await api.answerTaskGoalAsk(goalId, action.ask.id, action.action)
             await queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(goal.workspaceUserId) })
             await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
         } catch (error) {
@@ -476,22 +478,6 @@ export default function ConsoleDispatchPage() {
         return null
     }
 
-    const renderGoalCardActions = (task: TaskSummary) => {
-        const item = inboxByTaskId.get(task.id)
-        return (
-            <>
-                {quickActionsFor(item, batchBusy || busyTaskId === task.id)}
-                <button
-                    type="button"
-                    onClick={() => openTask(task)}
-                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12.5px] font-semibold text-[var(--app-fg)] transition-colors hover:border-[var(--app-fg)]"
-                >
-                    {task.currentSessionId ? t('console.dispatch.action.openSession') : t('console.dispatch.action.details')}
-                </button>
-            </>
-        )
-    }
-
     const renderInboxRow = (item: InboxItem) => {
         const isBusy = batchBusy || busyTaskId === item.task.id
         const errorForRow = rowError?.taskId === item.task.id ? rowError.message : null
@@ -524,16 +510,13 @@ export default function ConsoleDispatchPage() {
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--app-hint)]">
                         {(() => {
-                            const inGoal = goalStepByTask.get(item.task.id)
+                            const inGoal = goalByTask.get(item.task.id)
                             if (!inGoal) return null
-                            const then = nextAfter(inGoal.view, inGoal.step)
                             return (
                                 <>
-                                    <span className="inline-flex max-w-[16rem] items-center gap-1 truncate rounded-full border border-[var(--app-border)] px-2 py-0 text-[11px] font-semibold">
-                                        <span className="truncate">{inGoal.view.goal.title}</span>
-                                        <span className="shrink-0 tabular-nums">· {t('goals.cardOf', { n: inGoal.step.number, total: inGoal.view.steps.length })}</span>
+                                    <span className="inline-flex max-w-[16rem] items-center truncate rounded-full border border-[var(--app-border)] px-2 py-0 text-[11px] font-semibold">
+                                        <span className="truncate">{inGoal.goal.title}</span>
                                     </span>
-                                    {then ? <span className="font-semibold">{t(then.key, then.params)}</span> : null}
                                     <span>·</span>
                                 </>
                             )
@@ -622,7 +605,6 @@ export default function ConsoleDispatchPage() {
                 views={goalViews}
                 busy={goalBusy}
                 error={goalError}
-                renderCardActions={renderGoalCardActions}
                 onAction={(goalId, action) => void runGoalAction(goalId, action)}
                 onOpenGoal={(goalId) => void navigate({ to: '/sessions/goals/$goalId', params: { goalId } })}
             />

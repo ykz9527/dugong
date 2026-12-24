@@ -620,7 +620,7 @@ export class ApiMachineClient {
 
     setRPCHandlers({ spawnSession, stopSession, requestShutdown, removeWorktree }: MachineRpcHandlers): void {
         this.rpcHandlerManager.registerHandler(RPC_METHODS.SpawnHappySession, async (params: any) => {
-            const { sessionId, existingSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, worktreeName, worktreeBaseRef, startingMode, forkSession, sandbox } = params || {}
+            const { sessionId, existingSessionId, resumeSessionId, machineId, approvedNewDirectoryCreation, agent, model, effort, modelReasoningEffort, yolo, permissionMode, serviceTier, collaborationMode, copilotAgentMode, token, worktreeName, worktreeBaseRef, startingMode, forkSession, sandbox, pilotHandoff, taskMemoryIndex, goalLead } = params || {}
             let { directory, sessionType } = params || {}
 
             const assistant = await this.resolveAssistantSpawn(params?.assistant)
@@ -668,7 +668,10 @@ export class ApiMachineClient {
                 worktreeBaseRef,
                 startingMode,
                 forkSession: forkSession === true,
-                sandbox: sandbox === 'bugfix' ? 'bugfix' : undefined
+                sandbox: sandbox === 'bugfix' ? 'bugfix' : undefined,
+                pilotHandoff: pilotHandoff === true ? true : undefined,
+                taskMemoryIndex: typeof taskMemoryIndex === 'string' ? taskMemoryIndex : undefined,
+                goalLead: typeof goalLead === 'string' && goalLead.length > 0 ? goalLead : undefined
             })
 
             switch (result.type) {

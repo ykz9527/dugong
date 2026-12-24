@@ -1,5 +1,5 @@
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
-import { assistantAnswerSummary, assistantSystemNoticeKind } from '@hapi/protocol'
+import { assistantAnswerSummary, assistantSystemNoticeKind, parseGoalLeadMessage } from '@hapi/protocol'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
@@ -20,10 +20,13 @@ export function HappyUserMessage() {
     const messageIndex = useAuiState((s) => s.message.index ?? 0)
     const threadLength = useAuiState((s) => s.thread?.messages?.length ?? 0)
     const elementId = getConversationMessageAnchorId(messageId)
-    const text = useAuiState((s) => {
+    const rawText = useAuiState((s) => {
         if (s.message.role !== 'user') return ''
         return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
     })
+    // A goal lead's hub-written messages: the owner's own words, or card news; never the context block.
+    const goalMessage = parseGoalLeadMessage(rawText)
+    const text = goalMessage?.kind === 'kickoff' ? goalMessage.text : rawText
     const status = useAuiState((s) => {
         if (s.message.role !== 'user') return undefined
         const custom = s.message.metadata.custom as Partial<HappyChatMessageMetadata> | undefined
@@ -55,6 +58,23 @@ export function HappyUserMessage() {
         return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
     })
     if (role !== 'user') return null
+    if (goalMessage?.kind === 'events') {
+        return (
+            <MessagePrimitive.Root
+                id={elementId}
+                data-hapi-message-role="user"
+                data-hapi-goal-events
+                className="happy-message flex flex-col items-start scroll-mt-4"
+            >
+                <div className="w-full max-w-[92%] border-t border-[var(--app-border)] pt-2 text-[13px] text-[var(--app-hint)]">
+                    <span className="pw-eyebrow text-[var(--app-fg)]">{t('goals.lead.events')}</span>
+                    <ul className="mt-1 flex flex-col gap-0.5">
+                        {goalMessage.lines.map((line, index) => <li key={index}>{line}</li>)}
+                    </ul>
+                </div>
+            </MessagePrimitive.Root>
+        )
+    }
     // The hub's own prompts to a task assistant (curate memory, compact):
     // a notice, not something the person said.
     const systemNotice = ctx.metadata?.role === 'assistant' ? assistantSystemNoticeKind(text) : null

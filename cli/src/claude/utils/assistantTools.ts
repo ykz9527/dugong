@@ -8,7 +8,6 @@ import {
     AssistantToolQuestionAddSchema,
     MoveTaskRequestSchema,
     TaskColumnSchema,
-    TaskGoalDoneWhenSchema,
     isAssistantGrantableTool
 } from '@hapi/protocol'
 import { configuration } from '@/configuration'
@@ -36,10 +35,6 @@ export const ASSISTANT_TOOL_NAMES = [
     'task_cancel',
     'goal_list',
     'goal_get',
-    'goal_create',
-    'goal_update',
-    'goal_add_task',
-    'goal_pause',
     'peer_respond',
     'question_add',
     'question_list',
@@ -203,18 +198,12 @@ export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: s
         async (args) => await post(`/tasks/${encodeURIComponent(args.taskId)}/cancel`)
     )
 
-    const goalStepSchema = z.object({
-        taskId: z.string().min(1).optional().describe('An existing card of this goal; leave out for a new card'),
-        title: z.string().min(1).max(200),
-        prompt: z.string().min(1).describe('The full instructions the card\'s agent gets, including how to tell it is done'),
-        doneWhen: TaskGoalDoneWhenSchema.default('merged').describe('merged: its PR is merged (code cards). accepted: its handoff is accepted (research, docs, no PR). manual: the person drags it to Done')
-    })
     const goalIdSchema = z.object({ goalId: z.string().min(1) })
 
     register(
         'goal_list',
         'List goals',
-        'The person\'s goals: a few cards run one after another, each starting only when the one before is done. Each with its cards, their state and progress.',
+        'The person\'s goals. Each goal has its own lead conversation that agrees the goal with them, opens cards and drives them to merged and deployed. Read-only for you: the person starts a goal with + → 目标 and talks to its lead.',
         z.object({}),
         async () => await get('/goals')
     )
@@ -222,53 +211,9 @@ export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: s
     register(
         'goal_get',
         'Get goal',
-        'One goal with its cards in order, each card\'s state (done, running, needs-you, queued, waiting) and progress.',
+        'One goal: its brief, status, grant level, open asks to the person, and each of its cards with PR and deploy state.',
         goalIdSchema,
         async (args) => await get(`/goals/${encodeURIComponent(args.goalId)}`)
-    )
-
-    register(
-        'goal_create',
-        'Draft a goal',
-        'Split something the person wants into 2-8 cards in the order they must happen, and save it as a draft goal. Nothing runs: the person reviews the draft and presses Start. Each card gets a self-contained prompt and a doneWhen rule. Code cards start from the latest default branch after the card before is merged, so make each one a mergeable step. Take machineId and workdir from task_list.',
-        z.object({
-            title: z.string().min(1).max(200),
-            machineId: z.string().min(1),
-            workdir: z.string().min(1).describe('Source repository; each card gets its own worktree of it'),
-            spawn: z.object({ flavor: z.string().optional(), model: z.string().optional() }).passthrough().optional().describe('Agent settings for the cards; defaults to Claude'),
-            steps: z.array(goalStepSchema.omit({ taskId: true })).min(1).max(20)
-        }),
-        async (args) => await post('/goals', args)
-    )
-
-    register(
-        'goal_update',
-        'Change a draft goal',
-        'Rewrite a draft goal: its title and/or the whole ordered list of cards (keep a card by its taskId, add one without, leave one out to drop it). Only drafts: once started, tell the person what you would change.',
-        goalIdSchema.extend({
-            title: z.string().min(1).max(200).optional(),
-            steps: z.array(goalStepSchema).min(1).max(20).optional()
-        }),
-        async (args) => await post(`/goals/${encodeURIComponent(args.goalId)}/update`, { title: args.title, steps: args.steps })
-    )
-
-    register(
-        'goal_add_task',
-        'Add a card to a draft goal',
-        'Put one of the person\'s existing cards at the end of a draft goal. A card that already ran is not run again: when its turn comes it counts as started and keeps its conversation.',
-        goalIdSchema.extend({
-            taskId: z.string().min(1),
-            doneWhen: TaskGoalDoneWhenSchema.default('merged')
-        }),
-        async (args) => await post(`/goals/${encodeURIComponent(args.goalId)}/add-task`, { taskId: args.taskId, doneWhen: args.doneWhen })
-    )
-
-    register(
-        'goal_pause',
-        'Pause a goal',
-        'Stop starting new cards of a running goal. Cards already running keep going. Only the person can resume it.',
-        goalIdSchema,
-        async (args) => await post(`/goals/${encodeURIComponent(args.goalId)}/pause`)
     )
 
     register(

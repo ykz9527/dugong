@@ -1,43 +1,40 @@
 import {
-    AddTaskToGoalRequestSchema,
+    AnswerTaskGoalAskRequestSchema,
+    ConfirmTaskGoalBriefRequestSchema,
     CreateTaskGoalRequestSchema,
-    UpdateTaskGoalRequestSchema,
-    type TaskGoalListResponse,
-    type TaskGoalStatus
+    FinishTaskGoalRequestSchema,
+    SetTaskGoalGrantRequestSchema,
+    TASK_GOAL_CARD_BUDGET,
+    type TaskGoal,
+    type TaskGoalListResponse
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import { isGitHostOwner } from '../../gitHost'
-import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import type { Pilot } from '../../pilot'
-import type { Store, StoredTask, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
-import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
-import type { TaskGoalRunner } from '../../sync/taskGoalRunner'
-import {
-    addTaskToGoal,
-    cancelGoal,
-    createGoal,
-    deleteDraftGoal,
-    toPublicGoal,
-    updateGoal,
-    type GoalEditResult
-} from '../../sync/taskGoalService'
+import type { Store, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
+import type { GoalLead, GoalResult } from '../../sync/goalLead'
+import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { requireMachine, requireSyncEngine } from './guards'
 
+export function toPublicGoal(goal: StoredTaskGoal): TaskGoal {
+    const { spawn: _spawn, ...rest } = goal
+    return rest
+}
+
 /**
  * Goals (`docs/dugong-2.0/goals-design.md`): pilot users in the owner
- * namespace only. Starting, resuming, accepting and cancelling happen here and
- * only here — the assistant's tools can draft and pause, never start.
+ * namespace only. Everything here is the owner's: confirming the brief,
+ * the grant, answering asks, finishing. The lead's own tools live under
+ * `/cli/goal-lead`.
  */
 export function createTaskGoalRoutes(options: {
     store: Store
     pilot: Pilot
     getSyncEngine: () => SyncEngine | null
-    getRunner: () => TaskGoalRunner | null
-    publish: (event: SyncEvent) => void
-    isReviewing?: (taskId: string) => boolean
+    getGoalLead: () => GoalLead | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getSyncEngine, getRunner, publish, isReviewing } = options
+    const { store, pilot, getSyncEngine, getGoalLead } = options
     const app = new Hono<WebAppEnv>()
 
     const requirePilotUser = (c: Context<WebAppEnv>, workspaceUserId: string | undefined): StoredWorkspaceUser | Response => {
@@ -50,24 +47,23 @@ export function createTaskGoalRoutes(options: {
         return user
     }
 
-    const requireGoal = (c: Context<WebAppEnv>): { goal: StoredTaskGoal; user: StoredWorkspaceUser } | Response => {
+    const requireGoal = (c: Context<WebAppEnv>): { goal: StoredTaskGoal; lead: GoalLead } | Response => {
+        const lead = getGoalLead()
+        if (!lead) return c.json({ error: 'Not ready' }, 503)
         const goal = store.taskGoals.getByNamespace(c.req.param('id') ?? '', c.get('namespace'))
         if (!goal) return c.json({ error: 'Goal not found' }, 404)
         const user = requirePilotUser(c, goal.workspaceUserId)
         if (user instanceof Response) return user
-        return { goal, user }
+        return { goal, lead }
     }
 
-    const announce = (goal: StoredTaskGoal, tasks: StoredTask[] = [], deletedTaskIds: string[] = []) => {
-        for (const task of tasks) publish(buildHydratedTaskUpdatedEvent(store, task, isReviewing))
-        for (const taskId of deletedTaskIds) publish({ type: 'task-updated', taskId, namespace: goal.namespace, data: null })
-        publish({ type: 'goals-updated', namespace: goal.namespace, goalId: goal.id, workspaceUserId: goal.workspaceUserId })
-    }
+    const reply = (c: Context<WebAppEnv>, result: GoalResult<StoredTaskGoal>) => result.ok
+        ? c.json({ goal: toPublicGoal(store.taskGoals.get(result.value.id) ?? result.value) })
+        : c.json({ error: result.error }, result.status)
 
-    const reply = (c: Context<WebAppEnv>, result: GoalEditResult, status: 200 | 201 = 200) => {
-        if (result.outcome === 'error') return c.json({ error: result.message }, result.status)
-        announce(result.goal, [...result.createdTasks, ...result.changedTasks], result.deletedTaskIds)
-        return c.json({ goal: toPublicGoal(result.goal) }, status)
+    const body = async <T>(c: Context<WebAppEnv>, schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } }): Promise<T | Response> => {
+        const parsed = schema.safeParse(await c.req.json().catch(() => ({})))
+        return parsed.success ? parsed.data : c.json({ error: 'Invalid body' }, 400)
     }
 
     app.get('/goals', (c) => {
@@ -94,77 +90,73 @@ export function createTaskGoalRoutes(options: {
         if (engine instanceof Response) return engine
         const machine = requireMachine(c, engine, parsed.data.machineId)
         if (machine instanceof Response) return machine
-        return reply(c, createGoal(store, c.get('namespace'), user, parsed.data), 201)
+        const lead = getGoalLead()
+        if (!lead) return c.json({ error: 'Not ready' }, 503)
+        const result = await lead.create(c.get('namespace'), user, parsed.data)
+        if (!result.ok) return c.json({ error: result.error }, result.status)
+        return c.json({ goal: toPublicGoal(result.value) }, 201)
     })
 
-    app.patch('/goals/:id', async (c) => {
+    app.post('/goals/:id/confirm', async (c) => {
         const ctx = requireGoal(c)
         if (ctx instanceof Response) return ctx
-        const parsed = UpdateTaskGoalRequestSchema.safeParse(await c.req.json().catch(() => null))
-        if (!parsed.success) return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
-        const result = updateGoal(store, ctx.goal, parsed.data)
-        if (result.outcome === 'ok' && result.goal.status === 'active') void getRunner()?.evaluate(result.goal.id)
-        return reply(c, result)
+        const data = await body(c, ConfirmTaskGoalBriefRequestSchema)
+        if (data instanceof Response) return data
+        return reply(c, ctx.lead.confirmBrief(ctx.goal, data.grantLevel))
     })
 
-    app.post('/goals/:id/tasks', async (c) => {
+    app.post('/goals/:id/reject-brief', (c) => {
         const ctx = requireGoal(c)
         if (ctx instanceof Response) return ctx
-        const parsed = AddTaskToGoalRequestSchema.safeParse(await c.req.json().catch(() => null))
-        if (!parsed.success) return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
-        const result = addTaskToGoal(store, ctx.goal, ctx.user, parsed.data.taskId, parsed.data.doneWhen)
-        if (result.outcome === 'ok' && result.goal.status === 'active') void getRunner()?.evaluate(result.goal.id)
-        return reply(c, result)
+        return reply(c, ctx.lead.rejectBrief(ctx.goal))
     })
 
-    app.delete('/goals/:id', (c) => {
+    app.post('/goals/:id/grant', async (c) => {
         const ctx = requireGoal(c)
         if (ctx instanceof Response) return ctx
-        const result = deleteDraftGoal(store, ctx.goal)
-        if (result.outcome === 'error') return c.json({ error: result.message }, result.status)
-        announce(ctx.goal, [], result.deletedTaskIds)
-        return c.json({ ok: true })
+        const data = await body(c, SetTaskGoalGrantRequestSchema)
+        if (data instanceof Response) return data
+        return reply(c, ctx.lead.setGrant(ctx.goal, data.grantLevel))
     })
 
-    const transition = (from: readonly TaskGoalStatus[], to: TaskGoalStatus, after?: (goal: StoredTaskGoal) => Promise<void>) =>
-        async (c: Context<WebAppEnv>) => {
-            const ctx = requireGoal(c)
-            if (ctx instanceof Response) return ctx
-            if (!store.taskGoals.transition(ctx.goal.id, from, to)) {
-                return c.json({ error: `Goal is ${ctx.goal.status}` }, 409)
-            }
-            const goal = store.taskGoals.get(ctx.goal.id) ?? ctx.goal
-            announce(goal)
-            await after?.(goal)
-            return c.json({ goal: toPublicGoal(store.taskGoals.get(goal.id) ?? goal) })
-        }
-
-    app.post('/goals/:id/start', async (c) => {
+    app.post('/goals/:id/budget', (c) => {
         const ctx = requireGoal(c)
         if (ctx instanceof Response) return ctx
-        if (!ctx.goal.machineId) return c.json({ error: 'Pick a machine first' }, 400)
-        if (ctx.goal.steps.length === 0) return c.json({ error: 'A goal needs at least one card' }, 400)
-        return transition(['draft'], 'active', async (goal) => { await getRunner()?.evaluate(goal.id) })(c)
-    })
-    app.post('/goals/:id/pause', transition(['active'], 'paused'))
-    app.post('/goals/:id/accept', transition(['review'], 'done'))
-    app.post('/goals/:id/cancel', (c) => {
-        const ctx = requireGoal(c)
-        if (ctx instanceof Response) return ctx
-        if (!cancelGoal(store, ctx.goal)) return c.json({ error: `Goal is ${ctx.goal.status}` }, 409)
-        const goal = store.taskGoals.get(ctx.goal.id) ?? ctx.goal
-        announce(goal)
-        return c.json({ goal: toPublicGoal(goal) })
+        return reply(c, ctx.lead.addBudget(ctx.goal, TASK_GOAL_CARD_BUDGET))
     })
 
-    app.post('/goals/:id/resume', async (c) => {
+    app.post('/goals/:id/pause', (c) => {
         const ctx = requireGoal(c)
         if (ctx instanceof Response) return ctx
-        const runner = getRunner()
-        if (!runner) return c.json({ error: 'Not connected' }, 503)
-        if (!(await runner.resume(ctx.goal.id))) return c.json({ error: `Goal is ${ctx.goal.status}` }, 409)
-        const goal = store.taskGoals.get(ctx.goal.id) ?? ctx.goal
-        return c.json({ goal: toPublicGoal(goal) })
+        return reply(c, ctx.lead.pause(ctx.goal))
+    })
+
+    app.post('/goals/:id/resume', (c) => {
+        const ctx = requireGoal(c)
+        if (ctx instanceof Response) return ctx
+        return reply(c, ctx.lead.resume(ctx.goal))
+    })
+
+    app.post('/goals/:id/finish', async (c) => {
+        const ctx = requireGoal(c)
+        if (ctx instanceof Response) return ctx
+        const data = await body(c, FinishTaskGoalRequestSchema)
+        if (data instanceof Response) return data
+        return reply(c, await ctx.lead.finish(ctx.goal, data.stopOpen))
+    })
+
+    app.post('/goals/:id/reopen', async (c) => {
+        const ctx = requireGoal(c)
+        if (ctx instanceof Response) return ctx
+        return reply(c, await ctx.lead.reopen(ctx.goal))
+    })
+
+    app.post('/goals/:id/asks/:askId', async (c) => {
+        const ctx = requireGoal(c)
+        if (ctx instanceof Response) return ctx
+        const data = await body(c, AnswerTaskGoalAskRequestSchema)
+        if (data instanceof Response) return data
+        return reply(c, await ctx.lead.answerAsk(ctx.goal, c.req.param('askId') ?? '', data.action))
     })
 
     return app

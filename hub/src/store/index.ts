@@ -93,7 +93,7 @@ export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
 
-export const SCHEMA_VERSION: number = 50
+export const SCHEMA_VERSION: number = 51
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -695,6 +695,7 @@ export class Store {
             47: () => this.migrateFromV47ToV48(),
             48: () => this.migrateFromV48ToV49(),
             49: () => this.migrateFromV49ToV50(),
+            50: () => this.migrateFromV50ToV51(),
         })
 
         if (currentVersion === 0) {
@@ -1542,6 +1543,31 @@ export class Store {
 
     /** v49->v50: goals — ordered cards started one after another. */
     private migrateFromV49ToV50(): void {
+        this.db.exec(`
+            CREATE TABLE IF NOT EXISTS task_goals (
+                id TEXT PRIMARY KEY, namespace TEXT NOT NULL, workspace_user_id TEXT NOT NULL, title TEXT NOT NULL,
+                status TEXT NOT NULL, pause_reason TEXT, pause_task_id TEXT, machine_id TEXT, workdir TEXT NOT NULL,
+                spawn_config TEXT NOT NULL DEFAULT '{}', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS task_goal_steps (
+                goal_id TEXT NOT NULL REFERENCES task_goals(id) ON DELETE CASCADE,
+                task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, done_when TEXT NOT NULL, started_at INTEGER,
+                PRIMARY KEY (goal_id, task_id)
+            );
+        `)
+    }
+
+    /**
+     * v50->v51: goals get a lead conversation instead of an ordered list of
+     * steps. No goal existed when this shipped, so the old tables are dropped
+     * rather than converted; their cards stay as plain cards.
+     */
+    private migrateFromV50ToV51(): void {
+        this.db.exec(`
+            DROP TABLE IF EXISTS task_goal_steps;
+            DROP TABLE IF EXISTS task_goals;
+        `)
         this.db.exec(TASK_GOAL_SCHEMA_SQL)
     }
 

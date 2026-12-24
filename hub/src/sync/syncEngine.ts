@@ -287,6 +287,10 @@ export class SyncEngine {
         this.rpcGateway.pilotHandoffPolicy = policy
     }
 
+    setGoalLeadPolicy(policy: ((spawn: { existingSessionId?: string }) => string | null) | null): void {
+        this.rpcGateway.goalLeadPolicy = policy
+    }
+
     setTaskMemoryPolicy(policy: ((spawn: { existingSessionId?: string }) => string | null) | null): void {
         this.rpcGateway.taskMemoryPolicy = policy
     }

@@ -41,6 +41,8 @@ export interface SpawnSessionOptions {
     pilotHandoff?: boolean
     /** dugong 2.0 F8: compact repo/task memory index for pilot task sessions. */
     taskMemoryIndex?: string
+    /** Goal lead: the goal this Claude session leads (gets the goal-lead tools). */
+    goalLead?: string
 }
 
 export type SpawnSessionResult =
