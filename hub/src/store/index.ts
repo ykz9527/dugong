@@ -23,6 +23,7 @@ import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore
 import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoReviewStore'
 import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
+import { TaskGoalStore, TASK_GOAL_SCHEMA_SQL } from './taskGoalStore'
 import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
@@ -70,6 +71,7 @@ export { FcmStore } from './fcmStore'
 export { ScratchlistStore } from './scratchlistStore'
 export { SessionStore } from './sessionStore'
 export { TaskStore } from './taskStore'
+export { TaskGoalStore, type StoredTaskGoal } from './taskGoalStore'
 export { TaskScheduleStore, toPublicSchedule, type StoredTaskSchedule } from './taskSchedules'
 export { UserStore } from './userStore'
 export { WorkspaceUserStore } from './workspaceUserStore'
@@ -91,7 +93,7 @@ export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
 
-export const SCHEMA_VERSION: number = 49
+export const SCHEMA_VERSION: number = 50
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -373,6 +375,7 @@ export class Store {
     readonly deployRuns: DeployRunStore
     readonly taskAutoReviews: TaskAutoReviewStore
     readonly taskHandoffs: TaskHandoffStore
+    readonly taskGoals: TaskGoalStore
     readonly skillRepos: SkillRepoStore
     readonly taskCorrections: TaskCorrectionStore
     readonly taskTriggers: TaskTriggerStore
@@ -441,6 +444,7 @@ export class Store {
         this.deployRuns = new DeployRunStore(this.db)
         this.taskAutoReviews = new TaskAutoReviewStore(this.db)
         this.taskHandoffs = new TaskHandoffStore(this.db)
+        this.taskGoals = new TaskGoalStore(this.db)
         this.skillRepos = new SkillRepoStore(this.db)
         this.taskCorrections = new TaskCorrectionStore(this.db)
         this.taskTriggers = new TaskTriggerStore(this.db)
@@ -690,6 +694,7 @@ export class Store {
             46: () => this.migrateFromV46ToV47(),
             47: () => this.migrateFromV47ToV48(),
             48: () => this.migrateFromV48ToV49(),
+            49: () => this.migrateFromV49ToV50(),
         })
 
         if (currentVersion === 0) {
@@ -968,6 +973,7 @@ export class Store {
         this.db.exec(TASK_FEEDBACK_SCHEMA_SQL)
         this.db.exec(TASK_AUTO_REVIEW_SCHEMA_SQL)
         this.db.exec(TASK_HANDOFF_SCHEMA_SQL)
+        this.db.exec(TASK_GOAL_SCHEMA_SQL)
         this.db.exec(SKILL_REPO_SCHEMA_SQL)
         this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
         this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
@@ -1532,6 +1538,11 @@ export class Store {
               AND json_valid(spawn_config) = 1
               AND json_extract(spawn_config, '$.kind') = 'conversation'
         `).run(Date.now())
+    }
+
+    /** v49->v50: goals — ordered cards started one after another. */
+    private migrateFromV49ToV50(): void {
+        this.db.exec(TASK_GOAL_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

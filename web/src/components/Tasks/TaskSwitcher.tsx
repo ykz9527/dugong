@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { Link } from '@tanstack/react-router'
+import { Link, useRouterState } from '@tanstack/react-router'
 import type { TaskColumn, TaskKind, TaskSchedule, TaskSummary } from '@hapi/protocol'
 import { getTaskKind, taskNeedsAttention } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
@@ -12,10 +12,13 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
+import { GoalSidebarSection } from '@/components/Goals/GoalSidebarSection'
+import { buildGoalView, goalTaskIds, isLiveGoal } from '@/components/Goals/goalView'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
+import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, laneForTask, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
 import { StatusDot, taskColumnTone } from './StatusDot'
 import { TaskColumnSelect } from './TaskColumnSelect'
 import { useTaskLifecycle } from './useTaskLifecycle'
@@ -141,6 +144,18 @@ export function TaskSwitcher(props: {
         [mineBugReports]
     )
     const lanes = activeUser?.pilot === true
+    // Goals (pilot): their cards sit under the goal, not in the lanes.
+    const { goals } = useTaskGoals(props.api)
+    const goalViews = useMemo(() => {
+        if (!lanes) return []
+        const byId = new Map(tasks.map((task) => [task.id, task]))
+        return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, byId))
+    }, [lanes, goals, tasks])
+    const heldByGoals = useMemo(() => lanes ? goalTaskIds(goals) : new Set<string>(), [lanes, goals])
+    const pathname = useRouterState({ select: (state) => state.location.pathname })
+    const selectedGoalId = pathname.startsWith('/sessions/goals/')
+        ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
+        : null
     const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane?: TaskLane }> => {
         if (!lanes) {
             return groupTasksForSwitcher(tasks).map((group) => ({
@@ -152,14 +167,14 @@ export function TaskSwitcher(props: {
         }
         const pendingFor = (task: TaskSummary) =>
             task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0
-        return groupTasksIntoLanes(tasks, pendingFor).map((group) => ({
+        return groupTasksIntoLanes(tasks.filter((task) => !heldByGoals.has(task.id)), pendingFor).map((group) => ({
             key: group.lane,
             label: t(`lanes.${group.lane}`),
             textClass: group.lane === 'needs-you' ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]',
             tasks: group.tasks,
             lane: group.lane
         }))
-    }, [lanes, tasks, pendingBySession, t])
+    }, [lanes, tasks, pendingBySession, heldByGoals, t])
     const archived = useMemo(() => collectArchivedTasks(tasks), [tasks])
     const lifecycle = useTaskLifecycle(props.api)
     const { actions } = lifecycle
@@ -281,12 +296,23 @@ export function TaskSwitcher(props: {
                         <p className="px-2 py-3 text-xs text-[var(--app-hint)]">{t('board.loading')}</p>
                     ) : null}
 
-                    {!error && !isLoading && groups.length === 0 && mineBugReports.length === 0 ? (
+                    {!error && !isLoading && groups.length === 0 && goalViews.length === 0 && mineBugReports.length === 0 ? (
                         <div className="px-2 py-6 text-center text-xs text-[var(--app-hint)]">
                             <p>{t('sidebar.tasks.empty')}</p>
                             <p className="mt-1">{t('sidebar.tasks.emptyHint')}</p>
                         </div>
                     ) : null}
+
+                    <GoalSidebarSection
+                        views={goalViews}
+                        selectedGoalId={selectedGoalId}
+                        onNavigate={props.onNavigate}
+                        renderTask={(task, index) => renderRow(
+                            task,
+                            index,
+                            laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)
+                        )}
+                    />
 
                     {activeTaskGroups.map((group) => (
                         <section key={group.key} className="flex flex-col">

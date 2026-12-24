@@ -90,6 +90,11 @@ import type {
     WorkspaceUserResponse
 } from '@hapi/protocol/apiTypes'
 import type {
+    TaskGoal,
+    TaskGoalListResponse,
+    UpdateTaskGoalRequest,
+} from '@hapi/protocol'
+import type {
     AddBugReportEventRequest,
     AgentFlavor,
     ApplyCorrectionRequest,
@@ -2111,6 +2116,31 @@ export class ApiClient {
             window
         })
         return await this.request<TrustSummaryResponse>(`/api/trust/summary?${params.toString()}`)
+    }
+
+    /** Goals: ordered cards the hub starts one after another (pilot only). */
+    async getTaskGoals(workspaceUserId: string): Promise<TaskGoalListResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<TaskGoalListResponse>(`/api/goals?${params.toString()}`)
+    }
+
+    async updateTaskGoal(id: string, payload: UpdateTaskGoalRequest): Promise<{ goal: TaskGoal }> {
+        return await this.request<{ goal: TaskGoal }>(`/api/goals/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async taskGoalAction(id: string, action: 'start' | 'pause' | 'resume' | 'accept' | 'cancel'): Promise<{ goal: TaskGoal }> {
+        return await this.request<{ goal: TaskGoal }>(`/api/goals/${encodeURIComponent(id)}/${action}`, {
+            method: 'POST'
+        })
+    }
+
+    async deleteTaskGoal(id: string): Promise<{ ok: boolean }> {
+        return await this.request<{ ok: boolean }>(`/api/goals/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        })
     }
 
     /** dugong 2.0 F10: pilot-only external GitHub polling triggers. */

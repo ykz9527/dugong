@@ -100,6 +100,7 @@ const ConsoleKnowledgePage = lazyRouteComponent(() => import('@/routes/console/k
 const ConsoleTriggersPage = lazyRouteComponent(() => import('@/routes/console/triggers'))
 const ConsoleGardenerPage = lazyRouteComponent(() => import('@/routes/console/gardener'))
 const SharePage = lazyRouteComponent(() => import('@/routes/share'))
+const GoalPage = lazyRouteComponent(() => import('@/routes/sessions/goal'))
 
 function BackIcon(props: { className?: string }) {
     return (
@@ -835,6 +836,12 @@ const sessionsIndexRoute = createRoute({
     component: SessionsIndexPage,
 })
 
+const goalRoute = createRoute({
+    getParentRoute: () => sessionsRoute,
+    path: 'goals/$goalId',
+    component: GoalPage,
+})
+
 const sessionDetailRoute = createRoute({
     getParentRoute: () => sessionsRoute,
     path: '$sessionId',
@@ -1090,6 +1097,7 @@ export const routeTree = rootRoute.addChildren([
     sessionsRoute.addChildren([
         sessionsIndexRoute,
         newSessionRoute,
+        goalRoute,
         sessionDetailRoute.addChildren([
             sessionTerminalRoute,
             sessionFilesRoute,

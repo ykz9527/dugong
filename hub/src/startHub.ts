@@ -56,6 +56,7 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
+import { TaskGoalRunner, readGoalMaxRunning } from './sync/taskGoalRunner'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
 import QRCode from 'qrcode'
@@ -164,6 +165,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let skillRepoService: SkillRepoService | null = null
     let taskScheduler: TaskScheduler | null = null
     let taskTriggers: TaskTriggerService | null = null
+    let taskGoalRunner: TaskGoalRunner | null = null
     let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
@@ -441,6 +443,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     const broadcastTaskChanged = (task: StoredTask): void => {
         sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        taskGoalRunner?.pokeTask(task.id)
     }
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
@@ -622,6 +625,32 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
     })
     taskTriggers.start()
+
+    // Goals: start a goal's next card once the one before is done (pilot only).
+    taskGoalRunner = new TaskGoalRunner({
+        store,
+        startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
+        isPilotUser: (namespace, workspaceUserId) => {
+            const user = store.workspaceUsers.get(workspaceUserId, namespace)
+            return user !== null && pilot.includesUser(user)
+        },
+        notify: (goal, title, body) => {
+            void pushService.sendToWorkspaceUser(goal.namespace, goal.workspaceUserId, {
+                title,
+                body,
+                tag: `goal-${goal.id}`,
+                data: { type: 'goal', url: `/sessions/goals/${goal.id}` }
+            }).catch((error) => console.warn('[goals] push failed:', error))
+        },
+        onGoalChanged: (goal) => sseManager?.broadcast({
+            type: 'goals-updated',
+            namespace: goal.namespace,
+            goalId: goal.id,
+            workspaceUserId: goal.workspaceUserId
+        }),
+        maxRunning: readGoalMaxRunning()
+    })
+    taskGoalRunner.start()
 
     // dugong 2.0 F11: periodic repository hygiene gardener (pilot only).
     gardenerService = new GardenerService({
@@ -915,6 +944,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getTaskWorktreeReaper: () => taskWorktreeReaper,
         getTaskScheduler: () => taskScheduler,
         getTaskTriggers: () => taskTriggers,
+        getTaskGoalRunner: () => taskGoalRunner,
         getGardenerService: () => gardenerService,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
@@ -1049,6 +1079,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             deployer?.stop()
             taskScheduler?.stop()
             taskTriggers?.stop()
+            taskGoalRunner?.stop()
             gardenerService?.stop()
             taskWorktreeReaper?.stop()
             skillRepoService?.stop()

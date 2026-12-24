@@ -40,7 +40,7 @@ describe('schema migration v29 to v30', () => {
         expect(columns(db, 'assistant_memories')).toContain('previous_json')
         expect(columns(db, 'assistant_grants')).toContain('tool')
         expect(columns(db, 'workspace_users')).toContain('assistant_session_id')
-        expect(userVersion(db)).toBe(49)
+        expect(userVersion(db)).toBe(50)
 
         store.close()
     })
@@ -62,7 +62,7 @@ describe('schema migration v29 to v30', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        expect(userVersion(internalDb(migrated))).toBe(49)
+        expect(userVersion(internalDb(migrated))).toBe(50)
         expect(migrated.workspaceUsers.get(kai.id, 'default')?.name).toBe('Kai')
         expect(migrated.assistant.getSessionId(kai.id, 'default')).toBeNull()
 

@@ -1,6 +1,6 @@
 # 目标：同一目标的卡归在一起，按先后自动跑
 
-2026-12-24，草案，等负责人拍板。demo：`goals-demo.html`。
+2026-12-24。负责人 12-24 同意全部建议，选了侧栏 A（分组）和调度台甲（单独「目标」区，区里能直接操作）。demo：`goals-demo.html`、`goals-console-demo.html`。
 
 ## 为什么
 
@@ -89,6 +89,13 @@
 - 网页：侧栏「目标」组 + 目标页（草稿编辑、进度、暂停原因）。
 - 不做：并行分支、叠分支、自动重试、跨机器调度、目标模板。
 
-## 要拍板的
+## 第一版实际做法（和上文不同的地方）
 
-见回复。
+- 拖到完成列对任何 doneWhen 都算做完：这也是人做的动作，而且是规则满足不了时（PR 在 hub 看不到的地方合并）的出路。
+- 卡被归档：跳过，不计入总数，不暂停目标。
+- 助理只能改草稿（`goal_create` / `goal_update` / `goal_add_task`）和暂停；目标开始后要改，助理告诉负责人，由负责人在目标页「改卡」。「助理想改、人确认」的挂起修改没做。
+- 网页上还没有「新建目标」和卡片 ⓘ 里的「加入目标」：目标由助理起草，已有的卡由助理在草稿阶段加入。
+- 自动启动的卡 run 的 origin 记为 `user`（是负责人点了开始）。
+- 推送：暂停、待验收各推一次，只推给目标的主人（`sendToWorkspaceUser`），点开到目标页 `/sessions/goals/<id>`。
+
+代码：`shared/src/taskGoal.ts`，`hub/src/store/taskGoalStore.ts`（schema 50），`hub/src/sync/taskGoalRunner.ts`、`taskGoalService.ts`，`hub/src/web/routes/taskGoals.ts`，助理工具在 `hub/src/web/routes/cliAssistant.ts` 和 `cli/src/claude/utils/assistantTools.ts`，网页在 `web/src/components/Goals/`、`web/src/routes/sessions/goal.tsx`、`web/src/routes/console/DispatchGoals.tsx`。
