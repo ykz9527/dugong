@@ -33,7 +33,12 @@ import { useFue } from '@/lib/use-fue'
 import { getSessionModelLabel } from '@/lib/sessionModelLabel'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { isFastServiceTier } from '@/components/AssistantChat/codexFastMode'
-import type { MessagePosition, OlderLoadOutcome } from '@/lib/message-window-store'
+import {
+    MESSAGE_PAGE_SIZE,
+    OLDER_LOAD_WINDOW_SIZE,
+    type MessagePosition,
+    type OlderLoadOutcome
+} from '@/lib/message-window-store'
 import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useMachineLabels } from '@/hooks/useMachineLabels'
@@ -377,13 +382,16 @@ export function shouldContinueUnderfillCoverage(params: {
     scrollHeight: number
     clientHeight: number
     underfillPages: number
+    rawMessagesCount?: number
 }): boolean {
+    const withinTailBudget = (params.rawMessagesCount ?? 0) + MESSAGE_PAGE_SIZE <= OLDER_LOAD_WINDOW_SIZE
     return params.pinToBottom
         && params.atBottom
         && params.autoScrollEnabled
         && params.hasMoreMessages
         && isViewportUnderfilled(params)
         && params.underfillPages < MAX_UNDERFILL_COVERAGE_PAGES
+        && withinTailBudget
 }
 
 export function getHistoryCoverageRetryDelay(deadline: number, now: number): number {
@@ -703,6 +711,7 @@ export function HappyThread(props: {
     const isLoadingMoreRef = useRef(props.isLoadingMoreMessages)
     const hasMoreMessagesRef = useRef(props.hasMoreMessages)
     const isSyncingTailRef = useRef(props.isSyncingTail)
+    const rawMessagesCountRef = useRef(props.rawMessagesCount)
     const onLoadMoreRef = useRef(props.onLoadMore)
     const onCancelLoadMoreRef = useRef(props.onCancelLoadMore)
     const pendingLoadPromiseRef = useRef<Promise<OlderHistoryLoadResult> | null>(null)
@@ -763,7 +772,8 @@ export function HappyThread(props: {
         hasMoreMessagesRef.current = props.hasMoreMessages
         isSyncingTailRef.current = props.isSyncingTail
         isLoadingMoreRef.current = props.isLoadingMoreMessages
-    }, [props.hasMoreMessages, props.isSyncingTail, props.isLoadingMoreMessages])
+        rawMessagesCountRef.current = props.rawMessagesCount
+    }, [props.hasMoreMessages, props.isSyncingTail, props.isLoadingMoreMessages, props.rawMessagesCount])
     useEffect(() => {
         onLoadMoreRef.current = props.onLoadMore
     }, [props.onLoadMore])
@@ -853,6 +863,13 @@ export function HappyThread(props: {
                 return
             }
             atBottomRef.current = atBottom
+            if (atBottom && historyLoaderRef.current.phase === 'idle') {
+                historyLoaderRef.current = {
+                    ...historyLoaderRef.current,
+                    underfillPages: 0,
+                    autoPaused: false
+                }
+            }
             onViewModeChangeRef.current(atBottom ? 'tail' : 'history')
         }
 
@@ -1245,6 +1262,13 @@ export function HappyThread(props: {
         autoScrollEnabledRef.current = true
         if (!atBottomRef.current) {
             atBottomRef.current = true
+            if (historyLoaderRef.current.phase === 'idle') {
+                historyLoaderRef.current = {
+                    ...historyLoaderRef.current,
+                    underfillPages: 0,
+                    autoPaused: false
+                }
+            }
             onViewModeChangeRef.current('tail')
         }
     }, [])
@@ -1445,6 +1469,15 @@ export function HappyThread(props: {
         }
         if (!underfilledAtBottom) {
             autoScrollEnabledRef.current = false
+            // Explicit upward paging ('user' wheel/key/pull or 'consumer'
+            // outline/tool-group) can fire with no native scroll event when the
+            // viewport is underfilled or already at scrollTop=0. Transition to
+            // history mode immediately so live SSE does not evict loaded pages
+            // and anchor restoration near the bottom does not snap back to tail.
+            if (state.source !== 'coverage' && atBottomRef.current) {
+                atBottomRef.current = false
+                onViewModeChangeRef.current('history')
+            }
         }
         historyLoaderRef.current = { ...state, phase: 'loading' }
 
@@ -1770,7 +1803,8 @@ export function HappyThread(props: {
                 hasMoreMessages: hasMoreMessagesRef.current,
                 scrollHeight: viewport.scrollHeight,
                 clientHeight: viewport.clientHeight,
-                underfillPages: nextUnderfillPages
+                underfillPages: nextUnderfillPages,
+                rawMessagesCount: rawMessagesCountRef.current
             })
             historyLoaderRef.current = {
                 ...loaderState,
