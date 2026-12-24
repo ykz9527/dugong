@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>目标 · demo</title>
+<style>
+:root{
+  --white:#fff;--black:#0b0b0b;--g1:#f2f2f2;--g2:#dadada;--g3:#8f8f8f;--g4:#6b6b6b;--red:#d12a1e;
+  --ease:cubic-bezier(0.7,0,0.2,1);--dur:450ms;
+}
+*{box-sizing:border-box;margin:0;padding:0;border-radius:0}
+body{font-family:"Host Grotesk","Helvetica Neue",Arial,"PingFang SC","Noto Sans CJK SC",sans-serif;color:var(--black);background:var(--white);font-size:15px;letter-spacing:-0.005em}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--black)}
+.top b{font-size:12px;font-weight:600}
+.pills{display:flex;flex-wrap:wrap;gap:6px}
+.pill{border:1px solid var(--g2);border-radius:999px;padding:4px 12px;font-size:13px}
+.pill.on{background:var(--black);border-color:var(--black);color:var(--white)}
+.btn{border-radius:999px;padding:6px 16px;font-size:13px;font-weight:600;background:var(--black);color:var(--white);transition:background 300ms var(--ease)}
+.btn:hover{background:var(--red)}
+.btn.o{background:none;color:var(--black);border:1px solid var(--black)}
+.btn.o:hover{background:var(--black);color:var(--white)}
+.btn.q{background:none;color:var(--g4);padding:6px 8px;font-weight:600}
+.btn.q:hover{color:var(--black)}
+.btn:disabled{opacity:.35;cursor:default}
+.app{display:grid;grid-template-columns:340px 1px 1fr;min-height:calc(100vh - 50px)}
+.rule{background:var(--black)}
+.side{padding:12px 0}
+.side h1{font-size:28px;font-weight:500;letter-spacing:-0.04em;padding:4px 16px 8px}
+.gh{display:flex;justify-content:space-between;font-size:12px;font-weight:600;padding:20px 16px 8px;color:var(--g4)}
+.gh.red{color:var(--red)}
+.row{display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid var(--g2);cursor:pointer;position:relative;transition:background var(--dur) var(--ease)}
+.row:hover{background:var(--g1)}
+.row.sel{background:var(--black);color:var(--white)}
+.row.sel .note,.row.sel .cnt{color:var(--g2)}
+.row.ind{padding-left:34px}
+.row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.note{font-size:12px;font-weight:600;color:var(--g4);white-space:nowrap}
+.note.red{color:var(--red)}
+.cnt{font-size:12px;font-weight:600;color:var(--g4);font-variant-numeric:tabular-nums}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--g3)}
+.dot.k{background:var(--black)}.row.sel .dot.k{background:var(--white)}
+.dot.r{background:var(--red)}
+.dot.p{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.3}}
+.gicon{width:14px;height:14px;flex:none}
+.bar{height:1px;background:var(--g2);position:relative;margin:0 16px 0 34px}
+.bar i{position:absolute;left:0;top:-1px;height:3px;background:var(--black);transition:width var(--dur) var(--ease)}
+.main{padding:24px 32px 60px;max-width:860px;width:100%}
+.back{display:none}
+.eyebrow{font-size:12px;font-weight:600;color:var(--g4)}
+.eyebrow.red{color:var(--red)}
+.title{font-size:24px;font-weight:500;letter-spacing:-0.025em;margin:4px 0 4px}
+.sub{font-size:13px;color:var(--g4)}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 8px}
+.ruler{position:relative;margin:28px 0 8px;height:44px}
+.ruler .base{position:absolute;left:0;right:0;top:10px;height:1px;background:var(--g2)}
+.ruler .fill{position:absolute;left:0;top:9px;height:3px;background:var(--black);transition:width var(--dur) var(--ease)}
+.tick{position:absolute;top:4px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--g4);font-variant-numeric:tabular-nums}
+.tick span{width:13px;height:13px;border-radius:50%;border:1px solid var(--g3);background:var(--white)}
+.tick.done span{background:var(--black);border-color:var(--black)}
+.tick.cur span{border:2px solid var(--black)}
+.tick.red span{border:2px solid var(--red)}.tick.red{color:var(--red)}
+.sec{font-size:12px;font-weight:600;margin:28px 0 8px;display:flex;justify-content:space-between;color:var(--g4)}
+.step{display:grid;grid-template-columns:24px 12px 1fr auto;gap:10px;align-items:start;padding:12px 0;border-top:1px solid var(--g2)}
+.step:last-child{border-bottom:1px solid var(--g2)}
+.step .n{font-size:12px;font-weight:600;color:var(--g4);padding-top:2px;font-variant-numeric:tabular-nums}
+.step .dot{margin-top:6px}
+.step .t{font-size:15px}
+.step .d{font-size:13px;color:var(--g4);margin-top:3px}
+.step .ctl{display:flex;gap:2px;align-items:center}
+.step input.tt{font:inherit;border:0;border-bottom:1px solid var(--g2);width:100%;padding:2px 0;background:none;color:inherit}
+.step input.tt:focus{outline:none;border-bottom-color:var(--black)}
+.step textarea{font:inherit;font-size:13px;color:var(--g4);border:0;border-bottom:1px solid var(--g2);width:100%;resize:vertical;margin-top:4px;background:none}
+.step textarea:focus{outline:none;border-bottom-color:var(--black);color:var(--black)}
+select{font:inherit;font-size:13px;border:0;border-bottom:1px solid var(--black);background:none;padding:2px 0;color:inherit}
+.ic{width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--g4)}
+.ic:hover{background:var(--black);color:var(--white)}
+.ic:disabled{opacity:.25}
+.ic:disabled:hover{background:none;color:var(--g4)}
+.pending{border:1px solid var(--black);padding:12px 14px;margin-top:16px}
+.pending .eyebrow{color:var(--red)}
+.sim{margin-top:40px;border-top:1px solid var(--black);padding-top:12px}
+.sim .pills{margin-top:8px}
+.log{font-size:12px;color:var(--g4);margin-top:10px;line-height:1.7}
+.empty{color:var(--g4);font-size:14px;padding:40px 0}
+.console h2{font-size:12px;font-weight:600;color:var(--g4);margin:24px 0 8px}
+.cg{border-top:1px solid var(--g2);padding:12px 0;cursor:pointer}
+.cg:hover{background:var(--g1)}
+.cg .l1{display:flex;gap:10px;align-items:center}
+.cg .l1 .t{flex:1}
+.cg .bar{margin:10px 0 0 18px}
+.mini{display:flex;gap:4px;margin:8px 0 0 18px}
+.mini span{width:18px;height:3px;background:var(--g2)}
+.mini span.d{background:var(--black)}.mini span.c{background:var(--black);opacity:.4}.mini span.r{background:var(--red)}
+@media (max-width:760px){
+  .app{display:block}
+  .rule{display:none}
+  .app.detail .side{display:none}
+  .app:not(.detail) .main{display:none}
+  .main{padding:16px}
+  .back{display:inline-flex;margin-bottom:8px}
+  .step{grid-template-columns:20px 10px 1fr}
+  .step .ctl{grid-column:3;justify-content:flex-start}
+}
+</style>
+</head>
+<body>
+<div class="top">
+  <b>demo · 示例数据</b>
+  <div class="pills" id="variants"></div>
+  <span class="sub" id="vdesc"></span>
+</div>
+<div class="app" id="app">
+  <div class="side" id="side"></div>
+  <div class="rule"></div>
+  <div class="main" id="main"></div>
+</div>
+<script>
+const DONE_WHEN={merged:'合并后算完',accepted:'接受交付单后算完',manual:'手动拖到完成'}
+const VARIANTS=[
+  {id:'A',label:'A 侧栏分组',desc:'目标是侧栏里的一组，卡缩进在下面，组头带进度线'},
+  {id:'B',label:'B 一行一个目标',desc:'侧栏里一个目标只占一行，卡收进目标页'},
+  {id:'C',label:'C 只放调度台',desc:'侧栏不变，卡后面写「目标 2/5」；目标总览在调度台'},
+]
+let variant='A', sel={type:'goal',id:'g1'}, log=[]
+const goals=[
+  {id:'g1',title:'报表导出支持 CSV 和定时发送',status:'active',steps:[
+    {t:'梳理现有导出代码，写方案',d:'列出改动点和风险，交一份方案',w:'accepted',s:'done'},
+    {t:'后端加 CSV 导出接口',d:'流式输出，大于 10 万行分批',w:'merged',s:'done'},
+    {t:'前端导出按钮和进度条',d:'按钮放在表格右上；导出中显示进度',w:'merged',s:'running'},
+    {t:'定时发送：每周一 9 点发邮件',d:'复用现有定时任务；失败重试一次',w:'merged',s:'waiting'},
+    {t:'文档和发布说明',d:'更新用户文档，写一段发布说明',w:'accepted',s:'waiting'},
+  ]},
+  {id:'g2',title:'登录页加图形验证码',status:'draft',steps:[
+    {t:'调研验证码方案，选一个',d:'比较 2–3 个库，说明取舍',w:'accepted',s:'waiting'},
+    {t:'后端生成和校验验证码',d:'连续失败 3 次后才要求验证码',w:'merged',s:'waiting'},
+    {t:'登录页接入验证码',d:'手机上也能看清、能刷新',w:'merged',s:'waiting'},
+  ],pendingNote:'助理拆好的草稿：改一改，点「开始」才会跑。'},
+  {id:'g3',title:'清理旧日志表',status:'paused',pause:'磁盘不够：机器剩 6.2G，工作区要 10G',steps:[
+    {t:'统计各日志表大小和最后写入时间',d:'只读，不删',w:'accepted',s:'done'},
+    {t:'写迁移：归档 90 天前的数据',d:'先导出到冷存储再删',w:'merged',s:'blocked'},
+    {t:'加每月自动归档',d:'',w:'merged',s:'waiting'},
+  ]},
+]
+const loose=[
+  {t:'首页首次加载慢',s:'review'},
+  {t:'问答：代理怎么配',s:'done'},
+]
+const $=s=>document.querySelector(s)
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
+const g=id=>goals.find(x=>x.id===id)
+const counted=G=>G.steps.filter(s=>s.s!=='cancelled')
+const doneN=G=>counted(G).filter(s=>s.s==='done').length
+const cur=G=>G.steps.findIndex(s=>s.s!=='done'&&s.s!=='cancelled')
+function stepTone(s){return s==='done'?'':s==='running'?'k p':s==='queued'?'k':s==='review'||s==='blocked'?'r':''}
+function stepNote(s){return {done:'已完成',running:'在干活',queued:'排队中',review:'需要你 · 待审阅',blocked:'需要你 · 启动失败',waiting:'等前一张',cancelled:'已取消'}[s]}
+function goalState(G){
+  if(G.status==='draft')return{n:'草稿 · 未开始',tone:'',red:false}
+  if(G.status==='review')return{n:'待验收',tone:'r',red:true}
+  if(G.status==='done')return{n:'已验收',tone:'',red:false}
+  if(G.status==='cancelled')return{n:'已取消',tone:'',red:false}
+  if(G.status==='paused')return{n:'暂停 · '+(G.pause||'').split('：')[0],tone:'r',red:true}
+  const c=G.steps[cur(G)]
+  if(!c)return{n:'',tone:'',red:false}
+  if(c.s==='review'||c.s==='blocked')return{n:'需要你',tone:'r',red:true}
+  return{n:c.s==='queued'?'排队中':'在干活',tone:'k'+(c.s==='running'?' p':''),red:false}
+}
+const goalIcon='<svg class="gicon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="7" cy="7" r="5.5"/><circle cx="7" cy="7" r="2"/></svg>'
+function pct(G){const n=counted(G).length;return n?doneN(G)/n*100:0}
+
+function renderVariants(){
+  $('#variants').innerHTML=VARIANTS.map(v=>`<button class="pill ${v.id===variant?'on':''}" data-v="${v.id}">${v.label}</button>`).join('')
+  $('#vdesc').textContent=VARIANTS.find(v=>v.id===variant).desc
+  document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{variant=b.dataset.v;if(variant==='C'&&sel.type==='goal')sel={type:'console'};if(variant!=='C'&&sel.type==='console')sel={type:'goal',id:'g1'};render()})
+}
+function isSel(type,id,i){return sel.type===type&&sel.id===id&&(i===undefined||sel.i===i)}
+function goalRow(G,extraCls=''){
+  const st=goalState(G)
+  return `<div class="row ${isSel('goal',G.id)?'sel':''} ${extraCls}" data-goal="${G.id}">${goalIcon}<span class="t">${esc(G.title)}</span><span class="note ${st.red&&!isSel('goal',G.id)?'red':''}">${esc(st.n)}</span><span class="cnt">${doneN(G)}/${counted(G).length}</span></div>`
+}
+function cardRow(G,i,indent){
+  const s=G.steps[i]
+  const n=variant==='C'?`目标 ${i+1}/${G.steps.length}`:''
+  return `<div class="row ${indent?'ind':''} ${isSel('card',G.id,i)?'sel':''}" data-card="${G.id}:${i}"><span class="dot ${stepTone(s.s)}"></span><span class="t">${esc(s.t)}</span>${n?`<span class="note">${n}</span>`:''}</div>`
+}
+function looseRow(c,i){return `<div class="row ${isSel('loose','x',i)?'sel':''}" data-loose="${i}"><span class="dot ${stepTone(c.s)}"></span><span class="t">${esc(c.t)}</span></div>`}
+function renderSide(){
+  let h=`<h1>dugong</h1>`
+  const live=goals.filter(G=>G.status!=='cancelled'&&G.status!=='done')
+  if(variant==='A'){
+    h+=`<div class="gh"><span>目标</span><span>${live.length}</span></div>`
+    for(const G of live){
+      h+=goalRow(G)
+      h+=`<div class="bar"><i style="width:${pct(G)}%"></i></div>`
+      if(G.status!=='draft')G.steps.forEach((s,i)=>{if(s.s!=='done'&&s.s!=='cancelled'&&s.s!=='waiting')h+=cardRow(G,i,true)})
+    }
+    h+=`<div class="gh red"><span>需要你</span><span>1</span></div>`+looseRow(loose[0],0)
+    h+=`<div class="gh"><span>已完成</span><span>1</span></div>`+looseRow(loose[1],1)
+  }else if(variant==='B'){
+    h+=`<div class="gh"><span>目标</span><span>${live.length}</span></div>`
+    for(const G of live)h+=goalRow(G)
+    h+=`<div class="gh red"><span>需要你</span><span>1</span></div>`+looseRow(loose[0],0)
+    h+=`<div class="gh"><span>已完成</span><span>1</span></div>`+looseRow(loose[1],1)
+  }else{
+    h+=`<div class="row ${sel.type==='console'?'sel':''}" data-console="1">${goalIcon}<span class="t">调度台 · 目标</span><span class="cnt">${live.length}</span></div>`
+    const groups={red:[],k:[],done:[]}
+    for(const G of goals){if(G.status==='draft')continue;G.steps.forEach((s,i)=>{if(s.s==='review'||s.s==='blocked')groups.red.push([G,i]);else if(s.s==='running'||s.s==='queued')groups.k.push([G,i]);else if(s.s==='done')groups.done.push([G,i])})}
+    h+=`<div class="gh red"><span>需要你</span><span>${groups.red.length+1}</span></div>`+groups.red.map(([G,i])=>cardRow(G,i)).join('')+looseRow(loose[0],0)
+    h+=`<div class="gh"><span>在干活</span><span>${groups.k.length}</span></div>`+groups.k.map(([G,i])=>cardRow(G,i)).join('')
+    h+=`<div class="gh"><span>已完成</span><span>${groups.done.length+1}</span></div>`+groups.done.map(([G,i])=>cardRow(G,i)).join('')+looseRow(loose[1],1)
+  }
+  $('#side').innerHTML=h
+  document.querySelectorAll('[data-goal]').forEach(e=>e.onclick=()=>{sel={type:'goal',id:e.dataset.goal};open()})
+  document.querySelectorAll('[data-card]').forEach(e=>e.onclick=()=>{const[id,i]=e.dataset.card.split(':');sel={type:'card',id,i:+i};open()})
+  document.querySelectorAll('[data-loose]').forEach(e=>e.onclick=()=>{sel={type:'loose',id:'x',i:+e.dataset.loose};open()})
+  document.querySelectorAll('[data-console]').forEach(e=>e.onclick=()=>{sel={type:'console'};open()})
+}
+function open(){$('#app').classList.add('detail');render()}
+const backBtn=`<button class="btn q back" onclick="document.getElementById('app').classList.remove('detail');render()">← 列表</button>`
+
+function ruler(G){
+  const n=G.steps.length
+  const c=cur(G)
+  const fillTo=n<=1?0:Math.max(0,(doneN(G)>0?(Math.min(c<0?n-1:c,n-1))/(n-1)*100:0))
+  return `<div class="ruler"><div class="base"></div><div class="fill" style="width:${G.status==='draft'?0:fillTo}%"></div>${G.steps.map((s,i)=>{
+    const left=n===1?50:i/(n-1)*100
+    const cls=s.s==='done'?'done':(i===c&&G.status!=='draft')?((s.s==='review'||s.s==='blocked'||G.status==='paused')?'red':'cur'):''
+    return `<div class="tick ${cls}" style="left:${left}%"><span></span>${i+1}</div>`}).join('')}</div>`
+}
+function renderGoal(G){
+  const st=goalState(G), draft=G.status==='draft', c=cur(G)
+  let a=''
+  if(draft)a=`<button class="btn" id="go">开始</button><button class="btn o" id="addStep">+ 加一张卡</button><button class="btn q" id="cancelG">删掉草稿</button>`
+  else if(G.status==='active')a=`<button class="btn o" id="pause">暂停</button><button class="btn q" id="cancelG">取消目标</button>`
+  else if(G.status==='paused')a=`<button class="btn" id="resume">继续</button><button class="btn q" id="cancelG">取消目标</button>`
+  else if(G.status==='review')a=`<button class="btn" id="accept">验收</button><button class="btn o" id="reopen">还没完，加一张卡</button>`
+  let h=backBtn+`<div class="eyebrow ${st.red?'red':''}">目标 · ${esc(st.n)}</div><div class="title">${esc(G.title)}</div>
+  <div class="sub">${doneN(G)} / ${counted(G).length} 张做完${G.status==='paused'?' · '+esc(G.pause):''}</div>`
+  if(G.pendingNote&&draft)h+=`<div class="pending"><div class="eyebrow">草稿</div><div style="font-size:14px;margin-top:4px">${esc(G.pendingNote)}</div></div>`
+  if(G.proposal)h+=`<div class="pending"><div class="eyebrow">助理想改</div><div style="font-size:14px;margin:4px 0 10px">${esc(G.proposal)}</div><button class="btn" id="okProp">确认</button> <button class="btn q" id="noProp">不改</button></div>`
+  h+=`<div class="actions">${a}</div>`+ruler(G)
+  h+=`<div class="sec"><span>卡</span><span>做完才放行下一张</span></div><div>`
+  G.steps.forEach((s,i)=>{
+    const locked=!draft&&s.s!=='waiting'
+    const note=draft?'':stepNote(s.s)
+    const red=s.s==='review'||s.s==='blocked'
+    if(draft){
+      h+=`<div class="step"><div class="n">${i+1}</div><span class="dot"></span><div><input class="tt" data-i="${i}" value="${esc(s.t)}"><textarea rows="2" data-d="${i}">${esc(s.d)}</textarea>
+      <div style="margin-top:6px"><select data-w="${i}">${Object.entries(DONE_WHEN).map(([k,v])=>`<option value="${k}" ${k===s.w?'selected':''}>${v}</option>`).join('')}</select></div></div>
+      <div class="ctl"><button class="ic" data-up="${i}" ${i===0?'disabled':''} title="上移">↑</button><button class="ic" data-dn="${i}" ${i===G.steps.length-1?'disabled':''} title="下移">↓</button><button class="ic" data-rm="${i}" title="删掉">×</button></div></div>`
+    }else{
+      h+=`<div class="step"><div class="n">${i+1}</div><span class="dot ${stepTone(s.s)}"></span><div><div class="t" style="${s.s==='cancelled'?'text-decoration:line-through;color:var(--g4)':''}">${esc(s.t)}</div><div class="d">${DONE_WHEN[s.w]}${s.d?' · '+esc(s.d):''}</div></div>
+      <div class="ctl"><span class="note ${red?'red':''}">${note}</span>${!locked?`<button class="ic" data-up="${i}" title="上移" ${i===0||G.steps[i-1].s!=='waiting'?'disabled':''}>↑</button><button class="ic" data-dn="${i}" title="下移" ${i===G.steps.length-1?'disabled':''}>↓</button>`:''}</div></div>`
+    }
+  })
+  h+=`</div>`
+  if(!draft&&G.status!=='done'&&G.status!=='cancelled'){
+    const cs=G.steps[c]
+    h+=`<div class="sim"><div class="eyebrow">模拟（demo 专用）· 第 ${c+1} 张</div><div class="pills">
+      <button class="pill" id="s-review" ${!cs||cs.s!=='running'?'disabled':''}>一轮跑完 → 待审阅</button>
+      <button class="pill" id="s-done" ${!cs||cs.s!=='review'?'disabled':''}>${cs?(cs.w==='merged'?'合并 PR':cs.w==='accepted'?'接受交付单':'拖到完成'):'—'}</button>
+      <button class="pill" id="s-disk" ${!cs||G.status!=='active'?'disabled':''}>启动失败：磁盘不够</button>
+      <button class="pill" id="s-quota" ${!cs||G.status!=='active'?'disabled':''}>额度用完</button>
+      <button class="pill" id="s-cap" ${!cs||G.status!=='active'?'disabled':''}>全局已跑满 3 张</button>
+      <button class="pill" id="s-prop">助理提议加一张卡</button>
+    </div><div class="log">${log.slice(-6).map(esc).join('<br>')}</div></div>`
+  }
+  $('#main').innerHTML=h
+  bindGoal(G)
+}
+function say(m){const d=new Date();log.push(`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}  ${m}`)}
+function release(G){
+  const n=cur(G)
+  if(n<0){G.status='review';say('最后一张做完 → 目标待验收，推送一次');return}
+  if(G.cap){G.steps[n].s='queued';G.cap=false;say(`第 ${n+1} 张排队：全 hub 已有 3 张自动卡在跑`);return}
+  G.steps[n].s='running';say(`hub 放行第 ${n+1} 张：从最新 main 开工作区，发提示词`)
+}
+function bindGoal(G){
+  const on=(id,f)=>{const e=document.getElementById(id);if(e)e.onclick=()=>{f();render()}}
+  on('go',()=>{G.status='active';G.pendingNote=null;release(G)})
+  on('addStep',()=>G.steps.push({t:'新的一张卡',d:'',w:'merged',s:'waiting'}))
+  on('cancelG',()=>{G.status='cancelled';say('目标已取消：不再自动启动，正在跑的卡不动');sel={type:'goal',id:'g1'}})
+  on('pause',()=>{G.status='paused';G.pause='人工暂停';say('已暂停：当前卡继续跑，做完也不放行下一张')})
+  on('resume',()=>{G.status='active';G.pause=null;const n=cur(G);if(n>=0&&(G.steps[n].s==='blocked'||G.steps[n].s==='queued'))G.steps[n].s='running',say(`继续：重新启动第 ${n+1} 张`);else if(n>=0&&G.steps[n].s==='waiting')release(G);else say('继续')})
+  on('accept',()=>{G.status='done';say('已验收')})
+  on('reopen',()=>{G.steps.push({t:'补一张卡',d:'',w:'merged',s:'waiting'});G.status='paused';G.pause='新加了卡，点继续开始'})
+  on('okProp',()=>{G.steps.push({t:'导出文件名带日期',d:'助理提议',w:'merged',s:'waiting'});G.proposal=null;say('已确认助理的修改')})
+  on('noProp',()=>{G.proposal=null})
+  const c=cur(G),cs=G.steps[c]
+  on('s-review',()=>{cs.s='review';say(`第 ${c+1} 张一轮结束 → 待审阅（不算做完，不放行）`)})
+  on('s-done',()=>{cs.s='done';say(`第 ${c+1} 张${DONE_WHEN[cs.w]}，做完`);if(G.status==='active')release(G)})
+  on('s-disk',()=>{cs.s='blocked';G.status='paused';G.pause='磁盘不够：机器剩 6.2G，工作区要 10G';say(`第 ${c+1} 张启动失败，目标暂停，推送一次`)})
+  on('s-quota',()=>{cs.s='blocked';G.status='paused';G.pause='额度用完：约 2 小时后恢复';say(`第 ${c+1} 张额度用完，目标暂停，推送一次`)})
+  on('s-cap',()=>{G.cap=true;say('下一次放行会排队')})
+  on('s-prop',()=>{G.proposal='在第 '+(G.steps.length+1)+' 张加「导出文件名带日期」'})
+  document.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const i=+b.dataset.up;[G.steps[i-1],G.steps[i]]=[G.steps[i],G.steps[i-1]];render()})
+  document.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>{const i=+b.dataset.dn;if(G.status!=='draft'&&G.steps[i].s!=='waiting')return;[G.steps[i+1],G.steps[i]]=[G.steps[i],G.steps[i+1]];render()})
+  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{G.steps.splice(+b.dataset.rm,1);render()})
+  document.querySelectorAll('[data-i]').forEach(e=>e.oninput=()=>{G.steps[+e.dataset.i].t=e.value})
+  document.querySelectorAll('[data-d]').forEach(e=>e.oninput=()=>{G.steps[+e.dataset.d].d=e.value})
+  document.querySelectorAll('[data-w]').forEach(e=>e.onchange=()=>{G.steps[+e.dataset.w].w=e.value})
+}
+function renderCard(G,i){
+  const s=G.steps[i]
+  $('#main').innerHTML=backBtn+`<div class="eyebrow"><span style="cursor:pointer;text-decoration:underline" id="toGoal">${goalIcon.replace('class="gicon"','class="gicon" style="vertical-align:-2px"')} ${esc(G.title)} · 第 ${i+1}/${G.steps.length} 张</span></div>
+  <div class="title">${esc(s.t)}</div><div class="sub">${stepNote(s.s)} · ${DONE_WHEN[s.w]}</div>
+  <div class="empty">（这里是这张卡原来的会话，和现在一样）</div>`
+  $('#toGoal').onclick=()=>{sel=variant==='C'?{type:'console'}:{type:'goal',id:G.id};render()}
+}
+function renderConsole(){
+  let h=backBtn+`<div class="title">调度台</div><div class="console"><h2>目标</h2>`
+  for(const G of goals.filter(G=>G.status!=='cancelled'&&G.status!=='done')){
+    const st=goalState(G)
+    h+=`<div class="cg" data-cg="${G.id}"><div class="l1"><span class="dot ${st.tone}"></span><span class="t">${esc(G.title)}</span><span class="note ${st.red?'red':''}">${esc(st.n)}</span><span class="cnt">${doneN(G)}/${counted(G).length}</span></div>
+    <div class="mini">${G.steps.map(s=>`<span class="${s.s==='done'?'d':s.s==='running'||s.s==='queued'?'c':s.s==='review'||s.s==='blocked'?'r':''}"></span>`).join('')}</div></div>`
+  }
+  h+=`</div>`
+  $('#main').innerHTML=h
+  document.querySelectorAll('[data-cg]').forEach(e=>e.onclick=()=>{sel={type:'goal',id:e.dataset.cg};render()})
+}
+function render(){
+  renderVariants();renderSide()
+  if(sel.type==='goal')renderGoal(g(sel.id))
+  else if(sel.type==='card')renderCard(g(sel.id),sel.i)
+  else if(sel.type==='console')renderConsole()
+  else $('#main').innerHTML=backBtn+`<div class="title">${esc(loose[sel.i].t)}</div><div class="empty">（不属于任何目标的卡，和现在一样）</div>`
+}
+render()
+</script>
+</body>
+</html>
