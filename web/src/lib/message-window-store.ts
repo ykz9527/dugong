@@ -41,11 +41,12 @@ export type MessageWindowState = {
 export const VISIBLE_WINDOW_SIZE = 400
 export const HISTORY_WINDOW_SIZE = 600
 const AGENT_RUN_WINDOW_SIZE = 800
-const OLDER_LOAD_WINDOW_SIZE = 800
+export const OLDER_LOAD_WINDOW_SIZE = 800
 // A window opened on one turn holds the whole turn, up to this many rows;
 // subagent-heavy turns run to a few thousand.
 const TURN_WINDOW_CAP = 3000
-const PAGE_SIZE = 200
+export const MESSAGE_PAGE_SIZE = 200
+const PAGE_SIZE = MESSAGE_PAGE_SIZE
 // Opening a session used to wait for the newest 200 rows (up to ~1 MB with
 // tool output and screenshots, 15s+ through the relay). Open on the newest 30
 // so a tool-heavy final turn still leaves room for context; if the viewport is
@@ -64,6 +65,7 @@ type InternalState = MessageWindowState & {
     newestPositionSeq: number | null
     requiresLatestReset: boolean
     preferLatestOnActivation: boolean
+    tailWindowLimit: number
     syncGeneration: number
     olderGeneration: number
 }
@@ -299,6 +301,7 @@ function createState(sessionId: string): InternalState {
         newestPositionSeq: null,
         requiresLatestReset: false,
         preferLatestOnActivation: false,
+        tailWindowLimit: VISIBLE_WINDOW_SIZE,
         syncGeneration: 0,
         olderGeneration: 0
     }
@@ -449,6 +452,7 @@ function buildState(
         | 'newestPositionSeq'
         | 'requiresLatestReset'
         | 'preferLatestOnActivation'
+        | 'tailWindowLimit'
         | 'syncGeneration'
         | 'olderGeneration'
         | 'historyVersion'
@@ -661,11 +665,21 @@ function mergeIntoWindow(
 }
 
 /** While someone reads history, newer rows never trim away what is on screen
- *  (e.g. a whole turn opened from the outline); tail mode keeps its default. */
-function readingLimit(previous: InternalState): number | undefined {
-    return previous.viewMode === 'history'
-        ? Math.min(Math.max(HISTORY_WINDOW_SIZE, previous.messages.length), TURN_WINDOW_CAP)
-        : undefined
+ *  (e.g. a whole turn opened from the outline). In tail mode, keep any
+ *  expanded budget from underfill backfill (up to OLDER_LOAD_WINDOW_SIZE) and
+ *  never trim the oldest edge while an older-page request is in flight against
+ *  it, or the returning page would open a gap in the window. */
+function windowLimit(previous: InternalState, incomingCount = 0): number {
+    if (previous.viewMode === 'history') {
+        return Math.min(Math.max(HISTORY_WINDOW_SIZE, previous.messages.length), TURN_WINDOW_CAP)
+    }
+    if (previous.isLoadingMore) {
+        return Math.min(
+            Math.max(previous.tailWindowLimit, previous.messages.length + incomingCount),
+            TURN_WINDOW_CAP
+        )
+    }
+    return previous.tailWindowLimit
 }
 
 function pagePosition(at: number | null, seq: number | null): MessagePosition | null {
@@ -693,7 +707,8 @@ function applyLatestResponse(
         : previous.messages
     const authoritative = mergeMessages(preserved, retainedResponseMessages)
     const incoming = mergeMessages(authoritative, concurrentServerRows)
-    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, VISIBLE_WINDOW_SIZE, 'append')
+    const nextTailWindowLimit = options.replaceServerRows ? VISIBLE_WINDOW_SIZE : previous.tailWindowLimit
+    const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, nextTailWindowLimit, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
     const newestKept = derivePosition(kept, 'newest')
@@ -716,6 +731,7 @@ function applyLatestResponse(
         newestPositionAt: newest?.at ?? null,
         newestPositionSeq: newest?.seq ?? null,
         tailRevision: previous.tailRevision + 1,
+        tailWindowLimit: nextTailWindowLimit,
         requiresLatestReset: false,
         isLoadingMore: options.replaceServerRows ? false : previous.isLoadingMore,
         olderGeneration: options.replaceServerRows
@@ -851,7 +867,7 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 if (previous.syncGeneration !== generation) return previous
                 const merged = mergeIntoWindow(previous, response.messages, {
                     advanceTailRevision: true,
-                    regularLimit: readingLimit(previous)
+                    regularLimit: windowLimit(previous, response.messages.length)
                 })
                 if (merged.requiresLatestReset) {
                     return buildState(merged, {
@@ -943,6 +959,7 @@ function enterTailMode(previous: InternalState): InternalState {
         messages: kept,
         hasMore: previous.hasMore || dropped.length > 0,
         viewMode: 'tail',
+        tailWindowLimit: VISIBLE_WINDOW_SIZE,
         epoch: forceLatest ? null : previous.epoch,
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
@@ -1111,7 +1128,17 @@ export async function fetchOlderMessages(
                 )
             })
             historyVersion = nextHistoryVersion
+            // Once prepending older pages evicts the newest tail rows, the
+            // window is cut off from live messages and must enter history mode
+            // so incoming SSE cannot splice across the gap or reset beforeSeq.
+            const nextViewMode = merged.requiresLatestReset && response.page.epoch !== null
+                ? 'history'
+                : merged.viewMode
             return buildState(merged, {
+                viewMode: nextViewMode,
+                tailWindowLimit: nextViewMode === 'tail'
+                    ? Math.max(previous.tailWindowLimit, OLDER_LOAD_WINDOW_SIZE)
+                    : previous.tailWindowLimit,
                 hasMore: response.page.hasMore,
                 epoch: response.page.epoch,
                 oldestPositionAt: response.page.nextBeforeAt,
@@ -1223,6 +1250,7 @@ export async function loadTurnWindow(
                 previous.messages.filter((message) => isQueuedForInvocation(message) || message.status === 'failed')
             ),
             viewMode: 'history',
+            tailWindowLimit: VISIBLE_WINDOW_SIZE,
             hasMore: page.page.hasMore,
             epoch: page.page.epoch,
             oldestPositionAt: oldest?.at ?? null,
@@ -1277,7 +1305,7 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
         if (accepted.length === 0) return previous
         let merged = mergeIntoWindow(previous, accepted, {
             advanceTailRevision: true,
-            regularLimit: readingLimit(previous)
+            regularLimit: windowLimit(previous, accepted.length)
         })
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
@@ -1399,7 +1427,8 @@ export function appendOptimisticMessage(sessionId: string, message: DecryptedMes
     updateState(sessionId, (previous) => {
         return mergeIntoWindow(previous, [message], {
             mode: previous.viewMode === 'history' ? 'prepend' : 'append',
-            advanceTailRevision: true
+            advanceTailRevision: true,
+            regularLimit: windowLimit(previous, 1)
         })
     }, true)
 }

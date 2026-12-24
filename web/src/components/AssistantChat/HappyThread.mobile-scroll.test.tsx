@@ -533,4 +533,117 @@ describe('underfilled initial viewport backfill', () => {
             }
         }
     })
+
+    it('enters history mode when the user scrolls up manually in an underfilled viewport', async () => {
+        let viewportScrollHeight = 44
+        const viewportClientHeight = 750
+        const origClientHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+        const origScrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+        Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportClientHeight : 0
+            }
+        })
+        Object.defineProperty(HTMLElement.prototype, 'scrollHeight', {
+            configurable: true,
+            get() {
+                return this.classList?.contains('chat-scroll-y') ? viewportScrollHeight : 0
+            }
+        })
+
+        try {
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } }
+            })
+            const onViewModeChange = vi.fn()
+            const resolvers: Array<(value: OlderLoadOutcome) => void> = []
+            const beforeApplyCallbacks: Array<((historyVersion: number) => boolean) | undefined> = []
+            const onLoadMore = vi.fn((onBeforeApply?: (historyVersion: number) => boolean) => {
+                beforeApplyCallbacks.push(onBeforeApply)
+                return new Promise<OlderLoadOutcome>((resolve) => {
+                    resolvers.push(resolve)
+                })
+            })
+
+            const renderWithState = (historyVersion: number, isLoadingMoreMessages: boolean) => (
+                <QueryClientProvider client={queryClient}>
+                    <I18nProvider>
+                        <HappyThread
+                            api={{ getHubSettings: vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false }) } as unknown as ApiClient}
+                            session={{ metadata: {} } as Session}
+                            sessionId="manual-scroll-underfilled-session"
+                            metadata={null}
+                            disabled={false}
+                            onRefresh={vi.fn()}
+                            onViewModeChange={onViewModeChange}
+                            isSyncingTail={false}
+                            messagesWarning={null}
+                            hasMoreMessages={true}
+                            isLoadingMoreMessages={isLoadingMoreMessages}
+                            onLoadMore={onLoadMore}
+                            onCancelLoadMore={vi.fn()}
+                            unseenCount={0}
+                            rawMessagesCount={30 + historyVersion * 200}
+                            normalizedMessagesCount={1 + historyVersion}
+                            messagesVersion={1 + historyVersion}
+                            historyVersion={historyVersion}
+                            forceScrollToken={0}
+                            outlineOpen={false}
+                            outlineItems={[]}
+                            onOutlineOpenChange={vi.fn()}
+                        />
+                    </I18nProvider>
+                </QueryClientProvider>
+            )
+
+            const result = render(renderWithState(0, false))
+            const viewport = result.container.querySelector<HTMLElement>('.chat-scroll-y')!
+
+            // Exhaust the 3 automatic underfill coverage pages while still underfilled (44px <= 750px).
+            for (let page = 1; page <= 3; page += 1) {
+                expect(onLoadMore).toHaveBeenCalledTimes(page)
+                expect(beforeApplyCallbacks[page - 1]?.(page)).toBe(true)
+                await act(async () => {
+                    resolvers[page - 1]({ kind: 'applied', historyVersion: page, hasMore: true, addedRenderableCount: 200 })
+                    await Promise.resolve()
+                })
+                result.rerender(renderWithState(page, false))
+            }
+
+            // Automatic underfill stays in tail mode and stops at the cap.
+            expect(onLoadMore).toHaveBeenCalledTimes(3)
+            expect(onViewModeChange).not.toHaveBeenCalledWith('history')
+
+            // User manually wheels up while the viewport is still underfilled (no native scroll event fires).
+            fireEvent.wheel(viewport, { deltaY: -120 })
+            expect(onLoadMore).toHaveBeenCalledTimes(4)
+            expect(onViewModeChange).toHaveBeenLastCalledWith('history')
+
+            // Page 4 fills the viewport and restores scroll position near the bottom.
+            expect(beforeApplyCallbacks[3]?.(4)).toBe(true)
+            viewportScrollHeight = 1_600
+            await act(async () => {
+                resolvers[3]({ kind: 'applied', historyVersion: 4, hasMore: true, addedRenderableCount: 200 })
+                await Promise.resolve()
+            })
+            result.rerender(renderWithState(4, false))
+            // A resulting browser scroll event at the restored bottom offset must not snap back to tail mode.
+            viewport.scrollTop = 850
+            fireEvent.scroll(viewport)
+
+            expect(onViewModeChange).toHaveBeenLastCalledWith('history')
+        } finally {
+            if (origClientHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'clientHeight', origClientHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'clientHeight')
+            }
+            if (origScrollHeight) {
+                Object.defineProperty(HTMLElement.prototype, 'scrollHeight', origScrollHeight)
+            } else {
+                Reflect.deleteProperty(HTMLElement.prototype, 'scrollHeight')
+            }
+        }
+    })
 })

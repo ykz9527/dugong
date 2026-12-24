@@ -1300,6 +1300,154 @@ describe('history view and older pagination', () => {
         await fetchOlderMessages(createApi(getMessages), id)
         expect(getMessages.mock.calls[1]?.[1]).toMatchObject({ beforeSeq: 8 })
     })
+
+    it('keeps older pages backfilled in tail mode when live SSE messages arrive', async () => {
+        const id = sessionId('tail-backfill-sse-preserves-older')
+        const makeRange = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => {
+            const seq = from + index
+            return makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 10 })
+        })
+        const inFlightOlder = deferred<MessagesResponse>()
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse(makeRange(1001, 1030), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 10_010,
+                nextBeforeSeq: 1001,
+                snapshotHeadAt: 10_300,
+                snapshotHeadSeq: 1030
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(801, 1000), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 8_010,
+                nextBeforeSeq: 801
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(601, 800), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 6_010,
+                nextBeforeSeq: 601
+            }))
+            .mockImplementationOnce(async () => await inFlightOlder.promise)
+            .mockResolvedValueOnce(beforeResponse(makeRange(201, 400), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 2_010,
+                nextBeforeSeq: 201
+            }))
+
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        await fetchOlderMessages(api, id)
+        await fetchOlderMessages(api, id)
+        expect(getMessageWindowState(id).messages).toHaveLength(430)
+
+        // Live SSE arrives while page 3 (beforeSeq: 601) is in flight: must not
+        // evict rows at the older edge and open a hole before page 3 lands.
+        const loadingPage3 = fetchOlderMessages(api, id)
+        await vi.waitFor(() => expect(getMessageWindowState(id).isLoadingMore).toBe(true))
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-1031', seq: 1031, at: 10_310 })])
+        inFlightOlder.resolve(beforeResponse(makeRange(401, 600), {
+            epoch: 1,
+            hasMore: true,
+            nextBeforeAt: 4_010,
+            nextBeforeSeq: 401
+        }))
+        await loadingPage3
+
+        // Subsequent live SSE in tail mode must not snap the backfilled 631-row
+        // window back down to VISIBLE_WINDOW_SIZE (400) and reset beforeSeq.
+        ingestIncomingMessages(id, [makeAgentMessage({ id: 'row-1032', seq: 1032, at: 10_320 })])
+
+        const state = getMessageWindowState(id)
+        expect(state.viewMode).toBe('tail')
+        expect(state.oldestSeq).toBe(401)
+        expect(state.newestSeq).toBe(1032)
+        expect(state.messages).toHaveLength(632)
+
+        await fetchOlderMessages(api, id)
+        expect(getMessages.mock.calls[4]?.[1]).toEqual({
+            beforeAt: 4_010,
+            beforeSeq: 401,
+            limit: 200
+        })
+    })
+
+    it('switches to history mode and ignores live SSE once older pagination evicts the tail', async () => {
+        const id = sessionId('older-evicts-tail-ignores-live-sse')
+        const makeRange = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => {
+            const seq = from + index
+            return makeAgentMessage({ id: `row-${seq}`, seq, at: seq * 10 })
+        })
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(latestResponse(makeRange(1001, 1030), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 10_010,
+                nextBeforeSeq: 1001,
+                snapshotHeadAt: 10_300,
+                snapshotHeadSeq: 1030
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(801, 1000), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 8_010,
+                nextBeforeSeq: 801
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(601, 800), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 6_010,
+                nextBeforeSeq: 601
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(401, 600), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 4_010,
+                nextBeforeSeq: 401
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(201, 400), {
+                epoch: 1,
+                hasMore: true,
+                nextBeforeAt: 2_010,
+                nextBeforeSeq: 201
+            }))
+            .mockResolvedValueOnce(beforeResponse(makeRange(1, 200), {
+                epoch: 1,
+                hasMore: false,
+                nextBeforeAt: 10,
+                nextBeforeSeq: 1
+            }))
+
+        const api = createApi(getMessages)
+        await syncTailMessages(api, id)
+        // Four older pages exceed OLDER_LOAD_WINDOW_SIZE (800), evicting the newest rows.
+        await fetchOlderMessages(api, id)
+        await fetchOlderMessages(api, id)
+        await fetchOlderMessages(api, id)
+        await fetchOlderMessages(api, id)
+
+        expect(getMessageWindowState(id).viewMode).toBe('history')
+        expect(getMessageWindowState(id).oldestSeq).toBe(201)
+        expect(getMessageWindowState(id).newestSeq).toBe(1000)
+
+        // Live SSE must not splice across the evicted 1001..1030 gap or reset beforeSeq.
+        ingestIncomingMessages(id, [
+            makeAgentMessage({ id: 'row-1031', seq: 1031, at: 10_310 }),
+            makeAgentMessage({ id: 'row-1032', seq: 1032, at: 10_320 })
+        ])
+
+        expect(getMessageWindowState(id).oldestSeq).toBe(201)
+        expect(getMessageWindowState(id).newestSeq).toBe(1000)
+
+        await fetchOlderMessages(api, id)
+        expect(getMessages.mock.calls[5]?.[1]).toEqual({
+            beforeAt: 2_010,
+            beforeSeq: 201,
+            limit: 200
+        })
+    })
 })
 
 describe('optimistic and queued-message operations', () => {

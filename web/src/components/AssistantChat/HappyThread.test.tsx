@@ -478,6 +478,8 @@ describe('top-triggered history loading', () => {
         expect(shouldContinueUnderfillCoverage({ ...base, hasMoreMessages: false })).toBe(false)
         expect(shouldContinueUnderfillCoverage({ ...base, pinToBottom: false })).toBe(false)
         expect(shouldContinueUnderfillCoverage({ ...base, atBottom: false })).toBe(false)
+        expect(shouldContinueUnderfillCoverage({ ...base, rawMessagesCount: 600 })).toBe(true)
+        expect(shouldContinueUnderfillCoverage({ ...base, rawMessagesCount: 601 })).toBe(false)
     })
 
     it('shows pull feedback at 16px and arms release loading at 64px', () => {
