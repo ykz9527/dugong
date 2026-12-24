@@ -27,9 +27,9 @@ export function GoalProgressRule(props: { done: number; total: number; className
 }
 
 /**
- * Pilot sidebar: each live goal as one row (title, state, done/total) over a
- * progress rule, with only the cards that are running or need the person
- * indented below. Waiting and done cards live on the goal page.
+ * Pilot sidebar: each live goal as one row (title, what it waits for,
+ * merged/total cards) over a progress rule; its unmerged cards indented
+ * below. The row opens the goal page: the lead conversation plus progress.
  */
 export function GoalSidebarSection(props: {
     views: GoalView[]
@@ -47,8 +47,7 @@ export function GoalSidebarSection(props: {
             </h3>
             {props.views.map((view) => {
                 const selected = props.selectedGoalId === view.goal.id
-                const shown = view.steps.filter((step) =>
-                    step.task && (step.state === 'running' || step.state === 'needs-you'))
+                const shown = view.cards.filter((card) => card.state !== 'merged')
                 return (
                     <div key={view.goal.id} className="flex flex-col">
                         <Link
@@ -70,14 +69,18 @@ export function GoalSidebarSection(props: {
                             }`}>
                                 {t(view.note.key, view.note.params)}
                             </span>
-                            <span className={`shrink-0 text-xs font-semibold tabular-nums ${selected ? 'opacity-75' : 'text-[var(--app-hint)]'}`}>
-                                {view.progress.done}/{view.progress.total}
-                            </span>
+                            {view.cards.length > 0 ? (
+                                <span className={`shrink-0 text-xs font-semibold tabular-nums ${selected ? 'opacity-75' : 'text-[var(--app-hint)]'}`}>
+                                    {view.merged}/{view.cards.length}
+                                </span>
+                            ) : null}
                         </Link>
-                        <GoalProgressRule done={view.progress.done} total={view.progress.total} className="ml-8 mr-3" />
+                        {view.cards.length > 0 ? (
+                            <GoalProgressRule done={view.merged} total={view.cards.length} className="ml-8 mr-3" />
+                        ) : null}
                         {shown.length > 0 ? (
                             <div className="flex flex-col pl-5">
-                                {shown.map((step, index) => props.renderTask(step.task!, index))}
+                                {shown.map((card, index) => props.renderTask(card.task, index))}
                             </div>
                         ) : null}
                     </div>

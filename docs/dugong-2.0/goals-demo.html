@@ -3,332 +3,617 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>目标 · demo</title>
+<title>目标 · 主对话 demo</title>
 <style>
 :root{
-  --white:#fff;--black:#0b0b0b;--g1:#f2f2f2;--g2:#dadada;--g3:#8f8f8f;--g4:#6b6b6b;--red:#d12a1e;
-  --ease:cubic-bezier(0.7,0,0.2,1);--dur:450ms;
+  --white:#fff;--black:#0b0b0b;--g1:#f2f2f2;--g2:#dadada;--g3:#8f8f8f;--g4:#6b6b6b;--red:#d12a1e;--green:#1f7a3a;
+  --ease:cubic-bezier(0.7,0,0.2,1);--ease-out:cubic-bezier(0.25,1,0.5,1);--dur:450ms;
 }
 *{box-sizing:border-box;margin:0;padding:0;border-radius:0}
-body{font-family:"Host Grotesk","Helvetica Neue",Arial,"PingFang SC","Noto Sans CJK SC",sans-serif;color:var(--black);background:var(--white);font-size:15px;letter-spacing:-0.005em}
-button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+html,body{height:100%}
+body{font-family:"Host Grotesk","Helvetica Neue",Arial,"PingFang SC","Noto Sans CJK SC",sans-serif;color:var(--black);background:var(--white);font-size:15px;letter-spacing:-0.005em;display:flex;flex-direction:column}
+button,input,textarea,select{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer}
 :focus-visible{outline:2px solid var(--red);outline-offset:2px}
-.top{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 16px;border-bottom:1px solid var(--black)}
-.top b{font-size:12px;font-weight:600}
-.pills{display:flex;flex-wrap:wrap;gap:6px}
-.pill{border:1px solid var(--g2);border-radius:999px;padding:4px 12px;font-size:13px}
+
+/* demo controls */
+.top{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:center;padding:8px 16px;border-bottom:1px solid var(--g2);font-size:13px}
+.top b{font-size:12px;font-weight:600;color:var(--g4);white-space:nowrap}
+.top .grp{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.pill{border:1px solid var(--g2);border-radius:999px;padding:3px 11px;font-size:13px;white-space:nowrap}
 .pill.on{background:var(--black);border-color:var(--black);color:var(--white)}
-.btn{border-radius:999px;padding:6px 16px;font-size:13px;font-weight:600;background:var(--black);color:var(--white);transition:background 300ms var(--ease)}
+
+/* buttons */
+.btn{border-radius:999px;padding:6px 16px;font-size:13px;font-weight:600;background:var(--black);color:var(--white);transition:background 300ms var(--ease);white-space:nowrap}
 .btn:hover{background:var(--red)}
 .btn.o{background:none;color:var(--black);border:1px solid var(--black)}
 .btn.o:hover{background:var(--black);color:var(--white)}
-.btn.q{background:none;color:var(--g4);padding:6px 8px;font-weight:600}
+.btn.q{background:none;color:var(--g4);padding:6px 8px}
 .btn.q:hover{color:var(--black)}
+.btn.s{padding:3px 12px;font-size:12px}
 .btn:disabled{opacity:.35;cursor:default}
-.app{display:grid;grid-template-columns:340px 1px 1fr;min-height:calc(100vh - 50px)}
+.btn:disabled:hover{background:var(--black)}
+.plus{width:36px;height:36px;border-radius:50%;background:var(--black);color:var(--white);font-size:22px;line-height:36px;text-align:center;transition:background 300ms var(--ease)}
+.plus:hover{background:var(--red)}
+
+/* app frame */
+.app{flex:1;min-height:0;display:grid;grid-template-columns:320px 1px 1fr}
 .rule{background:var(--black)}
-.side{padding:12px 0}
-.side h1{font-size:28px;font-weight:500;letter-spacing:-0.04em;padding:4px 16px 8px}
+.side{overflow:auto;padding:12px 0 40px}
+.sh{display:flex;align-items:center;justify-content:space-between;padding:4px 16px 8px}
+.sh h1{font-size:28px;font-weight:500;letter-spacing:-0.04em}
+.menu{position:absolute;right:16px;top:58px;background:var(--white);border:1px solid var(--black);z-index:20;min-width:200px;animation:pop var(--dur) var(--ease-out)}
+.menu button{display:block;width:100%;text-align:left;padding:10px 14px;border-top:1px solid var(--g2)}
+.menu button:first-child{border-top:0}
+.menu button:hover{background:var(--g1)}
+.menu small{display:block;font-size:12px;color:var(--g4)}
+@keyframes pop{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 .gh{display:flex;justify-content:space-between;font-size:12px;font-weight:600;padding:20px 16px 8px;color:var(--g4)}
-.gh.red{color:var(--red)}
-.row{display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid var(--g2);cursor:pointer;position:relative;transition:background var(--dur) var(--ease)}
+.row{display:flex;align-items:center;gap:10px;padding:10px 16px;border-top:1px solid var(--g2);cursor:pointer;transition:background var(--dur) var(--ease);width:100%;text-align:left}
 .row:hover{background:var(--g1)}
 .row.sel{background:var(--black);color:var(--white)}
-.row.sel .note,.row.sel .cnt{color:var(--g2)}
-.row.ind{padding-left:34px}
+.row.sel .note{color:var(--g2)}.row.sel .note.red{color:#ff8a80}
+.row.ind{padding-left:36px;font-size:14px}
 .row .t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .note{font-size:12px;font-weight:600;color:var(--g4);white-space:nowrap}
 .note.red{color:var(--red)}
-.cnt{font-size:12px;font-weight:600;color:var(--g4);font-variant-numeric:tabular-nums}
 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--g3)}
 .dot.k{background:var(--black)}.row.sel .dot.k{background:var(--white)}
 .dot.r{background:var(--red)}
 .dot.p{animation:pulse 1.6s ease-in-out infinite}
 @keyframes pulse{50%{opacity:.3}}
-.gicon{width:14px;height:14px;flex:none}
-.bar{height:1px;background:var(--g2);position:relative;margin:0 16px 0 34px}
-.bar i{position:absolute;left:0;top:-1px;height:3px;background:var(--black);transition:width var(--dur) var(--ease)}
-.main{padding:24px 32px 60px;max-width:860px;width:100%}
-.back{display:none}
-.eyebrow{font-size:12px;font-weight:600;color:var(--g4)}
-.eyebrow.red{color:var(--red)}
-.title{font-size:24px;font-weight:500;letter-spacing:-0.025em;margin:4px 0 4px}
-.sub{font-size:13px;color:var(--g4)}
-.actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 8px}
-.ruler{position:relative;margin:28px 0 8px;height:44px}
-.ruler .base{position:absolute;left:0;right:0;top:10px;height:1px;background:var(--g2)}
-.ruler .fill{position:absolute;left:0;top:9px;height:3px;background:var(--black);transition:width var(--dur) var(--ease)}
-.tick{position:absolute;top:4px;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--g4);font-variant-numeric:tabular-nums}
-.tick span{width:13px;height:13px;border-radius:50%;border:1px solid var(--g3);background:var(--white)}
-.tick.done span{background:var(--black);border-color:var(--black)}
-.tick.cur span{border:2px solid var(--black)}
-.tick.red span{border:2px solid var(--red)}.tick.red{color:var(--red)}
-.sec{font-size:12px;font-weight:600;margin:28px 0 8px;display:flex;justify-content:space-between;color:var(--g4)}
-.step{display:grid;grid-template-columns:24px 12px 1fr auto;gap:10px;align-items:start;padding:12px 0;border-top:1px solid var(--g2)}
-.step:last-child{border-bottom:1px solid var(--g2)}
-.step .n{font-size:12px;font-weight:600;color:var(--g4);padding-top:2px;font-variant-numeric:tabular-nums}
-.step .dot{margin-top:6px}
-.step .t{font-size:15px}
-.step .d{font-size:13px;color:var(--g4);margin-top:3px}
-.step .ctl{display:flex;gap:2px;align-items:center}
-.step input.tt{font:inherit;border:0;border-bottom:1px solid var(--g2);width:100%;padding:2px 0;background:none;color:inherit}
-.step input.tt:focus{outline:none;border-bottom-color:var(--black)}
-.step textarea{font:inherit;font-size:13px;color:var(--g4);border:0;border-bottom:1px solid var(--g2);width:100%;resize:vertical;margin-top:4px;background:none}
-.step textarea:focus{outline:none;border-bottom-color:var(--black);color:var(--black)}
-select{font:inherit;font-size:13px;border:0;border-bottom:1px solid var(--black);background:none;padding:2px 0;color:inherit}
-.ic{width:28px;height:28px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;color:var(--g4)}
-.ic:hover{background:var(--black);color:var(--white)}
-.ic:disabled{opacity:.25}
-.ic:disabled:hover{background:none;color:var(--g4)}
-.pending{border:1px solid var(--black);padding:12px 14px;margin-top:16px}
-.pending .eyebrow{color:var(--red)}
-.sim{margin-top:40px;border-top:1px solid var(--black);padding-top:12px}
-.sim .pills{margin-top:8px}
-.log{font-size:12px;color:var(--g4);margin-top:10px;line-height:1.7}
-.empty{color:var(--g4);font-size:14px;padding:40px 0}
-.console h2{font-size:12px;font-weight:600;color:var(--g4);margin:24px 0 8px}
-.cg{border-top:1px solid var(--g2);padding:12px 0;cursor:pointer}
-.cg:hover{background:var(--g1)}
-.cg .l1{display:flex;gap:10px;align-items:center}
-.cg .l1 .t{flex:1}
-.cg .bar{margin:10px 0 0 18px}
-.mini{display:flex;gap:4px;margin:8px 0 0 18px}
-.mini span{width:18px;height:3px;background:var(--g2)}
-.mini span.d{background:var(--black)}.mini span.c{background:var(--black);opacity:.4}.mini span.r{background:var(--red)}
+.tw{width:14px;flex:none;color:var(--g4);font-size:12px;text-align:center}
+
+.main{min-width:0;min-height:0;display:flex;flex-direction:column}
+.hdr{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--black);flex-wrap:wrap}
+.hdr .ti{flex:1;min-width:160px}
+.hdr .ti h2{font-size:17px;font-weight:500;letter-spacing:-0.02em}
+.hdr .ti .sub{font-size:12px;font-weight:600;color:var(--g4)}
+.sub.red{color:var(--red)}
+.back{display:none;font-size:20px;padding:0 6px 0 0}
+.empty{margin:auto;color:var(--g4);font-size:14px;text-align:center;padding:40px}
+
+/* goal page bodies */
+.body{flex:1;min-height:0;display:flex}
+.body.A .chatcol{flex:1;min-width:0}
+.body.A .vr{width:1px;background:var(--g2)}
+.body.A .prog{width:340px;flex:none;overflow:auto;padding:0 20px 40px}
+.body.B,.body.C{flex-direction:column}
+.body.B .strip{border-bottom:1px solid var(--g2);padding:0 20px;max-height:45%;overflow:auto}
+.body.B .chatcol,.body.C .chatcol{flex:1;min-height:0}
+.body.C .prog{flex:1;overflow:auto;padding:0 20px 40px;max-width:760px}
+.tabs{display:flex;gap:6px;padding:10px 20px;border-bottom:1px solid var(--g2)}
+.chatcol{display:flex;flex-direction:column}
+.chat{flex:1;overflow:auto;padding:20px 20px 12px;display:flex;flex-direction:column;gap:14px;max-width:760px;width:100%}
+.msg{max-width:92%;line-height:1.6;animation:post .9s cubic-bezier(0.2,0.7,0.2,1)}
+@keyframes post{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:none}}
+.msg.me{align-self:flex-end;background:var(--g1);padding:8px 12px}
+.msg.lead .who{font-size:12px;font-weight:600;color:var(--g4);margin-bottom:2px}
+.msg.sys{font-size:13px;color:var(--g4);display:flex;gap:8px;align-items:baseline;max-width:100%;border-top:1px solid var(--g2);padding-top:8px}
+.msg.sys .k{font-size:12px;font-weight:600;white-space:nowrap}
+.msg.sys.red .k{color:var(--red)}
+.msg ol,.msg ul{padding-left:20px}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.chip{border:1px solid var(--black);border-radius:999px;padding:4px 12px;font-size:13px;text-align:left}
+.chip:hover{background:var(--black);color:var(--white)}
+.composer{margin:0 20px 16px;border:1px solid var(--black);display:flex;align-items:flex-end;gap:8px;padding:8px 8px 8px 12px;max-width:720px;transition:border-color 300ms}
+.composer:focus-within{border-color:var(--red)}
+.composer textarea{flex:1;border:0;resize:none;outline:none;background:none;min-height:24px;max-height:120px;line-height:1.5}
+
+/* brief */
+.brief{border:1px solid var(--black);padding:14px 16px;margin-top:6px}
+.brief h4{font-size:12px;font-weight:600;color:var(--g4);margin:10px 0 2px}
+.brief h4:first-child{margin-top:0}
+.brief p{font-size:14px;line-height:1.55}
+.brief .ok{font-size:12px;font-weight:600;color:var(--g4);margin-top:10px}
+.grants{margin-top:12px;border-top:1px solid var(--g2)}
+.grant{display:flex;gap:10px;align-items:flex-start;padding:9px 0;border-bottom:1px solid var(--g2);cursor:pointer;width:100%;text-align:left}
+.grant .rd{width:14px;height:14px;border-radius:50%;border:1px solid var(--g3);flex:none;margin-top:3px}
+.grant.on .rd{border:4px solid var(--black)}
+.grant b{font-weight:600;font-size:14px}
+.grant span{display:block;font-size:12px;color:var(--g4);margin-top:1px}
+
+/* progress panel */
+.sec{font-size:12px;font-weight:600;margin:22px 0 6px;display:flex;justify-content:space-between;align-items:center;color:var(--g4)}
+.sec.red{color:var(--red)}
+.item{padding:10px 0;border-top:1px solid var(--g2);font-size:14px}
+.item:last-child{border-bottom:1px solid var(--g2)}
+.item .l1{display:flex;gap:8px;align-items:center}
+.item .l1 .t{flex:1;min-width:0}
+.item .d{font-size:12px;color:var(--g4);margin-top:3px;padding-left:16px}
+.item .acts{display:flex;gap:6px;margin-top:8px;padding-left:16px;flex-wrap:wrap}
+.item.need .t{font-weight:500}
+.ok-g{color:var(--green)}
+.meter{display:flex;gap:16px;font-size:12px;font-weight:600;color:var(--g4);margin-top:6px;font-variant-numeric:tabular-nums;flex-wrap:wrap}
+.meter b{color:var(--black);font-weight:600}
+.briefline{font-size:14px;line-height:1.5;padding:8px 0;border-top:1px solid var(--g2)}
+.stripbar{display:flex;gap:16px;align-items:center;padding:10px 0;flex-wrap:wrap;font-size:13px}
+.stripbar .cards{display:flex;gap:6px;flex-wrap:wrap}
+.cchip{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--g2);border-radius:999px;padding:2px 10px;font-size:12px}
+.cchip.red{border-color:var(--red);color:var(--red)}
+.grantline{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;padding:10px 0;border-top:1px solid var(--g2)}
+.grantline select{border:0;border-bottom:1px solid var(--black);background:none;padding:2px 0}
+
+/* dialog */
+.scrim{position:fixed;inset:0;background:rgba(11,11,11,.32);display:flex;align-items:center;justify-content:center;z-index:30;padding:16px}
+.dlg{background:var(--white);border:1px solid var(--black);width:min(520px,100%);max-height:100%;overflow:auto;padding:20px 22px;animation:pop var(--dur) var(--ease-out)}
+.dlg h3{font-size:24px;font-weight:500;letter-spacing:-0.025em;margin-bottom:14px}
+.seg{display:flex;gap:6px;margin-bottom:16px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:12px;font-weight:600;color:var(--g4);margin-bottom:4px}
+.field textarea,.field select,.field input{width:100%;border:0;border-bottom:1px solid var(--black);padding:4px 0;font-size:17px;background:none;outline:none;resize:none}
+.field textarea:focus,.field input:focus{border-bottom-color:var(--red)}
+.dlg .foot{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}
+.dlg .hint{font-size:13px;color:var(--g4);line-height:1.5}
+.check{display:flex;gap:8px;padding:8px 0;border-top:1px solid var(--g2);font-size:14px;align-items:center}
+
+/* console */
+.console{flex:1;overflow:auto;padding:20px}
+.console .sec,.console .crow{max-width:900px}
+.console h2{font-size:24px;font-weight:500;letter-spacing:-0.025em;margin-bottom:4px}
+.crow{border-top:1px solid var(--g2);padding:12px 0;max-width:900px}
+.crow .l1{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.crow .l1 .t{flex:1;min-width:180px;font-size:15px}
+.crow .needs{padding-left:18px;margin-top:6px}
+.crow .needs .n{display:flex;gap:8px;align-items:center;font-size:13px;padding:6px 0;flex-wrap:wrap}
+.crow .needs .n .tx{flex:1;min-width:180px}
+
+.toast{position:fixed;left:50%;top:56px;transform:translateX(-50%);background:var(--black);color:var(--white);font-size:13px;padding:8px 14px;z-index:40;animation:pop var(--dur) var(--ease-out);max-width:90vw}
+
 @media (max-width:760px){
-  .app{display:block}
-  .rule{display:none}
-  .app.detail .side{display:none}
-  .app:not(.detail) .main{display:none}
-  .main{padding:16px}
-  .back{display:inline-flex;margin-bottom:8px}
-  .step{grid-template-columns:20px 10px 1fr}
-  .step .ctl{grid-column:3;justify-content:flex-start}
+  .app{grid-template-columns:1fr}
+  .app>.rule{display:none}
+  .app.open .side{display:none}
+  .app:not(.open) .main{display:none}
+  .back{display:inline-block}
+  .hdr{padding:10px 14px}
+  .chat{padding:14px}
+  .composer{margin:0 12px 12px}
+  .body.C .prog{padding:0 14px 40px}
+  .tabs{padding:8px 14px}
+  .top{font-size:12px;flex-wrap:nowrap;overflow-x:auto;gap:12px}
+  .top .grp{flex-wrap:nowrap}
 }
 </style>
 </head>
 <body>
-<div class="top">
-  <b>demo · 示例数据</b>
-  <div class="pills" id="variants"></div>
-  <span class="sub" id="vdesc"></span>
-  <a class="sub" href="console.html" style="margin-left:auto">调度台 demo →</a>
-</div>
-<div class="app" id="app">
-  <div class="side" id="side"></div>
-  <div class="rule"></div>
-  <div class="main" id="main"></div>
-</div>
+<div class="top" id="top"></div>
+<div class="app" id="app"></div>
+<div id="layer"></div>
 <script>
-const DONE_WHEN={merged:'合并后算完',accepted:'接受交付单后算完',manual:'手动拖到完成'}
-const VARIANTS=[
-  {id:'A',label:'A 侧栏分组',desc:'目标是侧栏里的一组，卡缩进在下面，组头带进度线'},
-  {id:'B',label:'B 一行一个目标',desc:'侧栏里一个目标只占一行，卡收进目标页'},
-  {id:'C',label:'C 只放调度台',desc:'侧栏不变，卡后面写「目标 2/5」；目标总览在调度台'},
-]
-let variant='A', sel={type:'goal',id:'g1'}, log=[]
-const goals=[
-  {id:'g1',title:'报表导出支持 CSV 和定时发送',status:'active',steps:[
-    {t:'梳理现有导出代码，写方案',d:'列出改动点和风险，交一份方案',w:'accepted',s:'done'},
-    {t:'后端加 CSV 导出接口',d:'流式输出，大于 10 万行分批',w:'merged',s:'done'},
-    {t:'前端导出按钮和进度条',d:'按钮放在表格右上；导出中显示进度',w:'merged',s:'running'},
-    {t:'定时发送：每周一 9 点发邮件',d:'复用现有定时任务；失败重试一次',w:'merged',s:'waiting'},
-    {t:'文档和发布说明',d:'更新用户文档，写一段发布说明',w:'accepted',s:'waiting'},
-  ]},
-  {id:'g2',title:'登录页加图形验证码',status:'draft',steps:[
-    {t:'调研验证码方案，选一个',d:'比较 2–3 个库，说明取舍',w:'accepted',s:'waiting'},
-    {t:'后端生成和校验验证码',d:'连续失败 3 次后才要求验证码',w:'merged',s:'waiting'},
-    {t:'登录页接入验证码',d:'手机上也能看清、能刷新',w:'merged',s:'waiting'},
-  ],pendingNote:'助理拆好的草稿：改一改，点「开始」才会跑。'},
-  {id:'g3',title:'清理旧日志表',status:'paused',pause:'磁盘不够：机器剩 6.2G，工作区要 10G',steps:[
-    {t:'统计各日志表大小和最后写入时间',d:'只读，不删',w:'accepted',s:'done'},
-    {t:'写迁移：归档 90 天前的数据',d:'先导出到冷存储再删',w:'merged',s:'blocked'},
-    {t:'加每月自动归档',d:'',w:'merged',s:'waiting'},
-  ]},
-]
-const loose=[
-  {t:'首页首次加载慢',s:'review'},
-  {t:'问答：代理怎么配',s:'done'},
-]
-const $=s=>document.querySelector(s)
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))
-const g=id=>goals.find(x=>x.id===id)
-const counted=G=>G.steps.filter(s=>s.s!=='cancelled')
-const doneN=G=>counted(G).filter(s=>s.s==='done').length
-const cur=G=>G.steps.findIndex(s=>s.s!=='done'&&s.s!=='cancelled')
-function stepTone(s){return s==='done'?'':s==='running'?'k p':s==='queued'?'k':s==='review'||s==='blocked'?'r':''}
-function stepNote(s){return {done:'已完成',running:'在干活',queued:'排队中',review:'需要你 · 待审阅',blocked:'需要你 · 启动失败',waiting:'等前一张',cancelled:'已取消'}[s]}
-function goalState(G){
-  if(G.status==='draft')return{n:'草稿 · 未开始',tone:'',red:false}
-  if(G.status==='review')return{n:'待验收',tone:'r',red:true}
-  if(G.status==='done')return{n:'已验收',tone:'',red:false}
-  if(G.status==='cancelled')return{n:'已取消',tone:'',red:false}
-  if(G.status==='paused')return{n:'暂停 · '+(G.pause||'').split('：')[0],tone:'r',red:true}
-  const c=G.steps[cur(G)]
-  if(!c)return{n:'',tone:'',red:false}
-  if(c.s==='review'||c.s==='blocked')return{n:'需要你',tone:'r',red:true}
-  return{n:c.s==='queued'?'排队中':'在干活',tone:'k'+(c.s==='running'?' p':''),red:false}
+const S = {
+  entry: 'menu',          // menu | toggle
+  layout: 'A',            // A | B | C
+  view: 'session',        // session | console
+  sel: null,              // 'goal' | 'other' | 'task:<id>' | 'card:<id>'
+  open: false,            // phone: page open
+  tab: 'chat',            // layout C / phone
+  menu: false,
+  dialog: null,
+  toast: null,
+  goal: null,
+  expanded: true
 }
-const goalIcon='<svg class="gicon" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.3"><circle cx="7" cy="7" r="5.5"/><circle cx="7" cy="7" r="2"/></svg>'
-function pct(G){const n=counted(G).length;return n?doneN(G)/n*100:0}
+const narrow = () => matchMedia('(max-width:760px)').matches
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]))
 
-function renderVariants(){
-  $('#variants').innerHTML=VARIANTS.map(v=>`<button class="pill ${v.id===variant?'on':''}" data-v="${v.id}">${v.label}</button>`).join('')
-  $('#vdesc').textContent=VARIANTS.find(v=>v.id===variant).desc
-  document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>{variant=b.dataset.v;if(variant==='C'&&sel.type==='goal')sel={type:'console'};if(variant!=='C'&&sel.type==='console')sel={type:'goal',id:'g1'};render()})
-}
-function isSel(type,id,i){return sel.type===type&&sel.id===id&&(i===undefined||sel.i===i)}
-function goalRow(G,extraCls=''){
-  const st=goalState(G)
-  return `<div class="row ${isSel('goal',G.id)?'sel':''} ${extraCls}" data-goal="${G.id}">${goalIcon}<span class="t">${esc(G.title)}</span><span class="note ${st.red&&!isSel('goal',G.id)?'red':''}">${esc(st.n)}</span><span class="cnt">${doneN(G)}/${counted(G).length}</span></div>`
-}
-function cardRow(G,i,indent){
-  const s=G.steps[i]
-  const n=variant==='C'?`目标 ${i+1}/${G.steps.length}`:''
-  return `<div class="row ${indent?'ind':''} ${isSel('card',G.id,i)?'sel':''}" data-card="${G.id}:${i}"><span class="dot ${stepTone(s.s)}"></span><span class="t">${esc(s.t)}</span>${n?`<span class="note">${n}</span>`:''}</div>`
-}
-function looseRow(c,i){return `<div class="row ${isSel('loose','x',i)?'sel':''}" data-loose="${i}"><span class="dot ${stepTone(c.s)}"></span><span class="t">${esc(c.t)}</span></div>`}
-function renderSide(){
-  let h=`<h1>dugong</h1>`
-  const live=goals.filter(G=>G.status!=='cancelled'&&G.status!=='done')
-  if(variant==='A'){
-    h+=`<div class="gh"><span>目标</span><span>${live.length}</span></div>`
-    for(const G of live){
-      h+=goalRow(G)
-      h+=`<div class="bar"><i style="width:${pct(G)}%"></i></div>`
-      if(G.status!=='draft')G.steps.forEach((s,i)=>{if(s.s!=='done'&&s.s!=='cancelled'&&s.s!=='waiting')h+=cardRow(G,i,true)})
-    }
-    h+=`<div class="gh red"><span>需要你</span><span>1</span></div>`+looseRow(loose[0],0)
-    h+=`<div class="gh"><span>已完成</span><span>1</span></div>`+looseRow(loose[1],1)
-  }else if(variant==='B'){
-    h+=`<div class="gh"><span>目标</span><span>${live.length}</span></div>`
-    for(const G of live)h+=goalRow(G)
-    h+=`<div class="gh red"><span>需要你</span><span>1</span></div>`+looseRow(loose[0],0)
-    h+=`<div class="gh"><span>已完成</span><span>1</span></div>`+looseRow(loose[1],1)
-  }else{
-    h+=`<div class="row ${sel.type==='console'?'sel':''}" data-console="1">${goalIcon}<span class="t">调度台 · 目标</span><span class="cnt">${live.length}</span></div>`
-    const groups={red:[],k:[],done:[]}
-    for(const G of goals){if(G.status==='draft')continue;G.steps.forEach((s,i)=>{if(s.s==='review'||s.s==='blocked')groups.red.push([G,i]);else if(s.s==='running'||s.s==='queued')groups.k.push([G,i]);else if(s.s==='done')groups.done.push([G,i])})}
-    h+=`<div class="gh red"><span>需要你</span><span>${groups.red.length+1}</span></div>`+groups.red.map(([G,i])=>cardRow(G,i)).join('')+looseRow(loose[0],0)
-    h+=`<div class="gh"><span>在干活</span><span>${groups.k.length}</span></div>`+groups.k.map(([G,i])=>cardRow(G,i)).join('')
-    h+=`<div class="gh"><span>已完成</span><span>${groups.done.length+1}</span></div>`+groups.done.map(([G,i])=>cardRow(G,i)).join('')+looseRow(loose[1],1)
+const GRANTS = [
+  { n: 1, name: '① 只开卡', desc: '开卡、给卡发消息、答卡的提问。每次合并、每次部署都找你。' },
+  { n: 2, name: '② 能合并', desc: '再加：CI 绿且自审过的 PR 自己合并到 dugong 的 main。每次部署找你。' },
+  { n: 3, name: '③ 能合并能部署', desc: '再加：自己点一键部署到 37.1。改到数据库结构、鉴权、部署流水线时仍然找你。' }
+]
+const OTHER_TASKS = [
+  { id: 't1', title: '修手机上会话列表跳动', note: '运行中', dot: 'k p' },
+  { id: 't2', title: '升级依赖到最新版', note: '待审阅', dot: 'r' }
+]
+
+function newGoal(text, repo, machine) {
+  return {
+    title: text.length > 26 ? text.slice(0, 26) + '…' : text,
+    text, repo, machine,
+    status: 'align',         // align | brief | run | paused | review | done
+    grant: 2,
+    brief: null,
+    chat: [{ who: 'me', text }],
+    cards: [], needs: [], log: [], deploys: 0,
+    step: 0, wakes: 1, waiting: false
   }
-  $('#side').innerHTML=h
-  document.querySelectorAll('[data-goal]').forEach(e=>e.onclick=()=>{sel={type:'goal',id:e.dataset.goal};open()})
-  document.querySelectorAll('[data-card]').forEach(e=>e.onclick=()=>{const[id,i]=e.dataset.card.split(':');sel={type:'card',id,i:+i};open()})
-  document.querySelectorAll('[data-loose]').forEach(e=>e.onclick=()=>{sel={type:'loose',id:'x',i:+e.dataset.loose};open()})
-  document.querySelectorAll('[data-console]').forEach(e=>e.onclick=()=>{sel={type:'console'};open()})
 }
-function open(){$('#app').classList.add('detail');render()}
-const backBtn=`<button class="btn q back" onclick="document.getElementById('app').classList.remove('detail');render()">← 列表</button>`
 
-function ruler(G){
-  const n=G.steps.length
-  const c=cur(G)
-  const fillTo=n<=1?0:Math.max(0,(doneN(G)>0?(Math.min(c<0?n-1:c,n-1))/(n-1)*100:0))
-  return `<div class="ruler"><div class="base"></div><div class="fill" style="width:${G.status==='draft'?0:fillTo}%"></div>${G.steps.map((s,i)=>{
-    const left=n===1?50:i/(n-1)*100
-    const cls=s.s==='done'?'done':(i===c&&G.status!=='draft')?((s.s==='review'||s.s==='blocked'||G.status==='paused')?'red':'cur'):''
-    return `<div class="tick ${cls}" style="left:${left}%"><span></span>${i+1}</div>`}).join('')}</div>`
+/* ---------- the script: what happens after you confirm ---------- */
+const card = (id) => S.goal.cards.find((c) => c.id === id)
+function lead(html) { S.goal.chat.push({ who: 'lead', html }) }
+function sys(k, text, red) { S.goal.chat.push({ who: 'sys', k, text, red }) }
+function need(n) { S.goal.needs.push(n); S.goal.waiting = true; toast('推送：' + n.title) }
+function wake() { S.goal.wakes++ }
+
+function mergeOrAsk(c, then) {
+  const g = S.goal
+  if (g.grant >= 2) {
+    c.state = 'merged'; c.note = 'PR #' + c.pr + ' 已合并'
+    sys('合并', 'PR #' + c.pr + ' CI 绿、自审过，主对话已合并（授权②）')
+    then && then()
+  } else {
+    c.state = 'review'; c.note = 'PR #' + c.pr + ' 等你合并'
+    need({ id: 'merge' + c.id, title: '合并 PR #' + c.pr, detail: c.title + ' · CI 绿 · 自审过', acts: [['合并', () => { c.state = 'merged'; c.note = 'PR #' + c.pr + ' 已合并'; sys('合并', '你合并了 PR #' + c.pr); then && then() }], ['先不', () => sys('你', '先不合并 #' + c.pr + '，主对话会等你说话')]] })
+  }
 }
-function renderGoal(G){
-  const st=goalState(G), draft=G.status==='draft', c=cur(G)
-  let a=''
-  if(draft)a=`<button class="btn" id="go">开始</button><button class="btn o" id="addStep">+ 加一张卡</button><button class="btn q" id="cancelG">删掉草稿</button>`
-  else if(G.status==='active')a=`<button class="btn o" id="pause">暂停</button><button class="btn q" id="cancelG">取消目标</button>`
-  else if(G.status==='paused')a=`<button class="btn" id="resume">继续</button><button class="btn q" id="cancelG">取消目标</button>`
-  else if(G.status==='review')a=`<button class="btn" id="accept">验收</button><button class="btn o" id="reopen">还没完，加一张卡</button>`
-  let h=backBtn+`<div class="eyebrow ${st.red?'red':''}">目标 · ${esc(st.n)}</div><div class="title">${esc(G.title)}</div>
-  <div class="sub">${doneN(G)} / ${counted(G).length} 张做完${G.status==='paused'?' · '+esc(G.pause):''}</div>`
-  if(G.pendingNote&&draft)h+=`<div class="pending"><div class="eyebrow">草稿</div><div style="font-size:14px;margin-top:4px">${esc(G.pendingNote)}</div></div>`
-  if(G.proposal)h+=`<div class="pending"><div class="eyebrow">助理想改</div><div style="font-size:14px;margin:4px 0 10px">${esc(G.proposal)}</div><button class="btn" id="okProp">确认</button> <button class="btn q" id="noProp">不改</button></div>`
-  h+=`<div class="actions">${a}</div>`+ruler(G)
-  h+=`<div class="sec"><span>卡</span><span>做完才放行下一张</span></div><div>`
-  G.steps.forEach((s,i)=>{
-    const locked=!draft&&s.s!=='waiting'
-    const note=draft?'':stepNote(s.s)
-    const red=s.s==='review'||s.s==='blocked'
-    if(draft){
-      h+=`<div class="step"><div class="n">${i+1}</div><span class="dot"></span><div><input class="tt" data-i="${i}" value="${esc(s.t)}"><textarea rows="2" data-d="${i}">${esc(s.d)}</textarea>
-      <div style="margin-top:6px"><select data-w="${i}">${Object.entries(DONE_WHEN).map(([k,v])=>`<option value="${k}" ${k===s.w?'selected':''}>${v}</option>`).join('')}</select></div></div>
-      <div class="ctl"><button class="ic" data-up="${i}" ${i===0?'disabled':''} title="上移">↑</button><button class="ic" data-dn="${i}" ${i===G.steps.length-1?'disabled':''} title="下移">↓</button><button class="ic" data-rm="${i}" title="删掉">×</button></div></div>`
-    }else{
-      h+=`<div class="step"><div class="n">${i+1}</div><span class="dot ${stepTone(s.s)}"></span><div><div class="t" style="${s.s==='cancelled'?'text-decoration:line-through;color:var(--g4)':''}">${esc(s.t)}</div><div class="d">${DONE_WHEN[s.w]}${s.d?' · '+esc(s.d):''}</div></div>
-      <div class="ctl"><span class="note ${red?'red':''}">${note}</span>${!locked?`<button class="ic" data-up="${i}" title="上移" ${i===0||G.steps[i-1].s!=='waiting'?'disabled':''}>↑</button><button class="ic" data-dn="${i}" title="下移" ${i===G.steps.length-1?'disabled':''}>↓</button>`:''}</div></div>`
+function deployOrAsk(prs, then) {
+  const g = S.goal
+  const run = () => {
+    g.deploys++
+    sys('部署', '部署 ' + prs + ' 到 37.1：构建 → 预演 → 换上 → 观察 15 分钟，无报错')
+    then && then()
+  }
+  if (g.grant >= 3) { sys('部署', '主对话点了一键部署（授权③）'); run() }
+  else need({ id: 'deploy' + prs, title: '部署 ' + prs + ' 到 37.1', detail: '只改了网页和 hub 路由，不碰数据库结构', acts: [['部署', run], ['先不', () => sys('你', '先不部署，合并的改动留在 main 上')]] })
+}
+
+const SCRIPT = [
+  () => {
+    const g = S.goal
+    g.cards.push({ id: 'c1', title: '调度台加「本周额度」列', state: 'running', note: '运行中' })
+    g.cards.push({ id: 'c2', title: '额度到 80% 推送给本人', state: 'running', note: '运行中' })
+    lead('按说明拆了三件事。先开两张并行：<br>1. 调度台加「本周额度」列<br>2. 额度到 80% 推送给本人<br>第三件（设置里能关提醒）要改推送那块，等第 2 张合并后再开，免得冲突。')
+  },
+  () => {
+    const g = S.goal; wake()
+    const c = card('c1'); c.pr = 201
+    sys('叫醒', '卡 1 一轮结束，PR #201 CI 绿，自审过')
+    lead('看过 #201 的改动和截图，和说明里的验收第 1 条一致。')
+    mergeOrAsk(c)
+  },
+  () => {
+    const g = S.goal; wake()
+    sys('叫醒', '卡 2 在提问：「本周已推过一次，又跌回 79% 再涨到 80%，要不要再推？」')
+    lead('说明写了「一周最多提醒一次」，替你答了：不再推。')
+    sys('代答', '卡 2 · 不再推（依据：说明「怎么验收」第 2 条）')
+  },
+  () => {
+    const g = S.goal; wake()
+    const c = card('c2'); c.state = 'needs'; c.note = '等权限'
+    sys('叫醒', '卡 2 在等权限：往工作区外的 ~/.dugong/settings.json 写测试数据', true)
+    lead('这个超出我能答的范围（工作区外写文件），交给你。建议拒绝，我让它改用临时目录。')
+    need({ id: 'perm2', title: '卡 2 想写工作区外的文件', detail: '~/.dugong/settings.json · 主对话建议：拒绝，改用临时目录', acts: [['拒绝', () => { c.state = 'running'; c.note = '运行中'; sys('你', '拒绝了；主对话让卡 2 改用临时目录') }], ['允许', () => { c.state = 'running'; c.note = '运行中'; sys('你', '允许了这一次') }]] })
+  },
+  () => {
+    const g = S.goal; wake()
+    const c = card('c2'); c.pr = 202
+    sys('叫醒', '卡 2 一轮结束，PR #202 CI 绿，自审过')
+    mergeOrAsk(c, () => {
+      g.cards.push({ id: 'c3', title: '设置里能关额度提醒', state: 'running', note: '运行中' })
+      lead('#202 合并了，开第 3 张：设置里能关额度提醒。')
+      if (card('c1').state === 'merged') deployOrAsk('#201 #202', () => sys('部署', '37.1 已是新版本'))
+    })
+  },
+  () => {
+    const g = S.goal; wake()
+    const c = card('c3'); c.pr = 203
+    sys('叫醒', '卡 3 的 PR #203 CI 红：设置页测试没过', true)
+    lead('看了失败的测试，是新开关缺了默认值。已经让卡 3 补上再跑。')
+    sys('发给卡 3', '「设置项缺默认值导致 SettingsPage 测试失败，补默认值 true 后重跑测试」')
+  },
+  () => {
+    const g = S.goal; wake()
+    const c = card('c3')
+    sys('叫醒', '卡 3 修好了，PR #203 CI 绿，自审过')
+    mergeOrAsk(c, () => deployOrAsk('#203', () => {
+      g.cards.push({ id: 'c4', title: '顺手：删掉旧的额度卡片代码', state: 'running', note: '运行中' })
+      lead('部署后看了 15 分钟日志，没有报错。另开了一张小卡删旧代码，不影响验收。')
+    }))
+  },
+  () => {
+    const g = S.goal; wake()
+    g.status = 'review'
+    lead('说明里的三条验收都做到了：<ol><li>调度台能看到每个人本周额度（#201，37.1 已上线）</li><li>到 80% 推一次给本人，一周最多一次（#202）</li><li>设置里能关（#203）</li></ol>改成了「待你验收」。还有一张清理卡在跑，你点完成时可以选停掉或留着。')
+    need({ id: 'accept', title: '目标待你验收', detail: '3 条验收都做到了 · 1 张清理卡还在跑', acts: [['完成', () => openFinish()]], keep: true })
+  }
+]
+
+function next() {
+  const g = S.goal
+  if (!g || g.status !== 'run' || g.waiting || g.step >= SCRIPT.length) return
+  SCRIPT[g.step++]()
+  render()
+}
+function resolveNeed(id, i) {
+  const g = S.goal
+  const n = g.needs.find((x) => x.id === id)
+  if (!n) return
+  const act = n.acts[i][1]
+  if (!n.keep) { g.needs = g.needs.filter((x) => x !== n); g.waiting = g.needs.some((x) => !x.keep) }
+  act()
+  render()
+}
+
+/* ---------- user actions ---------- */
+function toast(t) { S.toast = t; clearTimeout(toast.h); toast.h = setTimeout(() => { S.toast = null; render() }, 2600) }
+
+function openPlus() {
+  if (S.entry === 'menu') { S.menu = !S.menu; render(); return }
+  S.dialog = { kind: 'new', mode: 'goal' }; render()
+}
+function createGoal() {
+  const text = document.getElementById('gtext').value.trim() || '调度台能看到每个人这周的额度用量，快用完时提醒本人'
+  const repo = document.getElementById('grepo').value
+  const machine = document.getElementById('gmach').value
+  S.goal = newGoal(text, repo, machine)
+  S.dialog = null; S.sel = 'goal'; S.open = true; S.view = 'session'; S.tab = 'chat'
+  render()
+  setTimeout(() => {
+    lead('先对齐三件事，一句话回答就行：<ol><li>「快用完」按什么算？</li><li>提醒发给谁？</li><li>有没有不能动的地方？</li></ol>')
+    S.goal.chips = ['按每周额度到 80% 算；只提醒本人；别动读取额度那块代码']
+    render()
+  }, 500)
+}
+function send(text) {
+  const g = S.goal
+  if (!g || !text.trim()) return
+  g.chat.push({ who: 'me', text })
+  g.chips = null
+  if (g.status === 'align') {
+    g.status = 'brief'
+    g.brief = {
+      goal: '调度台能看到每个人本周的额度用量；用到 80% 时提醒本人。',
+      accept: '1. 调度台每人一行显示本周已用 / 总额度，37.1 上能看到。2. 到 80% 推送一次给本人，一周最多一次。3. 设置里能关掉这个提醒。',
+      dont: '不改读取额度的代码（hub/src/usage/）；不加新的数据库表；不碰别人的会话。'
     }
+    setTimeout(() => { lead('说明写好了，在下面。没问题就确认，顺便选一下授权；确认前我不开卡。'); render() }, 400)
+  } else if (g.status === 'done') {
+    // closed; composer hidden
+  } else {
+    wake()
+    setTimeout(() => { lead('收到。这条和说明不冲突，按它调整；要改说明的话我会先挂一条待确认的修改。'); render() }, 400)
+  }
+  render()
+}
+function confirmBrief() {
+  const g = S.goal
+  g.status = 'run'; g.briefAt = '12-24 15:02'
+  sys('确认', '你确认了目标说明 · 授权 ' + GRANTS[g.grant - 1].name)
+  render()
+  setTimeout(next, 600)
+}
+function setGrant(n) {
+  const g = S.goal; if (!g) return
+  if (g.grant === n) return
+  g.grant = n
+  if (g.status !== 'align' && g.status !== 'brief') { sys('授权', '你把授权改成 ' + GRANTS[n - 1].name + '，立刻生效'); toast('授权已改成 ' + GRANTS[n - 1].name) }
+  render()
+}
+function pauseGoal() {
+  const g = S.goal
+  if (g.status === 'paused') { g.status = g.prev; sys('继续', '你让目标继续') }
+  else { g.prev = g.status; g.status = 'paused'; sys('暂停', '你暂停了目标：不叫醒主对话、不开卡、授权暂不生效') }
+  render()
+}
+function openFinish() { S.dialog = { kind: 'finish', choice: 'stop' }; render() }
+function finish() {
+  const g = S.goal
+  const running = g.cards.filter((c) => c.state === 'running')
+  for (const c of running) {
+    if (S.dialog.choice === 'stop') { c.state = 'stopped'; c.note = '已停' }
+    else { c.state = 'left'; c.note = '已脱离目标' }
+  }
+  g.needs = []; g.waiting = false; g.status = 'done'; g.doneAt = '12-24 16:40'
+  sys('完成', '你点了完成：目标达成，主对话归档，授权失效')
+  S.dialog = null
+  render()
+}
+function reopen() {
+  const g = S.goal
+  g.status = 'run'; g.grant = 1; g.step = SCRIPT.length
+  sys('重开', '你重新打开了目标；授权回到 ①，要你重选')
+  lead('接着聊。这次要做什么？')
+  render()
+}
+function reset() { S.goal = null; S.sel = null; S.open = false; S.dialog = null; S.menu = false; render() }
+
+/* ---------- render ---------- */
+function goalState(g) {
+  if (!g) return null
+  const running = g.cards.filter((c) => c.state === 'running').length
+  const needs = g.needs.filter((n) => !n.keep).length
+  if (g.status === 'align') return { word: '对齐中', dot: 'k p' }
+  if (g.status === 'brief') return { word: '待你确认说明', dot: 'r', red: true }
+  if (g.status === 'paused') return { word: '已暂停', dot: '' }
+  if (g.status === 'done') return { word: '已完成', dot: '' }
+  if (g.status === 'review') return { word: '待你验收', dot: 'r', red: true }
+  if (needs) return { word: '需要你 · ' + needs, dot: 'r', red: true }
+  return { word: '推进中 · ' + running + ' 张在跑', dot: 'k p' }
+}
+
+function renderTop() {
+  const p = (key, val, label) => `<button class="pill ${S[key] === val ? 'on' : ''}" onclick="S.${key}='${val}';S.menu=false;render()">${label}</button>`
+  document.getElementById('top').innerHTML = `
+    <div class="grp"><b>+ 号入口</b>${p('entry', 'menu', '甲 · 弹菜单')}${p('entry', 'toggle', '乙 · 新建窗里切换')}</div>
+    <div class="grp"><b>目标页</b>${p('layout', 'A', 'A · 右侧进展')}${p('layout', 'B', 'B · 顶部进展条')}${p('layout', 'C', 'C · 对话/进展两页')}</div>
+    <div class="grp"><b>看</b>${p('view', 'session', '会话页')}${p('view', 'console', '调度台')}</div>
+    <button class="btn q s" onclick="reset()">重来</button>`
+}
+
+function renderSide() {
+  const g = S.goal, st = goalState(g)
+  let goals = ''
+  if (g) {
+    goals += `<button class="row ${S.sel === 'goal' && S.view === 'session' ? 'sel' : ''}" onclick="S.sel='goal';S.open=true;S.view='session';render()">
+      <span class="tw" onclick="event.stopPropagation();S.expanded=!S.expanded;render()">${S.expanded ? '−' : '+'}</span>
+      <span class="dot ${st.dot}"></span><span class="t">${esc(g.title)}</span><span class="note ${st.red ? 'red' : ''}">${st.word}</span></button>`
+    if (S.expanded) for (const c of g.cards) {
+      goals += `<button class="row ind ${S.sel === 'card:' + c.id ? 'sel' : ''}" onclick="S.sel='card:${c.id}';S.open=true;S.view='session';render()"><span class="dot ${dotFor(c)}"></span><span class="t">${esc(c.title)}</span><span class="note ${c.state === 'needs' ? 'red' : ''}">${c.note}</span></button>`
+    }
+  }
+  goals += `<button class="row ${S.sel === 'other' ? 'sel' : ''}" onclick="S.sel='other';S.open=true;S.view='session';render()"><span class="tw">+</span><span class="dot k p"></span><span class="t">示例：cokep 登录页改版</span><span class="note">推进中 · 1 张在跑</span></button>`
+  const tasks = OTHER_TASKS.map((t) => `<button class="row ${S.sel === 'task:' + t.id ? 'sel' : ''}" onclick="S.sel='task:${t.id}';S.open=true;S.view='session';render()"><span class="dot ${t.dot}"></span><span class="t">${t.title}</span><span class="note ${t.dot === 'r' ? 'red' : ''}">${t.note}</span></button>`).join('')
+  const menu = S.menu ? `<div class="menu">
+      <button onclick="S.menu=false;S.dialog={kind:'new',mode:'task'};render()">新建任务<small>一张卡，一次会话</small></button>
+      <button onclick="S.menu=false;S.dialog={kind:'new',mode:'goal'};render()">新建目标<small>先和主对话谈清楚，它来开卡</small></button>
+    </div>` : ''
+  return `<aside class="side" style="position:relative">
+    <div class="sh"><h1>dugong</h1><button class="plus" title="新建" onclick="openPlus()">+</button></div>${menu}
+    <div class="gh"><span>目标</span><span>${g ? 2 : 1}</span></div>${goals}
+    <div class="gh"><span>任务</span><span>${OTHER_TASKS.length}</span></div>${tasks}
+  </aside>`
+}
+function dotFor(c) {
+  return { running: 'k p', review: 'r', needs: 'r', merged: '', stopped: '', left: '' }[c.state] ?? ''
+}
+
+function briefBlock(g, inChat) {
+  if (!g.brief) return ''
+  const b = g.brief
+  const grants = GRANTS.map((x) => `<button class="grant ${g.grant === x.n ? 'on' : ''}" onclick="setGrant(${x.n})"><span class="rd"></span><div><b>${x.name}${x.n === 2 ? '（建议）' : ''}</b><span>${x.desc}</span></div></button>`).join('')
+  const tail = g.status === 'brief'
+    ? `<div class="grants">${grants}</div><div class="foot" style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px"><button class="btn q" onclick="document.querySelector('.composer textarea').focus()">要改</button><button class="btn" onclick="confirmBrief()">确认说明</button></div>`
+    : `<div class="ok">${g.briefAt ? '已确认 · ' + g.briefAt : ''}</div>`
+  return `<div class="brief"><h4>要达成什么</h4><p>${b.goal}</p><h4>怎么验收</h4><p>${b.accept}</p><h4>不能动什么</h4><p>${b.dont}</p>${inChat ? tail : ''}</div>`
+}
+
+function renderChat(g) {
+  const items = g.chat.map((m) => {
+    if (m.who === 'me') return `<div class="msg me">${esc(m.text)}</div>`
+    if (m.who === 'sys') return `<div class="msg sys ${m.red ? 'red' : ''}"><span class="k">${m.k}</span><span>${esc(m.text)}</span></div>`
+    return `<div class="msg lead"><div class="who">主对话</div>${m.html}</div>`
   })
-  h+=`</div>`
-  if(!draft&&G.status!=='done'&&G.status!=='cancelled'){
-    const cs=G.steps[c]
-    h+=`<div class="sim"><div class="eyebrow">模拟（demo 专用）· 第 ${c+1} 张</div><div class="pills">
-      <button class="pill" id="s-review" ${!cs||cs.s!=='running'?'disabled':''}>一轮跑完 → 待审阅</button>
-      <button class="pill" id="s-done" ${!cs||cs.s!=='review'?'disabled':''}>${cs?(cs.w==='merged'?'合并 PR':cs.w==='accepted'?'接受交付单':'拖到完成'):'—'}</button>
-      <button class="pill" id="s-disk" ${!cs||G.status!=='active'?'disabled':''}>启动失败：磁盘不够</button>
-      <button class="pill" id="s-quota" ${!cs||G.status!=='active'?'disabled':''}>额度用完</button>
-      <button class="pill" id="s-cap" ${!cs||G.status!=='active'?'disabled':''}>全局已跑满 3 张</button>
-      <button class="pill" id="s-prop">助理提议加一张卡</button>
-    </div><div class="log">${log.slice(-6).map(esc).join('<br>')}</div></div>`
+  // brief card sits in the chat after the message that produced it, until confirmed
+  if (g.status === 'brief') items.push(`<div class="msg lead" style="max-width:100%">${briefBlock(g, true)}</div>`)
+  if (g.chips) items.push(`<div class="chips">${g.chips.map((c) => `<button class="chip" onclick="send(this.textContent)">${esc(c)}</button>`).join('')}</div>`)
+  if (g.status === 'run' && !g.waiting && g.step < SCRIPT.length) items.push(`<div><button class="btn o s" onclick="next()">快进到下一件事 ▸</button></div>`)
+  if (g.status === 'run' && g.waiting) items.push(`<div class="msg sys red"><span class="k">等你</span><span>${esc(g.needs.filter((n) => !n.keep).map((n) => n.title).join('；'))}</span></div>`)
+  const composer = g.status === 'done'
+    ? `<div class="composer" style="border-color:var(--g2);justify-content:space-between;align-items:center"><span class="note">目标已完成，主对话已归档</span><button class="btn o s" onclick="reopen()">重新打开</button></div>`
+    : `<div class="composer"><textarea rows="1" placeholder="${g.status === 'align' ? '回答它，或补充目标' : '和主对话说'}" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send(this.value)}"></textarea><button class="btn s" onclick="send(this.previousElementSibling.value)">发送</button></div>`
+  return `<div class="chatcol"><div class="chat" id="chat">${items.join('')}</div>${composer}</div>`
+}
+
+function needsBlock(g) {
+  if (!g.needs.length) return ''
+  return `<div class="sec red"><span>需要你</span><span>${g.needs.length}</span></div>` + g.needs.map((n) => `
+    <div class="item need"><div class="l1"><span class="dot r"></span><span class="t">${esc(n.title)}</span></div>
+    <div class="d">${esc(n.detail)}</div>
+    <div class="acts">${n.acts.map((a, i) => `<button class="btn s ${i ? 'o' : ''}" onclick="resolveNeed('${n.id}',${i})">${a[0]}</button>`).join('')}</div></div>`).join('')
+}
+function cardsBlock(g) {
+  const merged = g.cards.filter((c) => c.state === 'merged').length
+  return `<div class="sec"><span>任务卡</span><span>${merged} / ${g.cards.length} 已合并</span></div>` +
+    (g.cards.length ? g.cards.map((c) => `<div class="item"><div class="l1"><span class="dot ${dotFor(c)}"></span><span class="t">${esc(c.title)}</span><span class="note ${c.state === 'needs' ? 'red' : c.state === 'merged' ? 'ok-g' : ''}">${c.note}</span></div></div>`).join('')
+      : `<div class="item note">说明确认后主对话开卡</div>`)
+}
+function grantBlock(g) {
+  if (g.status === 'align' || g.status === 'brief') return ''
+  const dis = g.status === 'done' ? 'disabled' : ''
+  return `<div class="sec"><span>授权</span><span>${g.status === 'paused' ? '暂停中，不生效' : g.status === 'done' ? '已失效' : '只在本目标、dugong 仓库'}</span></div>
+    <div class="grantline"><select ${dis} onchange="setGrant(+this.value)">${GRANTS.map((x) => `<option value="${x.n}" ${g.grant === x.n ? 'selected' : ''}>${x.name}</option>`).join('')}</select>
+    <button class="btn o s" ${dis} onclick="pauseGoal()">${g.status === 'paused' ? '继续' : '暂停'}</button></div>`
+}
+function meterBlock(g) {
+  return `<div class="meter"><span>卡 <b>${g.cards.length}</b> / 12</span><span>今天叫醒 <b>${g.wakes}</b> / 60</span><span>部署 <b>${g.deploys}</b></span></div>`
+}
+function progressPanel(g) {
+  const finishBtn = g.status === 'review' || g.status === 'run' || g.status === 'paused'
+    ? `<div style="margin-top:22px"><button class="btn ${g.status === 'review' ? '' : 'o'}" onclick="openFinish()">完成目标</button></div>` : ''
+  return needsBlock(g) + cardsBlock(g) + grantBlock(g) +
+    (g.brief && g.status !== 'brief' ? `<div class="sec"><span>目标说明</span></div>${briefBlock(g, false)}` : '') +
+    `<div class="sec"><span>用量</span></div>${meterBlock(g)}` + finishBtn
+}
+function stripPanel(g) {
+  const needs = g.needs.length ? needsBlock(g) : ''
+  const cards = g.cards.map((c) => `<span class="cchip ${c.state === 'needs' ? 'red' : ''}"><span class="dot ${dotFor(c)}"></span>${esc(c.title)} · ${c.note}</span>`).join('')
+  const brief = g.brief ? `<div class="briefline"><b style="font-size:12px;font-weight:600;color:var(--g4)">目标说明</b> ${g.brief.goal}${S.stripMore ? '<br>' + g.brief.accept + '<br>不能动：' + g.brief.dont : ''} <button class="btn q s" onclick="S.stripMore=!S.stripMore;render()">${S.stripMore ? '收起' : '全文'}</button></div>` : ''
+  const finishBtn = g.status === 'review' || g.status === 'run' || g.status === 'paused' ? `<button class="btn s ${g.status === 'review' ? '' : 'o'}" onclick="openFinish()">完成目标</button>` : ''
+  const grant = g.status !== 'align' && g.status !== 'brief' ? `<select style="border:0;border-bottom:1px solid var(--black);background:none" ${g.status === 'done' ? 'disabled' : ''} onchange="setGrant(+this.value)">${GRANTS.map((x) => `<option value="${x.n}" ${g.grant === x.n ? 'selected' : ''}>${x.name}</option>`).join('')}</select>` : ''
+  return `<div class="strip">${needs}<div class="stripbar"><div class="cards">${cards || '<span class="note">说明确认后主对话开卡</span>'}</div><span style="flex:1"></span>${grant}${finishBtn}</div>${brief}<div style="padding-bottom:10px">${meterBlock(g)}</div></div>`
+}
+
+function renderMain() {
+  if (S.view === 'console') return `<section class="main"><div class="hdr"><button class="back" onclick="S.open=false;render()">←</button><div class="ti"><h2>调度台</h2></div></div>${renderConsole()}</section>`
+  const g = S.goal
+  if (S.sel === 'goal' && g) {
+    const st = goalState(g)
+    const layout = narrow() ? 'C' : S.layout
+    let body
+    if (layout === 'A') body = `<div class="body A">${renderChat(g)}<div class="vr"></div><div class="prog">${progressPanel(g)}</div></div>`
+    else if (layout === 'B') body = `<div class="body B">${stripPanel(g)}${renderChat(g)}</div>`
+    else {
+      const n = g.needs.length
+      body = `<div class="body C"><div class="tabs"><button class="pill ${S.tab === 'chat' ? 'on' : ''}" onclick="S.tab='chat';render()">对话</button><button class="pill ${S.tab === 'prog' ? 'on' : ''}" onclick="S.tab='prog';render()">进展${n ? ` <span style="color:${S.tab === 'prog' ? '#ff8a80' : 'var(--red)'}">· ${n}</span>` : ''}</button></div>${S.tab === 'chat' ? renderChat(g) : `<div class="prog">${progressPanel(g)}</div>`}</div>`
+    }
+    return `<section class="main"><div class="hdr"><button class="back" onclick="S.open=false;render()">←</button><div class="ti"><h2>${esc(g.title)}</h2><div class="sub ${st.red ? 'red' : ''}">目标 · ${st.word} · ${esc(g.repo)} @ ${esc(g.machine)}</div></div></div>${body}</section>`
   }
-  $('#main').innerHTML=h
-  bindGoal(G)
-}
-function say(m){const d=new Date();log.push(`${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}  ${m}`)}
-function release(G){
-  const n=cur(G)
-  if(n<0){G.status='review';say('最后一张做完 → 目标待验收，推送一次');return}
-  if(G.cap){G.steps[n].s='queued';G.cap=false;say(`第 ${n+1} 张排队：全 hub 已有 3 张自动卡在跑`);return}
-  G.steps[n].s='running';say(`hub 放行第 ${n+1} 张：从最新 main 开工作区，发提示词`)
-}
-function bindGoal(G){
-  const on=(id,f)=>{const e=document.getElementById(id);if(e)e.onclick=()=>{f();render()}}
-  on('go',()=>{G.status='active';G.pendingNote=null;release(G)})
-  on('addStep',()=>G.steps.push({t:'新的一张卡',d:'',w:'merged',s:'waiting'}))
-  on('cancelG',()=>{G.status='cancelled';say('目标已取消：不再自动启动，正在跑的卡不动');sel={type:'goal',id:'g1'}})
-  on('pause',()=>{G.status='paused';G.pause='人工暂停';say('已暂停：当前卡继续跑，做完也不放行下一张')})
-  on('resume',()=>{G.status='active';G.pause=null;const n=cur(G);if(n>=0&&(G.steps[n].s==='blocked'||G.steps[n].s==='queued'))G.steps[n].s='running',say(`继续：重新启动第 ${n+1} 张`);else if(n>=0&&G.steps[n].s==='waiting')release(G);else say('继续')})
-  on('accept',()=>{G.status='done';say('已验收')})
-  on('reopen',()=>{G.steps.push({t:'补一张卡',d:'',w:'merged',s:'waiting'});G.status='paused';G.pause='新加了卡，点继续开始'})
-  on('okProp',()=>{G.steps.push({t:'导出文件名带日期',d:'助理提议',w:'merged',s:'waiting'});G.proposal=null;say('已确认助理的修改')})
-  on('noProp',()=>{G.proposal=null})
-  const c=cur(G),cs=G.steps[c]
-  on('s-review',()=>{cs.s='review';say(`第 ${c+1} 张一轮结束 → 待审阅（不算做完，不放行）`)})
-  on('s-done',()=>{cs.s='done';say(`第 ${c+1} 张${DONE_WHEN[cs.w]}，做完`);if(G.status==='active')release(G)})
-  on('s-disk',()=>{cs.s='blocked';G.status='paused';G.pause='磁盘不够：机器剩 6.2G，工作区要 10G';say(`第 ${c+1} 张启动失败，目标暂停，推送一次`)})
-  on('s-quota',()=>{cs.s='blocked';G.status='paused';G.pause='额度用完：约 2 小时后恢复';say(`第 ${c+1} 张额度用完，目标暂停，推送一次`)})
-  on('s-cap',()=>{G.cap=true;say('下一次放行会排队')})
-  on('s-prop',()=>{G.proposal='在第 '+(G.steps.length+1)+' 张加「导出文件名带日期」'})
-  document.querySelectorAll('[data-up]').forEach(b=>b.onclick=()=>{const i=+b.dataset.up;[G.steps[i-1],G.steps[i]]=[G.steps[i],G.steps[i-1]];render()})
-  document.querySelectorAll('[data-dn]').forEach(b=>b.onclick=()=>{const i=+b.dataset.dn;if(G.status!=='draft'&&G.steps[i].s!=='waiting')return;[G.steps[i+1],G.steps[i]]=[G.steps[i],G.steps[i+1]];render()})
-  document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>{G.steps.splice(+b.dataset.rm,1);render()})
-  document.querySelectorAll('[data-i]').forEach(e=>e.oninput=()=>{G.steps[+e.dataset.i].t=e.value})
-  document.querySelectorAll('[data-d]').forEach(e=>e.oninput=()=>{G.steps[+e.dataset.d].d=e.value})
-  document.querySelectorAll('[data-w]').forEach(e=>e.onchange=()=>{G.steps[+e.dataset.w].w=e.value})
-}
-function renderCard(G,i){
-  const s=G.steps[i]
-  $('#main').innerHTML=backBtn+`<div class="eyebrow"><span style="cursor:pointer;text-decoration:underline" id="toGoal">${goalIcon.replace('class="gicon"','class="gicon" style="vertical-align:-2px"')} ${esc(G.title)} · 第 ${i+1}/${G.steps.length} 张</span></div>
-  <div class="title">${esc(s.t)}</div><div class="sub">${stepNote(s.s)} · ${DONE_WHEN[s.w]}</div>
-  <div class="empty">（这里是这张卡原来的会话，和现在一样）</div>`
-  $('#toGoal').onclick=()=>{sel=variant==='C'?{type:'console'}:{type:'goal',id:G.id};render()}
-}
-function renderConsole(){
-  let h=backBtn+`<div class="title">调度台</div><div class="console"><h2>目标</h2>`
-  for(const G of goals.filter(G=>G.status!=='cancelled'&&G.status!=='done')){
-    const st=goalState(G)
-    h+=`<div class="cg" data-cg="${G.id}"><div class="l1"><span class="dot ${st.tone}"></span><span class="t">${esc(G.title)}</span><span class="note ${st.red?'red':''}">${esc(st.n)}</span><span class="cnt">${doneN(G)}/${counted(G).length}</span></div>
-    <div class="mini">${G.steps.map(s=>`<span class="${s.s==='done'?'d':s.s==='running'||s.s==='queued'?'c':s.s==='review'||s.s==='blocked'?'r':''}"></span>`).join('')}</div></div>`
+  if (S.sel && S.sel.startsWith('card:') && g) {
+    const c = card(S.sel.slice(5))
+    return `<section class="main"><div class="hdr"><button class="back" onclick="S.open=false;render()">←</button><div class="ti"><h2>${esc(c.title)}</h2><div class="sub">任务 · 属于目标「${esc(g.title)}」 · 由主对话开 · ${c.note}</div></div><button class="btn o s" onclick="S.sel='goal';render()">回到目标</button></div><div class="empty">这里是这张卡的普通会话页（demo 里省略）</div></section>`
   }
-  h+=`</div>`
-  $('#main').innerHTML=h
-  document.querySelectorAll('[data-cg]').forEach(e=>e.onclick=()=>{sel={type:'goal',id:e.dataset.cg};render()})
+  if (S.sel) return `<section class="main"><div class="hdr"><button class="back" onclick="S.open=false;render()">←</button><div class="ti"><h2>示例页</h2></div></div><div class="empty">编的示例数据，demo 里只有你新建的目标能点进去</div></section>`
+  return `<section class="main"><div class="empty">点左上角 + 新建目标</div></section>`
 }
-function render(){
-  renderVariants();renderSide()
-  if(sel.type==='goal')renderGoal(g(sel.id))
-  else if(sel.type==='card')renderCard(g(sel.id),sel.i)
-  else if(sel.type==='console')renderConsole()
-  else $('#main').innerHTML=backBtn+`<div class="title">${esc(loose[sel.i].t)}</div><div class="empty">（不属于任何目标的卡，和现在一样）</div>`
+
+function renderConsole() {
+  const g = S.goal
+  let rows = ''
+  if (g) {
+    const st = goalState(g)
+    const merged = g.cards.filter((c) => c.state === 'merged').length
+    rows += `<div class="crow"><div class="l1"><span class="dot ${st.dot}"></span><span class="t">${esc(g.title)}</span><span class="note ${st.red ? 'red' : ''}">${st.word}</span><span class="note">${merged} / ${g.cards.length} 已合并 · ${g.status === 'done' ? '授权已失效' : GRANTS[g.grant - 1].name}</span><button class="btn o s" onclick="S.view='session';S.sel='goal';S.open=true;render()">打开</button></div>
+      ${g.needs.length ? `<div class="needs">${g.needs.map((n) => `<div class="n"><span class="dot r"></span><span class="tx">${esc(n.title)} <span class="note">${esc(n.detail)}</span></span>${n.acts.map((a, i) => `<button class="btn s ${i ? 'o' : ''}" onclick="resolveNeed('${n.id}',${i})">${a[0]}</button>`).join('')}</div>`).join('')}</div>` : ''}
+      ${g.status === 'brief' ? `<div class="needs"><div class="n"><span class="dot r"></span><span class="tx">目标说明待你确认</span><button class="btn s" onclick="S.view='session';S.sel='goal';S.open=true;render()">去看</button></div></div>` : ''}</div>`
+  }
+  rows += `<div class="crow"><div class="l1"><span class="dot k p"></span><span class="t">示例：cokep 登录页改版</span><span class="note">推进中 · 1 张在跑</span><span class="note">2 / 3 已合并 · ① 只开卡</span><button class="btn o s" disabled>打开</button></div></div>`
+  return `<div class="console"><div class="sec" style="margin-top:0"><span>目标</span><span>${g ? 2 : 1}</span></div>${rows}${g ? '' : '<p class="note" style="margin-top:14px">用左上角 + 新建一个目标，这里会多一行</p>'}</div>`
 }
+
+function renderDialog() {
+  const d = S.dialog
+  if (!d) return ''
+  if (d.kind === 'new') {
+    const seg = S.entry === 'toggle'
+      ? `<div class="seg"><button class="pill ${d.mode === 'task' ? 'on' : ''}" onclick="S.dialog.mode='task';render()">任务</button><button class="pill ${d.mode === 'goal' ? 'on' : ''}" onclick="S.dialog.mode='goal';render()">目标</button></div>` : ''
+    if (d.mode === 'task') return `<div class="scrim" onclick="if(event.target===this){S.dialog=null;render()}"><div class="dlg"><h3>新建任务</h3>${seg}<p class="hint">（现在的新建任务窗口，demo 里省略）</p><div class="foot"><button class="btn q" onclick="S.dialog=null;render()">取消</button></div></div></div>`
+    return `<div class="scrim" onclick="if(event.target===this){S.dialog=null;render()}"><div class="dlg"><h3>新建目标</h3>${seg}
+      <div class="field"><label>想达成什么</label><textarea id="gtext" rows="3" placeholder="调度台能看到每个人这周的额度用量，快用完时提醒本人"></textarea></div>
+      <div class="field"><label>仓库</label><select id="grepo"><option>dugong</option><option>cokep 平台</option><option>代码审查应用</option></select></div>
+      <div class="field"><label>机器</label><select id="gmach"><option>37.1</option><option>37.2</option></select></div>
+      <p class="hint">主对话先和你谈清楚，你确认目标说明之前它不开卡。主对话用 Claude。</p>
+      <div class="foot"><button class="btn q" onclick="S.dialog=null;render()">取消</button><button class="btn" onclick="createGoal()">新建</button></div></div></div>`
+  }
+  if (d.kind === 'finish') {
+    const g = S.goal
+    const running = g.cards.filter((c) => c.state === 'running')
+    const open = g.cards.filter((c) => c.state === 'review' || c.state === 'needs')
+    const left = running.concat(open)
+    const choice = left.length ? `<p class="hint" style="margin-bottom:6px">还没结束的：</p>${left.map((c) => `<div class="check"><span class="dot ${dotFor(c)}"></span>${esc(c.title)} <span class="note">${c.note}</span></div>`).join('')}
+      <div class="grants" style="margin-top:10px">
+        <button class="grant ${d.choice === 'stop' ? 'on' : ''}" onclick="S.dialog.choice='stop';render()"><span class="rd"></span><div><b>停掉它们再完成</b><span>卡停下，工作区和分支保留</span></div></button>
+        <button class="grant ${d.choice === 'keep' ? 'on' : ''}" onclick="S.dialog.choice='keep';render()"><span class="rd"></span><div><b>留着它们，完成</b><span>它们变成普通卡，不再归这个目标</span></div></button>
+      </div>` : `<p class="hint">所有卡都结束了。</p>`
+    return `<div class="scrim" onclick="if(event.target===this){S.dialog=null;render()}"><div class="dlg"><h3>完成目标</h3>${choice}
+      <p class="hint" style="margin-top:12px">完成后主对话归档，授权失效。之后想继续可以重新打开。</p>
+      <div class="foot"><button class="btn q" onclick="S.dialog=null;render()">取消</button><button class="btn" onclick="finish()">完成</button></div></div></div>`
+  }
+  return ''
+}
+
+function render() {
+  renderTop()
+  const app = document.getElementById('app')
+  const scroll = document.getElementById('chat')
+  const atBottom = !scroll || scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 40
+  const draft = document.querySelector('.composer textarea')?.value
+  const gdraft = document.getElementById('gtext')?.value
+  app.className = 'app' + (S.open || S.view === 'console' ? ' open' : '')
+  app.innerHTML = renderSide() + '<div class="rule"></div>' + renderMain()
+  document.getElementById('layer').innerHTML = renderDialog() + (S.toast ? `<div class="toast">${esc(S.toast)}</div>` : '')
+  const ta = document.querySelector('.composer textarea')
+  if (ta && draft && S.goal && S.goal.chat.at(-1)?.text !== draft) ta.value = draft
+  const chat = document.getElementById('chat')
+  if (chat && atBottom) chat.scrollTop = chat.scrollHeight
+  const gt = document.getElementById('gtext')
+  if (gt) { if (gdraft) gt.value = gdraft; gt.focus() }
+}
+// sending clears the box
+const _send = send
+send = (text) => { const ta = document.querySelector('.composer textarea'); if (ta) ta.value = ''; _send(text) }
+addEventListener('resize', () => render())
 render()
 </script>
 </body>

@@ -81,6 +81,8 @@ export type SpawnExtra = {
     pilotHandoff?: boolean
     /** dugong 2.0 F8: compact repo/task memory index for pilot task sessions. */
     taskMemoryIndex?: string
+    /** Goal lead: the goal this session leads. */
+    goalLead?: string
 }
 
 /**
@@ -91,6 +93,9 @@ export type SandboxPolicy = (spawn: { directory: string; existingSessionId?: str
 
 /** Decides whether a resumed/reopened session belongs to a dugong 2.0 pilot task. */
 export type PilotHandoffPolicy = (spawn: { existingSessionId?: string }) => boolean
+
+/** The goal a resumed/reopened session leads, if any. */
+export type GoalLeadPolicy = (spawn: { existingSessionId?: string }) => string | null
 
 /** Resolves a fresh repo/task memory index when a pilot task session is resumed/reopened. */
 export type TaskMemoryPolicy = (spawn: { existingSessionId?: string }) => string | null
@@ -182,6 +187,7 @@ export class RpcGateway {
     pilotHandoffPolicy: PilotHandoffPolicy | null = null
     /** Set by the hub when dugong 2.0 pilot is enabled; see {@link TaskMemoryPolicy}. */
     taskMemoryPolicy: TaskMemoryPolicy | null = null
+    goalLeadPolicy: GoalLeadPolicy | null = null
 
     constructor(
         private readonly io: Server,
@@ -301,10 +307,13 @@ export class RpcGateway {
         // Every spawn passes here, so a bug fix card's agent cannot be resumed,
         // reopened or forked out of its sandbox by a path that forgot to ask.
         const sandbox = extra?.sandbox ?? this.sandboxPolicy?.({ directory, existingSessionId, resumeSessionId })
-        const pilotHandoff = !extra?.assistant && !sandbox && (
+        const goalLead = !extra?.assistant && !sandbox
+            ? (extra?.goalLead || this.goalLeadPolicy?.({ existingSessionId }) || undefined)
+            : undefined
+        const pilotHandoff = !extra?.assistant && !sandbox && !goalLead && (
             extra?.pilotHandoff === true || this.pilotHandoffPolicy?.({ existingSessionId }) === true
         )
-        const taskMemoryIndex = !extra?.assistant && !sandbox
+        const taskMemoryIndex = !extra?.assistant && !sandbox && !goalLead
             ? (extra?.taskMemoryIndex?.trim() || this.taskMemoryPolicy?.({ existingSessionId })?.trim() || undefined)
             : undefined
         try {
@@ -334,7 +343,8 @@ export class RpcGateway {
                     ...(extra?.assistant ? { assistant: extra.assistant } : {}),
                     ...(sandbox ? { sandbox } : {}),
                     ...(pilotHandoff ? { pilotHandoff: true } : {}),
-                    ...(taskMemoryIndex ? { taskMemoryIndex } : {})
+                    ...(taskMemoryIndex ? { taskMemoryIndex } : {}),
+                    ...(goalLead ? { goalLead } : {})
                 }
             )
             if (result && typeof result === 'object') {

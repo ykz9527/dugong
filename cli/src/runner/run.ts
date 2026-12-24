@@ -1774,7 +1774,7 @@ export function buildCliArgs(
 export function buildSpawnChildEnv(
   baseEnv: NodeJS.ProcessEnv,
   extraEnv: Record<string, string> | undefined,
-  options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'taskMemoryIndex' | 'assistant' | 'sandbox'>
+  options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'taskMemoryIndex' | 'assistant' | 'sandbox' | 'goalLead'>
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     // Make JSC collect earlier so idle wrappers keep a lower heap
@@ -1788,7 +1788,14 @@ export function buildSpawnChildEnv(
   } else {
     delete env.DUGONG_PILOT_HANDOFF;
   }
-  const memoryIndex = options.taskMemoryIndex?.trim();
+  const goalLead = !options.assistant && !options.sandbox ? options.goalLead?.trim() : undefined;
+  if (goalLead) {
+    env.DUGONG_GOAL_LEAD = goalLead;
+    delete env.DUGONG_PILOT_HANDOFF;
+  } else {
+    delete env.DUGONG_GOAL_LEAD;
+  }
+  const memoryIndex = goalLead ? undefined : options.taskMemoryIndex?.trim();
   if (memoryIndex && !options.assistant && !options.sandbox) {
     env.DUGONG_TASK_MEMORY_INDEX = memoryIndex.slice(0, 4000);
   } else {

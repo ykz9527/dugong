@@ -7,6 +7,7 @@ import { toHubMcpToolId } from '@hapi/protocol';
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { ASSISTANT_CONFIRM_TOOLS } from "@hapi/protocol";
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools } from "./assistantTools";
+import { GOAL_LEAD_TOOL_NAMES, isGoalLead, registerGoalLeadTools } from "./goalLeadTools";
 import { BUGFIX_TOOL_NAMES, registerBugfixTools } from "./bugfixTools";
 import { HANDOFF_TOOL_NAMES, registerHandoffTools } from "./handoffTools";
 import { TASK_MEMORY_TOOL_NAMES, registerTaskMemoryTools } from "./taskMemoryTools";
@@ -93,8 +94,17 @@ const ASSISTANT_MANUAL_APPROVAL_HAPI_TOOLS = new Set<string>([
  * `inspect_peer` off the auto-allow list so they still prompt.
  * `list_peers` stays allowed (discovery shortlist only).
  */
+/** A goal lead reads its own cards' sessions all the time; that read is pre-approved. */
+const GOAL_LEAD_MANUAL_APPROVAL_HAPI_TOOLS = new Set([
+    'display_media',
+    'display_video',
+    'ping_peer'
+]);
+
 export function toClaudeAllowedHapiMcpTools(toolNames: string[], options: { assistant?: boolean } = {}): string[] {
-    const manual = options.assistant ? ASSISTANT_MANUAL_APPROVAL_HAPI_TOOLS : CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS;
+    const manual = options.assistant
+        ? ASSISTANT_MANUAL_APPROVAL_HAPI_TOOLS
+        : isGoalLead() ? GOAL_LEAD_MANUAL_APPROVAL_HAPI_TOOLS : CLAUDE_MANUAL_APPROVAL_HAPI_TOOLS;
     return toolNames
         .filter((toolName) => !manual.has(toolName))
         .map((toolName) => toHubMcpToolId(toolName));
@@ -586,7 +596,13 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
                 registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
             }, client.sessionId);
         }
-        if (!options.bugfix && !options.assistant) {
+        const goalLead = !options.bugfix && !options.assistant && isGoalLead();
+        if (goalLead) {
+            registerGoalLeadTools({
+                registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
+            }, client.sessionId);
+        }
+        if (!options.bugfix && !options.assistant && !goalLead) {
             registerHandoffTools({
                 registerTool: (name, config, handler) => mcp.registerTool<any, any>(name, config, handler)
             }, client.sessionId);
@@ -663,7 +679,9 @@ export async function startHappyServer(client: ApiSessionClient, options: StartH
     if (options.assistant) {
         toolNames.push(...ASSISTANT_TOOL_NAMES);
     }
-    if (!options.bugfix && !options.assistant) {
+    if (!options.bugfix && !options.assistant && isGoalLead()) {
+        toolNames.push(...GOAL_LEAD_TOOL_NAMES);
+    } else if (!options.bugfix && !options.assistant) {
         toolNames.push(...HANDOFF_TOOL_NAMES, ...TASK_MEMORY_TOOL_NAMES, ...TASK_PROGRESS_TOOL_NAMES);
     }
 

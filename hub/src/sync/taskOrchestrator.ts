@@ -85,6 +85,7 @@ export type SpawnTaskSessionInput = {
     sandbox?: 'bugfix'
     pilotHandoff?: boolean
     taskMemoryIndex?: string
+    goalLead?: string
 }
 
 export type SpawnTaskSessionResult =
@@ -148,6 +149,8 @@ export type TaskOrchestratorDeps = {
     isPilotTask?: (task: StoredTask) => boolean
     /** Compact repo/task memory index for a pilot task spawn (F8). */
     getTaskMemoryIndex?: (task: StoredTask) => string | null
+    /** The goal `task` leads, if it is a goal's lead card. */
+    goalLeadFor?: (task: StoredTask) => string | null
     /** Override `REATTACH_WINDOW_MS`. Tests pass 0 to sweep synchronously; the
      *  hub leaves it unset. */
     reattachWindowMs?: number
@@ -1467,7 +1470,8 @@ export class TaskOrchestrator {
     }
 
     private toSpawnInput(task: StoredTask, spawn: TaskSpawnConfig): SpawnTaskSessionInput {
-        const isPilotRegular = Boolean(this.deps.isPilotTask?.(task) && !spawn.sandbox)
+        const goalLead = spawn.sandbox ? null : this.deps.goalLeadFor?.(task) ?? null
+        const isPilotRegular = Boolean(this.deps.isPilotTask?.(task) && !spawn.sandbox && !goalLead)
         const taskMemoryIndex = isPilotRegular ? this.deps.getTaskMemoryIndex?.(task) ?? undefined : undefined
         return {
             machineId: task.machineId as string,
@@ -1487,7 +1491,8 @@ export class TaskOrchestrator {
             resumeSessionId: spawn.adoptedNativeSessionId,
             sandbox: spawn.sandbox,
             ...(isPilotRegular ? { pilotHandoff: true } : {}),
-            ...(taskMemoryIndex ? { taskMemoryIndex } : {})
+            ...(taskMemoryIndex ? { taskMemoryIndex } : {}),
+            ...(goalLead ? { goalLead } : {})
         }
     }
 

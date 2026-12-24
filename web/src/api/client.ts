@@ -90,9 +90,9 @@ import type {
     WorkspaceUserResponse
 } from '@hapi/protocol/apiTypes'
 import type {
+    CreateTaskGoalRequest,
     TaskGoal,
     TaskGoalListResponse,
-    UpdateTaskGoalRequest,
 } from '@hapi/protocol'
 import type {
     AddBugReportEventRequest,
@@ -2118,28 +2118,34 @@ export class ApiClient {
         return await this.request<TrustSummaryResponse>(`/api/trust/summary?${params.toString()}`)
     }
 
-    /** Goals: ordered cards the hub starts one after another (pilot only). */
+    /** Goals: a lead conversation that opens and drives cards (pilot only). */
     async getTaskGoals(workspaceUserId: string): Promise<TaskGoalListResponse> {
         const params = new URLSearchParams({ workspaceUser: workspaceUserId })
         return await this.request<TaskGoalListResponse>(`/api/goals?${params.toString()}`)
     }
 
-    async updateTaskGoal(id: string, payload: UpdateTaskGoalRequest): Promise<{ goal: TaskGoal }> {
-        return await this.request<{ goal: TaskGoal }>(`/api/goals/${encodeURIComponent(id)}`, {
-            method: 'PATCH',
+    async createTaskGoal(payload: CreateTaskGoalRequest): Promise<{ goal: TaskGoal }> {
+        return await this.request<{ goal: TaskGoal }>('/api/goals', {
+            method: 'POST',
             body: JSON.stringify(payload)
         })
     }
 
-    async taskGoalAction(id: string, action: 'start' | 'pause' | 'resume' | 'accept' | 'cancel'): Promise<{ goal: TaskGoal }> {
+    async taskGoalAction(
+        id: string,
+        action: 'confirm' | 'reject-brief' | 'grant' | 'budget' | 'pause' | 'resume' | 'finish' | 'reopen',
+        payload: Record<string, unknown> = {}
+    ): Promise<{ goal: TaskGoal }> {
         return await this.request<{ goal: TaskGoal }>(`/api/goals/${encodeURIComponent(id)}/${action}`, {
-            method: 'POST'
+            method: 'POST',
+            body: JSON.stringify(payload)
         })
     }
 
-    async deleteTaskGoal(id: string): Promise<{ ok: boolean }> {
-        return await this.request<{ ok: boolean }>(`/api/goals/${encodeURIComponent(id)}`, {
-            method: 'DELETE'
+    async answerTaskGoalAsk(id: string, askId: string, action: 'approve' | 'dismiss'): Promise<{ goal: TaskGoal }> {
+        return await this.request<{ goal: TaskGoal }>(`/api/goals/${encodeURIComponent(id)}/asks/${encodeURIComponent(askId)}`, {
+            method: 'POST',
+            body: JSON.stringify({ action })
         })
     }
 

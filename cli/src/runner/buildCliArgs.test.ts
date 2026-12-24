@@ -66,6 +66,17 @@ describe('buildCliArgs', () => {
         expect(sandboxEnv.DUGONG_TASK_MEMORY_INDEX).toBeUndefined()
     })
 
+    it('marks a goal lead with DUGONG_GOAL_LEAD only, and strips an inherited one', () => {
+        const leadEnv = buildSpawnChildEnv({ PATH: '/bin' }, undefined, { goalLead: 'g-1', pilotHandoff: true, taskMemoryIndex: 'x' })
+        expect(leadEnv.DUGONG_GOAL_LEAD).toBe('g-1')
+        expect(leadEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+        expect(leadEnv.DUGONG_TASK_MEMORY_INDEX).toBeUndefined()
+        // A card the lead spawns must not inherit the lead's tools.
+        const cardEnv = buildSpawnChildEnv({ PATH: '/bin', DUGONG_GOAL_LEAD: 'g-1' }, undefined, { pilotHandoff: true })
+        expect(cardEnv.DUGONG_GOAL_LEAD).toBeUndefined()
+        expect(cardEnv.DUGONG_PILOT_HANDOFF).toBe('1')
+    })
+
     it('adds --permission-mode for valid permission mode', () => {
         const args = buildCliArgs('claude', {
             directory: '/tmp',

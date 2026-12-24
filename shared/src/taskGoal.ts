@@ -1,30 +1,60 @@
 import { z } from 'zod'
-import { TaskSpawnConfigSchema, type TaskHandoffDecision } from './task'
+import { TaskSpawnConfigSchema } from './task'
 
 /**
- * Goals (`docs/dugong-2.0/goals-design.md`): a few cards with an order, run
- * one after another. The hub starts the next card only once the previous one
- * is done by its `doneWhen` rule — every rule is a person's act (a merge, an
- * accepted handoff, a drag to Done), never the end of an agent's turn.
+ * Goals (`docs/dugong-2.0/goals-design.md`): one lead conversation that
+ * agrees the goal with its owner, then opens task cards and drives them to
+ * merged and deployed. Only the owner says the goal is done.
  */
 
-export const TASK_GOAL_STATUSES = ['draft', 'active', 'paused', 'review', 'done', 'cancelled'] as const
+export const TASK_GOAL_STATUSES = ['aligning', 'active', 'paused', 'review', 'done'] as const
 export type TaskGoalStatus = typeof TASK_GOAL_STATUSES[number]
 export const TaskGoalStatusSchema = z.enum(TASK_GOAL_STATUSES)
 
-export const TASK_GOAL_DONE_WHEN = ['merged', 'accepted', 'manual'] as const
-export type TaskGoalDoneWhen = typeof TASK_GOAL_DONE_WHEN[number]
-export const TaskGoalDoneWhenSchema = z.enum(TASK_GOAL_DONE_WHEN)
+/**
+ * What the lead may do without asking. 1: open cards, talk to them, answer
+ * their questions. 2: also merge a card's PR once CI is green. 3: also deploy
+ * a ready deploy run. Everything above the level becomes an ask.
+ */
+export const TASK_GOAL_GRANT_LEVELS = [1, 2, 3] as const
+export type TaskGoalGrantLevel = typeof TASK_GOAL_GRANT_LEVELS[number]
+export const TaskGoalGrantLevelSchema = z.union([z.literal(1), z.literal(2), z.literal(3)])
+export const DEFAULT_TASK_GOAL_GRANT: TaskGoalGrantLevel = 2
 
-export const TaskGoalStepSchema = z.object({
-    taskId: z.string(),
-    position: z.number().int().nonnegative(),
-    doneWhen: TaskGoalDoneWhenSchema,
-    /** Set when the hub (or a person, via the goal) started this card. A
-     *  started step's order is fixed. */
-    startedAt: z.number().nullable()
+/** Cards a goal may open before its owner allows more. */
+export const TASK_GOAL_CARD_BUDGET = 12
+/** Cards of one goal running at once. */
+export const TASK_GOAL_MAX_RUNNING = 3
+/** Times a day the hub wakes a lead before it pauses the goal. */
+export const TASK_GOAL_DAILY_WAKES = 60
+
+const briefField = z.string().trim().min(1).max(4000)
+export const TaskGoalBriefSchema = z.object({
+    /** What is to be reached. */
+    goal: briefField,
+    /** How the owner will check it. */
+    accept: briefField,
+    /** What must not be touched. */
+    dont: briefField
 })
-export type TaskGoalStep = z.infer<typeof TaskGoalStepSchema>
+export type TaskGoalBrief = z.infer<typeof TaskGoalBriefSchema>
+
+export const TASK_GOAL_ASK_KINDS = ['ask', 'merge', 'deploy'] as const
+export type TaskGoalAskKind = typeof TASK_GOAL_ASK_KINDS[number]
+
+/** Something the lead needs from the owner. Open until answered or dismissed. */
+export const TaskGoalAskSchema = z.object({
+    id: z.string(),
+    kind: z.enum(TASK_GOAL_ASK_KINDS),
+    title: z.string(),
+    detail: z.string(),
+    /** merge: the card whose PR to merge. */
+    taskId: z.string().nullable(),
+    /** deploy: the deploy run to confirm. */
+    runId: z.string().nullable(),
+    createdAt: z.number()
+})
+export type TaskGoalAsk = z.infer<typeof TaskGoalAskSchema>
 
 export const TaskGoalSchema = z.object({
     id: z.string(),
@@ -32,99 +62,97 @@ export const TaskGoalSchema = z.object({
     workspaceUserId: z.string(),
     title: z.string(),
     status: TaskGoalStatusSchema,
-    /** Why the goal stopped by itself (start failed, card removed); null when
-     *  paused by hand or running. */
+    /** Why the goal stopped by itself (wake limit); null when paused by hand. */
     pauseReason: z.string().nullable(),
-    /** Where new cards of this goal run. */
     machineId: z.string().nullable(),
+    /** Source repository the cards work in. */
     workdir: z.string(),
-    steps: z.array(TaskGoalStepSchema),
+    brief: TaskGoalBriefSchema.nullable(),
+    briefConfirmedAt: z.number().nullable(),
+    /** The lead's rewrite of a confirmed brief, waiting for the owner. */
+    pendingBrief: TaskGoalBriefSchema.nullable(),
+    grantLevel: TaskGoalGrantLevelSchema,
+    /** The card that holds the lead conversation. */
+    leadTaskId: z.string(),
+    /** The cards the lead opened, oldest first. */
+    taskIds: z.array(z.string()),
+    cardBudget: z.number().int().nonnegative(),
+    wakesToday: z.number().int().nonnegative(),
+    asks: z.array(TaskGoalAskSchema),
     createdAt: z.number(),
-    updatedAt: z.number()
+    updatedAt: z.number(),
+    doneAt: z.number().nullable()
 })
 export type TaskGoal = z.infer<typeof TaskGoalSchema>
 
 export const TaskGoalListResponseSchema = z.object({ goals: z.array(TaskGoalSchema) })
 export type TaskGoalListResponse = z.infer<typeof TaskGoalListResponseSchema>
 
-const StepDraftSchema = z.object({
-    /** An existing card of this goal; absent for a new one. */
-    taskId: z.string().min(1).optional(),
-    title: z.string().trim().min(1).max(200),
-    prompt: z.string().trim().min(1).max(20_000),
-    doneWhen: TaskGoalDoneWhenSchema.default('merged')
-})
-export type TaskGoalStepDraft = z.input<typeof StepDraftSchema>
-
 export const CreateTaskGoalRequestSchema = z.object({
     workspaceUserId: z.string().min(1),
-    title: z.string().trim().min(1).max(200),
+    /** The owner's first words; also the lead's first message. */
+    text: z.string().trim().min(1).max(20_000),
+    title: z.string().trim().min(1).max(200).optional(),
     machineId: z.string().min(1),
     workdir: z.string().trim().min(1),
-    spawn: TaskSpawnConfigSchema.default({ flavor: 'claude' }),
-    steps: z.array(StepDraftSchema.omit({ taskId: true })).min(1).max(20)
+    /** Agent settings for the lead and its cards (Claude only for now). */
+    spawn: TaskSpawnConfigSchema.default({ flavor: 'claude' })
 })
 export type CreateTaskGoalRequest = z.input<typeof CreateTaskGoalRequestSchema>
 
-/** The whole ordered list. Started cards must keep their place at the front;
- *  new entries (no `taskId`) become cards; unstarted cards left out leave the goal. */
-export const UpdateTaskGoalRequestSchema = z.object({
-    title: z.string().trim().min(1).max(200).optional(),
-    steps: z.array(StepDraftSchema).min(1).max(20).optional()
+export const ConfirmTaskGoalBriefRequestSchema = z.object({
+    grantLevel: TaskGoalGrantLevelSchema.optional()
 })
-export type UpdateTaskGoalRequest = z.input<typeof UpdateTaskGoalRequestSchema>
+export type ConfirmTaskGoalBriefRequest = z.input<typeof ConfirmTaskGoalBriefRequestSchema>
 
-export const AddTaskToGoalRequestSchema = z.object({
-    taskId: z.string().min(1),
-    doneWhen: TaskGoalDoneWhenSchema.default('merged')
+export const SetTaskGoalGrantRequestSchema = z.object({ grantLevel: TaskGoalGrantLevelSchema })
+
+export const FinishTaskGoalRequestSchema = z.object({
+    /** Cards still running or with an open PR: stop them (true) or let them go as plain cards (false). */
+    stopOpen: z.boolean().default(true)
 })
-export type AddTaskToGoalRequest = z.input<typeof AddTaskToGoalRequestSchema>
+export type FinishTaskGoalRequest = z.input<typeof FinishTaskGoalRequestSchema>
 
-/** What the done check reads off a card. */
-export type TaskGoalStepFacts = {
-    column: string
-    pullState: string | null
-    handoffDecision: TaskHandoffDecision | null
+export const AnswerTaskGoalAskRequestSchema = z.object({
+    /** approve: do it (merge / deploy) or mark an ask answered; dismiss: no. */
+    action: z.enum(['approve', 'dismiss'])
+})
+export type AnswerTaskGoalAskRequest = z.input<typeof AnswerTaskGoalAskRequestSchema>
+
+/** Words in the goal row, from status and what the owner is asked. */
+export type TaskGoalPhase = 'aligning' | 'confirm' | 'needs-you' | 'active' | 'paused' | 'review' | 'done'
+
+export function taskGoalPhase(goal: Pick<TaskGoal, 'status' | 'brief' | 'pendingBrief' | 'asks'>): TaskGoalPhase {
+    if (goal.status === 'done') return 'done'
+    if (goal.status === 'paused') return 'paused'
+    if (goal.status === 'review') return 'review'
+    if (goal.status === 'aligning') return goal.brief ? 'confirm' : 'aligning'
+    if (goal.asks.length > 0 || goal.pendingBrief) return 'needs-you'
+    return 'active'
 }
+
+/** A phase that wants the owner (red in the list). */
+export function taskGoalWantsOwner(phase: TaskGoalPhase): boolean {
+    return phase === 'confirm' || phase === 'needs-you' || phase === 'review'
+}
+
+/** Messages the hub writes into a goal's lead conversation. */
+/** The lead's tools send their `DUGONG_GOAL_LEAD` value back in this header. */
+export const GOAL_LEAD_HEADER = 'x-dugong-goal-lead'
+
+export const GOAL_KICKOFF_MARKER = '[dugong:goal]'
+export const GOAL_EVENT_MARKER = '[dugong:goal-events]'
 
 /**
- * Whether a card counts as done for its goal. A drag to Done always counts:
- * it is a person saying so, and it is the way out when a rule cannot be met
- * (a PR merged by hand somewhere the hub cannot see).
+ * What a chat shows for a hub-written lead message: the owner's own words
+ * for the kickoff, the event lines for a wake-up; never the context block.
  */
-export function isTaskGoalStepDone(doneWhen: TaskGoalDoneWhen, facts: TaskGoalStepFacts): boolean {
-    if (facts.column === 'done') return true
-    if (doneWhen === 'merged') return facts.pullState === 'merged'
-    if (doneWhen === 'accepted') return facts.handoffDecision === 'accepted' || facts.handoffDecision === 'merged'
-    return false
-}
-
-export type TaskGoalStepState =
-    | 'done'
-    /** Started and its card is running. */
-    | 'running'
-    /** Started and waiting on a person (review, blocked, failed run). */
-    | 'needs-you'
-    /** Next in line but not started: over the hub-wide limit, or the goal is paused. */
-    | 'queued'
-    | 'waiting'
-    /** Card archived or gone; not counted. */
-    | 'removed'
-
-export function taskGoalStepState(
-    step: Pick<TaskGoalStep, 'doneWhen' | 'startedAt'>,
-    task: (TaskGoalStepFacts & { archivedAt: number | null }) | null,
-    isNext: boolean
-): TaskGoalStepState {
-    if (!task) return 'removed'
-    if (isTaskGoalStepDone(step.doneWhen, task)) return 'done'
-    if (task.archivedAt !== null) return 'removed'
-    if (step.startedAt === null) return isNext ? 'queued' : 'waiting'
-    return task.column === 'running' ? 'running' : 'needs-you'
-}
-
-/** Done count over the steps that still count (removed ones do not). */
-export function taskGoalProgress(states: readonly TaskGoalStepState[]): { done: number; total: number } {
-    const counted = states.filter((state) => state !== 'removed')
-    return { done: counted.filter((state) => state === 'done').length, total: counted.length }
+export function parseGoalLeadMessage(text: string): { kind: 'kickoff'; text: string } | { kind: 'events'; lines: string[] } | null {
+    const trimmed = text.trimStart()
+    const marker = trimmed.startsWith(GOAL_EVENT_MARKER) ? 'events' : trimmed.startsWith(GOAL_KICKOFF_MARKER) ? 'kickoff' : null
+    if (!marker) return null
+    const withoutContext = trimmed.replace(/<goal-context>[\s\S]*?<\/goal-context>/, '')
+    const body = withoutContext.slice(withoutContext.indexOf(']') + 1).trim()
+    if (marker === 'kickoff') return { kind: 'kickoff', text: body }
+    return { kind: 'events', lines: body.split('\n').map((line) => line.replace(/^-\s*/, '').trim()).filter(Boolean) }
 }

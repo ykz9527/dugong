@@ -7,6 +7,7 @@ import { withTaskMemoryInstruction } from "@/modules/common/taskMemoryInstructio
 import { withSessionSummaryInstruction } from "@/modules/common/sessionSummaryInstruction";
 import { AWAIT_BACKGROUND_TASK_PROMPT_CLAUDE } from "@/modules/common/awaitBackgroundTaskPrompt";
 import { ASSISTANT_SYSTEM_PROMPT, getAssistantRole } from "../assistantRole";
+import { GOAL_LEAD_SYSTEM_PROMPT, isGoalLead } from "./goalLeadTools";
 
 /**
  * Base system prompt shared across all configurations
@@ -47,6 +48,8 @@ export function getSystemPrompt(env: NodeJS.ProcessEnv = process.env): string {
         : BASE_SYSTEM_PROMPT;
     const withRole = getAssistantRole()
         ? base + '\n\n' + ASSISTANT_SYSTEM_PROMPT
+        : isGoalLead(env)
+        ? base + '\n\n' + GOAL_LEAD_SYSTEM_PROMPT
         : withTaskMemoryInstruction(
             withPilotHandoffInstruction(base, 'mcp__dugong__submit_handoff', env),
             'mcp__dugong__memory_read',

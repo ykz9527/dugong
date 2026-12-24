@@ -11,7 +11,8 @@ import { useNewTaskDialog } from './useNewTaskDialog'
 // The composer's adopt picker links to sessions; a full router is more
 // machinery than these assertions need.
 vi.mock('@tanstack/react-router', () => ({
-    Link: ({ children, ...rest }: { children: React.ReactNode }) => <a {...rest}>{children}</a>
+    Link: ({ children, ...rest }: { children: React.ReactNode }) => <a {...rest}>{children}</a>,
+    useNavigate: () => () => undefined
 }))
 
 afterEach(() => {
@@ -307,6 +308,29 @@ describe('New task composer', () => {
 
         await waitFor(() => expect(api.updateWorkspaceUser).toHaveBeenCalledWith('u1', { paths: ['/srv/notes', '/srv/repo'] }))
         await waitFor(() => expect(api.createTask).toHaveBeenCalled())
+    })
+
+    it('creates a goal instead of a task for a pilot user', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([], {
+            getWorkspaceUsers: vi.fn(async () => ({
+                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot: true, createdAt: 0, updatedAt: 0 }]
+            })),
+            createTaskGoal: vi.fn(async () => ({ goal: { id: 'g1' } }))
+        })
+        renderComposer(api)
+
+        await composeWithDirectory('Ship the tokenizer')
+        fireEvent.click(await screen.findByRole('button', { name: 'Goal' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+
+        await waitFor(() => expect(api.createTaskGoal).toHaveBeenCalledWith(expect.objectContaining({
+            workspaceUserId: 'u1',
+            text: 'Ship the tokenizer',
+            machineId: 'box-1',
+            workdir: '/srv/repo'
+        })))
+        expect(api.createTask).not.toHaveBeenCalled()
     })
 
     it('clears a chosen directory when the machine changes', async () => {

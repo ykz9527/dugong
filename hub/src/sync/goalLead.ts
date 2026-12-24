@@ -1,0 +1,858 @@
+import { posix } from 'node:path'
+import { leadMayRunCommand } from './goalLeadCommands'
+import {
+    GOAL_EVENT_MARKER,
+    GOAL_KICKOFF_MARKER,
+    TASK_GOAL_DAILY_WAKES,
+    TASK_GOAL_MAX_RUNNING,
+    TaskSpawnConfigSchema,
+    deriveTaskTitle,
+    isOwnedByWorkspaceUser,
+    type AgentStateRequest,
+    type DeployPull,
+    type DeployRun,
+    type TaskGoalBrief,
+    type TaskGoalGrantLevel,
+    type TaskPullRequest
+} from '@hapi/protocol'
+import { z } from 'zod'
+import type { CreateTaskGoalRequestSchema } from '@hapi/protocol'
+import type { Store, StoredTask, StoredTaskGoal, StoredWorkspaceUser } from '../store'
+import { computeAutoReviewSummary } from '../handoff/taskSummaries'
+import { readStoredPull } from './taskReview'
+import type { CancelTaskResult, ContinueTaskResult, StartTaskResult } from './taskOrchestrator'
+
+/**
+ * Goals with a lead conversation (`docs/dugong-2.0/goals-design.md`).
+ *
+ * The lead is a card of its own: a Claude session in the goal's repository
+ * whose tools (`/cli/goal-lead/*`) open and drive the goal's other cards.
+ * The hub wakes it, never a timer: changes on its cards become events, held
+ * a minute so a burst arrives as one message, and capped per day so a loop
+ * cannot burn quota. What it may do without asking is the goal's grant
+ * level; anything above becomes an ask for the owner.
+ */
+
+export const DEFAULT_GOAL_WAKE_DEBOUNCE_MS = 60_000
+
+export function readGoalWakeDebounceMs(env: NodeJS.ProcessEnv = process.env): number {
+    const parsed = Number(env.DUGONG_GOAL_WAKE_DEBOUNCE_MS)
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_GOAL_WAKE_DEBOUNCE_MS
+}
+
+/** Tools that may be answered for the owner when they stay inside the card's worktree. */
+const WORKTREE_TOOLS = new Set(['Read', 'Grep', 'Glob', 'LS', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const QUESTION_TOOLS = new Set(['AskUserQuestion'])
+
+export type GoalLeadSession = {
+    active: boolean
+    /** A turn is in progress (waiting on a prompt counts). */
+    thinking: boolean
+    requests: Record<string, AgentStateRequest>
+}
+
+export type GoalDeployer = {
+    matchesPullUrl: (url: string) => boolean
+    startCheckForPull: (pull: DeployPull) => Promise<{ ok: true; run: { id: string } } | { ok: false; error: string }>
+    confirm: (runId: string) => Promise<{ ok: true } | { ok: false; error: string }>
+    listRuns: () => DeployRun[]
+    /** First-parent commits in `base..head` on the deploy repo, newest first; null when git cannot tell. */
+    commitsBetween: (base: string, head: string) => string[] | null
+}
+
+export type GoalLeadDeps = {
+    store: Store
+    isPilotUser: (namespace: string, workspaceUserId: string) => boolean
+    startTask: (taskId: string, namespace: string, prompt?: string) => Promise<StartTaskResult>
+    continueTask: (taskId: string, namespace: string, prompt: string) => Promise<ContinueTaskResult>
+    cancelTask: (taskId: string, namespace: string) => Promise<CancelTaskResult>
+    getSession: (sessionId: string) => GoalLeadSession | null
+    sendMessage: (sessionId: string, text: string) => Promise<void>
+    answerRequest: (sessionId: string, requestId: string, decision: 'approve' | 'deny', answers?: Record<string, string[]>) => Promise<void>
+    mergePull: (taskId: string, namespace: string) => Promise<{ ok: true; pull: TaskPullRequest } | { ok: false; error: string }>
+    getDeployer: () => GoalDeployer | null
+    notify: (goal: StoredTaskGoal, title: string, body: string) => void
+    publishGoal: (goal: StoredTaskGoal) => void
+    publishTask: (task: StoredTask) => void
+    wakeDebounceMs?: number
+    now?: () => number
+}
+
+export type GoalResult<T> = { ok: true; value: T } | { ok: false; status: 400 | 403 | 404 | 409 | 503; error: string }
+
+const ok = <T>(value: T): GoalResult<T> => ({ ok: true, value })
+const fail = (status: 400 | 403 | 404 | 409 | 503, error: string): GoalResult<never> => ({ ok: false, status, error })
+
+export const GoalTaskCreateSchema = z.object({
+    title: z.string().trim().min(1).max(200),
+    prompt: z.string().trim().min(1).max(20_000)
+})
+
+export const GoalTaskAnswerSchema = z.object({
+    taskId: z.string().min(1),
+    requestId: z.string().min(1),
+    decision: z.enum(['approve', 'deny']),
+    answers: z.record(z.string(), z.array(z.string())).optional()
+})
+
+function pullFacts(task: StoredTask): TaskPullRequest | null {
+    return readStoredPull(task)
+}
+
+function grantName(level: TaskGoalGrantLevel): string {
+    return level === 1 ? '① 只开卡' : level === 2 ? '② 能合并' : '③ 能合并能部署'
+}
+
+function inside(path: unknown, root: string | null): boolean {
+    if (typeof path !== 'string' || !root) return false
+    const resolved = posix.resolve(root, path)
+    const trimmedRoot = root.endsWith('/') ? root.slice(0, -1) : root
+    return resolved === trimmedRoot || resolved.startsWith(`${trimmedRoot}/`)
+}
+
+function requestPath(request: AgentStateRequest): unknown {
+    const args = request.arguments as Record<string, unknown> | null
+    if (!args || typeof args !== 'object') return undefined
+    return args.file_path ?? args.notebook_path ?? args.path
+}
+
+/**
+ * May the lead answer this for the owner? Denying always is; approving only
+ * questions, file tools inside the card's worktree, and the plain test / read
+ * / commit commands of `leadMayRunCommand`.
+ */
+export function leadMayAnswer(request: AgentStateRequest, decision: 'approve' | 'deny', worktree: string | null): boolean {
+    if (decision === 'deny') return true
+    if (QUESTION_TOOLS.has(request.tool)) return true
+    if (request.tool === 'Bash') {
+        const args = request.arguments as Record<string, unknown> | null
+        return typeof args?.command === 'string' && leadMayRunCommand(args.command, worktree)
+    }
+    if (!WORKTREE_TOOLS.has(request.tool) || !worktree) return false
+    const args = (request.arguments ?? {}) as Record<string, unknown>
+    const searches = request.tool === 'Grep' || request.tool === 'Glob' || request.tool === 'LS'
+    // Grep / Glob without a path search the session's own directory, the worktree.
+    const path = requestPath(request) ?? (searches ? worktree : undefined)
+    if (!inside(path, worktree)) return false
+    if (searches) {
+        // A glob is a path too: `/home/u/.ssh/*` or `../../**` reach outside.
+        const glob = request.tool === 'Glob' ? args.pattern : args.glob
+        if (glob !== undefined && !globStaysInside(glob, path as string, worktree)) return false
+        return true
+    }
+    if (request.tool === 'Read') return true
+    // Writing the agent's own settings or git internals would hand the card
+    // new permissions or hooks: the owner's call.
+    return !touchesControlFiles(path as string, worktree)
+}
+
+function globStaysInside(glob: unknown, base: string, worktree: string): boolean {
+    if (typeof glob !== 'string') return false
+    if (glob.startsWith('~') || glob.split('/').includes('..')) return false
+    return inside(posix.resolve(base, glob), worktree)
+}
+
+function touchesControlFiles(path: string, worktree: string): boolean {
+    const relative = posix.relative(worktree, posix.resolve(worktree, path))
+    return relative.split('/').some((segment) => segment === '.git' || segment === '.claude' || segment === '.dugong')
+}
+
+function summariseRequest(request: AgentStateRequest): string {
+    const path = requestPath(request)
+    if (typeof path === 'string') return `${request.tool} ${path}`
+    const args = request.arguments as Record<string, unknown> | null
+    const command = args && typeof args === 'object' && typeof args.command === 'string' ? args.command : null
+    if (command) return `${request.tool}: ${command.slice(0, 160)}`
+    return request.tool
+}
+
+export class GoalLead {
+    private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
+    private readonly flushing = new Set<string>()
+    private readonly flushAgain = new Set<string>()
+    private readonly failures = new Map<string, number>()
+    private readonly debounceMs: number
+
+    constructor(private readonly deps: GoalLeadDeps) {
+        this.debounceMs = deps.wakeDebounceMs ?? DEFAULT_GOAL_WAKE_DEBOUNCE_MS
+    }
+
+    private now(): number {
+        return this.deps.now?.() ?? Date.now()
+    }
+
+    /** After a restart: deliver whatever was waiting. */
+    start(): void {
+        for (const goalId of this.deps.store.taskGoals.goalIdsWithEvents()) this.schedule(goalId)
+    }
+
+    stop(): void {
+        for (const timer of this.timers.values()) clearTimeout(timer)
+        this.timers.clear()
+    }
+
+    private changed(goalId: string): StoredTaskGoal | null {
+        const goal = this.deps.store.taskGoals.get(goalId)
+        if (goal) this.deps.publishGoal(goal)
+        return goal
+    }
+
+    // ---- creation -------------------------------------------------------
+
+    async create(
+        namespace: string,
+        user: StoredWorkspaceUser,
+        body: z.output<typeof CreateTaskGoalRequestSchema>
+    ): Promise<GoalResult<StoredTaskGoal>> {
+        const { store } = this.deps
+        if (!isOwnedByWorkspaceUser([body.workdir], user.paths)) {
+            return fail(400, 'workdir is outside this person\'s directories')
+        }
+        if (body.spawn.flavor !== 'claude') return fail(400, 'Only Claude can lead a goal for now')
+        const title = body.title ?? deriveTaskTitle(body.text)
+        const lead = store.tasks.create({
+            namespace,
+            title,
+            prompt: body.text,
+            workdir: body.workdir,
+            machineId: body.machineId,
+            isolation: 'simple',
+            column: 'ready',
+            spawn: { ...body.spawn, permissionMode: body.spawn.permissionMode ?? 'default' }
+        })
+        const goal = store.taskGoals.create({
+            namespace,
+            workspaceUserId: user.id,
+            title,
+            machineId: body.machineId,
+            workdir: body.workdir,
+            spawn: body.spawn,
+            leadTaskId: lead.id
+        })
+        this.deps.publishTask(lead)
+        const started = await this.deps.startTask(lead.id, namespace, this.kickoff(goal, body.text))
+        this.changed(goal.id)
+        if (started.outcome !== 'started') {
+            const detail = 'message' in started && typeof started.message === 'string' ? started.message : started.outcome
+            return fail(503, `目标建好了，但主对话没能启动：${detail}`)
+        }
+        return ok(store.taskGoals.get(goal.id) ?? goal)
+    }
+
+    private kickoff(goal: StoredTaskGoal, text: string): string {
+        return [
+            GOAL_KICKOFF_MARKER,
+            this.context(goal),
+            '',
+            text
+        ].join('\n')
+    }
+
+    /** What the lead must not lose: sent with every message the hub writes to it. */
+    context(goal: StoredTaskGoal): string {
+        const fresh = this.deps.store.taskGoals.get(goal.id) ?? goal
+        const brief = fresh.brief
+        const running = fresh.taskIds.filter((id) => this.deps.store.tasks.getActiveRun(id) !== null).length
+        const lines = [
+            '<goal-context>',
+            `goal id: ${fresh.id} · status: ${fresh.status} · grant: ${grantName(fresh.grantLevel)}`,
+            `repo: ${fresh.workdir}`,
+            brief
+                ? [
+                    `brief (${fresh.briefConfirmedAt ? 'confirmed by the owner' : 'NOT confirmed yet'}):`,
+                    `- 要达成什么: ${brief.goal}`,
+                    `- 怎么验收: ${brief.accept}`,
+                    `- 不能动什么: ${brief.dont}`
+                ].join('\n')
+                : 'brief: none yet — agree it with the owner, then save it with goal_brief_write',
+            fresh.pendingBrief ? 'a rewrite of the brief waits for the owner; until then the confirmed one holds' : null,
+            `cards: ${fresh.taskIds.length} of ${fresh.cardBudget} opened, ${running} running (at most ${TASK_GOAL_MAX_RUNNING})`,
+            fresh.asks.length > 0 ? `open asks to the owner: ${fresh.asks.map((ask) => ask.title).join('; ')}` : null,
+            '</goal-context>'
+        ]
+        return lines.filter((line): line is string => line !== null).join('\n')
+    }
+
+    // ---- events ---------------------------------------------------------
+
+    /** A card changed: if it is a goal's card and something worth telling happened, queue it. */
+    onTaskChanged(task: StoredTask): void {
+        const { store } = this.deps
+        const goalId = store.taskGoals.goalIdForTask(task.id)
+        if (!goalId) return
+        const facts = this.cardFacts(task)
+        const previous = store.taskGoals.getSeen(task.id)
+        if (!store.taskGoals.swapSeen(task.id, facts.fingerprint)) return
+        let before: { state: string; outside: string } | null = null
+        try {
+            before = previous ? JSON.parse(previous) as { state: string; outside: string } : null
+        } catch {
+            before = null
+        }
+        const outsideChanged = !before || before.outside !== facts.outside
+        const stateChanged = !before || before.state !== facts.state
+        // A card going back to work is not news; its PR, deploy, a stop or a
+        // prompt the lead may answer is.
+        const settled = !facts.working && (task.column !== 'running' || facts.answerable)
+        if (!outsideChanged && !(stateChanged && settled)) return
+        if (!before && !facts.hasOutside && !settled) return
+        store.taskGoals.enqueueEvent(goalId, facts.line)
+        this.changed(goalId)
+        this.schedule(goalId)
+    }
+
+    /** Deploy runs moved: re-look at every card of a live goal with a merged PR. */
+    onDeploysChanged(): void {
+        const { store } = this.deps
+        for (const goal of store.taskGoals.listByStatus(['active', 'review', 'paused'])) {
+            for (const taskId of goal.taskIds) {
+                const task = store.tasks.get(taskId)
+                if (task && pullFacts(task)?.state === 'merged') this.onTaskChanged(task)
+            }
+        }
+    }
+
+    private deployRunFor(pull: TaskPullRequest | null): DeployRun | null {
+        if (!pull || pull.state !== 'merged') return null
+        const runs = this.deps.getDeployer()?.listRuns() ?? []
+        return runs.find((run) => run.pulls.some((entry) => entry.url === pull.url)) ?? null
+    }
+
+    private cardFacts(task: StoredTask) {
+        const pull = pullFacts(task)
+        const run = this.deployRunFor(pull)
+        const session = task.currentSessionId ? this.deps.getSession(task.currentSessionId) : null
+        // Only prompts the lead may approve wake it. Commands and the like are
+        // the owner's: the card's own notification already reaches them, and
+        // waking the lead for them only spends a wake.
+        const requests = session?.active
+            ? Object.entries(session.requests).filter(([, request]) => leadMayAnswer(request, 'approve', task.worktreePath))
+            : []
+        const ownerPrompts = session?.active ? Object.keys(session.requests).length - requests.length : 0
+        const working = Boolean(session?.active && session.thinking) && requests.length === 0
+        const review = computeAutoReviewSummary(this.deps.store.taskAutoReviews.latestByTaskIds([task.id]).get(task.id) ?? null, false)
+        const state = JSON.stringify({
+            column: task.column,
+            run: task.lastRunStatus,
+            working,
+            requests: requests.map(([id]) => id).sort()
+        })
+        const outside = JSON.stringify({
+            pr: pull ? [pull.number, pull.state, pull.checks, pull.mergeState ?? null, pull.headSha ?? null] : null,
+            review: review ? [review.outcome ?? null, review.majors ?? null] : null,
+            deploy: run ? [run.id, run.status] : null
+        })
+        const parts = [
+            `卡「${task.title}」(${task.id})：${task.column}`,
+            working ? '还在跑' : ownerPrompts > 0 ? `等负责人批 ${ownerPrompts} 个请求` : '这一轮停了',
+            task.lastRunStatus ? `上一轮 ${task.lastRunStatus}` : null,
+            task.lastError ? `错误 ${task.lastError.slice(0, 200)}` : null,
+            pull ? `PR #${pull.number} ${pull.state}，CI ${pull.checks ?? 'none'}${pull.mergeState ? `，${pull.mergeState}` : ''}` : null,
+            review ? `自审 ${review.outcome ?? '进行中'}${typeof review.majors === 'number' ? `（${review.majors} 个大问题）` : ''}` : null,
+            run ? `部署 ${run.status}（${run.id}）` : null,
+            requests.length > 0 ? `等待回答：${requests.map(([id, request]) => `${summariseRequest(request)} [${id}]`).join('；')}` : null
+        ]
+        return {
+            fingerprint: JSON.stringify({ state, outside }),
+            state,
+            outside,
+            hasOutside: Boolean(pull || run),
+            working,
+            answerable: requests.length > 0,
+            line: parts.filter(Boolean).join('，')
+        }
+    }
+
+    /** Something the owner did that the lead should hear about. */
+    tell(goalId: string, line: string): void {
+        this.deps.store.taskGoals.enqueueEvent(goalId, line)
+        this.schedule(goalId, 0)
+    }
+
+    private schedule(goalId: string, delay = this.debounceMs): void {
+        if (this.timers.has(goalId)) {
+            if (delay > 0) return
+            clearTimeout(this.timers.get(goalId))
+        }
+        const timer = setTimeout(() => {
+            this.timers.delete(goalId)
+            void this.flush(goalId)
+        }, delay)
+        this.timers.set(goalId, timer)
+    }
+
+    /** Deliver queued events to the lead as one message. */
+    async flush(goalId: string): Promise<'sent' | 'nothing' | 'held' | 'failed'> {
+        if (this.flushing.has(goalId)) {
+            // Whatever arrived meanwhile goes out right after this delivery.
+            this.flushAgain.add(goalId)
+            return 'held'
+        }
+        this.flushing.add(goalId)
+        let outcome: 'sent' | 'nothing' | 'held' | 'failed' = 'nothing'
+        try {
+            outcome = await this.flushOnce(goalId)
+            return outcome
+        } finally {
+            this.flushing.delete(goalId)
+            if (outcome === 'failed') {
+                const failures = (this.failures.get(goalId) ?? 0) + 1
+                this.failures.set(goalId, failures)
+                // Back off: debounce, 2×, 4× … up to half an hour, then wait for the next change.
+                if (failures <= 6) this.schedule(goalId, Math.min(this.debounceMs * 2 ** failures, 30 * 60_000))
+            } else if (outcome === 'sent') {
+                this.failures.delete(goalId)
+            }
+            if (this.flushAgain.delete(goalId) && outcome !== 'failed') this.schedule(goalId)
+        }
+    }
+
+    private async flushOnce(goalId: string): Promise<'sent' | 'nothing' | 'held' | 'failed'> {
+        const { store } = this.deps
+        const goal = store.taskGoals.get(goalId)
+        if (!goal) return 'nothing'
+        const events = store.taskGoals.listEvents(goalId)
+        if (events.length === 0) return 'nothing'
+        // Paused and done goals keep their events; resume delivers them.
+        if (goal.status !== 'active' && goal.status !== 'review') return 'held'
+        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return 'held'
+        if (!store.taskGoals.takeWake(goal.id, TASK_GOAL_DAILY_WAKES, this.now())) {
+            const reason = `今天叫醒主对话 ${TASK_GOAL_DAILY_WAKES} 次了`
+            if (store.taskGoals.transition(goal.id, ['active', 'review'], 'paused', reason)) {
+                this.changed(goal.id)
+                this.deps.notify(goal, '目标暂停了', `「${goal.title}」${reason}，点继续才会再叫醒。`)
+            }
+            return 'held'
+        }
+        const text = [
+            GOAL_EVENT_MARKER,
+            this.context(goal),
+            '',
+            ...events.map((event) => `- ${event.text}`)
+        ].join('\n')
+        const delivered = await this.deliverToLead(goal, text)
+        if (!delivered) {
+            store.taskGoals.giveBackWake(goal.id)
+            // Told once per outage; the retries are quiet.
+            if (!this.failures.has(goal.id)) {
+                this.deps.notify(goal, '主对话断开了', `「${goal.title}」的主对话没接上，打开目标页看看。`)
+            }
+            return 'failed'
+        }
+        store.taskGoals.dropEvents(goal.id, events[events.length - 1].id)
+        this.changed(goal.id)
+        return 'sent'
+    }
+
+    private async deliverToLead(goal: StoredTaskGoal, text: string): Promise<boolean> {
+        const lead = this.deps.store.tasks.get(goal.leadTaskId)
+        if (!lead) return false
+        return await this.deliverToCard(lead, goal.namespace, text)
+    }
+
+    private async deliverToCard(task: StoredTask, namespace: string, text: string): Promise<boolean> {
+        const session = task.currentSessionId ? this.deps.getSession(task.currentSessionId) : null
+        if (task.currentSessionId && session?.active) {
+            try {
+                await this.deps.sendMessage(task.currentSessionId, text)
+                return true
+            } catch {
+                // Fall through to bringing it back.
+            }
+        }
+        const continued = await this.deps.continueTask(task.id, namespace, text).catch(() => null)
+        if (continued?.outcome === 'started') return true
+        if (continued?.outcome === 'already-running' && task.currentSessionId) {
+            await this.deps.sendMessage(task.currentSessionId, text).catch(() => {})
+            return true
+        }
+        const started = await this.deps.startTask(task.id, namespace, text).catch(() => null)
+        return started?.outcome === 'started'
+    }
+
+    // ---- the lead's tools -------------------------------------------------
+
+    /** The goal whose lead is this session, or why not. */
+    resolveLead(sessionId: string, namespace: string, marker: string): GoalResult<StoredTaskGoal> {
+        const { store } = this.deps
+        const task = store.tasks.getBySession(sessionId)
+        if (!task || task.namespace !== namespace || task.currentSessionId !== sessionId) return fail(403, 'Not a goal lead session')
+        const goal = store.taskGoals.getByLeadTask(task.id)
+        if (!goal || !store.taskGoals.leadMarkerMatches(goal.id, marker)) return fail(403, 'Not a goal lead session')
+        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return fail(403, 'Goals are only enabled for pilot users')
+        return ok(goal)
+    }
+
+    describe(goal: StoredTaskGoal) {
+        const { store } = this.deps
+        const deployer = this.deps.getDeployer()
+        return {
+            id: goal.id,
+            title: goal.title,
+            status: goal.status,
+            pauseReason: goal.pauseReason,
+            brief: goal.brief,
+            briefConfirmed: goal.briefConfirmedAt !== null,
+            pendingBrief: goal.pendingBrief,
+            grant: grantName(goal.grantLevel),
+            grantLevel: goal.grantLevel,
+            repo: goal.workdir,
+            cardBudget: goal.cardBudget,
+            wakesToday: goal.wakesToday,
+            deployPipeline: deployer ? 'configured' : 'none on this hub',
+            asks: goal.asks,
+            cards: goal.taskIds.map((taskId) => {
+                const task = store.tasks.get(taskId)
+                if (!task) return { taskId, gone: true }
+                const pull = pullFacts(task)
+                const session = task.currentSessionId ? this.deps.getSession(task.currentSessionId) : null
+                const run = this.deployRunFor(pull)
+                return {
+                    taskId,
+                    title: task.title,
+                    column: task.column,
+                    running: store.tasks.getActiveRun(task.id) !== null,
+                    lastRunStatus: task.lastRunStatus,
+                    lastError: task.lastError,
+                    sessionId: task.currentSessionId,
+                    branch: task.branch,
+                    worktree: task.worktreePath,
+                    pullRequest: pull ? {
+                        number: pull.number,
+                        url: pull.url,
+                        state: pull.state,
+                        checks: pull.checks,
+                        mergeState: pull.mergeState ?? null,
+                        failingChecks: pull.failingChecks ?? []
+                    } : null,
+                    deploy: run ? { runId: run.id, status: run.status, error: run.error } : null,
+                    waitingOn: session?.active
+                        ? Object.entries(session.requests).map(([requestId, request]) => ({ requestId, tool: request.tool, summary: summariseRequest(request) }))
+                        : []
+                }
+            })
+        }
+    }
+
+    writeBrief(goal: StoredTaskGoal, brief: TaskGoalBrief): GoalResult<{ state: 'draft' | 'pending' }> {
+        const { store } = this.deps
+        if (goal.status === 'done') return fail(409, 'The goal is done')
+        if (goal.briefConfirmedAt === null) {
+            store.taskGoals.setBrief(goal.id, brief)
+            const updated = this.changed(goal.id)
+            if (updated) this.deps.notify(updated, '目标说明写好了', `「${goal.title}」的说明等你确认，确认前不会开卡。`)
+            return ok({ state: 'draft' })
+        }
+        store.taskGoals.setPendingBrief(goal.id, brief)
+        const updated = this.changed(goal.id)
+        if (updated) this.deps.notify(updated, '目标说明要改', `「${goal.title}」的主对话改了说明，等你确认；之前按旧的办。`)
+        return ok({ state: 'pending' })
+    }
+
+    async createCard(goal: StoredTaskGoal, input: z.output<typeof GoalTaskCreateSchema>): Promise<GoalResult<{ taskId: string; sessionId: string | null }>> {
+        const { store } = this.deps
+        if (goal.status === 'aligning') return fail(409, 'The owner has not confirmed the brief yet. Write it with goal_brief_write and wait.')
+        if (goal.status !== 'active') return fail(409, `The goal is ${goal.status}; no new cards`)
+        if (goal.taskIds.length >= goal.cardBudget) {
+            return fail(409, `All ${goal.cardBudget} cards of this goal are used. Ask the owner (goal_ask_owner) whether to allow more.`)
+        }
+        const running = goal.taskIds.filter((id) => store.tasks.getActiveRun(id) !== null).length
+        if (running >= TASK_GOAL_MAX_RUNNING) {
+            return fail(409, `${running} cards are running, the most at once. Wait for one to stop.`)
+        }
+        const spawn = TaskSpawnConfigSchema.safeParse(goal.spawn)
+        const base = spawn.success ? spawn.data : { flavor: 'claude' as const }
+        const task = store.tasks.create({
+            namespace: goal.namespace,
+            title: input.title,
+            prompt: input.prompt,
+            workdir: goal.workdir,
+            machineId: goal.machineId,
+            isolation: 'worktree',
+            column: 'ready',
+            spawn: { flavor: base.flavor, ...(base.model ? { model: base.model } : {}), permissionMode: 'acceptEdits' }
+        })
+        store.taskGoals.addCard(goal.id, task.id)
+        this.deps.publishTask(task)
+        const started = await this.deps.startTask(task.id, goal.namespace)
+        // The card's first look: nothing to tell until it changes.
+        const fresh = store.tasks.get(task.id)
+        if (fresh) store.taskGoals.swapSeen(task.id, this.cardFacts(fresh).fingerprint)
+        this.changed(goal.id)
+        if (started.outcome !== 'started') {
+            const detail = 'message' in started && typeof started.message === 'string' ? started.message : started.outcome
+            return fail(503, `Card ${task.id} was made but did not start: ${detail}`)
+        }
+        return ok({ taskId: task.id, sessionId: started.sessionId })
+    }
+
+    private card(goal: StoredTaskGoal, taskId: string): StoredTask | null {
+        if (!goal.taskIds.includes(taskId)) return null
+        return this.deps.store.tasks.get(taskId)
+    }
+
+    async messageCard(goal: StoredTaskGoal, taskId: string, text: string): Promise<GoalResult<{ delivered: true }>> {
+        if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
+        const task = this.card(goal, taskId)
+        if (!task) return fail(404, 'Not a card of this goal')
+        return await this.deliverToCard(task, goal.namespace, text)
+            ? ok({ delivered: true })
+            : fail(503, 'Could not reach that card\'s session')
+    }
+
+    async answerCard(goal: StoredTaskGoal, input: z.output<typeof GoalTaskAnswerSchema>): Promise<GoalResult<{ tool: string }>> {
+        if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
+        const task = this.card(goal, input.taskId)
+        if (!task?.currentSessionId) return fail(404, 'Not a running card of this goal')
+        const session = this.deps.getSession(task.currentSessionId)
+        const request = session?.active ? session.requests[input.requestId] : undefined
+        if (!request) return fail(404, 'No such pending request on that card')
+        if (!leadMayAnswer(request, input.decision, task.worktreePath)) {
+            return fail(403, `Approving ${summariseRequest(request)} is the owner's call. Ask them with goal_ask_owner, or deny it and tell the card another way.`)
+        }
+        await this.deps.answerRequest(task.currentSessionId, input.requestId, input.decision, input.answers)
+        return ok({ tool: request.tool })
+    }
+
+    /** Merge a card's PR (grant ≥ 2), or ask the owner to. */
+    async mergeCard(goal: StoredTaskGoal, taskId: string, by: 'lead' | 'owner'): Promise<GoalResult<{ outcome: 'merged' | 'asked'; deploy?: string }>> {
+        const { store } = this.deps
+        if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
+        const task = this.card(goal, taskId)
+        if (!task) return fail(404, 'Not a card of this goal')
+        const pull = pullFacts(task)
+        if (!pull) return fail(409, 'That card has no pull request')
+        if (pull.state === 'merged') return ok({ outcome: 'merged' })
+        if (pull.state !== 'open') return fail(409, `PR #${pull.number} is ${pull.state}`)
+        if (by === 'lead') {
+            if (pull.checks === 'failing' || pull.checks === 'pending') return fail(409, `CI on PR #${pull.number} is ${pull.checks}; merge only on green`)
+            if (pull.mergeState === 'dirty') return fail(409, `PR #${pull.number} has conflicts`)
+            // No CI result at all (none yet, or a repo without CI) is not green:
+            // the owner decides.
+            if (goal.grantLevel < 2 || pull.checks !== 'passing') {
+                const ask = store.taskGoals.addAsk(goal.id, {
+                    kind: 'merge',
+                    title: `合并 PR #${pull.number}`,
+                    detail: `${task.title} · CI ${pull.checks ?? 'none'}`,
+                    taskId: task.id
+                })
+                const updated = this.changed(goal.id)
+                if (updated) this.deps.notify(updated, ask.title, `「${goal.title}」：${ask.detail}`)
+                return ok({ outcome: 'asked' })
+            }
+        }
+        const merged = await this.deps.mergePull(task.id, goal.namespace)
+        if (!merged.ok) return fail(409, merged.error)
+        let deploy: string | undefined
+        const deployer = this.deps.getDeployer()
+        if (deployer && merged.pull.mergeCommitSha && deployer.matchesPullUrl(merged.pull.url)) {
+            const check = await deployer.startCheckForPull({
+                url: merged.pull.url,
+                number: merged.pull.number,
+                mergeCommit: merged.pull.mergeCommitSha,
+                title: merged.pull.title ?? null,
+                taskTitle: task.title,
+                sessionId: task.currentSessionId
+            })
+            deploy = check.ok ? `deploy check ${check.run.id} started` : `no deploy check: ${check.error}`
+        } else {
+            deploy = 'no deploy pipeline for this repo on this hub: merged is as far as the goal can go'
+        }
+        const updated = store.tasks.get(task.id)
+        if (updated) this.deps.publishTask(updated)
+        this.changed(goal.id)
+        return ok({ outcome: 'merged', deploy })
+    }
+
+    /** Deploy a ready run of this goal's PRs (grant 3), or ask the owner to. */
+    async deploy(goal: StoredTaskGoal, runId: string, by: 'lead' | 'owner'): Promise<GoalResult<{ outcome: 'deploying' | 'asked' }>> {
+        const { store } = this.deps
+        if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
+        const deployer = this.deps.getDeployer()
+        if (!deployer) return fail(409, 'This hub has no deploy pipeline. Tell the owner how to ship it (goal_ask_owner).')
+        const run = deployer.listRuns().find((entry) => entry.id === runId)
+        if (!run) return fail(404, 'No such deploy run')
+        const goalPulls = new Set(goal.taskIds.map((id) => {
+            const task = store.tasks.get(id)
+            return task ? pullFacts(task)?.url ?? null : null
+        }).filter((url): url is string => url !== null))
+        if (run.pulls.length === 0 || run.pulls.some((pull) => !goalPulls.has(pull.url))) {
+            return fail(403, 'That run carries changes from outside this goal; only the owner deploys it')
+        }
+        if (run.status !== 'ready') return fail(409, `The run is ${run.status}, not ready`)
+        if (by === 'lead' && (goal.grantLevel < 3 || !this.shipsOnlyGoal(goal, run, deployer))) {
+            const ask = store.taskGoals.addAsk(goal.id, {
+                kind: 'deploy',
+                title: `部署 ${run.pulls.map((pull) => `#${pull.number}`).join(' ')}`,
+                detail: run.scope ? `改到 ${run.scope}` : '检查都过了',
+                runId: run.id
+            })
+            const updated = this.changed(goal.id)
+            if (updated) this.deps.notify(updated, ask.title, `「${goal.title}」等你点部署`)
+            return ok({ outcome: 'asked' })
+        }
+        const confirmed = await deployer.confirm(run.id)
+        if (!confirmed.ok) return fail(409, confirmed.error)
+        this.changed(goal.id)
+        return ok({ outcome: 'deploying' })
+    }
+
+    /**
+     * A run builds the whole of main, not just the PRs it lists: anything
+     * merged by hand since the live version ships with it. The lead deploys
+     * only when every commit from live to the build is one of its goal's
+     * merges; otherwise the owner presses the button.
+     */
+    private shipsOnlyGoal(goal: StoredTaskGoal, run: DeployRun, deployer: GoalDeployer): boolean {
+        if (!run.baseCommit || !run.commit) return false
+        const commits = deployer.commitsBetween(run.baseCommit, run.commit)
+        if (!commits || commits.length === 0) return false
+        const merges = new Set(goal.taskIds.map((id) => {
+            const task = this.deps.store.tasks.get(id)
+            return task ? pullFacts(task)?.mergeCommitSha ?? null : null
+        }).filter((sha): sha is string => Boolean(sha)))
+        return commits.every((sha) => merges.has(sha))
+    }
+
+    askOwner(goal: StoredTaskGoal, title: string, detail: string): GoalResult<{ askId: string }> {
+        if (goal.status === 'done') return fail(409, 'The goal is done')
+        const ask = this.deps.store.taskGoals.addAsk(goal.id, { kind: 'ask', title, detail })
+        const updated = this.changed(goal.id)
+        if (updated) this.deps.notify(updated, title, `「${goal.title}」：${detail}`.slice(0, 300))
+        return ok({ askId: ask.id })
+    }
+
+    markReady(goal: StoredTaskGoal, summary: string): GoalResult<{ status: 'review' }> {
+        if (!this.deps.store.taskGoals.transition(goal.id, ['active'], 'review')) return fail(409, `The goal is ${goal.status}`)
+        // Handing over settles the lead's own open questions; merge and deploy
+        // buttons stay, they are still the owner's to press.
+        this.deps.store.taskGoals.resolveQuestionAsks(goal.id)
+        const updated = this.changed(goal.id)
+        if (updated) this.deps.notify(updated, '目标待你验收', `「${goal.title}」：${summary}`.slice(0, 300))
+        return ok({ status: 'review' })
+    }
+
+    // ---- the owner's actions ------------------------------------------------
+
+    confirmBrief(goal: StoredTaskGoal, grantLevel: TaskGoalGrantLevel | undefined): GoalResult<StoredTaskGoal> {
+        const { store } = this.deps
+        if (goal.status === 'aligning') {
+            if (!goal.brief) return fail(409, 'There is no brief to confirm yet')
+            store.taskGoals.confirmBrief(goal.id, grantLevel ?? null)
+            store.taskGoals.transition(goal.id, ['aligning'], 'active')
+            const confirmed = store.taskGoals.get(goal.id)!
+            this.tell(goal.id, `负责人确认了目标说明，授权 ${grantName(confirmed.grantLevel)}。可以开卡了。`)
+        } else {
+            if (!goal.pendingBrief) return fail(409, 'No change to the brief is waiting')
+            store.taskGoals.confirmBrief(goal.id, grantLevel ?? null)
+            this.tell(goal.id, '负责人确认了改过的目标说明，按新说明办。')
+        }
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    rejectBrief(goal: StoredTaskGoal): GoalResult<StoredTaskGoal> {
+        if (!goal.pendingBrief) return fail(409, 'No change to the brief is waiting')
+        this.deps.store.taskGoals.setPendingBrief(goal.id, null)
+        this.tell(goal.id, '负责人没有接受说明的修改，继续按原来的说明办。')
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    setGrant(goal: StoredTaskGoal, grantLevel: TaskGoalGrantLevel): GoalResult<StoredTaskGoal> {
+        if (goal.status === 'done') return fail(409, 'The goal is done')
+        this.deps.store.taskGoals.setGrant(goal.id, grantLevel)
+        if (goal.briefConfirmedAt !== null) this.tell(goal.id, `负责人把授权改成了 ${grantName(grantLevel)}，立刻生效。`)
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    addBudget(goal: StoredTaskGoal, cards: number): GoalResult<StoredTaskGoal> {
+        if (goal.status === 'done') return fail(409, 'The goal is done')
+        this.deps.store.taskGoals.addBudget(goal.id, cards)
+        this.tell(goal.id, `负责人多给了 ${cards} 张卡。`)
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    pause(goal: StoredTaskGoal): GoalResult<StoredTaskGoal> {
+        if (!this.deps.store.taskGoals.transition(goal.id, ['aligning', 'active', 'review'], 'paused')) return fail(409, `The goal is ${goal.status}`)
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    resume(goal: StoredTaskGoal): GoalResult<StoredTaskGoal> {
+        const to = goal.briefConfirmedAt === null ? 'aligning' : 'active'
+        if (!this.deps.store.taskGoals.transition(goal.id, ['paused'], to)) return fail(409, `The goal is ${goal.status}`)
+        // Continuing after the daily cap would pause again at once otherwise.
+        this.deps.store.taskGoals.resetWakes(goal.id)
+        this.failures.delete(goal.id)
+        this.schedule(goal.id, 0)
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    /** The owner talked to the lead: their questions to the owner are answered. */
+    ownerSpoke(sessionId: string): void {
+        const task = this.deps.store.tasks.getBySession(sessionId)
+        const goal = task ? this.deps.store.taskGoals.getByLeadTask(task.id) : null
+        if (goal && this.deps.store.taskGoals.resolveQuestionAsks(goal.id) > 0) this.changed(goal.id)
+    }
+
+    async answerAsk(goal: StoredTaskGoal, askId: string, action: 'approve' | 'dismiss'): Promise<GoalResult<StoredTaskGoal>> {
+        const { store } = this.deps
+        const ask = store.taskGoals.getAsk(goal.id, askId)
+        if (!ask) return fail(404, 'No such open ask')
+        if (action === 'approve' && ask.kind === 'merge' && ask.taskId) {
+            const merged = await this.mergeCard(goal, ask.taskId, 'owner')
+            if (!merged.ok) return merged
+            store.taskGoals.resolveAsk(goal.id, ask.id)
+            this.tell(goal.id, `负责人合并了：${ask.title}（${merged.value.deploy ?? ''}）`)
+        } else if (action === 'approve' && ask.kind === 'deploy' && ask.runId) {
+            const deployed = await this.deploy(goal, ask.runId, 'owner')
+            if (!deployed.ok) return deployed
+            store.taskGoals.resolveAsk(goal.id, ask.id)
+            this.tell(goal.id, `负责人点了部署：${ask.title}`)
+        } else {
+            store.taskGoals.resolveAsk(goal.id, ask.id)
+            if (ask.kind !== 'ask' || action === 'dismiss') {
+                this.tell(goal.id, `负责人${action === 'dismiss' ? '没有同意' : '处理了'}：${ask.title}`)
+            }
+        }
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    /** The owner says the goal is reached. Open cards are stopped or let go. */
+    async finish(goal: StoredTaskGoal, stopOpen: boolean): Promise<GoalResult<StoredTaskGoal>> {
+        const { store } = this.deps
+        if (goal.status === 'done') return fail(409, 'The goal is already done')
+        for (const taskId of goal.taskIds) {
+            const task = store.tasks.get(taskId)
+            if (!task) continue
+            // Same test as the page's "still open" list: working now, or a PR
+            // not merged. A card handed over for review keeps its idle session
+            // and is left alone.
+            const running = task.column === 'running' && store.tasks.getActiveRun(task.id) !== null
+            const openPull = pullFacts(task)?.state === 'open'
+            if (!running && !openPull) continue
+            if (stopOpen) {
+                if (running) await this.deps.cancelTask(task.id, goal.namespace).catch(() => null)
+            } else {
+                store.taskGoals.removeCard(goal.id, task.id)
+            }
+        }
+        if (!store.taskGoals.transition(goal.id, ['aligning', 'active', 'paused', 'review'], 'done')) return fail(409, `The goal is ${goal.status}`)
+        store.taskGoals.resolveAllAsks(goal.id)
+        const lead = store.tasks.get(goal.leadTaskId)
+        if (lead && store.tasks.getActiveRun(lead.id)) await this.deps.cancelTask(lead.id, goal.namespace).catch(() => null)
+        const moved = store.tasks.move(goal.leadTaskId, goal.namespace, 'done')
+        if (moved) this.deps.publishTask(moved)
+        return ok(this.changed(goal.id) ?? goal)
+    }
+
+    /** Back to work after done: the lead goes on in the same conversation, with the lowest grant. */
+    async reopen(goal: StoredTaskGoal): Promise<GoalResult<StoredTaskGoal>> {
+        const { store } = this.deps
+        const to = goal.briefConfirmedAt === null ? 'aligning' : 'active'
+        if (!store.taskGoals.transition(goal.id, ['done'], to)) return fail(409, `The goal is ${goal.status}`)
+        store.taskGoals.setGrant(goal.id, 1)
+        const moved = store.tasks.move(goal.leadTaskId, goal.namespace, 'ready')
+        if (moved) this.deps.publishTask(moved)
+        this.tell(goal.id, '负责人重新打开了目标，授权回到 ① 只开卡。问负责人接下来要做什么。')
+        return ok(this.changed(goal.id) ?? goal)
+    }
+}

@@ -616,6 +616,36 @@ describe('ApiMachineClient SpawnHappySession handler', () => {
             client.shutdown()
         }
     })
+
+    it('forwards the hub\'s pilot handoff, memory index and goal-lead marks', async () => {
+        const machine = makeMachine('machine-spawn-2')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+        const spawnSession = vi.fn(async () => ({ type: 'success' as const, sessionId: 'session-1' }))
+
+        client.setRPCHandlers({
+            spawnSession,
+            stopSession: vi.fn(async () => 'stopped' as const),
+            requestShutdown: vi.fn(),
+            removeWorktree: vi.fn(async () => ({ outcome: 'removed' as const, branch: 'skipped' as const }))
+        })
+
+        try {
+            await callSpawnHappySession(client, machine.id, {
+                directory: workspaceRoot,
+                agent: 'claude',
+                pilotHandoff: true,
+                taskMemoryIndex: '- note',
+                goalLead: 'goal-1'
+            })
+            expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+                pilotHandoff: true,
+                taskMemoryIndex: '- note',
+                goalLead: 'goal-1'
+            }))
+        } finally {
+            client.shutdown()
+        }
+    })
 })
 
 describe('ApiMachineClient assistant spawn', () => {

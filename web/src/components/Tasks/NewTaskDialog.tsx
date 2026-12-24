@@ -40,6 +40,8 @@ import {
  * without a machine. `start` is offered only once a machine is chosen, since
  * the hub rejects that combination anyway.
  */
+export type NewGoalInput = { text: string; title?: string; machineId: string; workdir: string }
+
 export function NewTaskDialog(props: {
     machines: Machine[]
     /** Existing non-archived tasks so auto-isolation detects concurrent work in the same repo. */
@@ -53,6 +55,8 @@ export function NewTaskDialog(props: {
     onSubmit: (input: CreateTaskRequest) => void
     /** `workdir` is where the adopted conversation ran; empty when the session did not say. */
     onAdopt: (input: AdoptTaskInput, workdir: string) => void
+    /** Pilot users: the same + also makes a goal (a lead conversation that opens cards). */
+    onCreateGoal?: (input: NewGoalInput) => void
     onClose: () => void
     /** Prefill from where the composer was opened, e.g. a browsed folder. */
     initialWorkdir?: string
@@ -85,9 +89,13 @@ export function NewTaskDialog(props: {
     const [adoptFlavor, setAdoptFlavor] = useState<AdoptableFlavor>('claude')
     const [adopted, setAdopted] = useState<AdoptableSession | null>(null)
 
-    const isAdopting = source === 'adopt'
+    const [mode, setMode] = useState<'task' | 'goal'>('task')
+    const isGoal = mode === 'goal' && Boolean(props.onCreateGoal)
+    const isAdopting = !isGoal && source === 'adopt'
     const created = props.startFailure != null
-    const canSubmit = created ? false : isAdopting
+    const canSubmit = created ? false : isGoal
+        ? prompt.trim().length > 0 && workdir.trim().length > 0 && Boolean(machineId) && !props.isPending
+        : isAdopting
         ? Boolean(adopted && machineId) && !props.isPending
         : prompt.trim().length > 0 && workdir.trim().length > 0 && !props.isPending
     const derivedTitle = isAdopting ? adopted?.title ?? '' : deriveTaskTitle(prompt)
@@ -147,6 +155,15 @@ export function NewTaskDialog(props: {
 
     const submit = () => {
         if (!canSubmit) return
+        if (isGoal) {
+            props.onCreateGoal?.({
+                text: prompt.trim(),
+                title: title.trim() || undefined,
+                machineId,
+                workdir: workdir.trim()
+            })
+            return
+        }
         if (isAdopting) {
             if (!adopted || !machineId) return
             props.onAdopt({
@@ -189,10 +206,31 @@ export function NewTaskDialog(props: {
                     onPointerDownOutside={(event) => event.preventDefault()}
                     className="pw-pop fixed inset-x-0 bottom-0 z-50 mx-auto flex max-h-full w-full max-w-lg flex-col overflow-y-auto border-t border-[var(--app-rule)] bg-[var(--app-dialog-bg)] p-5 text-[var(--app-fg)] focus:outline-none sm:inset-0 sm:m-auto sm:h-fit sm:max-h-[calc(100%-2rem)] sm:border"
                 >
-                    <DialogPrimitive.Title className="text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{t('board.new.title')}</DialogPrimitive.Title>
+                    <DialogPrimitive.Title className="text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{t(isGoal ? 'goals.new.title' : 'board.new.title')}</DialogPrimitive.Title>
 
                     <div className="mt-4 flex flex-col gap-5">
-                        <div className="flex flex-wrap gap-2">
+                        {props.onCreateGoal ? (
+                            <div className="flex flex-wrap gap-2" role="group" aria-label={t('goals.new.mode')}>
+                                {(['task', 'goal'] as const).map((value) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        data-testid={`new-mode-${value}`}
+                                        aria-pressed={mode === value}
+                                        onClick={() => setMode(value)}
+                                        className={`h-8 rounded-full border px-3.5 text-[13px] font-semibold transition-colors duration-300 ${
+                                            mode === value
+                                                ? 'border-[var(--app-button)] bg-[var(--app-button)] text-[var(--app-button-text)]'
+                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                        }`}
+                                    >
+                                        {t(`goals.new.mode.${value}`)}
+                                    </button>
+                                ))}
+                            </div>
+                        ) : null}
+
+                        <div className={`flex flex-wrap gap-2 ${isGoal ? 'hidden' : ''}`}>
                             {(['prompt', 'adopt'] as const).map((value) => (
                                 <button
                                     key={value}
@@ -219,7 +257,7 @@ export function NewTaskDialog(props: {
                             ))}
                         </div>
 
-                        <div className="flex flex-col gap-1.5">
+                        <div className={`flex flex-col gap-1.5 ${isGoal ? 'hidden' : ''}`}>
                             <span className={labelClass}>{t('board.kind.label')}</span>
                             <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('board.kind.label')}>
                                 {TASK_KINDS.map((value) => (
@@ -263,13 +301,13 @@ export function NewTaskDialog(props: {
                             </div>
                         ) : (
                             <label className="flex flex-col gap-1.5">
-                                <span className={labelClass}>{t('board.new.prompt')}</span>
+                                <span className={labelClass}>{t(isGoal ? 'goals.new.prompt' : 'board.new.prompt')}</span>
                                 <textarea
                                     autoFocus
                                     rows={4}
                                     value={prompt}
                                     onChange={(event) => setPrompt(event.target.value)}
-                                    placeholder={t('board.new.promptPlaceholder')}
+                                    placeholder={t(isGoal ? 'goals.new.promptPlaceholder' : 'board.new.promptPlaceholder')}
                                     // Framed like the chat composer: a prompt is several lines.
                                     className="w-full resize-y rounded-none border border-[var(--app-rule)] bg-transparent px-3 py-2.5 text-[15px] leading-[1.5] text-[var(--app-fg)] transition-colors duration-300 placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus-visible:outline-none"
                                 />
@@ -305,7 +343,7 @@ export function NewTaskDialog(props: {
                                 </SelectControl>
                             </label>
 
-                            <label className="flex min-w-0 flex-col gap-1.5">
+                            <label className={`flex min-w-0 flex-col gap-1.5 ${isGoal ? 'hidden' : ''}`}>
                                 <span className={labelClass}>{t('board.new.agent')}</span>
                                 <div className="flex min-w-0 items-center gap-2">
                                     <AgentFlavorIcon flavor={permissionFlavor} className="h-4 w-4 shrink-0" />
@@ -390,7 +428,11 @@ export function NewTaskDialog(props: {
                             />
                         </label>
 
-                        {permissionOptions.length > 0 ? (
+                        {isGoal ? (
+                            <p className="text-[13px] text-[var(--app-hint)]">{t('goals.new.hint')}</p>
+                        ) : null}
+
+                        {permissionOptions.length > 0 && !isGoal ? (
                             <label className="flex flex-col gap-1.5">
                                 <span className={labelClass}>{t('board.new.permission')}</span>
                                 <SelectControl
@@ -421,7 +463,7 @@ export function NewTaskDialog(props: {
                             </label>
                         ) : null}
 
-                        <div className={`flex flex-col gap-1.5 ${isAdopting ? 'hidden' : ''}`}>
+                        <div className={`flex flex-col gap-1.5 ${isAdopting || isGoal ? 'hidden' : ''}`}>
                             <div className={isolation === 'worktree' ? 'grid grid-cols-2 gap-x-5' : 'grid grid-cols-1'}>
                                 <label className="flex min-w-0 flex-col gap-1.5">
                                     <span className={labelClass}>{t('board.new.isolation')}</span>
@@ -460,7 +502,7 @@ export function NewTaskDialog(props: {
                             ) : null}
                         </div>
 
-                        <label className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${isAdopting ? 'hidden' : ''}`}>
+                        <label className={`flex flex-wrap items-center gap-x-2 gap-y-1 ${isAdopting || isGoal ? 'hidden' : ''}`}>
                             <input
                                 type="checkbox"
                                 checked={start && Boolean(machineId)}
