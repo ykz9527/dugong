@@ -746,6 +746,12 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         reportId: z.string().optional(),
         reporterId: z.string().nullable().optional()
     }),
+    // A goal or one of its steps changed. Nudge only: clients refetch goals.
+    SessionEventBaseSchema.extend({
+        type: z.literal('goals-updated'),
+        goalId: z.string(),
+        workspaceUserId: z.string()
+    }),
     SessionEventBaseSchema.extend({
         type: z.literal('heartbeat'),
         data: z.object({

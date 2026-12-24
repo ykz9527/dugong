@@ -64,6 +64,8 @@ import { createAssistantRoutes } from './routes/assistant'
 import { createCorrectionRoutes } from './routes/corrections'
 import { createTrustRoutes } from './routes/trust'
 import { createTaskTriggerRoutes } from './routes/taskTriggers'
+import { createTaskGoalRoutes } from './routes/taskGoals'
+import type { TaskGoalRunner } from '../sync/taskGoalRunner'
 import { createGardenerRoutes } from './routes/gardener'
 import { createGitHostRoutes } from './routes/gitHost'
 import type { SSEManager } from '../sse/sseManager'
@@ -311,6 +313,7 @@ export function createWebApp(options: {
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getTaskTriggers?: () => TaskTriggerService | null
+    getTaskGoalRunner?: () => TaskGoalRunner | null
     getGardenerService?: () => GardenerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -386,7 +389,8 @@ export function createWebApp(options: {
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
         isReviewing: options.isTaskAutoReviewing,
-        publish: (event) => options.getSseManager()?.broadcast(event)
+        publish: (event) => options.getSseManager()?.broadcast(event),
+        pilot: options.pilot
     }))
     const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
     const skillRepoService = options.skillRepoService ?? new SkillRepoService(options.store, configuration.dataDir, { syncIntervalMs: 0 })
@@ -487,6 +491,14 @@ export function createWebApp(options: {
         getFixer: options.bugReports?.getFixer,
         getDeployer: options.bugReports?.getDeployer,
         publish: (event) => options.getSseManager()?.broadcast(event)
+    }))
+    app.route('/api', createTaskGoalRoutes({
+        store: options.store,
+        pilot: activePilot,
+        getSyncEngine: options.getSyncEngine,
+        getRunner: options.getTaskGoalRunner ?? (() => null),
+        publish: (event) => options.getSseManager()?.broadcast(event),
+        isReviewing: options.isTaskAutoReviewing
     }))
     app.route('/api', createTaskScheduleRoutes({
         store: options.store,
@@ -687,6 +699,7 @@ export async function startWebServer(options: {
     getTaskWorktreeReaper?: () => TaskWorktreeReaper | null
     getTaskScheduler?: () => TaskScheduler | null
     getTaskTriggers?: () => TaskTriggerService | null
+    getTaskGoalRunner?: () => TaskGoalRunner | null
     getGardenerService?: () => GardenerService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
@@ -714,6 +727,7 @@ export async function startWebServer(options: {
         getTaskWorktreeReaper: options.getTaskWorktreeReaper,
         getTaskScheduler: options.getTaskScheduler,
         getTaskTriggers: options.getTaskTriggers,
+        getTaskGoalRunner: options.getTaskGoalRunner,
         getGardenerService: options.getGardenerService,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,

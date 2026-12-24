@@ -10,6 +10,8 @@ import { TaskSwitcher, collectArchivedTasks, countAttentionTasks, groupTasksForS
 
 // Rows are links; a full router is more machinery than these assertions need.
 vi.mock('@tanstack/react-router', () => ({
+    useRouterState: (options?: { select?: (state: { location: { pathname: string } }) => unknown }) =>
+        options?.select?.({ location: { pathname: '/sessions' } }),
     Link: ({ children, to, params, onClick, resetScroll: _resetScroll, ...rest }: {
         children: React.ReactNode
         to: string
@@ -111,6 +113,36 @@ describe('dugong 2.0 lanes', () => {
 
         await screen.findByText('Needs you')
         expect(headings()).toEqual(['Needs you1', 'In review1'])
+    })
+
+    it('shows a pilot user\'s goal with its card in front, and keeps the goal\'s cards out of the lanes', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([
+            ...tasks,
+            makeTask({ id: 'g-done', column: 'done', title: 'Goal card one' }),
+            makeTask({ id: 'g-now', column: 'review', title: 'Goal card two' }),
+            makeTask({ id: 'g-next', column: 'backlog', title: 'Goal card three' })
+        ])
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
+            goals: [{
+                id: 'goal-1', namespace: 'default', workspaceUserId: 'u1', title: 'Ship exports', status: 'active',
+                pauseReason: null, machineId: 'box-1', workdir: '/srv/repo', createdAt: 1, updatedAt: 1,
+                steps: [
+                    { taskId: 'g-done', position: 0, doneWhen: 'merged', startedAt: 1 },
+                    { taskId: 'g-now', position: 1, doneWhen: 'merged', startedAt: 2 },
+                    { taskId: 'g-next', position: 2, doneWhen: 'merged', startedAt: null }
+                ]
+            }]
+        }))
+        renderSwitcher(api)
+
+        await screen.findByText('Ship exports')
+        expect(screen.getByText('Card 2 needs you')).toBeTruthy()
+        expect(screen.getByText('1/3')).toBeTruthy()
+        expect(screen.getByText('Goal card two')).toBeTruthy()
+        expect(screen.queryByText('Goal card three')).toBeNull()
+        expect(headings()).toEqual(['Goals1', 'Needs you1', 'In review1'])
     })
 
     it('leaves everyone else on the column groups', async () => {

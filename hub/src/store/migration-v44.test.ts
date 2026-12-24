@@ -29,7 +29,7 @@ describe('schema migration v43 to v44', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(49)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(50)
         expect(store.tasks.get(task.id)?.progress).toBeNull()
 
         const reported = { text: 'Writing tests', percent: 60, updatedAt: 1_700_000_000_000 }

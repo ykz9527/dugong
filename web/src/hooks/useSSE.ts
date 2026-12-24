@@ -1041,6 +1041,9 @@ export function useSSE(options: {
             if (event.type === 'assistant-questions-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.assistantQuestions(event.workspaceUserId) })
             }
+            if (event.type === 'goals-updated') {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(event.workspaceUserId) })
+            }
             if (event.type === 'bug-reports-updated') {
                 pendingInvalidationsRef.current.bugReports = true
                 scheduleInvalidationFlush()

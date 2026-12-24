@@ -3,8 +3,11 @@ id: task-sidebar-lanes
 routes:
   - /sessions
   - /sessions/
+  - /sessions/goals/$goalId
 components:
   - web/src/components/Tasks/TaskSwitcher.tsx
+  - web/src/components/Goals/GoalSidebarSection.tsx
+  - web/src/routes/sessions/goal.tsx
   - web/src/components/Tasks/lanes.ts
   - web/src/components/SidebarHeader.tsx
   - web/src/components/WorkspaceUser/WorkspaceUserPicker.tsx
@@ -20,6 +23,7 @@ components:
   - 试点用户（`WorkspaceUser.pilot === true`）：按泳道分组（`Needs you` / `In review` / `Working` / `Ready to merge` + 默认折叠的 `Parked` + `Done`）。有进度或 PR/证据状态的卡自动拆成两行（第一行标题 + 行尾 `ⓘ` 详情按钮，第二行与标题左对齐展示完整状态/进度及右对齐百分比）；无状态小字的卡保持单行；泳道视图中行内不再显示旧列下拉框，改列统一在 `ⓘ` 详情面板内操作。
   - 非试点用户与 `Everyone`：保持经典 6 列分组（`Blocked`、`Review`、`Running`、`Ready`、`Backlog`、`Done`）与行内快速改列选择器。
 - 归档折叠区。
+- 目标（仅试点用户）：泳道上方的 `Goals` 组，每个进行中的目标一行（标题、状态小字、`做完/总数`、进度细线），下面只缩进列出在干活或需要你的卡；目标里的其他卡不进泳道。点目标行进 `/sessions/goals/$goalId`：状态、刻度尺、卡列表；草稿和未开始的卡可就地改标题、提示词、完成规则、顺序，`开始` / `暂停` / `继续` / `验收` / `取消目标`。设计见 `docs/dugong-2.0/goals-design.md`。
 
 ## 怎么到达
 
