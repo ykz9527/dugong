@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import QRCode from 'qrcode'
 import {
     WEIXIN_ALERT_TYPES,
@@ -44,11 +44,15 @@ export function WeixinChannelSection(props: {
     const [verifyCode, setVerifyCode] = useState('')
     const [verifyBusy, setVerifyBusy] = useState(false)
     const [testFeedback, setTestFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+    const loginReqIdRef = useRef(0)
 
     const activeQrUrl = qrSession?.qrcodeUrl ?? null
+    const qrSessionKey = qrSession?.sessionKey ?? null
+    const qrIsLive = Boolean(qrSession && !isTerminalQrState(qrSession.status))
 
     // Reset transient QR flow when switching workspace user.
     useEffect(() => {
+        loginReqIdRef.current += 1
         setQrSession(null)
         setQrDataUrl(null)
         setQrError(null)
@@ -77,12 +81,14 @@ export function WeixinChannelSection(props: {
 
     // Poll hub for QR scan progress while login session is live.
     useEffect(() => {
-        if (!qrSession || isTerminalQrState(qrSession.status)) return
+        if (!qrSessionKey || !qrIsLive) return
         let cancelled = false
-        const timer = window.setInterval(() => {
-            void props.api.getWeixinLoginStatus(props.workspaceUserId, qrSession.sessionKey)
+        const reqId = loginReqIdRef.current
+        const pollOnce = () => {
+            void props.api.getWeixinLoginStatus(props.workspaceUserId, qrSessionKey)
                 .then((next) => {
-                    if (cancelled) return
+                    if (cancelled || reqId !== loginReqIdRef.current) return
+                    setQrError(null)
                     setQrSession(next)
                     if (next.status === 'confirmed' || next.status === 'already_connected') {
                         invalidate()
@@ -90,23 +96,30 @@ export function WeixinChannelSection(props: {
                     }
                 })
                 .catch((error: unknown) => {
-                    if (cancelled) return
+                    if (cancelled || reqId !== loginReqIdRef.current) return
                     setQrError(readableError(error))
                 })
-        }, POLL_INTERVAL_MS)
+        }
+        const timer = window.setInterval(pollOnce, POLL_INTERVAL_MS)
         return () => {
             cancelled = true
             window.clearInterval(timer)
         }
-    }, [props.api, props.workspaceUserId, qrSession, invalidate, refetch])
+    }, [props.api, props.workspaceUserId, qrSessionKey, qrIsLive, invalidate, refetch])
 
     const startQr = async (force = false) => {
+        const reqId = ++loginReqIdRef.current
+        // Clear any prior login session immediately so its poll interval stops
+        // before the hub deletes the old sessionKey (avoids transient 404 errors).
+        setQrSession(null)
+        setQrDataUrl(null)
         setQrBusy(true)
         setQrError(null)
         setTestFeedback(null)
         setVerifyCode('')
         try {
             const started = await props.api.startWeixinLogin(props.workspaceUserId, force)
+            if (reqId !== loginReqIdRef.current) return
             setQrSession({
                 sessionKey: started.sessionKey,
                 status: started.status,
@@ -114,9 +127,12 @@ export function WeixinChannelSection(props: {
                 qrcodeUrl: started.qrcodeUrl
             })
         } catch (error) {
+            if (reqId !== loginReqIdRef.current) return
             setQrError(readableError(error))
         } finally {
-            setQrBusy(false)
+            if (reqId === loginReqIdRef.current) {
+                setQrBusy(false)
+            }
         }
     }
 
@@ -256,6 +272,11 @@ export function WeixinChannelSection(props: {
                                     <p className={`text-[13px] ${qrSession.status === 'failed' || qrSession.status === 'expired' ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
                                         {qrSession.message}
                                     </p>
+                                    {qrSession.status === 'wait' || qrSession.status === 'scaned' ? (
+                                        <p className="text-xs text-[var(--app-hint)]">
+                                            {t('weixin.qr.stayHint')}
+                                        </p>
+                                    ) : null}
                                     {qrSession.qrcodeUrl ? (
                                         <a
                                             href={qrSession.qrcodeUrl}

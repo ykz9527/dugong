@@ -5,6 +5,7 @@ import {
     isAssistantAlwaysAskTool,
     isAssistantGrantableTool,
     isOwnedByWorkspaceUser,
+    maskWeixinIdentifier,
     stripNotifySummaryFooter,
     unwrapRoleWrappedRecordEnvelope,
     type SyncEvent,
@@ -260,6 +261,8 @@ export class WeixinService {
             pollTimeoutMs: deps.loginPollTimeoutMs,
             pollSleepMs: deps.loginPollSleepMs,
             generateTerminalQr: deps.generateTerminalQr,
+            log: this.log,
+            logError: this.logError,
             onBound: async (binding) => {
                 await this.restartMonitorForBinding(binding)
                 this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
@@ -567,6 +570,7 @@ export class WeixinService {
         const initial = this.deps.store.weixin.getById(bindingId)
         if (!initial || initial.status !== 'active') return
 
+        this.log(`monitor started binding=${bindingId} user=${initial.workspaceUserId} baseUrl=${initial.baseUrl}`)
         await this.client.notifyStart({
             baseUrl: initial.baseUrl,
             token: initial.botToken,
@@ -577,68 +581,72 @@ export class WeixinService {
         let nextTimeoutMs = this.longPollTimeoutMs
         let consecutiveFailures = 0
 
-        while (!signal.aborted) {
-            const binding = this.deps.store.weixin.getById(bindingId)
-            if (!binding || binding.status !== 'active') return
+        try {
+            while (!signal.aborted) {
+                const binding = this.deps.store.weixin.getById(bindingId)
+                if (!binding || binding.status !== 'active') return
 
-            try {
-                const resp = await this.client.getUpdates({
-                    baseUrl: binding.baseUrl,
-                    token: binding.botToken,
-                    getUpdatesBuf,
-                    timeoutMs: nextTimeoutMs,
-                    abortSignal: signal
-                })
+                try {
+                    const resp = await this.client.getUpdates({
+                        baseUrl: binding.baseUrl,
+                        token: binding.botToken,
+                        getUpdatesBuf,
+                        timeoutMs: nextTimeoutMs,
+                        abortSignal: signal
+                    })
 
-                if (signal.aborted) return
+                    if (signal.aborted) return
 
-                if (resp.longpolling_timeout_ms && resp.longpolling_timeout_ms > 0) {
-                    nextTimeoutMs = resp.longpolling_timeout_ms
-                }
+                    if (resp.longpolling_timeout_ms && resp.longpolling_timeout_ms > 0) {
+                        nextTimeoutMs = resp.longpolling_timeout_ms
+                    }
 
-                const hasApiError =
-                    (resp.ret !== undefined && resp.ret !== 0)
-                    || (resp.errcode !== undefined && resp.errcode !== 0)
+                    const hasApiError =
+                        (resp.ret !== undefined && resp.ret !== 0)
+                        || (resp.errcode !== undefined && resp.errcode !== 0)
 
-                if (hasApiError) {
-                    if (resp.errcode === STALE_TOKEN_ERRCODE || resp.ret === STALE_TOKEN_ERRCODE) {
+                    if (hasApiError) {
+                        if (resp.errcode === STALE_TOKEN_ERRCODE || resp.ret === STALE_TOKEN_ERRCODE) {
+                            this.markBindingExpired(binding, '微信登录凭证已过期 (-14)，请重新扫码连接')
+                            return
+                        }
+                        consecutiveFailures += 1
+                        this.logError(`getUpdates failed for binding=${binding.id} ret=${resp.ret} errcode=${resp.errcode}`)
+                        const delay = consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES
+                            ? POLL_BACKOFF_DELAY_MS
+                            : POLL_RETRY_DELAY_MS
+                        if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) consecutiveFailures = 0
+                        await sleepAbortable(delay, signal)
+                        continue
+                    }
+
+                    consecutiveFailures = 0
+                    if (resp.get_updates_buf && resp.get_updates_buf !== getUpdatesBuf) {
+                        getUpdatesBuf = resp.get_updates_buf
+                        this.deps.store.weixin.updateUpdatesBuf(binding.id, getUpdatesBuf)
+                    }
+
+                    for (const msg of resp.msgs ?? []) {
+                        if (signal.aborted) return
+                        await this.handleInboundMessage(binding.id, msg)
+                    }
+                } catch (error) {
+                    if (signal.aborted) return
+                    if (error instanceof IlinkApiError && error.isStaleToken) {
                         this.markBindingExpired(binding, '微信登录凭证已过期 (-14)，请重新扫码连接')
                         return
                     }
                     consecutiveFailures += 1
-                    this.logError(`getUpdates failed for binding=${binding.id} ret=${resp.ret} errcode=${resp.errcode}`)
+                    this.logError(`getUpdates transport error for binding=${binding.id}`, error)
                     const delay = consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES
                         ? POLL_BACKOFF_DELAY_MS
                         : POLL_RETRY_DELAY_MS
                     if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) consecutiveFailures = 0
                     await sleepAbortable(delay, signal)
-                    continue
                 }
-
-                consecutiveFailures = 0
-                if (resp.get_updates_buf && resp.get_updates_buf !== getUpdatesBuf) {
-                    getUpdatesBuf = resp.get_updates_buf
-                    this.deps.store.weixin.updateUpdatesBuf(binding.id, getUpdatesBuf)
-                }
-
-                for (const msg of resp.msgs ?? []) {
-                    if (signal.aborted) return
-                    await this.handleInboundMessage(binding.id, msg)
-                }
-            } catch (error) {
-                if (signal.aborted) return
-                if (error instanceof IlinkApiError && error.isStaleToken) {
-                    this.markBindingExpired(binding, '微信登录凭证已过期 (-14)，请重新扫码连接')
-                    return
-                }
-                consecutiveFailures += 1
-                this.logError(`getUpdates transport error for binding=${binding.id}`, error)
-                const delay = consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES
-                    ? POLL_BACKOFF_DELAY_MS
-                    : POLL_RETRY_DELAY_MS
-                if (consecutiveFailures >= MAX_CONSECUTIVE_POLL_FAILURES) consecutiveFailures = 0
-                await sleepAbortable(delay, signal)
             }
+        } finally {
+            this.log(`monitor stopped binding=${bindingId}`)
         }
     }
 
@@ -652,15 +660,27 @@ export class WeixinService {
 
     /** Exposed for deterministic unit testing and monitor dispatch. */
     async handleInboundMessage(bindingId: string, msg: IlinkWeixinMessage): Promise<void> {
-        const binding = this.deps.store.weixin.getById(bindingId)
+        let binding = this.deps.store.weixin.getById(bindingId)
         if (!binding || binding.status !== 'active') return
 
         // Ignore bot echo frames.
         if (msg.message_type === IlinkMessageType.BOT) return
 
         // Strict single-user isolation: drop any message not sent by the person who scanned the QR code.
+        // If QR confirm omitted `ilink_user_id`, pin it once on the very first inbound user message.
         const fromUserId = msg.from_user_id?.trim() ?? ''
-        if (!fromUserId || fromUserId !== binding.ilinkUserId) {
+        const itemTypes = (msg.item_list ?? []).map((i) => i.type ?? 0).join(',')
+        if (!fromUserId) {
+            this.log(`inbound dropped (missing from_user_id) binding=${binding.id} items=[${itemTypes}]`)
+            return
+        }
+        if (!binding.ilinkUserId) {
+            binding = this.deps.store.weixin.setIlinkUserIdIfEmpty(binding.id, fromUserId) ?? binding
+            this.log(`inbound pinned ilink_user_id binding=${binding.id} wxUser=${maskWeixinIdentifier(fromUserId)}`)
+            this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+        }
+        if (fromUserId !== binding.ilinkUserId) {
+            this.log(`inbound dropped (sender mismatch) binding=${binding.id} from=${maskWeixinIdentifier(fromUserId)} expected=${maskWeixinIdentifier(binding.ilinkUserId)}`)
             return
         }
 
@@ -682,6 +702,7 @@ export class WeixinService {
         await this.flushOfflinePendingAlerts(updatedBinding, contextToken)
 
         const extracted = extractInboundText(msg)
+        this.log(`inbound binding=${binding.id} user=${user.id} items=[${itemTypes}] hasCtx=${Boolean(contextToken)} textLen=${extracted.text?.length ?? 0} voice=${extracted.isVoiceTranscript}`)
         if (!extracted.text) {
             if (extracted.hasUnsupportedMediaOnly) {
                 await this.safeSendText(
@@ -690,17 +711,6 @@ export class WeixinService {
                     contextToken
                 )
             }
-            return
-        }
-
-        // On the very first greeting that activates the channel, respond cleanly
-        // without burning a full LLM turn for a plain "你好" / "hi".
-        if (wasUnactivated && /^(你好|您好|hi|hello|在吗|激活|测试)$/i.test(extracted.text)) {
-            await this.safeSendText(
-                updatedBinding,
-                `已连通 dugong 个人助手（当前范围：${user.name}）。\n你可以直接发文字或语音控制任务，异常卡点也将按设置向你汇报。\n发送 /help 查看快捷指令。`,
-                contextToken
-            )
             return
         }
 
@@ -1101,6 +1111,7 @@ export class WeixinService {
         })
 
         if (result.type === 'error') {
+            this.logError(`forward->assistant failed binding=${binding.id} user=${user.id} err=${result.message}`)
             if (existingSessionId) {
                 this.finishActiveTurn(existingSessionId, binding)
             } else if (typingTicket) {
@@ -1116,6 +1127,7 @@ export class WeixinService {
             return
         }
 
+        this.log(`forward->assistant sent binding=${binding.id} user=${user.id} session=${result.sessionId} afterSeq=${result.sessionId === existingSessionId ? preSendSeq : 0}`)
         if (result.sessionId !== existingSessionId) {
             if (existingSessionId) {
                 this.finishActiveTurn(existingSessionId, binding)
@@ -1201,16 +1213,20 @@ export class WeixinService {
         if (!binding || binding.status !== 'active') return
 
         const reply = this.extractAssistantReplyAfter(sessionId, turn.afterSeq)
-        if (!reply) return
+        if (!reply) {
+            this.log(`ready->weixin skipped (no text) binding=${binding.id} session=${sessionId} afterSeq=${turn.afterSeq}`)
+            return
+        }
 
+        this.log(`ready->weixin sending binding=${binding.id} session=${sessionId} replyLen=${reply.length}`)
         await this.safeSendText(binding, reply, binding.contextToken ?? undefined)
     }
 
     private extractAssistantReplyAfter(sessionId: string, afterSeq: number): string | null {
-        const messages = this.deps.store.messages.getMessages(sessionId, 50)
+        const allAfter = this.deps.store.messages.getMessagesAfterSeq(sessionId, afterSeq)
+        const messages = allAfter.length > 200 ? allAfter.slice(-200) : allAfter
         const parts: string[] = []
         for (const msg of messages) {
-            if (msg.seq <= afterSeq) continue
             const record = unwrapRoleWrappedRecordEnvelope(msg.content)
             if (record?.role !== 'agent') continue
             const text = extractAssistantPlainText(record.content)

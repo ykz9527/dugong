@@ -350,6 +350,16 @@ export class WeixinStore {
         ).run(now, now, bindingId)
     }
 
+    /** Pin `ilink_user_id` on the first inbound message if QR confirm omitted it. */
+    setIlinkUserIdIfEmpty(bindingId: string, ilinkUserId: string): StoredWeixinBinding | null {
+        const trimmed = ilinkUserId.trim()
+        if (!trimmed) return this.getById(bindingId)
+        this.db.prepare(
+            "UPDATE weixin_bindings SET ilink_user_id = ?, updated_at = ? WHERE id = ? AND (ilink_user_id = '' OR ilink_user_id IS NULL)"
+        ).run(trimmed, Date.now(), bindingId)
+        return this.getById(bindingId)
+    }
+
     setStatus(bindingId: string, status: WeixinBindingStatus, lastError: string | null = null): StoredWeixinBinding | null {
         this.db.prepare(
             'UPDATE weixin_bindings SET status = ?, last_error = ?, updated_at = ? WHERE id = ?'
