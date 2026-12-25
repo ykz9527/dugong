@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises'
 import type { SqliteStorageUsageResponse } from '@hapi/protocol/apiTypes'
 import { Hono } from 'hono'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 
 async function fileSize(path: string, required = false): Promise<number> {
     try {
@@ -16,9 +17,8 @@ export function createStorageRoutes(dbPath: string): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     app.get('/storage/sqlite', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: 'Storage usage is only available to the hub owner' }, 403)
-        }
+        const denied = requireAdmin(c, 'Storage usage is only available to the hub owner')
+        if (denied) return denied
         c.header('Cache-Control', 'no-store')
         try {
             const [databaseBytes, walBytes, shmBytes] = await Promise.all([

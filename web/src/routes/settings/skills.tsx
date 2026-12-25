@@ -8,6 +8,7 @@ import {
     SettingsRow,
     SettingsSection
 } from '@/components/settings/SettingsPrimitives'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
@@ -31,7 +32,8 @@ const EMPTY_FORM: RepoFormState = {
 }
 
 export default function SettingsSkillsPage() {
-    const { api } = useAppContext()
+    const { api, isAdmin: ctxIsAdmin, token } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t } = useTranslation()
     const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
@@ -315,6 +317,8 @@ export default function SettingsSkillsPage() {
             statusParts.push(t('settings.skills.repo.neverSynced'))
         }
 
+        const canManageRepo = repo.scope === 'team' ? isAdmin : true
+
         return (
             <div
                 key={repo.id}
@@ -348,34 +352,36 @@ export default function SettingsSkillsPage() {
                         ) : null}
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busyRepoId !== null}
-                            onClick={() => void handleSync(repo)}
-                        >
-                            {isBusy ? t('settings.skills.repo.syncing') : t('settings.skills.repo.sync')}
-                        </Button>
-                        <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            disabled={busyRepoId !== null}
-                            onClick={() => void handleToggleEnabled(repo)}
-                        >
-                            {repo.enabled ? t('settings.skills.repo.disable') : t('settings.skills.repo.enable')}
-                        </Button>
-                        <button
-                            type="button"
-                            disabled={busyRepoId !== null}
-                            onClick={() => void handleDelete(repo)}
-                            className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-accent)] disabled:opacity-50"
-                        >
-                            {t('settings.skills.repo.remove')}
-                        </button>
-                    </div>
+                    {canManageRepo ? (
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busyRepoId !== null}
+                                onClick={() => void handleSync(repo)}
+                            >
+                                {isBusy ? t('settings.skills.repo.syncing') : t('settings.skills.repo.sync')}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                disabled={busyRepoId !== null}
+                                onClick={() => void handleToggleEnabled(repo)}
+                            >
+                                {repo.enabled ? t('settings.skills.repo.disable') : t('settings.skills.repo.enable')}
+                            </Button>
+                            <button
+                                type="button"
+                                disabled={busyRepoId !== null}
+                                onClick={() => void handleDelete(repo)}
+                                className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-accent)] disabled:opacity-50"
+                            >
+                                {t('settings.skills.repo.remove')}
+                            </button>
+                        </div>
+                    ) : null}
                 </div>
 
                 {expanded && repoSkills.length > 0 ? (
@@ -421,20 +427,22 @@ export default function SettingsSkillsPage() {
                             teamRepos.map(renderRepoRow)
                         )}
 
-                        {addingScope === 'team' ? (
-                            renderRepoForm('team')
-                        ) : (
-                            <div className="border-t border-[var(--app-border)] pt-3">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() => openAddForm('team')}
-                                >
-                                    {t('settings.skills.team.add')}
-                                </Button>
-                            </div>
-                        )}
+                        {isAdmin ? (
+                            addingScope === 'team' ? (
+                                renderRepoForm('team')
+                            ) : (
+                                <div className="border-t border-[var(--app-border)] pt-3">
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => openAddForm('team')}
+                                    >
+                                        {t('settings.skills.team.add')}
+                                    </Button>
+                                </div>
+                            )
+                        ) : null}
                     </SettingsSection>
 
                     {/* Personal Skill Repositories */}

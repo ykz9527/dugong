@@ -9,9 +9,12 @@ export type SSESubscription = {
     all: boolean
     sessionId: string | null
     machineId: string | null
+    /** Authenticated user ID (when personal auth is active), used for immediate revocation. */
+    authUserId?: string | null
     /**
      * The workspace user this tab's screen is filtered to; null means it
-     * sees everyone's work. Decides who gets a toast, not who gets events.
+     * sees everyone's work. Decides who gets a toast, and when `canReceiveEvent`
+     * is set, enforces per-user event isolation.
      */
     workspaceUserId: string | null
     /**
@@ -29,6 +32,7 @@ type SSEConnection = SSESubscription & {
     send: (event: SyncEvent, eventId?: string) => void | Promise<void>
     sendHeartbeat: () => void | Promise<void>
     close?: () => void
+    canReceiveEvent?: (event: SyncEvent) => boolean
     inflight: number
     inflightBytes: number
     pendingBytes: number
@@ -86,11 +90,13 @@ export class SSEManager {
         all?: boolean
         sessionId?: string | null
         machineId?: string | null
+        authUserId?: string | null
         workspaceUserId?: string | null
         omitMessageBodies?: boolean
         visibility?: VisibilityState
         /** Last event id the client saw; enables replay instead of resync. */
         resumeFrom?: string | null
+        canReceiveEvent?: (event: SyncEvent) => boolean
         send: (event: SyncEvent, eventId?: string) => void | Promise<void>
         sendHeartbeat: () => void | Promise<void>
         close?: () => void
@@ -101,8 +107,10 @@ export class SSEManager {
             all: Boolean(options.all),
             sessionId: options.sessionId ?? null,
             machineId: options.machineId ?? null,
+            authUserId: options.authUserId ?? null,
             workspaceUserId: options.workspaceUserId ?? null,
             omitMessageBodies: Boolean(options.omitMessageBodies),
+            canReceiveEvent: options.canReceiveEvent,
             send: options.send,
             sendHeartbeat: options.sendHeartbeat,
             close: options.close,
@@ -238,6 +246,22 @@ export class SSEManager {
         if (this.connections.size === 0) {
             this.stopHeartbeat()
         }
+    }
+
+    /** Immediately close all live SSE streams owned by a revoked/banned user. */
+    disconnectUser(authUserId: string): number {
+        let count = 0
+        for (const connection of [...this.connections.values()]) {
+            if (connection.authUserId !== authUserId) continue
+            this.unsubscribe(connection.id)
+            try {
+                connection.close?.()
+            } catch {
+                // Ignore already-aborted streams
+            }
+            count += 1
+        }
+        return count
     }
 
     hasSubscription(id: string): boolean {
@@ -384,6 +408,9 @@ export class SSEManager {
             if (!event.namespace || event.namespace !== connection.namespace) {
                 continue
             }
+            if (connection.canReceiveEvent && !connection.canReceiveEvent(event)) {
+                continue
+            }
             void Promise.resolve(connection.send(event)).catch(() => {
                 this.unsubscribe(connection.id)
             })
@@ -394,6 +421,9 @@ export class SSEManager {
         if (event.type !== 'connection-changed') {
             const eventNamespace = event.namespace
             if (!eventNamespace || eventNamespace !== connection.namespace) {
+                return false
+            }
+            if (connection.canReceiveEvent && !connection.canReceiveEvent(event)) {
                 return false
             }
         }

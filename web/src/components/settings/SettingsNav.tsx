@@ -7,7 +7,7 @@ import { useAppContext } from '@/lib/app-context'
 import { settingsCategories, type SettingsCategory, type SettingsCategoryGroup } from '@/routes/settings/categories'
 import { ArrowRightIcon } from './SettingsPrimitives'
 
-const OWNER_ONLY_CATEGORIES = new Set(['storage'])
+const ADMIN_ONLY_CATEGORIES = new Set(['users', 'git-host', 'storage'])
 const GROUP_ORDER: readonly SettingsCategoryGroup[] = ['preferences', 'system']
 
 export function getNamespaceFromToken(token: string): string | null {
@@ -22,9 +22,23 @@ export function getNamespaceFromToken(token: string): string | null {
     }
 }
 
+/** Resolve admin status cleanly even when a test mocks `useAppContext()` with only `{ token }` or `{ api }`. */
+export function resolveIsAdmin(isAdmin: boolean | undefined, token: string | null | undefined): boolean {
+    if (typeof isAdmin === 'boolean') return isAdmin
+    const ns = token ? getNamespaceFromToken(token) : null
+    return ns === null ? true : ns === 'default'
+}
+
+/** Resolve namespace cleanly even when a test mocks `useAppContext()` with only `{ token }`. */
+export function resolveNamespace(namespace: string | undefined, token: string | null | undefined): string {
+    if (typeof namespace === 'string' && namespace.length > 0) return namespace
+    return (token ? getNamespaceFromToken(token) : null) ?? 'default'
+}
+
 export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
     const navigate = useNavigate()
-    const { token } = useAppContext()
+    const { isAdmin: ctxIsAdmin, token } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t, locale } = useTranslation()
     const { appearance } = useAppearance()
     const { fontScale } = useFontScale()
@@ -36,12 +50,13 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
         chat: t(`settings.chat.enterBehavior.${composerEnterBehavior}`),
         voice: t('settings.hub.voice.summary'),
         weixin: t('settings.weixin.summary'),
+        users: t('settings.users.summary'),
         'git-host': t('settings.gitHost.description'),
         storage: t('settings.storage.summary'),
         about: `v${__APP_VERSION__}`,
     }
     const visibleCategories = settingsCategories.filter((category) => {
-        if (OWNER_ONLY_CATEGORIES.has(category.id) && getNamespaceFromToken(token) !== 'default') {
+        if (ADMIN_ONLY_CATEGORIES.has(category.id) && !isAdmin) {
             return false
         }
         return true

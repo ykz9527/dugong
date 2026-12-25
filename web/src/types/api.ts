@@ -12,6 +12,26 @@ import type {
 } from '@hapi/protocol/types'
 
 export type {
+    AdminCreateUserRequest,
+    AdminResetPasswordRequest,
+    AdminUpdateUserRequest,
+    AdminUser,
+    AdminUserListResponse,
+    AdminUserMutationResponse,
+    AuthActivateInspectResponse,
+    AuthActivateRequest,
+    AuthBootstrapCandidate,
+    AuthBootstrapCompleteRequest,
+    AuthBootstrapInspectResponse,
+    AuthChangePasswordRequest,
+    AuthMeResponse,
+    AuthPasswordLoginRequest,
+    AuthStatusResponse,
+    AuthUser,
+    AuthUserRole
+} from '@hapi/protocol'
+
+export type {
     AgyModelsResponse,
     AbortChunkedUploadResponse,
     AgyModelSummary,

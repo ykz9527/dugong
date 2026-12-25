@@ -7,6 +7,7 @@ import { Hono, type Context } from 'hono'
 import { toPublicSchedule, type Store, type StoredTask } from '../../store'
 import type { ScheduleWriteResult, TaskScheduler } from '../../sync/taskScheduler'
 import type { WebAppEnv } from '../middleware/auth'
+import { assertTaskAccess } from '../middleware/authz'
 import { resolveWorkspaceScope, taskInScope } from './workspaceScope'
 
 /**
@@ -23,7 +24,10 @@ const MAX_SLOT_LIMIT = 200
 
 function requireTask(c: Context<WebAppEnv>, store: Store): StoredTask | Response {
     const row = store.tasks.getByNamespace(c.req.param('id') ?? '', c.get('namespace'))
-    return row ?? c.json({ error: 'Task not found' }, 404)
+    if (!row) return c.json({ error: 'Task not found' }, 404)
+    const denied = assertTaskAccess(c, store, row)
+    if (denied) return denied
+    return row
 }
 
 function requireScheduler(c: Context<WebAppEnv>, getTaskScheduler: () => TaskScheduler | null): TaskScheduler | Response {

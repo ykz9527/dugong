@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 import {
     DEEPGRAM_TRANSCRIPTION_MODEL,
     ELEVENLABS_REALTIME_TRANSCRIPTION_MODEL,
@@ -488,16 +489,14 @@ export function createVoiceRoutes(options: { dataDir?: string } = {}): Hono<WebA
     })
 
     app.get('/voice/transcription/credentials', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: 'Provider credentials are only available to the hub owner' }, 403)
-        }
+        const denied = requireAdmin(c, 'Provider credentials are only available to the hub owner')
+        if (denied) return denied
         return c.json(await getTranscriptionCredentialStatus(resolveDataDir()))
     })
 
     app.put('/voice/transcription/credentials', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: 'Provider credentials are only available to the hub owner' }, 403)
-        }
+        const denied = requireAdmin(c, 'Provider credentials are only available to the hub owner')
+        if (denied) return denied
         const json = await c.req.json().catch(() => null)
         const parsed = transcriptionCredentialsUpdateSchema.safeParse(json)
         if (!parsed.success) {

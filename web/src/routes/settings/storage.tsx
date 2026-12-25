@@ -2,13 +2,15 @@ import { useQuery } from '@tanstack/react-query'
 import { StorageUsagePie } from '@/components/settings/StorageUsagePie'
 import { Button } from '@/components/ui/button'
 import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { formatFileSize } from '@/lib/file-metadata'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
 export default function SettingsStoragePage() {
-    const { api } = useAppContext()
+    const { api, token, isAdmin: ctxIsAdmin } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t } = useTranslation()
     const query = useQuery({
         queryKey: queryKeys.sqliteStorage,
@@ -16,12 +18,22 @@ export default function SettingsStoragePage() {
             if (!api) throw new Error('API unavailable')
             return await api.getSqliteStorageUsage()
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && isAdmin,
         staleTime: 0,
         retry: false,
         refetchOnWindowFocus: false,
         refetchOnReconnect: false,
     })
+
+    if (!isAdmin) {
+        return (
+            <SettingsPageContent>
+                <SettingsSection>
+                    <SettingsRow label={t('console.users.adminOnly')} />
+                </SettingsSection>
+            </SettingsPageContent>
+        )
+    }
 
     return (
         <SettingsPageContent>

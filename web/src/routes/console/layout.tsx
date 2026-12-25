@@ -6,7 +6,7 @@ import {
     summarizeAdminBugReports
 } from '@/components/BugReport/bugReportStatus'
 import { FueDot } from '@/components/Fue'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { resolveIsAdmin, resolveNamespace } from '@/components/settings/SettingsNav'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
@@ -42,7 +42,9 @@ function GearIcon() {
 
 export default function ConsoleLayout() {
     const { t } = useTranslation()
-    const { api, token } = useAppContext()
+    const { api, token, authUser, isAdmin: ctxIsAdmin, namespace: ctxNamespace } = useAppContext()
+    const isHubAdmin = resolveIsAdmin(ctxIsAdmin, token)
+    const namespace = resolveNamespace(ctxNamespace, token)
     const navigate = useNavigate()
     const chrome = useConsoleChrome()
     const pathname = useLocation({ select: (location) => location.pathname })
@@ -64,7 +66,7 @@ export default function ConsoleLayout() {
         }
     }, [consoleFueStatus, dismissConsoleFue])
 
-    const isOwner = getNamespaceFromToken(token) === 'default'
+    const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
     const activeTab = getConsoleTab(pathname)
 
@@ -78,7 +80,7 @@ export default function ConsoleLayout() {
     }, [sessions, tasks])
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
-    const isAdmin = mineReports.data?.isAdmin === true
+    const isAdmin = authUser ? isHubAdmin : mineReports.data?.isAdmin === true
     const allReports = useBugReportList(isAdmin ? api : null, reporterId, 'all')
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
 
@@ -106,6 +108,7 @@ export default function ConsoleLayout() {
     })
 
     const visibleSubTabs = (activeTab.subTabs ?? []).filter((sub) => {
+        if (sub.adminOnly && !isAdmin) return false
         if (sub.ownerOnly && !isOwner) return false
         if (sub.pilotOnly && !isPilot) return false
         return true
@@ -147,6 +150,7 @@ export default function ConsoleLayout() {
                                         if (tab.id === 'automation') automationFue.dismiss()
                                         if (tab.id === 'knowledge') knowledgeFue.dismiss()
                                         const firstVisibleSub = (tab.subTabs ?? []).find((sub) => {
+                                            if (sub.adminOnly && !isAdmin) return false
                                             if (sub.ownerOnly && !isOwner) return false
                                             if (sub.pilotOnly && !isPilot) return false
                                             return true

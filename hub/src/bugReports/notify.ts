@@ -46,8 +46,15 @@ export function matchesBugAdmin(
  */
 export function resolveBugAdminUsers(
     workspaceUsers: Pick<Store['workspaceUsers'], 'list'>,
-    admins: readonly string[] | null
+    admins: readonly string[] | null,
+    dbAdminIds?: readonly string[] | null
 ): StoredWorkspaceUser[] {
+    if (dbAdminIds && dbAdminIds.length > 0) {
+        const idSet = new Set(dbAdminIds)
+        return workspaceUsers
+            .list(GIT_HOST_OWNER_NAMESPACE)
+            .filter((user) => idSet.has(user.id))
+    }
     if (!admins || admins.length === 0) return []
     return workspaceUsers
         .list(GIT_HOST_OWNER_NAMESPACE)
@@ -234,6 +241,8 @@ export type BugReportPushSender = {
 export type AdminNotifyOptions = {
     workspaceUsers: Pick<Store['workspaceUsers'], 'list'>
     admins: readonly string[] | null
+    /** Active DB admin user ids (when Better Auth user roles are active). */
+    dbAdminIds?: readonly string[] | null
     /** Owner-namespace workspace user ids to skip (e.g. acting admin). */
     excludeUserIds?: ReadonlySet<string>
 }
@@ -257,13 +266,14 @@ export async function sendPushToBugAdmins(
     payload: PushPayload
 ): Promise<string[]> {
     if (!sender) return []
-    if (!options.admins || options.admins.length === 0) {
-        console.warn('[bugReports] DUGONG_BUG_ADMINS is not set; skipping admin push')
+    const hasDbAdmins = Boolean(options.dbAdminIds && options.dbAdminIds.length > 0)
+    if (!hasDbAdmins && (!options.admins || options.admins.length === 0)) {
+        console.warn('[bugReports] No admin accounts or DUGONG_BUG_ADMINS configured; skipping admin push')
         return []
     }
-    const users = resolveBugAdminUsers(options.workspaceUsers, options.admins)
+    const users = resolveBugAdminUsers(options.workspaceUsers, options.admins, options.dbAdminIds)
     if (users.length === 0) {
-        console.warn(`[bugReports] DUGONG_BUG_ADMINS (${options.admins.join(', ')}) matched no workspace users in ${GIT_HOST_OWNER_NAMESPACE}; skipping admin push`)
+        console.warn(`[bugReports] Configured admins matched no workspace users in ${GIT_HOST_OWNER_NAMESPACE}; skipping admin push`)
         return []
     }
     const targets = options.excludeUserIds
@@ -364,11 +374,13 @@ export async function notifyBugReportUpdate(
     store: Pick<Store, 'bugReports' | 'workspaceUsers'>,
     admins: readonly string[] | null,
     report: StoredBugReport,
-    update: BugReportUpdate
+    update: BugReportUpdate,
+    dbAdminIds?: readonly string[] | null
 ): Promise<void> {
     const adminIds = await notifyAdmins(sender, report, update, {
         workspaceUsers: store.workspaceUsers,
-        admins
+        admins,
+        dbAdminIds
     })
     const excludeKeys = new Set(adminIds.map((id) => recipientKey(GIT_HOST_OWNER_NAMESPACE, id)))
     const duplicates = store.bugReports.listDuplicatesOf(report.id)

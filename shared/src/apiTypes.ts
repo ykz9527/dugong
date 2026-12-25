@@ -13,6 +13,7 @@ import { AgentFlavorSchema } from './modes'
 import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
 import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
+import type { AuthUserRole } from './auth'
 import type { WorkspaceUser } from './workspaceUser'
 import type {
     DecryptedMessage,
@@ -105,10 +106,16 @@ export type ClearOpencodeSessionCallbackRequest = z.infer<typeof ClearOpencodeSe
 export type AuthResponse = {
     token: string
     user: {
-        id: number
+        id: number | string
         username?: string
+        name?: string
         firstName?: string
         lastName?: string
+        role?: AuthUserRole
+        pilot?: boolean
+        namespace?: string
+        workspaceUserId?: string
+        mustChangePassword?: boolean
     }
 }
 
@@ -1090,7 +1097,8 @@ export type UsageQuotasResponse = z.infer<typeof UsageQuotasResponseSchema>
 
 export const AuthRequestSchema = z.union([
     z.object({ initData: z.string() }),
-    z.object({ accessToken: z.string() })
+    z.object({ accessToken: z.string() }),
+    z.object({ username: z.string().trim().min(1).max(60), password: z.string().min(1).max(200) })
 ])
 
 export type AuthRequest = z.infer<typeof AuthRequestSchema>

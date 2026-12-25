@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 
 const PUSH_KEY_BYTES = 32
 
@@ -64,7 +65,11 @@ export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
         }
 
         const namespace = c.get('namespace')
+        const authUser = getAuthUser(c)
         const { token, platform, deviceId, pushKey, workspaceUserId } = parsed.data
+        const effectiveWorkspaceUserId = authUser && authUser.role !== 'admin'
+            ? authUser.workspaceUserId
+            : (workspaceUserId ?? authUser?.workspaceUserId ?? null)
         if (platform === 'ios') {
             // Store the canonical re-encoding so the send path always
             // decodes cleanly regardless of the client's padding style.
@@ -74,14 +79,14 @@ export function createDevicesRoutes(store: Store): Hono<WebAppEnv> {
                 platform,
                 deviceId,
                 pushKey: decoded.toString('base64'),
-                workspaceUserId: workspaceUserId ?? null
+                workspaceUserId: effectiveWorkspaceUserId
             })
         } else {
             store.fcm.upsertDevice(namespace, {
                 token,
                 platform,
                 deviceId,
-                workspaceUserId: workspaceUserId ?? null
+                workspaceUserId: effectiveWorkspaceUserId
             })
         }
         return c.json({ ok: true })

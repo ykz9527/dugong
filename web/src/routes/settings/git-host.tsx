@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { SettingsPageContent, SettingsRow, SettingsSection, settingsFieldClass, settingsFieldLabelClass } from '@/components/settings/SettingsPrimitives'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { Button } from '@/components/ui/button'
 import { useAppContext } from '@/lib/app-context'
 import { useTranslation } from '@/lib/use-translation'
@@ -16,7 +17,8 @@ import { useTranslation } from '@/lib/use-translation'
 const gitHostTokensKey = ['git-host-tokens'] as const
 
 export default function SettingsGitHostPage() {
-    const { api } = useAppContext()
+    const { api, token: authToken, isAdmin: ctxIsAdmin } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, authToken)
     const { t } = useTranslation()
     const queryClient = useQueryClient()
 
@@ -26,6 +28,7 @@ export default function SettingsGitHostPage() {
     const query = useQuery({
         queryKey: gitHostTokensKey,
         queryFn: async () => await api.getGitHostTokens(),
+        enabled: isAdmin,
     })
 
     const invalidate = () => {
@@ -48,6 +51,16 @@ export default function SettingsGitHostPage() {
 
     const error = save.error ?? remove.error ?? query.error
     const canSave = host.trim().length > 0 && token.trim().length > 0 && !save.isPending
+
+    if (!isAdmin) {
+        return (
+            <SettingsPageContent>
+                <SettingsSection>
+                    <SettingsRow label={t('console.users.adminOnly')} />
+                </SettingsSection>
+            </SettingsPageContent>
+        )
+    }
 
     return (
         <SettingsPageContent>

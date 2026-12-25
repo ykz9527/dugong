@@ -36,6 +36,7 @@ import type { Store } from '../../store'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { SyncEngine, Session } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 import { loadScratchlistAttachmentLimitsFromEnv } from '../../config/scratchlistAttachmentLimits'
 import { validateScratchlistAttachmentsForWrite, scratchlistSessionBytesBeforeForPut } from '../../scratchlistAttachments/validate'
 import { TitleSuggestionError } from '../../sync/titleSuggestion'
@@ -1754,7 +1755,10 @@ export function createSessionsRoutes(
         )
         let scopeUserIds = ownerIds
         if (scopeUserIds.length === 0) {
-            const requestedUser = c.req.query('workspaceUser')?.trim()
+            const authUser = getAuthUser(c)
+            const requestedUser = authUser && authUser.role !== 'admin'
+                ? authUser.workspaceUserId
+                : c.req.query('workspaceUser')?.trim()
             if (requestedUser && store.workspaceUsers.get(requestedUser, namespace)) {
                 scopeUserIds = [requestedUser]
             }

@@ -38,6 +38,7 @@ import {
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { WebAppEnv } from '../middleware/auth'
+import { resolveCallerWorkspaceUserId } from '../middleware/authz'
 import { toTask } from './tasks'
 
 /**
@@ -221,7 +222,10 @@ export function createCorrectionRoutes(options: {
         sessionId: string
     ): { namespace: string; user: StoredWorkspaceUser; session: StoredSession; task: StoredTask | null } | Response => {
         const namespace = c.get('namespace')
-        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        const resolvedId = resolveCallerWorkspaceUserId(c, workspaceUserId, { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        if (!resolvedId) return c.json({ error: 'Workspace user not found' }, 404)
+        const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
             return c.json({ error: 'Corrections are only enabled for pilot users' }, 403)

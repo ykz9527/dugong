@@ -47,6 +47,7 @@ export const queryKeys = {
     skillRepos: (workspaceUserId?: string | null) => ['skill-repos', workspaceUserId ?? 'team'] as const,
     scratchlist: (sessionId: string) => ['scratchlist', sessionId] as const,
     workspaceUsers: ['workspace-users'] as const,
+    adminUsers: ['admin-users'] as const,
     // One prefix so filing or moving a report refreshes every list and detail.
     bugReports: ['bug-reports'] as const,
     deployRuns: (workspaceUserId: string | null) => ['bug-reports', 'deploys', workspaceUserId ?? ''] as const,

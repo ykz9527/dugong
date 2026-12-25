@@ -10,6 +10,7 @@ import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { Store, StoredMessage } from '../../store'
 import { canonicalTruncationMarker, truncateOversizedMessageContent } from '../../store/contentCodec'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 import { resolveWorkspaceScope } from './workspaceScope'
 
 type ScriptLogKind = 'sync' | 'restart'
@@ -2431,6 +2432,8 @@ export function createCodexDesktopRoutes(options: {
     })
 
     app.post('/codex/restart-desktop', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can restart Codex Desktop')
+        if (denied) return denied
         const codexStatus = getCodexDesktopStatus()
         if (!codexStatus.clientAvailable) {
             const scriptPath = getRestartScriptPath()

@@ -66,6 +66,7 @@ export type StoredUser = {
     platform: string
     platformUserId: string
     namespace: string
+    userId: string | null
     createdAt: number
 }
 

@@ -15,6 +15,7 @@ import type { Store, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
 import type { GoalLead, GoalResult } from '../../sync/goalLead'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { resolveCallerWorkspaceUserId } from '../middleware/authz'
 import { requireMachine, requireSyncEngine } from './guards'
 
 export function toPublicGoal(goal: StoredTaskGoal): TaskGoal {
@@ -40,8 +41,10 @@ export function createTaskGoalRoutes(options: {
     const requirePilotUser = (c: Context<WebAppEnv>, workspaceUserId: string | undefined): StoredWorkspaceUser | Response => {
         const namespace = c.get('namespace')
         if (!isGitHostOwner(namespace)) return c.json({ error: 'Goals are only available in the default namespace' }, 403)
-        if (!workspaceUserId) return c.json({ error: 'workspaceUser is required' }, 400)
-        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        const resolvedId = resolveCallerWorkspaceUserId(c, workspaceUserId, { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        if (!resolvedId) return c.json({ error: 'workspaceUser is required' }, 400)
+        const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) return c.json({ error: 'Goals are only enabled for pilot users' }, 403)
         return user

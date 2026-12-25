@@ -28,6 +28,7 @@ import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { buildGoalView, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
@@ -63,8 +64,10 @@ import { buildProjectOverview, type ProjectGroup } from './projectOverview'
 const TaskDetailPanel = lazy(() => import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
 
 // Their own chunk, outside `routes/`: ECharts is large and only this page draws.
-const OverviewCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.OverviewCharts })))
-const DetailCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.DetailCharts })))
+let dispatchChartsPromise: Promise<typeof import('@/components/charts/DispatchCharts')> | null = null
+const loadDispatchCharts = () => (dispatchChartsPromise ??= import('@/components/charts/DispatchCharts'))
+const OverviewCharts = lazy(() => loadDispatchCharts().then((m) => ({ default: m.OverviewCharts })))
+const DetailCharts = lazy(() => loadDispatchCharts().then((m) => ({ default: m.DetailCharts })))
 const UserUsage = lazy(() => import('@/components/charts/UserUsage'))
 
 const CHARTS_HIDDEN_KEY = 'dugong.console.chartsHidden'
@@ -99,7 +102,8 @@ function laneLabelKey(lane: TaskLane): string {
 }
 
 export default function ConsoleDispatchPage() {
-    const { api } = useAppContext()
+    const { api, token, authUser, isAdmin: ctxIsAdmin } = useAppContext()
+    const isHubAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t, locale } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
@@ -124,13 +128,13 @@ export default function ConsoleDispatchPage() {
             if (!api?.getMachineWorktrees) return { summaries: [], retainDays: 7 }
             return await api.getMachineWorktrees()
         },
-        enabled: Boolean(api?.getMachineWorktrees),
+        enabled: Boolean(api?.getMachineWorktrees) && isHubAdmin,
         staleTime: 30_000,
         refetchOnWindowFocus: false,
     })
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
-    const isAdmin = mineReports.data?.isAdmin === true
+    const isAdmin = authUser ? isHubAdmin : mineReports.data?.isAdmin === true
     const allReports = useBugReportList(isAdmin ? api : null, reporterId, 'all')
     const deploys = useDeployRuns(isAdmin ? api : null, reporterId)
 
@@ -160,7 +164,7 @@ export default function ConsoleDispatchPage() {
     const quotasQuery = useQuery({
         queryKey: queryKeys.usageQuotas,
         queryFn: async () => await api!.getUsageQuotas(false),
-        enabled: Boolean(api?.getUsageQuotas),
+        enabled: Boolean(api?.getUsageQuotas) && isHubAdmin,
         // Reading a quota starts the agent's CLI on every machine.
         staleTime: 5 * 60_000,
         refetchInterval: (query) => quotaRetryInterval(query.state.data?.machines ?? [], mutedSignIns),

@@ -6,8 +6,8 @@ import {
     updateSettings,
     type Settings
 } from '../../config/settings'
-import { isGitHostOwner } from '../../gitHost'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 
 /**
  * Git forge credentials.
@@ -43,18 +43,16 @@ export function createGitHostRoutes(dataDir: string): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     app.get('/git-host/tokens', async (c) => {
-        if (!isGitHostOwner(c.get('namespace'))) {
-            return c.json({ error: OWNER_ONLY_ERROR }, 403)
-        }
+        const denied = requireAdmin(c, OWNER_ONLY_ERROR)
+        if (denied) return denied
         c.header('Cache-Control', 'no-store')
         const settings = await readSettingsOrThrow(getSettingsFile(dataDir))
         return c.json({ tokens: toTokenList(settings) })
     })
 
     app.put('/git-host/tokens', async (c) => {
-        if (!isGitHostOwner(c.get('namespace'))) {
-            return c.json({ error: OWNER_ONLY_ERROR }, 403)
-        }
+        const denied = requireAdmin(c, OWNER_ONLY_ERROR)
+        if (denied) return denied
 
         const json = await c.req.json().catch(() => null)
         const parsed = PutTokenRequestSchema.safeParse(json)
@@ -80,9 +78,8 @@ export function createGitHostRoutes(dataDir: string): Hono<WebAppEnv> {
     })
 
     app.delete('/git-host/tokens/:host', async (c) => {
-        if (!isGitHostOwner(c.get('namespace'))) {
-            return c.json({ error: OWNER_ONLY_ERROR }, 403)
-        }
+        const denied = requireAdmin(c, OWNER_ONLY_ERROR)
+        if (denied) return denied
 
         const host = (c.req.param('host') ?? '').trim().toLowerCase()
         const settingsFile = getSettingsFile(dataDir)

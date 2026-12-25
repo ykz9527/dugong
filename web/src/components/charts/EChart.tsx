@@ -53,13 +53,15 @@ export function EChart(props: {
             handlers.current.onPlotClick(x, y)
         })
         setWidth(element.clientWidth)
-        const observer = new ResizeObserver(() => {
-            chart.resize()
-            setWidth(element.clientWidth)
-        })
-        observer.observe(element)
+        const observer = typeof ResizeObserver === 'undefined'
+            ? null
+            : new ResizeObserver(() => {
+                chart.resize()
+                setWidth(element.clientWidth)
+            })
+        observer?.observe(element)
         return () => {
-            observer.disconnect()
+            observer?.disconnect()
             chart.dispose()
             chartRef.current = null
         }

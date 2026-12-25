@@ -25,8 +25,10 @@ import type { TaskScheduler } from '../sync/taskScheduler'
 import type { TaskTriggerService } from '../sync/taskTriggerService'
 import type { GardenerService } from '../gardener/service'
 import { getSettingsFile, readSettingsOrThrow } from '../config/settings'
+import type { DugongAuth } from '../auth'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
-import { createAuthRoutes } from './routes/auth'
+import { createAdminUserRoutes } from './routes/adminUsers'
+import { createAuthRoutes, createAuthSessionRoutes } from './routes/auth'
 import { createBindRoutes } from './routes/bind'
 import { createEventsRoutes } from './routes/events'
 import { createSessionsRoutes } from './routes/sessions'
@@ -323,6 +325,7 @@ export function createWebApp(options: {
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
+    dugongAuth?: DugongAuth
     store: Store
     vapidPublicKey: string
     corsOrigins?: string[]
@@ -437,8 +440,8 @@ export function createWebApp(options: {
         skillRepoService
     }))
 
-    app.route('/api', createAuthRoutes(options.jwtSecret, options.store))
-    app.route('/api', createBindRoutes(options.jwtSecret, options.store))
+    app.route('/api', createAuthRoutes(options.jwtSecret, options.store, options.dugongAuth))
+    app.route('/api', createBindRoutes(options.jwtSecret, options.store, options.dugongAuth))
 
     // Hub-to-hub, own token: before the user auth middleware.
     app.route('/api', createBugReportIntakeRoutes({
@@ -450,7 +453,16 @@ export function createWebApp(options: {
         retriage: options.bugReports?.retriage,
         relayToFix: options.bugReports?.relayToFix
     }))
-    app.use('/api/*', createAuthMiddleware(options.jwtSecret))
+    app.use('/api/*', createAuthMiddleware(options.jwtSecret, options.dugongAuth, options.store))
+    app.route('/api', createAuthSessionRoutes(options.dugongAuth))
+    if (options.dugongAuth) {
+        app.route('/api', createAdminUserRoutes(options.dugongAuth, {
+            onSessionsRevoked: (userId) => {
+                options.getSseManager()?.disconnectUser(userId)
+            },
+            onUserDeleted: (namespace, userId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, userId)
+        }))
+    }
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
     app.route('/api', createSessionsRoutes(options.getSyncEngine, options.store, options.getTaskOrchestrator, () => skillRepoService))
     app.route('/api', createSkillRepoRoutes({ store: options.store, skillRepoService }))
@@ -525,7 +537,8 @@ export function createWebApp(options: {
     app.route('/api', createWorkspaceUserRoutes(
         options.store,
         activePilot,
-        (namespace, workspaceUserId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId)
+        (namespace, workspaceUserId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId),
+        options.dugongAuth
     ))
     app.route('/api', createBugReportRoutes({
         store: options.store,
@@ -731,6 +744,7 @@ export async function startWebServer(options: {
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
+    dugongAuth?: DugongAuth
     store: Store
     vapidPublicKey: string
     socketEngine: SocketEngine
@@ -760,6 +774,7 @@ export async function startWebServer(options: {
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,
+        dugongAuth: options.dugongAuth,
         store: options.store,
         vapidPublicKey: options.vapidPublicKey,
         corsOrigins: options.corsOrigins,
@@ -831,17 +846,30 @@ export async function startWebServer(options: {
                 return socketHandler.fetch(req, server as never)
             }
 
-            // Voice WebSocket proxies — require JWT auth via query param
+            // Voice WebSocket proxies — require session token via query param
             // (browser WebSocket API cannot set custom headers)
             if (url.pathname === '/api/voice/gemini-ws' || url.pathname === '/api/voice/qwen-ws') {
                 const token = url.searchParams.get('token')
                 if (!token) {
                     return new Response('Missing authorization token', { status: 401 })
                 }
-                try {
-                    await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
-                } catch {
-                    return new Response('Invalid token', { status: 401 })
+                let authorized = false
+                if (options.dugongAuth) {
+                    const authUser = await options.dugongAuth.verifySessionToken(token)
+                    if (authUser) {
+                        authorized = true
+                    }
+                }
+                if (!authorized) {
+                    try {
+                        const verified = await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                        const ns = typeof verified.payload.ns === 'string' ? verified.payload.ns : undefined
+                        if (!ns || options.dugongAuth?.hasActivatedUsers(ns)) {
+                            return new Response('Invalid token', { status: 401 })
+                        }
+                    } catch {
+                        return new Response('Invalid token', { status: 401 })
+                    }
                 }
             }
 

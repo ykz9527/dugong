@@ -3,6 +3,7 @@ import type { Context } from 'hono'
 import type { Store, StoredTask } from '../../store'
 import type { Session } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 
 /**
  * The `?workspaceUser=<id>` scope shared by the board and the session list.
@@ -26,9 +27,15 @@ export function resolveWorkspaceScope(
     store: Store,
     rawId: string | undefined
 ): WorkspaceScope | Response {
+    const authUser = getAuthUser(c)
+    const namespace = c.get('namespace')
+    if (authUser && authUser.role !== 'admin') {
+        const selfRow = store.workspaceUsers.get(authUser.workspaceUserId, namespace)
+        return { roots: selfRow?.paths ?? [] }
+    }
+
     if (rawId === undefined || rawId === '') return null
 
-    const namespace = c.get('namespace')
     const row = store.workspaceUsers.get(rawId, namespace)
     if (!row) {
         // Deleted out from under a browser that still had them selected. A 404

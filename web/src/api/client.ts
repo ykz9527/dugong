@@ -90,6 +90,19 @@ import type {
     WorkspaceUserResponse
 } from '@hapi/protocol/apiTypes'
 import type {
+    AdminCreateUserRequest,
+    AdminResetPasswordRequest,
+    AdminUpdateUserRequest,
+    AdminUserListResponse,
+    AdminUserMutationResponse,
+    AuthActivateInspectResponse,
+    AuthActivateRequest,
+    AuthBootstrapCompleteRequest,
+    AuthBootstrapInspectResponse,
+    AuthChangePasswordRequest,
+    AuthMeResponse,
+    AuthPasswordLoginRequest,
+    AuthStatusResponse,
     CreateTaskGoalRequest,
     TaskGoal,
     TaskGoalListResponse,
@@ -404,7 +417,157 @@ export class ApiClient {
         return await res.json() as T
     }
 
-    async authenticate(auth: { initData: string } | { accessToken: string }): Promise<AuthResponse> {
+    async getAuthStatus(): Promise<AuthStatusResponse> {
+        const res = await fetch(this.buildUrl('/api/auth/status'), { method: 'GET' })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            throw new ApiError(`HTTP ${res.status}`, res.status, parseErrorCode(body), body || undefined)
+        }
+        return await res.json() as AuthStatusResponse
+    }
+
+    async loginWithPassword(payload: AuthPasswordLoginRequest): Promise<AuthResponse> {
+        const res = await fetch(this.buildUrl('/api/auth/login'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload)
+        })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            const code = parseErrorCode(body)
+            let msg = `Auth failed: HTTP ${res.status}`
+            try {
+                const parsed = JSON.parse(body) as { error?: string }
+                if (parsed.error) msg = parsed.error
+            } catch { /* ignore */ }
+            throw new ApiError(msg, res.status, code, body || undefined)
+        }
+        return await res.json() as AuthResponse
+    }
+
+    async bootstrapInspect(accessToken: string): Promise<AuthBootstrapInspectResponse> {
+        const res = await fetch(this.buildUrl('/api/auth/bootstrap/inspect'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accessToken })
+        })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            let msg = `HTTP ${res.status}`
+            try {
+                const parsed = JSON.parse(body) as { error?: string }
+                if (parsed.error) msg = parsed.error
+            } catch { /* ignore */ }
+            throw new ApiError(msg, res.status, parseErrorCode(body), body || undefined)
+        }
+        return await res.json() as AuthBootstrapInspectResponse
+    }
+
+    async bootstrapComplete(payload: AuthBootstrapCompleteRequest): Promise<AuthResponse> {
+        const res = await fetch(this.buildUrl('/api/auth/bootstrap/complete'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload)
+        })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            let msg = `HTTP ${res.status}`
+            try {
+                const parsed = JSON.parse(body) as { error?: string }
+                if (parsed.error) msg = parsed.error
+            } catch { /* ignore */ }
+            throw new ApiError(msg, res.status, parseErrorCode(body), body || undefined)
+        }
+        return await res.json() as AuthResponse
+    }
+
+    async inspectActivationToken(token: string): Promise<AuthActivateInspectResponse> {
+        const res = await fetch(this.buildUrl(`/api/auth/activate/inspect?token=${encodeURIComponent(token)}`), {
+            method: 'GET'
+        })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            let msg = `HTTP ${res.status}`
+            try {
+                const parsed = JSON.parse(body) as { error?: string }
+                if (parsed.error) msg = parsed.error
+            } catch { /* ignore */ }
+            throw new ApiError(msg, res.status, parseErrorCode(body), body || undefined)
+        }
+        return await res.json() as AuthActivateInspectResponse
+    }
+
+    async activateAccount(payload: AuthActivateRequest): Promise<AuthResponse> {
+        const res = await fetch(this.buildUrl('/api/auth/activate'), {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload)
+        })
+        if (!res.ok) {
+            const body = await res.text().catch(() => '')
+            let msg = `HTTP ${res.status}`
+            try {
+                const parsed = JSON.parse(body) as { error?: string }
+                if (parsed.error) msg = parsed.error
+            } catch { /* ignore */ }
+            throw new ApiError(msg, res.status, parseErrorCode(body), body || undefined)
+        }
+        return await res.json() as AuthResponse
+    }
+
+    async getAuthMe(): Promise<AuthMeResponse> {
+        return await this.request<AuthMeResponse>('/api/auth/me')
+    }
+
+    async logout(): Promise<{ ok: true }> {
+        return await this.request<{ ok: true }>('/api/auth/logout', { method: 'POST' })
+    }
+
+    async changePassword(payload: AuthChangePasswordRequest): Promise<AuthMeResponse> {
+        return await this.request<AuthMeResponse>('/api/auth/change-password', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async listAdminUsers(): Promise<AdminUserListResponse> {
+        return await this.request<AdminUserListResponse>('/api/admin/users')
+    }
+
+    async createAdminUser(payload: AdminCreateUserRequest): Promise<AdminUserMutationResponse> {
+        return await this.request<AdminUserMutationResponse>('/api/admin/users', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async updateAdminUser(id: string, payload: AdminUpdateUserRequest): Promise<AdminUserMutationResponse> {
+        return await this.request<AdminUserMutationResponse>(`/api/admin/users/${encodeURIComponent(id)}`, {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async resetAdminUserPassword(id: string, payload: AdminResetPasswordRequest): Promise<AdminUserMutationResponse> {
+        return await this.request<AdminUserMutationResponse>(`/api/admin/users/${encodeURIComponent(id)}/reset-password`, {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async revokeAdminUserSessions(id: string): Promise<{ ok: true; revoked: number }> {
+        return await this.request<{ ok: true; revoked: number }>(`/api/admin/users/${encodeURIComponent(id)}/revoke-sessions`, {
+            method: 'POST'
+        })
+    }
+
+    async deleteAdminUser(id: string): Promise<{ ok: true }> {
+        return await this.request<{ ok: true }>(`/api/admin/users/${encodeURIComponent(id)}`, {
+            method: 'DELETE'
+        })
+    }
+
+    async authenticate(auth: { initData: string } | { accessToken: string } | { username: string; password: string }): Promise<AuthResponse> {
         const res = await fetch(this.buildUrl('/api/auth'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -421,7 +584,7 @@ export class ApiClient {
         return await res.json() as AuthResponse
     }
 
-    async bind(auth: { initData: string; accessToken: string }): Promise<AuthResponse> {
+    async bind(auth: { initData: string; accessToken: string } | { initData: string; username: string; password: string }): Promise<AuthResponse> {
         const res = await fetch(this.buildUrl('/api/bind'), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },

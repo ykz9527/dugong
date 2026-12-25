@@ -7,6 +7,7 @@ type DbUserRow = {
     platform: string
     platform_user_id: string
     namespace: string
+    user_id: string | null
     created_at: number
 }
 
@@ -16,6 +17,7 @@ function toStoredUser(row: DbUserRow): StoredUser {
         platform: row.platform,
         platformUserId: row.platform_user_id,
         namespace: row.namespace,
+        userId: row.user_id ?? null,
         createdAt: row.created_at
     }
 }
@@ -49,19 +51,23 @@ export function addUser(
     db: Database,
     platform: string,
     platformUserId: string,
-    namespace: string
+    namespace: string,
+    userId: string | null = null
 ): StoredUser {
     const now = Date.now()
     db.prepare(`
-        INSERT OR IGNORE INTO users (
-            platform, platform_user_id, namespace, created_at
+        INSERT INTO users (
+            platform, platform_user_id, namespace, user_id, created_at
         ) VALUES (
-            @platform, @platform_user_id, @namespace, @created_at
+            @platform, @platform_user_id, @namespace, @user_id, @created_at
         )
+        ON CONFLICT(platform, platform_user_id) DO UPDATE SET
+            user_id = COALESCE(@user_id, users.user_id)
     `).run({
         platform,
         platform_user_id: platformUserId,
         namespace,
+        user_id: userId,
         created_at: now
     })
 

@@ -12,7 +12,7 @@ import {
     type TaskTriggerKind
 } from '@hapi/protocol'
 import { readableError } from '@/api/client'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { resolveNamespace } from '@/components/settings/SettingsNav'
 import {
     ArrowRightIcon,
     SettingsPageContent,
@@ -79,7 +79,8 @@ function shortPathLabel(path: string): string {
 }
 
 export default function ConsoleTriggersPage() {
-    const { api, token } = useAppContext()
+    const { api, token, namespace: ctxNamespace } = useAppContext()
+    const namespace = resolveNamespace(ctxNamespace, token)
     const { t } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
@@ -88,7 +89,7 @@ export default function ConsoleTriggersPage() {
     const { tasks } = useTasks(api, { includeArchived: true })
     const triggersFue = useFue('task-triggers')
 
-    const isOwner = getNamespaceFromToken(token) === 'default'
+    const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
     const canUseTriggers = isOwner && isPilot && Boolean(workspaceUserId)

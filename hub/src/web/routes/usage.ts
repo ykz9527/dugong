@@ -7,6 +7,7 @@ import type {
     UsageSummaryResponse
 } from '@hapi/protocol/apiTypes'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 import type { Store } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import { getUsageSummary } from '../../sync/usageService'
@@ -55,9 +56,8 @@ export function createUsageRoutes(
     const quotaMemory = createQuotaMemory()
 
     app.get('/usage/summary', (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: 'Usage summary is only available to the hub owner' }, 403)
-        }
+        const denied = requireAdmin(c, 'Usage summary is only available to the hub owner')
+        if (denied) return denied
         const range = c.req.query('range')
         const timeZone = c.req.query('timeZone') ?? 'UTC'
         if (timeZone.length > 100) {
@@ -74,9 +74,8 @@ export function createUsageRoutes(
     })
 
     app.get('/usage/quotas', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: 'Usage quotas are only available to the hub owner' }, 403)
-        }
+        const denied = requireAdmin(c, 'Usage quotas are only available to the hub owner')
+        if (denied) return denied
         const engine = getSyncEngine?.() ?? null
         const updatedAt = Date.now()
         if (!engine) {

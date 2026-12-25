@@ -4,7 +4,10 @@ import { jwtVerify } from 'jose'
 import { z } from 'zod'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
 import type { SessionProgressReport } from '@hapi/protocol/schemas'
+import type { DugongAuth } from '../auth'
+import { getOrCreateOwnerId } from '../config/ownerId'
 import type { Store } from '../store'
+import { isSessionVisibleToUser } from '../web/middleware/authz'
 import { getConfiguration } from '../configuration'
 import { constantTimeEquals } from '../utils/crypto'
 import { parseAccessToken } from '../utils/accessToken'
@@ -39,8 +42,9 @@ function resolveEnvNumber(name: string, fallback: number): number {
 export type SocketServerDeps = {
     store: Store
     jwtSecret: Uint8Array
+    dugongAuth?: DugongAuth
     corsOrigins?: string[]
-    getSession?: (sessionId: string) => { active: boolean; namespace: string } | null
+    getSession?: (sessionId: string) => { active: boolean; namespace: string; metadata?: unknown } | null
     onWebappEvent?: (event: SyncEvent) => void
     onSessionAlive?: (payload: { sid: string; time: number; thinking?: boolean; mode?: 'local' | 'remote' }) => void
     onSessionReady?: (payload: { sid: string; time: number }) => void
@@ -155,14 +159,29 @@ export function createSocketServer(deps: SocketServerDeps): {
             return next(new Error('Missing token'))
         }
 
+        if (deps.dugongAuth) {
+            const authUser = await deps.dugongAuth.verifySessionToken(token)
+            if (authUser) {
+                socket.data.userId = await getOrCreateOwnerId()
+                socket.data.namespace = authUser.namespace
+                socket.data.authUser = authUser
+                next()
+                return
+            }
+        }
+
         try {
             const verified = await jwtVerify(token, deps.jwtSecret, { algorithms: ['HS256'] })
             const parsed = jwtPayloadSchema.safeParse(verified.payload)
             if (!parsed.success) {
                 return next(new Error('Invalid token payload'))
             }
+            if (deps.dugongAuth?.hasActivatedUsers(parsed.data.ns)) {
+                return next(new Error('Invalid token'))
+            }
             socket.data.userId = parsed.data.uid
             socket.data.namespace = parsed.data.ns
+            socket.data.authUser = null
             next()
             return
         } catch {
@@ -175,6 +194,17 @@ export function createSocketServer(deps: SocketServerDeps): {
             io,
             getSession: (sessionId) => {
                 return deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
+            },
+            canAccessSession: (sock, sessionId) => {
+                const session = deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
+                if (!session) return false
+                const authUser = sock.data.authUser ?? null
+                if (authUser) {
+                    if (session.namespace !== authUser.namespace) return false
+                    if (authUser.role === 'admin') return true
+                    return isSessionVisibleToUser(session as unknown as import('../sync/syncEngine').Session, authUser, deps.store)
+                }
+                return Boolean(sock.data.namespace && session.namespace === sock.data.namespace)
             },
             terminalRegistry,
             maxTerminalsPerSocket,

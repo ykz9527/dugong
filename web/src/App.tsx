@@ -26,6 +26,8 @@ import { requireHubUrlForLogin } from '@/lib/runtime-config'
 import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib/appSseSubscriptions'
 import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
 import { LoginPrompt } from '@/components/LoginPrompt'
+import { ForcePasswordChangeScreen } from '@/components/ForcePasswordChangeScreen'
+import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { InstallPrompt } from '@/components/InstallPrompt'
 import { OfflineBanner } from '@/components/OfflineBanner'
 import { PwaUpdateBanner, PwaUpdateBannerWithStatusOffset } from '@/components/PwaUpdateBanner'
@@ -80,8 +82,29 @@ export function App(props: { workspaceLayout?: ComponentType } = {}) {
 function AppInner(props: { workspaceLayout?: ComponentType }) {
     const { t } = useTranslation()
     const { serverUrl, baseUrl, setServerUrl, clearServerUrl } = useServerUrl()
-    const { authSource, isLoading: isAuthSourceLoading, setAccessToken } = useAuthSource(baseUrl)
-    const { token, api, isLoading: isAuthLoading, error: authError, needsBinding, bind } = useAuth(authSource, baseUrl)
+    const {
+        authSource,
+        isLoading: isAuthSourceLoading,
+        activationToken,
+        setSessionAuth,
+        updateStoredSessionUser,
+        setAccessToken,
+        clearAuth,
+        clearActivationToken
+    } = useAuthSource(baseUrl)
+    const {
+        token,
+        authUser,
+        api,
+        isLoading: isAuthLoading,
+        error: authError,
+        needsBinding,
+        bind,
+        updateAuthUser
+    } = useAuth(authSource, baseUrl, {
+        onSessionInvalid: clearAuth,
+        onAuthUserUpdated: updateStoredSessionUser
+    })
     const [titleSuggestionAvailable, setTitleSuggestionAvailable] = useState(false)
     const goBack = useAppGoBack()
     const pathname = useLocation({ select: (location) => location.pathname })
@@ -202,21 +225,41 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         queryClient.clear()
     }, [baseUrl, queryClient])
 
-    // Clean up URL params after successful auth (for direct access links)
+    // Clean up URL params after successful auth (for direct access or activation links)
     useEffect(() => {
         if (!token || !api) return
         const { pathname, search, hash, state } = router.history.location
         const searchParams = new URLSearchParams(search)
-        if (!searchParams.has('server') && !searchParams.has('hub') && !searchParams.has('token')) {
+        if (!searchParams.has('server') && !searchParams.has('hub') && !searchParams.has('token') && !searchParams.has('activate')) {
             return
         }
         searchParams.delete('server')
         searchParams.delete('hub')
         searchParams.delete('token')
+        searchParams.delete('activate')
         const nextSearch = searchParams.toString()
         const nextHref = `${pathname}${nextSearch ? `?${nextSearch}` : ''}${hash}`
         router.history.replace(nextHref, state)
     }, [token, api, router])
+
+    // Non-admin members are locked to their own workspace user id.
+    useEffect(() => {
+        if (!authUser) return
+        if (authUser.role !== 'admin') {
+            setActiveWorkspaceUserId(authUser.workspaceUserId)
+        }
+    }, [authUser])
+
+    const handleLogout = useCallback(async () => {
+        try {
+            await api?.logout()
+        } catch {
+            // Best-effort server revoke; always clear local state
+        }
+        setActiveWorkspaceUserId(null)
+        clearAuth()
+        queryClient.clear()
+    }, [api, clearAuth, queryClient])
 
     useEffect(() => {
         if (!api || !token) {
@@ -432,11 +475,21 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         )
     }
 
-    // No auth source (browser environment, not logged in)
-    if (!authSource) {
+    // Activation link or unauthenticated browser
+    if (activationToken || !authSource) {
         return withPwaBanner(
             <LoginPrompt
+                activationToken={activationToken}
+                onSessionLogin={setSessionAuth}
                 onLogin={setAccessToken}
+                onClearActivation={() => {
+                    clearActivationToken()
+                    const { pathname, search, hash, state } = router.history.location
+                    const params = new URLSearchParams(search)
+                    params.delete('activate')
+                    const nextSearch = params.toString()
+                    router.history.replace(`${pathname}${nextSearch ? `?${nextSearch}` : ''}${hash}`, state)
+                }}
                 baseUrl={baseUrl}
                 serverUrl={serverUrl}
                 setServerUrl={setServerUrl}
@@ -472,10 +525,10 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
 
     // Auth error
     if (authError || !token || !api) {
-        // If using access token and auth failed, show login again
-        if (authSource.type === 'accessToken') {
+        if (authSource.type === 'accessToken' || authSource.type === 'session') {
             return withPwaBanner(
                 <LoginPrompt
+                    onSessionLogin={setSessionAuth}
                     onLogin={setAccessToken}
                     baseUrl={baseUrl}
                     serverUrl={serverUrl}
@@ -501,14 +554,38 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         )
     }
 
+    if (authUser?.mustChangePassword) {
+        return withPwaBanner(
+            <ForcePasswordChangeScreen
+                api={api}
+                user={authUser}
+                onChanged={updateAuthUser}
+                onLogout={handleLogout}
+            />,
+        )
+    }
+
     const inWorkspace = pathname === '/sessions'
         || pathname.startsWith('/sessions/')
         || pathname === '/console'
         || pathname.startsWith('/console/')
     const WorkspaceLayout = props.workspaceLayout
+    const isAdmin = authUser ? authUser.role === 'admin' : undefined
 
     return (
-        <AppContextProvider value={{ api, token, baseUrl, titleSuggestionAvailable }}>
+        <AppContextProvider
+            value={{
+                api,
+                token,
+                baseUrl,
+                authUser,
+                isAdmin,
+                logout: handleLogout,
+                updateAuthUser,
+                openUserManagement: () => { void router.navigate({ to: '/settings/users' }) },
+                titleSuggestionAvailable
+            }}
+        >
             <VoiceProvider>
                 <PwaUpdateBannerWithStatusOffset
                     isSyncing={isSyncing}

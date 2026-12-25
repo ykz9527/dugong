@@ -33,6 +33,7 @@ import {
 import type { SyncEvent } from '../../sync/syncEngine'
 import { reworkPrompt, type AssistantService } from '../../sync/assistantService'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * The person's side of the task assistant: read and edit what it remembers,
@@ -67,10 +68,20 @@ export function createAssistantRoutes(options: {
         publish({ type: 'assistant-memory-updated', namespace, workspaceUserId, memoryId })
     }
 
-    /** The workspace user named by `id`, if it exists in the caller's namespace. */
+    /** The workspace user named by `id`, locked to caller for non-admin members. */
     const requireWorkspaceUser = (c: Context<WebAppEnv>, id: string | undefined) => {
-        if (!id) return null
-        return store.workspaceUsers.get(id, c.get('namespace'))
+        const resolved = resolveCallerWorkspaceUserId(c, id, { strict: true })
+        if (resolved instanceof Response) return resolved
+        if (!resolved) return null
+        return store.workspaceUsers.get(resolved, c.get('namespace'))
+    }
+
+    const assertOwnedWorkspaceUser = (c: Context<WebAppEnv>, workspaceUserId: string): Response | null => {
+        const authUser = getAuthUser(c)
+        if (authUser && authUser.role !== 'admin' && authUser.workspaceUserId !== workspaceUserId) {
+            return c.json({ error: 'Access denied' }, 403)
+        }
+        return null
     }
 
     const nameTaken = (c: Context<WebAppEnv>, error: unknown) => {
@@ -83,6 +94,7 @@ export function createAssistantRoutes(options: {
     app.get('/assistant/memories', (c) => {
         const namespace = c.get('namespace')
         const user = requireWorkspaceUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -106,6 +118,7 @@ export function createAssistantRoutes(options: {
         }
         const namespace = c.get('namespace')
         const user = requireWorkspaceUser(c, parsed.data.workspaceUserId)
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -142,6 +155,8 @@ export function createAssistantRoutes(options: {
         if (!current) {
             return c.json({ error: 'Memory not found' }, 404)
         }
+        const denied = assertOwnedWorkspaceUser(c, current.workspaceUserId)
+        if (denied) return denied
 
         const { acceptPrevious, ...patch } = parsed.data
         try {
@@ -169,7 +184,12 @@ export function createAssistantRoutes(options: {
         const namespace = c.get('namespace')
         const id = c.req.param('id') ?? ''
         const current = store.assistant.getMemory(id, namespace)
-        if (!current || !store.assistant.deleteMemory(id, namespace)) {
+        if (!current) {
+            return c.json({ error: 'Memory not found' }, 404)
+        }
+        const denied = assertOwnedWorkspaceUser(c, current.workspaceUserId)
+        if (denied) return denied
+        if (!store.assistant.deleteMemory(id, namespace)) {
             return c.json({ error: 'Memory not found' }, 404)
         }
         memoryChanged(namespace, current.workspaceUserId, id)
@@ -187,6 +207,8 @@ export function createAssistantRoutes(options: {
         if (!current) {
             return c.json({ error: 'Memory not found' }, 404)
         }
+        const denied = assertOwnedWorkspaceUser(c, current.workspaceUserId)
+        if (denied) return denied
 
         try {
             const result = store.assistant.undoMemory(id, namespace, parsed.data.ifUpdatedAt)
@@ -218,6 +240,7 @@ export function createAssistantRoutes(options: {
 
     app.get('/assistant/session', (c) => {
         const user = requireWorkspaceUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -242,6 +265,8 @@ export function createAssistantRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
+        const denied = assertOwnedWorkspaceUser(c, parsed.data.workspaceUserId)
+        if (denied) return denied
         const namespace = c.get('namespace')
         if (!await service.setAgent(namespace, parsed.data.workspaceUserId, parsed.data.agent)) {
             return c.json({ error: 'Workspace user not found' }, 404)
@@ -260,6 +285,8 @@ export function createAssistantRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
+        const denied = assertOwnedWorkspaceUser(c, parsed.data.workspaceUserId)
+        if (denied) return denied
         const namespace = c.get('namespace')
         const outcome = await service.setMachine(namespace, parsed.data.workspaceUserId, parsed.data.machineId)
         if (outcome === 'user-not-found') {
@@ -283,6 +310,8 @@ export function createAssistantRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
+        const denied = assertOwnedWorkspaceUser(c, parsed.data.workspaceUserId)
+        if (denied) return denied
         const result = await service.open({
             namespace: c.get('namespace'),
             workspaceUserId: parsed.data.workspaceUserId,
@@ -305,6 +334,8 @@ export function createAssistantRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
+        const denied = assertOwnedWorkspaceUser(c, parsed.data.workspaceUserId)
+        if (denied) return denied
         const result = await service.send({
             namespace: c.get('namespace'),
             workspaceUserId: parsed.data.workspaceUserId,
@@ -322,6 +353,7 @@ export function createAssistantRoutes(options: {
 
     app.get('/assistant/questions', (c) => {
         const user = requireWorkspaceUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -352,6 +384,8 @@ export function createAssistantRoutes(options: {
         if (!current) {
             return c.json({ error: 'Question not found' }, 404)
         }
+        const denied = assertOwnedWorkspaceUser(c, current.workspaceUserId)
+        if (denied) return denied
         if (current.status !== 'open' || reworking.has(id)) {
             return c.json({ error: 'Question already answered' }, 409)
         }
@@ -399,6 +433,7 @@ export function createAssistantRoutes(options: {
 
     app.get('/assistant/grants', (c) => {
         const user = requireWorkspaceUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -410,6 +445,7 @@ export function createAssistantRoutes(options: {
 
     app.delete('/assistant/grants/:id', (c) => {
         const user = requireWorkspaceUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
