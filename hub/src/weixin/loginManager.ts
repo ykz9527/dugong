@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import QRCode from 'qrcode'
-import type {
-    WeixinLoginStartResponse,
-    WeixinLoginStatusResponse,
-    WeixinQrLoginState
+import {
+    maskWeixinIdentifier,
+    type WeixinLoginStartResponse,
+    type WeixinLoginStatusResponse,
+    type WeixinQrLoginState
 } from '@hapi/protocol'
 import { WeixinBotAlreadyBoundError, type Store, type StoredWeixinBinding } from '../store'
 import {
@@ -11,8 +12,8 @@ import {
     DEFAULT_ILINK_BOT_TYPE,
     DEFAULT_ILINK_CDN_BASE_URL,
     IlinkClient,
-    isValidRedirectHost,
-    normalizeIlinkBaseUrl
+    normalizeIlinkBaseUrl,
+    normalizeRedirectBaseUrl
 } from './ilinkClient'
 
 const LOGIN_SESSION_TTL_MS = 8 * 60_000
@@ -45,6 +46,8 @@ export type WeixinLoginManagerDeps = {
     pollTimeoutMs?: number
     pollSleepMs?: number
     generateTerminalQr?: (url: string) => Promise<string | undefined>
+    log?: (message: string) => void
+    logError?: (message: string, error?: unknown) => void
 }
 
 async function defaultGenerateTerminalQr(url: string): Promise<string | undefined> {
@@ -73,11 +76,15 @@ export class WeixinLoginManager {
     private readonly pollTimeoutMs: number
     private readonly pollSleepMs: number
     private readonly generateTerminalQr: (url: string) => Promise<string | undefined>
+    private readonly log: (message: string) => void
+    private readonly logError: (message: string, error?: unknown) => void
 
     constructor(private readonly deps: WeixinLoginManagerDeps) {
         this.pollTimeoutMs = deps.pollTimeoutMs ?? 35_000
         this.pollSleepMs = deps.pollSleepMs ?? POLL_LOOP_SLEEP_MS
         this.generateTerminalQr = deps.generateTerminalQr ?? defaultGenerateTerminalQr
+        this.log = deps.log ?? ((msg) => console.log(`[weixin] ${msg}`))
+        this.logError = deps.logError ?? ((msg, err) => console.error(`[weixin] ${msg}`, err instanceof Error ? err.message : err ?? ''))
     }
 
     stop(): void {
@@ -165,6 +172,7 @@ export class WeixinLoginManager {
         }
         this.sessions.set(sessionKey, session)
         this.userSessionIndex.set(uKey, sessionKey)
+        this.log(`login start ns=${namespace} user=${workspaceUserId} session=${sessionKey} force=${Boolean(opts?.force)} localTokens=${localTokenList.length}`)
 
         void this.runPollLoop(session)
 
@@ -310,22 +318,31 @@ export class WeixinLoginManager {
                         if (session.pendingVerifyCode) {
                             session.pendingVerifyCode = undefined
                         }
+                        if (session.status !== 'scaned') {
+                            this.log(`login scaned session=${session.sessionKey} user=${session.workspaceUserId}`)
+                        }
                         session.status = 'scaned'
                         session.message = '已扫码，请在手机微信确认连接'
                         session.updatedAt = Date.now()
                         break
 
-                    case 'scaned_but_redirect':
-                        if (resp.redirect_host && isValidRedirectHost(resp.redirect_host)) {
-                            session.currentApiBaseUrl = `https://${resp.redirect_host.trim()}`
+                    case 'scaned_but_redirect': {
+                        const redirected = normalizeRedirectBaseUrl(resp.redirect_host)
+                        if (redirected) {
+                            session.currentApiBaseUrl = redirected
+                            this.log(`login redirect session=${session.sessionKey} host=${redirected}`)
+                        } else if (resp.redirect_host) {
+                            this.logError(`login redirect rejected session=${session.sessionKey} host=${resp.redirect_host}`)
                         }
                         session.status = 'scaned'
                         session.message = '已扫码，正在完成区域路由确认…'
                         session.updatedAt = Date.now()
-                        break
+                        continue
+                    }
 
                     case 'need_verifycode': {
                         const wrongRetry = Boolean(session.pendingVerifyCode)
+                        this.log(`login need_verifycode session=${session.sessionKey} retry=${wrongRetry}`)
                         session.pendingVerifyCode = undefined
                         session.status = 'need_verifycode'
                         session.message = wrongRetry
@@ -338,6 +355,7 @@ export class WeixinLoginManager {
                                 session.status = 'expired'
                                 session.message = '等待输入配对码超时，请重新生成二维码'
                                 session.updatedAt = Date.now()
+                                this.log(`login verify_code timeout session=${session.sessionKey}`)
                             }
                             return
                         }
@@ -348,6 +366,7 @@ export class WeixinLoginManager {
                     case 'expired': {
                         session.pendingVerifyCode = undefined
                         qrRefreshCount += 1
+                        this.log(`login ${resp.status} session=${session.sessionKey} nextAttempt=${qrRefreshCount}/${MAX_QR_REFRESH_COUNT}`)
                         if (qrRefreshCount > MAX_QR_REFRESH_COUNT) {
                             session.status = 'expired'
                             session.message = resp.status === 'verify_code_blocked'
@@ -363,6 +382,7 @@ export class WeixinLoginManager {
 
                     case 'binded_redirect': {
                         const existing = this.deps.store.weixin.getByWorkspaceUser(session.namespace, session.workspaceUserId)
+                        this.log(`login binded_redirect session=${session.sessionKey} hasLocal=${Boolean(existing)}`)
                         if (existing) {
                             const reactivated = this.deps.store.weixin.setStatus(existing.id, 'active', null) ?? existing
                             session.bindingId = reactivated.id
@@ -379,26 +399,30 @@ export class WeixinLoginManager {
                     }
 
                     case 'confirmed': {
-                        if (!resp.ilink_bot_id || !resp.bot_token || !resp.ilink_user_id) {
+                        if (!resp.ilink_bot_id || !resp.bot_token) {
                             session.status = 'failed'
-                            session.message = '登录确认缺少必要字段（bot id / token / user id）'
+                            session.message = '登录确认缺少必要字段（bot id / token）'
                             session.updatedAt = Date.now()
+                            this.logError(`login confirmed missing fields session=${session.sessionKey} hasBotId=${Boolean(resp.ilink_bot_id)} hasToken=${Boolean(resp.bot_token)}`)
                             return
                         }
+                        const ilinkUserId = resp.ilink_user_id?.trim() ?? ''
+                        const resolvedBaseUrl = normalizeIlinkBaseUrl(resp.baseurl)
                         try {
                             const saved = this.deps.store.weixin.upsertBinding({
                                 namespace: session.namespace,
                                 workspaceUserId: session.workspaceUserId,
                                 ilinkBotId: resp.ilink_bot_id,
-                                ilinkUserId: resp.ilink_user_id,
+                                ilinkUserId,
                                 botToken: resp.bot_token,
-                                baseUrl: normalizeIlinkBaseUrl(resp.baseurl),
+                                baseUrl: resolvedBaseUrl,
                                 cdnBaseUrl: DEFAULT_ILINK_CDN_BASE_URL
                             })
                             session.bindingId = saved.id
                             session.status = 'confirmed'
-                            session.message = '已将微信连接到你的 dugong 个人助手，请在微信发一句任意消息激活主动汇报'
+                            session.message = '已将微信连接到你的 dugong 个人助手，现在可以直接在微信发消息'
                             session.updatedAt = Date.now()
+                            this.log(`login confirmed session=${session.sessionKey} user=${session.workspaceUserId} bot=${maskWeixinIdentifier(resp.ilink_bot_id)} wxUser=${ilinkUserId ? maskWeixinIdentifier(ilinkUserId) : '(pending-first-msg)'} baseUrl=${resolvedBaseUrl}`)
                             await this.deps.onBound(saved)
                         } catch (error) {
                             session.status = 'failed'
@@ -406,6 +430,7 @@ export class WeixinLoginManager {
                                 ? error.message
                                 : `保存微信绑定失败：${error instanceof Error ? error.message : String(error)}`
                             session.updatedAt = Date.now()
+                            this.logError(`login save failed session=${session.sessionKey}`, error)
                         }
                         return
                     }
@@ -415,6 +440,7 @@ export class WeixinLoginManager {
                 session.status = 'failed'
                 session.message = `扫码轮询失败：${error instanceof Error ? error.message : String(error)}`
                 session.updatedAt = Date.now()
+                this.logError(`login poll failed session=${session.sessionKey}`, error)
                 return
             }
 

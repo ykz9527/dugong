@@ -11,6 +11,7 @@ import {
     IlinkMessageType,
     isValidRedirectHost,
     normalizeIlinkBaseUrl,
+    normalizeRedirectBaseUrl,
     parseIlinkJson
 } from './ilinkClient'
 import { filterMarkdownForWeixin, splitWeixinText } from './markdownFilter'
@@ -34,10 +35,16 @@ describe('weixin protocol helpers', () => {
     it('validates IDC redirect hosts and base URLs safely', () => {
         expect(isValidRedirectHost('sz.ilinkai.weixin.qq.com')).toBe(true)
         expect(isValidRedirectHost('sz.ilinkai.weixin.qq.com:443')).toBe(true)
+        expect(isValidRedirectHost('hk.ilinkai.wechat.com')).toBe(true)
+        expect(isValidRedirectHost('evil.qq.com')).toBe(false)
+        expect(normalizeRedirectBaseUrl('https://sz.ilinkai.weixin.qq.com')).toBe('https://sz.ilinkai.weixin.qq.com')
+        expect(normalizeRedirectBaseUrl('http://sz.ilinkai.weixin.qq.com')).toBeNull()
         expect(isValidRedirectHost('ilink.example.com:8443')).toBe(false)
         expect(isValidRedirectHost('evil.com/path')).toBe(false)
         expect(isValidRedirectHost('https://evil.com')).toBe(false)
         expect(normalizeIlinkBaseUrl('https://sz.ilinkai.weixin.qq.com/extra')).toBe('https://sz.ilinkai.weixin.qq.com')
+        expect(normalizeIlinkBaseUrl('https://hk.ilinkai.wechat.com')).toBe('https://hk.ilinkai.wechat.com')
+        expect(normalizeIlinkBaseUrl('https://other.qq.com')).toBe(DEFAULT_ILINK_BASE_URL)
         expect(normalizeIlinkBaseUrl('http://sz.ilinkai.weixin.qq.com')).toBe(DEFAULT_ILINK_BASE_URL)
         expect(normalizeIlinkBaseUrl('https://evil.example.com')).toBe(DEFAULT_ILINK_BASE_URL)
     })
@@ -430,7 +437,8 @@ describe('WeixinService end-to-end flows', () => {
         expect(h.sentMessages.length).toBe(0)
         expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(1)
 
-        // Alice sends her first greeting -> activates channel and receives cached offline alert.
+        // Alice sends her first greeting -> activates channel, receives cached offline alert,
+        // AND forwards the greeting straight to the personal assistant so it shows up in Web chat.
         await h.service.handleInboundMessage(binding.id, {
             from_user_id: 'alice_wx@im.wechat',
             message_type: IlinkMessageType.USER,
@@ -439,7 +447,112 @@ describe('WeixinService end-to-end flows', () => {
         })
         expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
         expect(h.sentMessages.some((m) => m.text.includes('未读异常') && m.text.includes('修复支付回调'))).toBe(true)
-        expect(h.sentMessages.some((m) => m.text.includes('已连通 dugong 个人助手'))).toBe(true)
+        expect(h.assistantSends).toEqual([{
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            text: '你好'
+        }])
+    })
+
+    it('retries transient poll network errors, accepts confirmed without ilink_user_id, and pins sender on first message', async () => {
+        let pollAttempts = 0
+        const h = setupHarness({
+            fetchFn: async (input) => {
+                const url = String(input)
+                if (url.includes('get_bot_qrcode')) {
+                    return jsonResponse({ qrcode: 'qr-net', qrcode_img_content: 'https://wx.qq.com/qr-net' })
+                }
+                if (url.includes('get_qrcode_status')) {
+                    pollAttempts += 1
+                    if (pollAttempts === 1) {
+                        throw new TypeError('socket hang up')
+                    }
+                    return jsonResponse({
+                        status: 'confirmed',
+                        ilink_bot_id: 'bot-no-uid@im.bot',
+                        bot_token: 'tok-no-uid',
+                        baseurl: 'https://hk.ilinkai.wechat.com'
+                    })
+                }
+                return jsonResponse({ ret: 0, message_id: '700099' })
+            }
+        })
+
+        const started = await h.service.startLogin('default', h.alice.id)
+        const deadline = Date.now() + 2000
+        while (Date.now() < deadline) {
+            const st = h.service.getLoginStatus('default', h.alice.id, started.sessionKey)
+            if (st?.status === 'confirmed') break
+            await new Promise((r) => setTimeout(r, 10))
+        }
+        expect(h.service.getLoginStatus('default', h.alice.id, started.sessionKey)?.status).toBe('confirmed')
+        const saved = h.store.weixin.getByWorkspaceUser('default', h.alice.id)!
+        expect(saved.ilinkUserId).toBe('')
+        expect(saved.baseUrl).toBe('https://hk.ilinkai.wechat.com')
+
+        // First inbound message pins ilinkUserId and forwards to assistant.
+        await h.service.handleInboundMessage(saved.id, {
+            from_user_id: 'alice_first@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-first',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '测试一下' } }]
+        })
+        expect(h.store.weixin.getById(saved.id)?.ilinkUserId).toBe('alice_first@im.wechat')
+        expect(h.assistantSends.length).toBe(1)
+
+        // Subsequent message from another Weixin user must still be dropped.
+        await h.service.handleInboundMessage(saved.id, {
+            from_user_id: 'intruder@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-intruder',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '偷看任务' } }]
+        })
+        expect(h.assistantSends.length).toBe(1)
+    })
+
+    it('extracts assistant replies even after >50 intermediate tool events in one turn', async () => {
+        const h = setupHarness()
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-long@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-long',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-long',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '排查全部日志' } }]
+        })
+
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: '已定位到根因并整理好修复方案。' } }
+        })
+        for (let i = 0; i < 60; i += 1) {
+            h.store.messages.addMessage(h.assistantSession.id, {
+                role: 'agent',
+                content: { type: 'codex', data: { type: 'reasoning', message: `step ${i}` } }
+            })
+        }
+        h.emitSync({
+            type: 'message-received',
+            sessionId: h.assistantSession.id,
+            namespace: 'default',
+            message: {
+                id: 'm-ready-long',
+                seq: 200,
+                localId: null,
+                content: { role: 'agent', content: { type: 'event', data: { type: 'ready' } } },
+                createdAt: Date.now()
+            }
+        })
+        await new Promise((r) => setTimeout(r, 20))
+        expect(h.sentMessages.at(-1)?.text).toBe('已定位到根因并整理好修复方案。')
     })
 
     it('marks binding expired when Weixin rejects outbound with errcode -14', async () => {

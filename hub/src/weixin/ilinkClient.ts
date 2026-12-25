@@ -297,17 +297,33 @@ function combineAbortSignals(internal?: AbortController, external?: AbortSignal)
     }
 }
 
+const ALLOWED_WEIXIN_ROOT_DOMAINS = ['weixin.qq.com', 'wechat.com', 'wx.qq.com'] as const
+
 function isOfficialWeixinHostname(hostname: string): boolean {
     const lower = hostname.toLowerCase()
-    return lower === 'weixin.qq.com' || lower.endsWith('.weixin.qq.com')
+    return ALLOWED_WEIXIN_ROOT_DOMAINS.some((root) => lower === root || lower.endsWith(`.${root}`))
+}
+
+export function normalizeRedirectBaseUrl(host?: string | null): string | null {
+    const trimmed = host?.trim()
+    if (!trimmed || trimmed.length > 253) return null
+    if (/^http:\/\//i.test(trimmed)) return null
+    const candidate = /^https:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+    try {
+        const parsed = new URL(candidate)
+        if (parsed.protocol !== 'https:') return null
+        if (parsed.username || parsed.password) return null
+        if (parsed.pathname && parsed.pathname !== '/') return null
+        if (parsed.search || parsed.hash) return null
+        if (!isOfficialWeixinHostname(parsed.hostname)) return null
+        return parsed.origin
+    } catch {
+        return null
+    }
 }
 
 export function isValidRedirectHost(host: string): boolean {
-    const trimmed = host.trim()
-    if (!trimmed || trimmed.length > 253) return false
-    if (!/^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(trimmed) || trimmed.includes('..')) return false
-    const hostname = trimmed.split(':')[0] ?? ''
-    return isOfficialWeixinHostname(hostname)
+    return normalizeRedirectBaseUrl(host) !== null
 }
 
 export function normalizeIlinkBaseUrl(raw?: string | null): string {
@@ -442,14 +458,21 @@ export class IlinkClient {
             })
             return JSON.parse(rawText) as IlinkQrStatusResponse
         } catch (error) {
+            if (params.abortSignal?.aborted) {
+                return { status: 'wait' }
+            }
             if (error instanceof Error && error.name === 'AbortError') {
                 return { status: 'wait' }
             }
-            // Treat transient gateway timeouts (e.g. 524) as wait so polling continues.
-            if (error instanceof IlinkApiError && error.httpStatus && error.httpStatus >= 500) {
+            // Match official openclaw-weixin: treat gateway timeouts (5xx) and transient
+            // network/socket resets as wait so QR long-polling keeps retrying.
+            if (error instanceof IlinkApiError) {
+                if (error.httpStatus && error.httpStatus >= 400 && error.httpStatus < 500) {
+                    throw error
+                }
                 return { status: 'wait' }
             }
-            throw error
+            return { status: 'wait' }
         }
     }
 

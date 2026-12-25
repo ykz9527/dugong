@@ -2679,6 +2679,7 @@ export default {
   'weixin.qr.title': 'Scan with Weixin to connect',
   'weixin.qr.wait': 'Waiting for scan…',
   'weixin.qr.scaned': 'Scanned — confirm on your phone',
+  'weixin.qr.stayHint': 'After confirming on your phone, wait here until this page switches to Connected.',
   'weixin.qr.fallback': 'Fallback link',
   'weixin.qr.verifyTitle': 'Enter the code shown in Weixin',
   'weixin.qr.verifyPlaceholder': 'Pairing digits',

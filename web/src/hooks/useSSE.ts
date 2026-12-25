@@ -991,6 +991,15 @@ export function useSSE(options: {
                 } else if (isSessionRecord(event.data) && event.data.id === event.sessionId) {
                     queryClient.setQueryData<SessionResponse>(queryKeys.session(event.sessionId), { session: event.data })
                     upsertSessionSummary(event.data)
+                    if (
+                        event.type === 'session-added'
+                        && event.data.metadata?.role === 'assistant'
+                        && event.data.metadata.workspaceUserId
+                    ) {
+                        void queryClient.invalidateQueries({
+                            queryKey: queryKeys.assistantSession(event.data.metadata.workspaceUserId)
+                        })
+                    }
                 } else {
                     const patch = getSessionPatch(event.data)
                     if (patch) {

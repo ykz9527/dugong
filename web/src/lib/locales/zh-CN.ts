@@ -2683,6 +2683,7 @@ export default {
   'weixin.qr.title': '微信扫一扫连接个人助手',
   'weixin.qr.wait': '等待手机微信扫码…',
   'weixin.qr.scaned': '已扫码，请在手机微信确认连接',
+  'weixin.qr.stayHint': '手机确认后请稍候片刻，待此处切换为「已连接」再离开。',
   'weixin.qr.fallback': '备用链接',
   'weixin.qr.verifyTitle': '输入手机微信显示的数字',
   'weixin.qr.verifyPlaceholder': '输入配对数字',
