@@ -185,4 +185,51 @@ describe('DugongAuth (Better Auth embedded)', () => {
 
         store.close()
     })
+
+    it('auto-activates remaining legacy workspace users with default password 123 on bootstrap and supports original symbol names', async () => {
+        const store = makeStore()
+        const kzz = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+        const lee = store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
+        const leeModel = store.workspaceUsers.create({ namespace: 'default', name: "lee'model", paths: ['/home/lee-model'] })
+
+        const auth = new DugongAuth({ store, jwtSecret: randomBytes(32) })
+        await auth.initialize({ bugAdmins: ['kzz'], pilotUsers: ['kzz'] })
+
+        // Bootstrap admin with a 3-char password and auto-activate all sibling legacy users
+        const adminBoot = await auth.completeBootstrap({
+            claimUserId: kzz.id,
+            username: 'kzz',
+            password: '123'
+        })
+        expect(adminBoot.user.id).toBe(kzz.id)
+        expect(adminBoot.user.mustChangePassword).toBe(false)
+
+        // All 3 existing workspace users are preserved 1:1 and activated without forced password change
+        const users = auth.listAdminUsers('default')
+        expect(users.map((u) => u.id).sort()).toEqual([kzz.id, lee.id, leeModel.id].sort())
+        for (const user of users) {
+            expect(user.activated).toBe(true)
+            expect(user.mustChangePassword).toBe(false)
+        }
+
+        // Regular member signs in immediately with default password `123` and can change to another 3-char password
+        const leeSignIn = await auth.signInWithUsername('lee', '123')
+        expect(leeSignIn.user.id).toBe(lee.id)
+        expect(leeSignIn.user.mustChangePassword).toBe(false)
+        const updatedLee = await auth.changePassword(lee.id, leeSignIn.token, '123', 'abc')
+        expect(updatedLee.mustChangePassword).toBe(false)
+        expect((await auth.signInWithUsername('lee', 'abc')).user.id).toBe(lee.id)
+
+        // Legacy symbol display name (`lee'model` -> derived username `lee-model`) works with either input
+        const byOriginalName = await auth.signInWithUsername("lee'model", '123')
+        expect(byOriginalName.user.id).toBe(leeModel.id)
+        expect(byOriginalName.user.username).toBe('lee-model')
+        expect(byOriginalName.user.name).toBe("lee'model")
+        expect(byOriginalName.user.mustChangePassword).toBe(false)
+
+        const byDerivedUsername = await auth.signInWithUsername('lee-model', '123')
+        expect(byDerivedUsername.user.id).toBe(leeModel.id)
+
+        store.close()
+    })
 })

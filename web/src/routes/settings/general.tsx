@@ -1,8 +1,17 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import {
+    AUTH_PASSWORD_MIN_LENGTH,
+    WORKSPACE_USER_MAX_PATHS,
+    normalizeWorkspacePath
+} from '@hapi/protocol'
 import { readableError } from '@/api/client'
+import { DirectoryPicker } from '@/components/Tasks/DirectoryPicker'
 import { useTranslation, type Locale } from '@/lib/use-translation'
 import { useAppContext } from '@/lib/app-context'
+import { useMachines } from '@/hooks/queries/useMachines'
+import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
+import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
 import {
     SettingsChoiceGroup,
     SettingsPageContent,
@@ -13,6 +22,7 @@ import {
     settingsFieldLabelClass
 } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
+import { SelectControl } from '@/components/ui/select-control'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { queryKeys } from '@/lib/query-keys'
 
@@ -33,6 +43,54 @@ export default function SettingsGeneralPage() {
     const [confirmPassword, setConfirmPassword] = useState('')
     const [passwordError, setPasswordError] = useState<string | null>(null)
     const [passwordSaved, setPasswordSaved] = useState(false)
+
+    // Self-service workspace directories (open to both members and admins)
+    const { workspaceUsers } = useWorkspaceUsers(authUser ? api : null)
+    const { updateWorkspaceUser, isPending: savingPaths } = useWorkspaceUserActions(authUser ? api : null)
+    const { machines } = useMachines(authUser ? api : null, true)
+    const activeMachines = useMemo(() => machines.filter((m) => m.active), [machines])
+    const [newPathInput, setNewPathInput] = useState('')
+    const [pathError, setPathError] = useState<string | null>(null)
+    const [pickerOpen, setPickerOpen] = useState(false)
+    const [pickerMachineId, setPickerMachineId] = useState('')
+
+    const myWorkspaceUser = useMemo(
+        () => (authUser ? workspaceUsers.find((u) => u.id === authUser.workspaceUserId) ?? null : null),
+        [authUser, workspaceUsers]
+    )
+    const myPaths = myWorkspaceUser?.paths ?? []
+    const effectiveMachineId = pickerMachineId && activeMachines.some((m) => m.id === pickerMachineId)
+        ? pickerMachineId
+        : (activeMachines[0]?.id ?? '')
+    const pickerMachine = activeMachines.find((m) => m.id === effectiveMachineId) ?? null
+    const pickerRoots = pickerMachine?.metadata?.workspaceRoots ?? []
+
+    const saveMyPaths = async (nextPaths: string[]) => {
+        if (!authUser) return
+        setPathError(null)
+        try {
+            await updateWorkspaceUser({ id: authUser.workspaceUserId, patch: { paths: nextPaths } })
+        } catch (err) {
+            setPathError(readableError(err))
+        }
+    }
+
+    const handleAddPath = async (rawPath: string) => {
+        const normalized = normalizeWorkspacePath(rawPath)
+        if (!normalized) return
+        if (myPaths.includes(normalized)) {
+            setPathError(t('settings.workspacePaths.duplicate'))
+            return
+        }
+        if (myPaths.length >= WORKSPACE_USER_MAX_PATHS) return
+        setNewPathInput('')
+        setPickerOpen(false)
+        await saveMyPaths([...myPaths, normalized])
+    }
+
+    const handleRemovePath = async (targetPath: string) => {
+        await saveMyPaths(myPaths.filter((p) => p !== targetPath))
+    }
 
     const hubSettingsQuery = useQuery({
         queryKey: queryKeys.hubSettings,
@@ -77,7 +135,7 @@ export default function SettingsGeneralPage() {
             setPasswordError(t('settings.account.enterCurrentPassword'))
             return
         }
-        if (newPassword.length < 6) {
+        if (newPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
             setPasswordError(t('login.error.passwordMinLength'))
             return
         }
@@ -173,6 +231,107 @@ export default function SettingsGeneralPage() {
                             </div>
                         </form>
                     ) : null}
+                </SettingsSection>
+            ) : null}
+
+            {authUser ? (
+                <SettingsSection
+                    title={t('settings.workspacePaths.title')}
+                    description={t('settings.workspacePaths.description')}
+                >
+                    {myPaths.length === 0 ? (
+                        <div className="pw-ledger py-3 text-[13px] text-[var(--app-accent)]">
+                            {t('workspaceUser.noPaths')}
+                        </div>
+                    ) : (
+                        myPaths.map((path) => (
+                            <div key={path} className="pw-ledger flex items-center justify-between gap-3 py-2.5">
+                                <span className="min-w-0 flex-1 break-all font-mono text-[13px] text-[var(--app-fg)]">
+                                    {path}
+                                </span>
+                                <button
+                                    type="button"
+                                    disabled={savingPaths}
+                                    onClick={() => void handleRemovePath(path)}
+                                    className="shrink-0 cursor-pointer text-xs font-semibold text-[var(--app-hint)] transition-colors hover:text-[var(--app-accent)] disabled:opacity-50"
+                                >
+                                    {t('workspaceUser.removePath')}
+                                </button>
+                            </div>
+                        ))
+                    )}
+
+                    <form
+                        onSubmit={(e) => {
+                            e.preventDefault()
+                            void handleAddPath(newPathInput)
+                        }}
+                        className="pw-ledger space-y-3 py-3"
+                    >
+                        <div className="flex flex-wrap items-end gap-2">
+                            <input
+                                type="text"
+                                value={newPathInput}
+                                onChange={(e) => {
+                                    setNewPathInput(e.target.value)
+                                    setPathError(null)
+                                }}
+                                placeholder={t('settings.workspacePaths.placeholder')}
+                                aria-label={t('settings.workspacePaths.title')}
+                                disabled={savingPaths || myPaths.length >= WORKSPACE_USER_MAX_PATHS}
+                                className={`${settingsFieldClass} min-w-[200px] flex-1 font-mono text-[13px]`}
+                            />
+                            <Button
+                                type="submit"
+                                size="sm"
+                                variant="outline"
+                                disabled={savingPaths || !newPathInput.trim() || myPaths.length >= WORKSPACE_USER_MAX_PATHS}
+                            >
+                                {t('settings.users.addPath')}
+                            </Button>
+                            {activeMachines.length > 1 ? (
+                                <SelectControl
+                                    chevronClassName="right-0"
+                                    value={effectiveMachineId}
+                                    onChange={(e) => setPickerMachineId(e.target.value)}
+                                    aria-label={t('workspaceUser.browseMachine')}
+                                    className="rounded-none border-0 border-b border-[var(--app-rule)] bg-transparent pb-1 pr-6 pt-1 text-[13px] text-[var(--app-fg)]"
+                                >
+                                    {activeMachines.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                            {m.metadata?.displayName || m.metadata?.host || m.id}
+                                        </option>
+                                    ))}
+                                </SelectControl>
+                            ) : null}
+                            {pickerMachine ? (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={savingPaths || myPaths.length >= WORKSPACE_USER_MAX_PATHS}
+                                    onClick={() => setPickerOpen(true)}
+                                >
+                                    {t('settings.workspacePaths.browse')}
+                                </Button>
+                            ) : null}
+                        </div>
+
+                        {pickerOpen && pickerMachine ? (
+                            <DirectoryPicker
+                                api={api}
+                                machineId={pickerMachine.id}
+                                roots={pickerRoots}
+                                initialPath={pickerRoots[0] || pickerMachine.metadata?.homeDir || '/'}
+                                onPick={(picked) => void handleAddPath(picked)}
+                                onClose={() => setPickerOpen(false)}
+                            />
+                        ) : null}
+
+                        {pathError ? (
+                            <p role="alert" className="text-[13px] text-[var(--app-accent)]">{pathError}</p>
+                        ) : null}
+                    </form>
                 </SettingsSection>
             ) : null}
 

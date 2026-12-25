@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useId, useState } from 'react'
-import type { AuthBootstrapCandidate, AuthStatusResponse, AuthUser } from '@hapi/protocol'
+import { AUTH_PASSWORD_MIN_LENGTH, type AuthBootstrapCandidate, type AuthStatusResponse, type AuthUser } from '@hapi/protocol'
 import { ApiClient } from '@/api/client'
 import { LanguageSwitcher } from '@/components/LanguageSwitcher'
 import { DugongMark } from '@/components/SidebarHeader'
@@ -179,7 +179,7 @@ export function LoginPrompt(props: LoginPromptProps) {
 
         // 1. One-time activation / password reset link
         if (isActivationMode && props.activationToken) {
-            if (activationPassword.length < 6) {
+            if (activationPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
                 setError(t('login.error.passwordMinLength'))
                 return
             }
@@ -233,7 +233,7 @@ export function LoginPrompt(props: LoginPromptProps) {
                 setError(t('login.error.enterUsername'))
                 return
             }
-            if (setupPassword.length < 6) {
+            if (setupPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
                 setError(t('login.error.passwordMinLength'))
                 return
             }
@@ -520,6 +520,11 @@ export function LoginPrompt(props: LoginPromptProps) {
                                                         {t('login.setup.createNew')}
                                                     </button>
                                                 </div>
+                                                {bootstrapCandidates.length > 1 ? (
+                                                    <p className="text-[12.5px] leading-snug text-[var(--app-hint)]">
+                                                        {t('login.setup.autoActivateHint')}
+                                                    </p>
+                                                ) : null}
                                             </div>
                                         ) : null}
 
@@ -583,6 +588,14 @@ export function LoginPrompt(props: LoginPromptProps) {
                                 </label>
                             ) : (
                                 <>
+                                    {!isBindMode && authStatus?.hasExistingWorkspaceUsers === true ? (
+                                        <div
+                                            data-testid="default-password-notice"
+                                            className="border-l-2 border-[var(--app-accent)] pl-3 text-[13px] leading-snug text-[var(--app-fg)]"
+                                        >
+                                            {t('login.defaultPasswordNotice')}
+                                        </div>
+                                    ) : null}
                                     <label className="grid gap-1.5">
                                         <span className="pw-eyebrow">{t('login.username')}</span>
                                         <input

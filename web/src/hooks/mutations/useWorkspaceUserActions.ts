@@ -23,6 +23,7 @@ export function useWorkspaceUserActions(api: ApiClient | null): {
 
     const invalidate = () => {
         void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceUsers })
+        void queryClient.invalidateQueries({ queryKey: queryKeys.adminUsers })
         void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
         void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
     }

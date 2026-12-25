@@ -3,18 +3,20 @@ import type { Database } from 'bun:sqlite'
 import { betterAuth } from 'better-auth'
 import { getMigrations } from 'better-auth/db/migration'
 import { admin, bearer, username } from 'better-auth/plugins'
-import type {
-    AdminCreateUserRequest,
-    AdminResetPasswordRequest,
-    AdminUpdateUserRequest,
-    AdminUser,
-    AuthBootstrapCandidate,
-    AuthUser,
-    AuthUserRole
+import {
+    AUTH_PASSWORD_MIN_LENGTH,
+    type AdminCreateUserRequest,
+    type AdminResetPasswordRequest,
+    type AdminUpdateUserRequest,
+    type AdminUser,
+    type AuthBootstrapCandidate,
+    type AuthUser,
+    type AuthUserRole
 } from '@hapi/protocol'
 import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
 import type { Store, StoredWorkspaceUser } from '../store'
 
+export const DEFAULT_MIGRATED_PASSWORD = '123'
 const ACTIVATION_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000
 const ACTIVATION_IDENTIFIER_PREFIX = 'activate:'
 const DEFAULT_SESSION_EXPIRES_SEC = 60 * 60 * 24 * 30 // 30 days
@@ -120,7 +122,7 @@ function createBetterAuthInstance(options: {
         trustedOrigins: ['*'],
         emailAndPassword: {
             enabled: true,
-            minPasswordLength: 6,
+            minPasswordLength: AUTH_PASSWORD_MIN_LENGTH,
             maxPasswordLength: 200,
             autoSignIn: false
         },
@@ -405,9 +407,18 @@ export class DugongAuth {
 
     async signInWithUsername(rawUsername: string, password: string): Promise<{ token: string; user: AuthUser }> {
         const normalized = normalizeUsername(rawUsername)
-        const existing = this.db.prepare(
+        let existing = this.db.prepare(
             'SELECT * FROM auth_user WHERE lower(username) = ? LIMIT 1'
         ).get(normalized) as DbAuthUserRow | undefined
+        if (!existing && normalized.length > 0) {
+            // Smooth fallback for legacy display names containing symbols (e.g. `lee'model` -> `lee-model`)
+            const byName = this.db.prepare(
+                'SELECT * FROM auth_user WHERE lower(trim(name)) = ? LIMIT 2'
+            ).all(normalized) as DbAuthUserRow[]
+            if (byName.length === 1) {
+                existing = byName[0]
+            }
+        }
         if (existing?.banned) {
             throw new AuthServiceError(403, 'account_disabled', 'Account has been disabled by an administrator')
         }
@@ -420,8 +431,9 @@ export class DugongAuth {
             }
         }
 
+        const loginUsername = existing?.username ? normalizeUsername(existing.username) : normalized
         const res = await this.auth.api.signInUsername({
-            body: { username: normalized, password },
+            body: { username: loginUsername, password },
             asResponse: true
         })
 
@@ -604,7 +616,34 @@ export class DugongAuth {
         }
 
         await this.upsertCredentialPassword(targetId, input.password)
+        await this.activatePendingNamespaceUsers(namespace, targetId)
         return await this.createSessionForUser(targetId)
+    }
+
+    /**
+     * Activate remaining unactivated legacy workspace users in the same namespace
+     * with the default transition password (`123`) and `mustChangePassword = false`
+     * so existing team members can sign in immediately without friction.
+     */
+    private async activatePendingNamespaceUsers(namespace: string, excludeUserId: string): Promise<void> {
+        const pending = this.db.prepare(`
+            SELECT u.id
+            FROM auth_user u
+            WHERE u.namespace = ?
+              AND u.id != ?
+              AND COALESCE(u.banned, 0) = 0
+              AND NOT EXISTS (
+                  SELECT 1 FROM auth_account a
+                  WHERE a.userId = u.id AND a.providerId = 'credential' AND a.password IS NOT NULL
+              )
+        `).all(namespace, excludeUserId) as Array<{ id: string }>
+
+        const nowIso = new Date().toISOString()
+        for (const row of pending) {
+            await this.upsertCredentialPassword(row.id, DEFAULT_MIGRATED_PASSWORD)
+            this.db.prepare('UPDATE auth_user SET mustChangePassword = 0, updatedAt = ? WHERE id = ?')
+                .run(nowIso, row.id)
+        }
     }
 
     createActivationToken(userId: string, ttlMs = ACTIVATION_TOKEN_TTL_MS): { token: string; expiresAt: number } {

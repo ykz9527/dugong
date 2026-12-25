@@ -324,4 +324,82 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
 
         store.close()
     })
+
+    it('allows members to freely edit their own multiple workspace paths while blocking rename and cross-user changes', async () => {
+        const { app, store, kzzWs, leeWs, memberToken } = await setupHarness()
+
+        const expTask = store.tasks.create({
+            namespace: 'default',
+            title: 'Experiment task',
+            prompt: 'run exp',
+            workdir: '/data/exp/proj',
+            spawn: { flavor: 'codex' }
+        })
+
+        // Initially outside lee's bound directories -> 403
+        const beforeRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(beforeRes.status).toBe(403)
+
+        // Member updates own paths to multiple directories (including overlapping/shared paths, no mutual exclusion)
+        const patchOwnRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/home/kzz/shared', '/data/exp'] })
+        })
+        expect(patchOwnRes.status).toBe(200)
+        const patchOwnJson = await patchOwnRes.json() as { workspaceUser: { id: string; paths: string[] } }
+        expect(patchOwnJson.workspaceUser.id).toBe(leeWs.id)
+        expect(patchOwnJson.workspaceUser.paths).toEqual(['/home/lee', '/home/kzz/shared', '/data/exp'])
+
+        // Member can now access tasks under the newly bound directory
+        const afterAddRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(afterAddRes.status).toBe(200)
+
+        // Member still cannot rename self, edit other users, create, or delete workspace users
+        const renameSelfRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ name: 'lee-renamed' })
+        })
+        expect(renameSelfRes.status).toBe(403)
+
+        const editOtherRes = await app.request(`/api/workspace-users/${kzzWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/tmp'] })
+        })
+        expect(editOtherRes.status).toBe(403)
+
+        const createRes = await app.request('/api/workspace-users', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ name: 'newbie', paths: ['/tmp/newbie'] })
+        })
+        expect(createRes.status).toBe(403)
+
+        const deleteRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'DELETE',
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(deleteRes.status).toBe(403)
+
+        // Member can remove the extra directory again, revoking task visibility
+        const removePathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee'] })
+        })
+        expect(removePathRes.status).toBe(200)
+
+        const afterRemoveRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(afterRemoveRes.status).toBe(403)
+
+        store.close()
+    })
 })

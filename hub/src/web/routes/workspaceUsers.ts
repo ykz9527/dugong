@@ -73,8 +73,18 @@ export function createWorkspaceUserRoutes(
     })
 
     app.patch('/workspace-users/:id', async (c) => {
-        const denied = requireAdmin(c, 'Only administrators can update workspace users')
-        if (denied) return denied
+        const authUser = getAuthUser(c)
+        const targetId = c.req.param('id') ?? ''
+        const isMemberSelfEdit = Boolean(authUser && authUser.role !== 'admin')
+
+        if (isMemberSelfEdit) {
+            if (targetId !== authUser!.workspaceUserId) {
+                return c.json({ error: 'Only administrators can update other users' }, 403)
+            }
+        } else {
+            const denied = requireAdmin(c, 'Only administrators can update workspace users')
+            if (denied) return denied
+        }
 
         const body = await c.req.json().catch(() => null)
         const parsed = UpdateWorkspaceUserRequestSchema.safeParse(body)
@@ -82,10 +92,18 @@ export function createWorkspaceUserRoutes(
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
 
+        if (isMemberSelfEdit && parsed.data.name !== undefined) {
+            return c.json({ error: 'Only administrators can change account names' }, 403)
+        }
+
+        const patch = isMemberSelfEdit
+            ? { ...(parsed.data.paths !== undefined ? { paths: parsed.data.paths } : {}) }
+            : parsed.data
+
         const row = store.workspaceUsers.update(
-            c.req.param('id') ?? '',
+            targetId,
             c.get('namespace'),
-            parsed.data
+            patch
         )
         if (!row) {
             return c.json({ error: 'Workspace user not found' }, 404)
