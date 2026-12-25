@@ -56,6 +56,7 @@ import { TunnelManager } from './tunnel'
 import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relayAuth'
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
+import { WeixinService } from './weixin/service'
 import { GoalLead, readGoalWakeDebounceMs } from './sync/goalLead'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
@@ -169,6 +170,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let happyBot: HappyBot | null = null
+    let weixinService: WeixinService | null = null
     let webServer: BunServer<WebSocketData> | null = null
     let sseManager: SSEManager | null = null
     let visibilityTracker: VisibilityTracker | null = null
@@ -381,7 +383,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const goal = store.taskGoals.getByLeadTask(task.id)
             return goal ? store.taskGoals.leadMarker(goal.id) : null
         },
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        onTaskChanged: (task) => {
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            weixinService?.onTaskChanged(task)
+        }
     })
 
     // One permanent assistant per workspace user.
@@ -456,6 +461,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const broadcastTaskChanged = (task: StoredTask): void => {
         sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
         goalLead?.onTaskChanged(task)
+        weixinService?.onTaskChanged(task)
     }
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
@@ -509,7 +515,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         removeRunWorktree: (task, worktree) =>
             worktreeService.teardown({ ...task, ...worktree }, { keepUnmerged: true }),
         notify: (sessionId, summary) => notificationHub?.notifyTaskSummary(sessionId, { summary, status: 'timed_out' }),
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        onTaskChanged: (task) => {
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            weixinService?.onTaskChanged(task)
+        }
     })
     taskScheduler.start()
 
@@ -528,7 +537,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const settings = await readSettingsOrThrow(getSettingsFile(config.dataDir))
             return settings.gitHostTokens
         },
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true)),
+        onTaskChanged: (task) => {
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            weixinService?.onTaskChanged(task)
+        },
         onPullMerged: (namespace, pull) => {
             void skillRepoService?.syncMatchingPullUrl(namespace, pull.url)
                 .catch((error) => console.warn('[skills] Auto-sync after PR merge failed:', error))
@@ -634,7 +646,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             return engine.getOnlineMachinesByNamespace(namespace)[0]?.id ?? null
         },
         startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        onTaskChanged: (task) => {
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            weixinService?.onTaskChanged(task)
+        }
     })
     taskTriggers.start()
 
@@ -648,7 +663,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             if (!engine) return null
             return engine.getOnlineMachinesByNamespace(namespace)[0]?.id ?? null
         },
-        onTaskChanged: (task) => sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        onTaskChanged: (task) => {
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            weixinService?.onTaskChanged(task)
+        }
     })
     gardenerService.start()
 
@@ -722,6 +740,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     notificationHub = new NotificationHub(syncEngine, notificationChannels, {
         suppressReady: (sessionId) => assistantCompaction.consumeQuietReady(sessionId)
+    })
+
+    weixinService = new WeixinService({
+        store,
+        getSyncEngine: () => syncEngine,
+        getAssistantService: () => assistantService,
+        publish: (event) => sseManager?.broadcast(event),
+        visibilityTracker,
+        suppressReady: (sessionId) => assistantCompaction.isQuietCompactionInFlight(sessionId)
     })
 
     // Bug reports (design §1.4, §2, §5): forward to a center if one is
@@ -1011,6 +1038,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getTaskTriggers: () => taskTriggers,
         getGoalLead: () => goalLead,
         getGardenerService: () => gardenerService,
+        getWeixinService: () => weixinService,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
@@ -1063,6 +1091,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (happyBot) {
         await happyBot.start()
     }
+    weixinService.start()
 
     console.log('')
     console.log('[Web] Hub listening on :' + config.listenPort)
@@ -1137,6 +1166,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         stop: async () => {
             await tunnelManager?.stop()
             await happyBot?.stop()
+            await weixinService?.stop()
             notificationHub?.stop()
             bugForwarder?.stop()
             bugTriage?.stop()

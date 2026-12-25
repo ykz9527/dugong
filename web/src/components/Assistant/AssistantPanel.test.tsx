@@ -10,6 +10,10 @@ import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { getDraft } from '@/lib/composer-drafts'
 import { AssistantPanel } from './AssistantPanel'
 
+vi.mock('@tanstack/react-router', () => ({
+    useNavigate: () => vi.fn()
+}))
+
 function makeMemory(overrides: Partial<AssistantMemory> = {}): AssistantMemory {
     return {
         id: 'mem-1',
@@ -50,6 +54,7 @@ function makeApi(overrides: Partial<Record<keyof ApiClient, unknown>> = {}): Api
         getAssistantMemories: vi.fn(async () => ({ memories: [makeMemory()] })),
         getAssistantGrants: vi.fn(async () => ({ grants: [] })),
         getAssistantQuestions: vi.fn(async () => ({ questions: [] })),
+        getWeixinBinding: vi.fn(async () => ({ binding: null })),
         getTasks: vi.fn(async () => ({ tasks: [], counts: {} })),
         deleteAssistantMemory: vi.fn(async () => {}),
         ...overrides

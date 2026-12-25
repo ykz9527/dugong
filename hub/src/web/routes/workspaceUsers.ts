@@ -19,7 +19,11 @@ import type { WebAppEnv } from '../middleware/auth'
  * are Kai's, those are Ming's", not to keep the two apart by force.
  */
 
-export function createWorkspaceUserRoutes(store: Store, pilot: Pilot): Hono<WebAppEnv> {
+export function createWorkspaceUserRoutes(
+    store: Store,
+    pilot: Pilot,
+    onDeleted?: (namespace: string, workspaceUserId: string) => void | Promise<void>
+): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
     const toWorkspaceUser = (row: StoredWorkspaceUser): WorkspaceUser => ({
@@ -73,8 +77,11 @@ export function createWorkspaceUserRoutes(store: Store, pilot: Pilot): Hono<WebA
         return c.json(response)
     })
 
-    app.delete('/workspace-users/:id', (c) => {
-        const removed = store.workspaceUsers.delete(c.req.param('id') ?? '', c.get('namespace'))
+    app.delete('/workspace-users/:id', async (c) => {
+        const id = c.req.param('id') ?? ''
+        const namespace = c.get('namespace')
+        await onDeleted?.(namespace, id)
+        const removed = store.workspaceUsers.delete(id, namespace)
         if (!removed) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }

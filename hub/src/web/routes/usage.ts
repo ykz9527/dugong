@@ -48,7 +48,8 @@ function createQuotaMemory() {
 
 export function createUsageRoutes(
     store: Store,
-    getSyncEngine?: () => SyncEngine | null
+    getSyncEngine?: () => SyncEngine | null,
+    onQuotaAlert?: (accountKey: string, title: string, detail: string) => void
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const quotaMemory = createQuotaMemory()
@@ -105,11 +106,38 @@ export function createUsageRoutes(
                 }
                 try {
                     const result = await engine.getAgentQuotas(machine.id, { refresh })
+                    const accounts = quotaMemory.merge(machine.id, result.accounts)
+                    if (onQuotaAlert) {
+                        for (const account of accounts) {
+                            if (account.status === 'unauthenticated') {
+                                onQuotaAlert(
+                                    `${machine.id}:${account.agent}:auth`,
+                                    `${machineName} · ${account.agent} 登录失效`,
+                                    account.note?.trim() || '智能体账号需要重新登录'
+                                )
+                            } else if (account.spendControlReached) {
+                                onQuotaAlert(
+                                    `${machine.id}:${account.agent}:spend`,
+                                    `${machineName} · ${account.agent} 达到消费上限`,
+                                    account.note?.trim() || '已触发账号消费上限保护'
+                                )
+                            } else if (account.status === 'ok') {
+                                const lowBucket = account.buckets.find((b) => b.remainingPercent <= 5)
+                                if (lowBucket) {
+                                    onQuotaAlert(
+                                        `${machine.id}:${account.agent}:${lowBucket.id}`,
+                                        `${machineName} · ${account.agent} 配额不足`,
+                                        `${lowBucket.label} 剩余 ${Math.round(lowBucket.remainingPercent)}%`
+                                    )
+                                }
+                            }
+                        }
+                    }
                     return {
                         machineId: machine.id,
                         machineName,
                         supported: true,
-                        accounts: quotaMemory.merge(machine.id, result.accounts),
+                        accounts,
                         fetchedAt: result.fetchedAt
                     }
                 } catch (error) {

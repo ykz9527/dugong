@@ -28,7 +28,7 @@ describe('schema migration v41 to v42', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(51)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(52)
         expect(store.tasks.get(task.id)?.title).toBe('t')
 
         const review = {

@@ -40,6 +40,7 @@ const STATIC_SPA_PATHS = new Set([
     '/settings/machines',
     '/settings/skills',
     '/settings/git-host',
+    '/settings/weixin',
     '/settings/trust',
     '/settings/bug-reports',
     '/settings/about',

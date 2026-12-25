@@ -87,6 +87,7 @@ const SettingsVoiceAdvancedPage = lazyRouteComponent(() => import('@/routes/sett
 const SettingsMachinesPage = lazyRouteComponent(() => import('@/routes/settings/machines'))
 const SettingsAboutPage = lazyRouteComponent(() => import('@/routes/settings/about'))
 const SettingsGitHostPage = lazyRouteComponent(() => import('@/routes/settings/git-host'))
+const SettingsWeixinPage = lazyRouteComponent(() => import('@/routes/settings/weixin'))
 const SettingsStoragePage = lazyRouteComponent(() => import('@/routes/settings/storage'))
 const SettingsUsagePage = lazyRouteComponent(() => import('@/routes/settings/usage'))
 const SettingsTrustPage = lazyRouteComponent(() => import('@/routes/settings/trust'))
@@ -1038,6 +1039,12 @@ const settingsGitHostRoute = createRoute({
     component: SettingsGitHostPage,
 })
 
+const settingsWeixinRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'weixin',
+    component: SettingsWeixinPage,
+})
+
 const settingsStorageRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'storage',
@@ -1129,6 +1136,7 @@ export const routeTree = rootRoute.addChildren([
         settingsVoiceAdvancedRoute,
         settingsMachinesRoute,
         settingsSkillsRoute,
+        settingsWeixinRoute,
         settingsGitHostRoute,
         settingsStorageRoute,
         settingsUsageRoute,
