@@ -110,7 +110,7 @@ export function parseWeixinCommand(rawText: string): ParsedWeixinCommand | null 
 export function formatWeixinHelpText(): string {
     return [
         'dugong 个人助手微信指令：',
-        '• 直接发文字或语音（需转文字）：与你的个人助手对话控制任务',
+        '• 直接发文字、语音（需转文字）、图片、文件或视频：与你的个人助手对话控制任务',
         '• /status 或 状态：查看阻塞、待处理与进行中任务概览',
         '• /pending 或 待处理：列出当前待审批权限与助手待答（带 #编号）',
         '• 批准 #1 / 允许并记住 #1 / 拒绝 #1：直接处理权限请求（仅 1 条时可省略编号）',

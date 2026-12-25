@@ -1,13 +1,21 @@
+import { randomUUID } from 'node:crypto'
 import {
+    AGENT_MESSAGE_PAYLOAD_TYPE,
+    asString,
     assistantRequestToolId,
     computeWeixinWindowState,
+    DEFAULT_UPLOAD_CHUNK_BYTES,
     extractAssistantPlainText,
     isAssistantAlwaysAskTool,
     isAssistantGrantableTool,
+    isObject,
     isOwnedByWorkspaceUser,
     maskWeixinIdentifier,
+    RPC_TARGET_MISSING_ERROR_CODE,
     stripNotifySummaryFooter,
     unwrapRoleWrappedRecordEnvelope,
+    UPLOAD_CHUNK_MAX_BYTES,
+    type AttachmentMetadata,
     type SyncEvent,
     type UpdateWeixinConfigRequest,
     type WeixinAlertType,
@@ -16,10 +24,12 @@ import {
     type WeixinLoginStatusResponse,
     type WeixinTestMessageResponse
 } from '@hapi/protocol'
+import { readGeneratedMedia, saveGeneratedMedia, type GeneratedMedia } from '../generatedMedia/store'
 import { extractMessageEventType } from '../notifications/eventParsing'
 import { sessionPaths, sessionTargetScope } from '../notifications/notificationScope'
 import { getSessionName } from '../notifications/sessionInfo'
 import { formatToolArgumentsCompact } from '../notifications/toolArgs'
+import { getHapiHomeDir } from '../scratchlistAttachments/storage'
 import {
     formatWeixinDayKey,
     type Store,
@@ -29,6 +39,7 @@ import {
     type StoredWorkspaceUser
 } from '../store'
 import { reworkPrompt, type AssistantService } from '../sync/assistantService'
+import { RpcTargetMissingError } from '../sync/rpcGateway'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import { formatWeixinHelpText, parseWeixinCommand } from './commands'
@@ -38,11 +49,47 @@ import {
     IlinkMessageItemType,
     IlinkMessageType,
     IlinkTypingStatus,
+    IlinkUploadMediaType,
     STALE_TOKEN_ERRCODE,
+    type IlinkMessageItem,
+    type IlinkUploadMediaTypeValue,
     type IlinkWeixinMessage
 } from './ilinkClient'
 import { WeixinLoginManager } from './loginManager'
-import { filterMarkdownForWeixin, splitWeixinText } from './markdownFilter'
+import {
+    extractSameSessionGeneratedImageRefs,
+    filterMarkdownForWeixin,
+    splitWeixinText
+} from './markdownFilter'
+import {
+    aes128EcbPaddedSize,
+    WeixinCdnSecurityError,
+    WeixinMediaCryptoError,
+    WeixinMediaTooLargeError
+} from './mediaCrypto'
+import {
+    WeixinMediaStagingStore,
+    WeixinQuoteCache,
+    type CachedWeixinQuoteMedia
+} from './mediaStore'
+import {
+    classifyOutboundWeixinMedia,
+    formatMediaSize,
+    getExtensionFromMime,
+    getMimeFromFileName,
+    isPreviewableImageMime,
+    MAX_WEIXIN_INBOUND_FILE_BYTES,
+    MAX_WEIXIN_INBOUND_IMAGE_BYTES,
+    MAX_WEIXIN_INBOUND_MEDIA_PER_MESSAGE,
+    MAX_WEIXIN_INBOUND_PREVIEW_BYTES,
+    MAX_WEIXIN_INBOUND_VIDEO_BYTES,
+    MAX_WEIXIN_OUTBOUND_FILE_BYTES,
+    MAX_WEIXIN_OUTBOUND_IMAGE_BYTES,
+    MAX_WEIXIN_OUTBOUND_MEDIA_PER_TURN,
+    MAX_WEIXIN_OUTBOUND_VIDEO_BYTES,
+    sanitizeWeixinFileName,
+    sniffWeixinMediaMime
+} from './mediaTypes'
 
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000
 const DEFAULT_TYPING_KEEPALIVE_MS = 5_000
@@ -125,6 +172,20 @@ export type WeixinServiceDeps = {
     typingKeepaliveMs?: number
     loginPollTimeoutMs?: number
     loginPollSleepMs?: number
+    cdnTimeoutMs?: number
+    generatedMediaHome?: string
+    generatedMediaRetryDelayMs?: number
+    mediaTempDir?: string
+    mediaStagingStore?: WeixinMediaStagingStore
+    maxInboundImageBytes?: number
+    maxInboundVideoBytes?: number
+    maxInboundFileBytes?: number
+    maxInboundMediaPerMessage?: number
+    maxOutboundImageBytes?: number
+    maxOutboundVideoBytes?: number
+    maxOutboundFileBytes?: number
+    maxOutboundMediaPerTurn?: number
+    chunkedUploadThresholdBytes?: number
     generateTerminalQr?: (url: string) => Promise<string | undefined>
     log?: (message: string) => void
     logError?: (message: string, error?: unknown) => void
@@ -172,36 +233,216 @@ export function isWithinQuietHours(
     return currentMin >= startMin || currentMin < endMin
 }
 
-function extractInboundText(msg: IlinkWeixinMessage): {
+type InboundMediaCandidate = {
+    kind: 'image' | 'file' | 'video'
+    item: IlinkMessageItem
+    isQuoted: boolean
+}
+
+type ExtractedInboundMessage = {
+    messageId?: string
     text: string | null
     isVoiceTranscript: boolean
-    hasUnsupportedMediaOnly: boolean
-} {
+    hasUntranscribedVoice: boolean
+    hasUnavailableMedia: boolean
+    mediaCandidates: InboundMediaCandidate[]
+    quoteTitle?: string
+    quoteText?: string
+    quoteSvrId?: string
+}
+
+type OutboundGeneratedMediaRef = {
+    imageId: string
+    fileName: string
+    mimeType?: string
+    toolName?: string
+}
+
+type OutboundReplySegment =
+    | { kind: 'text'; text: string }
+    | { kind: 'media'; media: OutboundGeneratedMediaRef }
+
+type DownloadedInboundMedia = {
+    kind: 'image' | 'file' | 'video'
+    fileName: string
+    mimeType: string
+    bytes: Buffer
+    stagedId: string
+    isQuoted: boolean
+}
+
+const GENERATED_MEDIA_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const DEFAULT_CDN_TIMEOUT_MS = 60_000
+const DEFAULT_GENERATED_MEDIA_RETRY_DELAY_MS = 100
+
+function hasCdnTarget(media?: { encrypt_query_param?: string; full_url?: string }): boolean {
+    return Boolean(media?.encrypt_query_param?.trim() || media?.full_url?.trim())
+}
+
+function classifyInboundMediaItem(item: IlinkMessageItem): 'image' | 'file' | 'video' | 'unavailable' | null {
+    if (item.type === IlinkMessageItemType.IMAGE) {
+        return hasCdnTarget(item.image_item?.media) ? 'image' : 'unavailable'
+    }
+    if (item.type === IlinkMessageItemType.FILE) {
+        return hasCdnTarget(item.file_item?.media) && Boolean(item.file_item?.media?.aes_key?.trim())
+            ? 'file'
+            : 'unavailable'
+    }
+    if (item.type === IlinkMessageItemType.VIDEO) {
+        return hasCdnTarget(item.video_item?.media) && Boolean(item.video_item?.media?.aes_key?.trim())
+            ? 'video'
+            : 'unavailable'
+    }
+    return null
+}
+
+function describeMediaItemLabel(item: IlinkMessageItem): string {
+    if (item.type === IlinkMessageItemType.IMAGE) return '[图片]'
+    if (item.type === IlinkMessageItemType.VIDEO) return '[视频]'
+    if (item.type === IlinkMessageItemType.FILE) {
+        const name = item.file_item?.file_name?.trim()
+        return name ? `[文件: ${name}]` : '[文件]'
+    }
+    if (item.type === IlinkMessageItemType.VOICE) {
+        return item.voice_item?.text?.trim() || '[语音]'
+    }
+    if (item.type === IlinkMessageItemType.TEXT) {
+        return item.text_item?.text?.trim() ?? ''
+    }
+    return ''
+}
+
+function extractInboundMessage(msg: IlinkWeixinMessage): ExtractedInboundMessage {
     const items = msg.item_list ?? []
-    let hasMedia = false
+    const textParts: string[] = []
+    const mediaCandidates: InboundMediaCandidate[] = []
+    let isVoiceTranscript = false
+    let hasUntranscribedVoice = false
+    let hasUnavailableMedia = false
+    let quoteTitle: string | undefined
+    let quoteText: string | undefined
+    let quoteSvrId: string | undefined
+
+    const messageId = msg.message_id?.trim()
+        || items.find((item) => item.msg_id?.trim())?.msg_id?.trim()
+        || undefined
+
     for (const item of items) {
         if (item.type === IlinkMessageItemType.TEXT && typeof item.text_item?.text === 'string') {
             const trimmed = item.text_item.text.trim()
-            if (trimmed) {
-                return { text: trimmed, isVoiceTranscript: false, hasUnsupportedMediaOnly: false }
-            }
-        }
-        if (item.type === IlinkMessageItemType.VOICE) {
+            if (trimmed) textParts.push(trimmed)
+        } else if (item.type === IlinkMessageItemType.VOICE) {
             const transcript = item.voice_item?.text?.trim()
             if (transcript) {
-                return { text: transcript, isVoiceTranscript: true, hasUnsupportedMediaOnly: false }
+                textParts.push(transcript)
+                isVoiceTranscript = true
+            } else {
+                hasUntranscribedVoice = true
             }
-            hasMedia = true
+        } else {
+            const mediaKind = classifyInboundMediaItem(item)
+            if (mediaKind === 'unavailable') {
+                hasUnavailableMedia = true
+            } else if (mediaKind) {
+                mediaCandidates.push({ kind: mediaKind, item, isQuoted: false })
+            }
         }
-        if (
-            item.type === IlinkMessageItemType.IMAGE
-            || item.type === IlinkMessageItemType.FILE
-            || item.type === IlinkMessageItemType.VIDEO
-        ) {
-            hasMedia = true
+
+        if (item.ref_msg && !quoteTitle && !quoteText && !quoteSvrId) {
+            const ref = item.ref_msg
+            if (ref.title?.trim()) quoteTitle = ref.title.trim()
+            quoteSvrId = ref.svr_id?.trim() || ref.message_item?.msg_id?.trim() || undefined
+            if (ref.message_item) {
+                const refKind = classifyInboundMediaItem(ref.message_item)
+                if (refKind === 'image' || refKind === 'file' || refKind === 'video') {
+                    mediaCandidates.push({ kind: refKind, item: ref.message_item, isQuoted: true })
+                }
+                const label = describeMediaItemLabel(ref.message_item)
+                if (label) quoteText = label
+            }
         }
     }
-    return { text: null, isVoiceTranscript: false, hasUnsupportedMediaOnly: hasMedia }
+
+    return {
+        messageId,
+        text: textParts.length > 0 ? textParts.join('\n') : null,
+        isVoiceTranscript,
+        hasUntranscribedVoice,
+        hasUnavailableMedia,
+        mediaCandidates,
+        quoteTitle,
+        quoteText,
+        quoteSvrId
+    }
+}
+
+function safeMediaErrorReason(error: unknown, fallbackMaxBytes?: number): string {
+    if (error instanceof WeixinMediaTooLargeError) {
+        const limit = formatMediaSize(error.maxBytes)
+        return error.actualBytes !== undefined
+            ? `文件过大（${formatMediaSize(error.actualBytes)}，上限 ${limit}）`
+            : `文件超过大小上限（${limit}）`
+    }
+    if (error instanceof WeixinCdnSecurityError) {
+        return 'CDN 地址未通过安全校验'
+    }
+    if (error instanceof WeixinMediaCryptoError) {
+        return '媒体加解密校验失败'
+    }
+    if (error instanceof Error && error.name === 'AbortError') {
+        return '媒体传输超时'
+    }
+    if (error instanceof IlinkApiError) {
+        if (error.httpStatus) return `微信 CDN 返回 HTTP ${error.httpStatus}`
+        return '微信接口返回错误'
+    }
+    if (fallbackMaxBytes !== undefined) {
+        return `传输失败（上限 ${formatMediaSize(fallbackMaxBytes)}）`
+    }
+    return '媒体传输失败，请稍后重试'
+}
+
+function buildDefaultMediaPromptText(items: Array<{ kind: 'image' | 'file' | 'video'; fileName: string; isQuoted: boolean }>): string {
+    if (items.length === 1) {
+        const single = items[0]
+        const label = single.kind === 'image' ? '图片' : single.kind === 'video' ? '视频' : '文件'
+        return single.isQuoted
+            ? `用户通过微信引用了${label}（${single.fileName}），请查看并回复。`
+            : `用户通过微信发送了${label}（${single.fileName}），请查看并回复。`
+    }
+    const list = items.map((item) => item.fileName).join('、')
+    return `用户通过微信发送了 ${items.length} 个附件（${list}），请查看并回复。`
+}
+
+function summarizeInboundForQuote(text: string | null, media: Array<{ kind: 'image' | 'file' | 'video'; fileName: string }>): string {
+    if (text?.trim()) return text.trim().slice(0, 300)
+    if (media.length === 1) {
+        const m = media[0]
+        if (m.kind === 'image') return '[图片]'
+        if (m.kind === 'video') return '[视频]'
+        return `[文件: ${m.fileName}]`
+    }
+    if (media.length > 1) {
+        return `[${media.length} 个附件: ${media.map((m) => m.fileName).join('、')}]`
+    }
+    return ''
+}
+
+function extractGeneratedMediaRef(content: unknown): OutboundGeneratedMediaRef | null {
+    if (!isObject(content) || content.type !== AGENT_MESSAGE_PAYLOAD_TYPE) return null
+    const data = isObject(content.data) ? content.data : null
+    if (!data || data.type !== 'generated-image') return null
+    const imageId = asString(data.imageId ?? data.image_id)
+    if (!imageId || !GENERATED_MEDIA_ID_RE.test(imageId)) return null
+    const fileName = asString(data.fileName ?? data.file_name) ?? 'dugong-media'
+    const mimeType = asString(data.mimeType ?? data.mime_type) ?? undefined
+    const toolName = isObject(data.source) ? asString(data.source.toolName) ?? undefined : undefined
+    return {
+        imageId,
+        fileName,
+        ...(mimeType ? { mimeType } : {}),
+        ...(toolName ? { toolName } : {})
+    }
 }
 
 function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
@@ -222,6 +463,7 @@ function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
 export class WeixinService {
     readonly client: IlinkClient
     readonly loginManager: WeixinLoginManager
+    readonly mediaStaging: WeixinMediaStagingStore
 
     private readonly monitors = new Map<string, MonitorHandle>()
     private readonly typingCache = new Map<string, CachedTypingTicket>()
@@ -232,6 +474,7 @@ export class WeixinService {
     private readonly knownRequestKeys = new Set<string>()
     private readonly knownQuestionIds = new Set<string>()
     private readonly alertBuffers = new Map<string, { items: QueuedAlert[]; timer: ReturnType<typeof setTimeout> }>()
+    private readonly quoteCache: WeixinQuoteCache
     private unsubscribeSync: (() => void) | null = null
     private started = false
 
@@ -241,6 +484,18 @@ export class WeixinService {
     private readonly alertAggregationMs: number
     private readonly turnTimeoutMs: number
     private readonly typingKeepaliveMs: number
+    private readonly cdnTimeoutMs: number
+    private readonly generatedMediaHome: string
+    private readonly generatedMediaRetryDelayMs: number
+    private readonly maxInboundImageBytes: number
+    private readonly maxInboundVideoBytes: number
+    private readonly maxInboundFileBytes: number
+    private readonly maxInboundMediaPerMessage: number
+    private readonly maxOutboundImageBytes: number
+    private readonly maxOutboundVideoBytes: number
+    private readonly maxOutboundFileBytes: number
+    private readonly maxOutboundMediaPerTurn: number
+    private readonly chunkedUploadThresholdBytes: number
     private readonly log: (message: string) => void
     private readonly logError: (message: string, error?: unknown) => void
 
@@ -252,6 +507,23 @@ export class WeixinService {
         this.alertAggregationMs = deps.alertAggregationMs ?? DEFAULT_ALERT_AGGREGATION_MS
         this.turnTimeoutMs = deps.turnTimeoutMs ?? DEFAULT_TURN_TIMEOUT_MS
         this.typingKeepaliveMs = deps.typingKeepaliveMs ?? DEFAULT_TYPING_KEEPALIVE_MS
+        this.cdnTimeoutMs = deps.cdnTimeoutMs ?? DEFAULT_CDN_TIMEOUT_MS
+        this.generatedMediaHome = deps.generatedMediaHome ?? getHapiHomeDir()
+        this.generatedMediaRetryDelayMs = deps.generatedMediaRetryDelayMs ?? DEFAULT_GENERATED_MEDIA_RETRY_DELAY_MS
+        this.maxInboundImageBytes = deps.maxInboundImageBytes ?? MAX_WEIXIN_INBOUND_IMAGE_BYTES
+        this.maxInboundVideoBytes = deps.maxInboundVideoBytes ?? MAX_WEIXIN_INBOUND_VIDEO_BYTES
+        this.maxInboundFileBytes = deps.maxInboundFileBytes ?? MAX_WEIXIN_INBOUND_FILE_BYTES
+        this.maxInboundMediaPerMessage = deps.maxInboundMediaPerMessage ?? MAX_WEIXIN_INBOUND_MEDIA_PER_MESSAGE
+        this.maxOutboundImageBytes = deps.maxOutboundImageBytes ?? MAX_WEIXIN_OUTBOUND_IMAGE_BYTES
+        this.maxOutboundVideoBytes = deps.maxOutboundVideoBytes ?? MAX_WEIXIN_OUTBOUND_VIDEO_BYTES
+        this.maxOutboundFileBytes = deps.maxOutboundFileBytes ?? MAX_WEIXIN_OUTBOUND_FILE_BYTES
+        this.maxOutboundMediaPerTurn = deps.maxOutboundMediaPerTurn ?? MAX_WEIXIN_OUTBOUND_MEDIA_PER_TURN
+        this.chunkedUploadThresholdBytes = deps.chunkedUploadThresholdBytes ?? UPLOAD_CHUNK_MAX_BYTES
+        this.mediaStaging = deps.mediaStagingStore ?? new WeixinMediaStagingStore({
+            rootDir: deps.mediaTempDir,
+            now: this.now
+        })
+        this.quoteCache = new WeixinQuoteCache({ now: this.now })
         this.log = deps.log ?? ((msg) => console.log(`[weixin] ${msg}`))
         this.logError = deps.logError ?? ((msg, err) => console.error(`[weixin] ${msg}`, err instanceof Error ? err.message : err ?? ''))
 
@@ -275,6 +547,7 @@ export class WeixinService {
     start(): void {
         if (this.started) return
         this.started = true
+        this.mediaStaging.startPeriodicSweep()
 
         // Snapshot currently open questions and tasks so a hub restart does not
         // re-alert pre-existing backlog items immediately on boot.
@@ -304,6 +577,8 @@ export class WeixinService {
     async stop(): Promise<void> {
         this.started = false
         this.loginManager.stop()
+        this.mediaStaging.stop()
+        this.quoteCache.clearAll()
 
         if (this.unsubscribeSync) {
             this.unsubscribeSync()
@@ -400,6 +675,7 @@ export class WeixinService {
 
         await this.stopMonitor(existing.id, true)
         this.clearBindingRuntimeState(existing.id)
+        await this.mediaStaging.deleteUserData(namespace, workspaceUserId)
         const removed = this.deps.store.weixin.deleteByWorkspaceUser(namespace, workspaceUserId)
         if (removed) {
             this.broadcastBindingUpdated(namespace, workspaceUserId)
@@ -414,6 +690,7 @@ export class WeixinService {
             await this.stopMonitor(existing.id, true)
             this.clearBindingRuntimeState(existing.id)
         }
+        await this.mediaStaging.deleteUserData(namespace, workspaceUserId)
     }
 
     // --- Event hooks ---
@@ -553,6 +830,7 @@ export class WeixinService {
     private clearBindingRuntimeState(bindingId: string): void {
         this.typingCache.delete(bindingId)
         this.pendingRefs.delete(bindingId)
+        this.quoteCache.clearBinding(bindingId)
         const buf = this.alertBuffers.get(bindingId)
         if (buf) {
             clearTimeout(buf.timer)
@@ -628,7 +906,7 @@ export class WeixinService {
 
                     for (const msg of resp.msgs ?? []) {
                         if (signal.aborted) return
-                        await this.handleInboundMessage(binding.id, msg)
+                        await this.handleInboundMessage(binding.id, msg, signal)
                     }
                 } catch (error) {
                     if (signal.aborted) return
@@ -659,7 +937,11 @@ export class WeixinService {
     // --- Inbound handling ---
 
     /** Exposed for deterministic unit testing and monitor dispatch. */
-    async handleInboundMessage(bindingId: string, msg: IlinkWeixinMessage): Promise<void> {
+    async handleInboundMessage(
+        bindingId: string,
+        msg: IlinkWeixinMessage,
+        abortSignal?: AbortSignal
+    ): Promise<void> {
         let binding = this.deps.store.weixin.getById(bindingId)
         if (!binding || binding.status !== 'active') return
 
@@ -701,26 +983,292 @@ export class WeixinService {
         // Flush any offline alerts cached while the 24h push window was asleep or in quiet hours.
         await this.flushOfflinePendingAlerts(updatedBinding, contextToken)
 
-        const extracted = extractInboundText(msg)
-        this.log(`inbound binding=${binding.id} user=${user.id} items=[${itemTypes}] hasCtx=${Boolean(contextToken)} textLen=${extracted.text?.length ?? 0} voice=${extracted.isVoiceTranscript}`)
-        if (!extracted.text) {
-            if (extracted.hasUnsupportedMediaOnly) {
+        const extracted = extractInboundMessage(msg)
+        const cachedQuote = extracted.quoteSvrId
+            ? this.quoteCache.get(updatedBinding.id, extracted.quoteSvrId)
+            : null
+        const hasInlineMedia = extracted.mediaCandidates.length > 0
+        const hasCachedQuotedMedia = !hasInlineMedia && Boolean(cachedQuote?.media?.length)
+        const hasAnyMedia = hasInlineMedia || hasCachedQuotedMedia
+
+        this.log(
+            `inbound binding=${binding.id} user=${user.id} items=[${itemTypes}] hasCtx=${Boolean(contextToken)} textLen=${extracted.text?.length ?? 0} voice=${extracted.isVoiceTranscript} media=${extracted.mediaCandidates.length} cachedQuoteMedia=${cachedQuote?.media?.length ?? 0}`
+        )
+
+        if (!extracted.text && !hasAnyMedia) {
+            if (extracted.hasUntranscribedVoice) {
                 await this.safeSendText(
                     updatedBinding,
-                    '首版暂仅支持文字与微信语音转文字，请发送文字或在微信将语音转为文字后重试。',
+                    '收到语音消息，但微信未返回转文字内容，请在微信长按将语音转为文字后重试，或直接发送文字、图片、文件。',
+                    contextToken
+                )
+            } else if (extracted.hasUnavailableMedia) {
+                await this.safeSendText(
+                    updatedBinding,
+                    '该媒体消息缺少下载凭据，暂无法读取，请重新发送图片、文件或视频。',
                     contextToken
                 )
             }
             return
         }
 
-        const command = parseWeixinCommand(extracted.text)
-        if (command) {
-            const handled = await this.executeCommand(updatedBinding, user, command, contextToken)
-            if (handled) return
+        // Fast-path commands only intercept pure text/voice messages without media or quotes.
+        if (extracted.text && !hasAnyMedia && !extracted.quoteTitle && !extracted.quoteText && !cachedQuote) {
+            const command = parseWeixinCommand(extracted.text)
+            if (command) {
+                const handled = await this.executeCommand(updatedBinding, user, command, contextToken)
+                if (handled) return
+            }
         }
 
-        await this.forwardToPersonalAssistant(updatedBinding, user, extracted.text, contextToken)
+        const downloadedMedia: DownloadedInboundMedia[] = []
+        const downloadErrors: string[] = []
+        let expiredQuotedNote: string | null = null
+        let omittedMediaCount = 0
+
+        if (hasInlineMedia) {
+            const limited = extracted.mediaCandidates.slice(0, this.maxInboundMediaPerMessage)
+            omittedMediaCount = Math.max(0, extracted.mediaCandidates.length - limited.length)
+            for (const candidate of limited) {
+                if (abortSignal?.aborted) return
+                const res = await this.downloadAndStageInboundMedia(updatedBinding, user, candidate, abortSignal)
+                if (res.ok) {
+                    downloadedMedia.push(res.media)
+                } else {
+                    downloadErrors.push(res.error)
+                }
+            }
+        } else if (cachedQuote?.media?.length) {
+            const limited = cachedQuote.media.slice(0, this.maxInboundMediaPerMessage)
+            const expiredNames: string[] = []
+            const maxCachedBytes = Math.max(
+                this.maxInboundImageBytes,
+                this.maxInboundVideoBytes,
+                this.maxInboundFileBytes
+            )
+            for (const ref of limited) {
+                const loaded = await this.mediaStaging.read(
+                    user.namespace,
+                    user.id,
+                    ref.stagedId,
+                    maxCachedBytes
+                )
+                if (loaded) {
+                    const kind = ref.mimeType.startsWith('image/')
+                        ? 'image'
+                        : ref.mimeType.startsWith('video/')
+                            ? 'video'
+                            : 'file'
+                    downloadedMedia.push({
+                        kind,
+                        fileName: ref.fileName,
+                        mimeType: ref.mimeType,
+                        bytes: loaded.bytes,
+                        stagedId: ref.stagedId,
+                        isQuoted: true
+                    })
+                } else {
+                    expiredNames.push(ref.fileName)
+                }
+            }
+            if (expiredNames.length > 0) {
+                expiredQuotedNote = `[引用的附件已过期: ${expiredNames.join('、')}]`
+            }
+        }
+
+        if (extracted.messageId) {
+            const directMedia = downloadedMedia.filter((m) => !m.isQuoted)
+            const quoteMediaEntries: CachedWeixinQuoteMedia[] = directMedia.map((m) => ({
+                stagedId: m.stagedId,
+                fileName: m.fileName,
+                mimeType: m.mimeType,
+                size: m.bytes.byteLength
+            }))
+            const summary = summarizeInboundForQuote(extracted.text, directMedia)
+            if (summary || quoteMediaEntries.length > 0) {
+                this.quoteCache.put(updatedBinding.id, {
+                    messageId: extracted.messageId,
+                    summary,
+                    ...(quoteMediaEntries.length > 0 ? { media: quoteMediaEntries } : {})
+                })
+            }
+        }
+
+        // If every media item failed and there is no text to forward, notify clearly and stop.
+        if (!extracted.text && downloadedMedia.length === 0) {
+            const reasons = downloadErrors.length > 0
+                ? downloadErrors.map((err) => `• ${err}`).join('\n')
+                : expiredQuotedNote ?? '媒体下载或解密失败，请稍后重试。'
+            await this.safeSendText(
+                updatedBinding,
+                `⚠️ 未能接收你发送的媒体文件：\n${reasons}`,
+                contextToken
+            )
+            return
+        }
+
+        // Report partial media failures or excess items immediately so nothing is silently dropped.
+        const inboundNotices: string[] = [...downloadErrors]
+        if (omittedMediaCount > 0) {
+            inboundNotices.push(`单条消息最多处理 ${this.maxInboundMediaPerMessage} 个附件，其余 ${omittedMediaCount} 个已跳过`)
+        }
+        if (inboundNotices.length > 0) {
+            await this.safeSendText(
+                updatedBinding,
+                `⚠️ 部分附件未成功接收：\n${inboundNotices.map((n) => `• ${n}`).join('\n')}`,
+                contextToken
+            )
+        }
+
+        const quoteParts: string[] = []
+        if (extracted.quoteTitle) quoteParts.push(extracted.quoteTitle)
+        const resolvedQuoteBody = extracted.quoteText || cachedQuote?.summary
+        if (resolvedQuoteBody && resolvedQuoteBody !== extracted.quoteTitle) {
+            quoteParts.push(resolvedQuoteBody)
+        }
+        if (expiredQuotedNote) quoteParts.push(expiredQuotedNote)
+
+        const baseText = extracted.text
+            ?? buildDefaultMediaPromptText(downloadedMedia)
+        const promptLines: string[] = []
+        if (quoteParts.length > 0) {
+            promptLines.push(`[引用消息: ${quoteParts.join(' | ')}]`)
+        }
+        promptLines.push(baseText)
+        if (downloadErrors.length > 0) {
+            promptLines.push(`[注意：同条微信消息中另有 ${downloadErrors.length} 个附件未能下载成功]`)
+        }
+
+        await this.forwardToPersonalAssistant(
+            updatedBinding,
+            user,
+            promptLines.join('\n'),
+            contextToken,
+            downloadedMedia,
+            Boolean(extracted.text)
+        )
+    }
+
+    private async downloadAndStageInboundMedia(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        candidate: InboundMediaCandidate,
+        abortSignal?: AbortSignal
+    ): Promise<{ ok: true; media: DownloadedInboundMedia } | { ok: false; error: string }> {
+        const shortId = randomUUID().slice(0, 8)
+        let maxBytes: number
+        let displayLabel: string
+        let encryptedQueryParam: string | undefined
+        let fullUrl: string | undefined
+        let aesKeyHex: string | undefined
+        let aesKeyBase64: string | undefined
+        let rawFileName: string | undefined
+
+        if (candidate.kind === 'image') {
+            const img = candidate.item.image_item
+            maxBytes = this.maxInboundImageBytes
+            displayLabel = '图片'
+            encryptedQueryParam = img?.media?.encrypt_query_param
+            fullUrl = img?.media?.full_url
+            aesKeyHex = img?.aeskey
+            aesKeyBase64 = img?.media?.aes_key
+        } else if (candidate.kind === 'video') {
+            const vid = candidate.item.video_item
+            maxBytes = this.maxInboundVideoBytes
+            displayLabel = '视频'
+            encryptedQueryParam = vid?.media?.encrypt_query_param
+            fullUrl = vid?.media?.full_url
+            aesKeyBase64 = vid?.media?.aes_key
+            if (typeof vid?.video_size === 'number' && vid.video_size > aes128EcbPaddedSize(maxBytes)) {
+                return {
+                    ok: false,
+                    error: `视频超过大小上限（${formatMediaSize(vid.video_size)}，上限 ${formatMediaSize(maxBytes)}）`
+                }
+            }
+        } else {
+            const file = candidate.item.file_item
+            maxBytes = this.maxInboundFileBytes
+            rawFileName = file?.file_name?.trim()
+            displayLabel = rawFileName ? `文件「${sanitizeWeixinFileName(rawFileName, 'weixin-file')}」` : '文件'
+            encryptedQueryParam = file?.media?.encrypt_query_param
+            fullUrl = file?.media?.full_url
+            aesKeyBase64 = file?.media?.aes_key
+            if (file?.len) {
+                const declared = Number.parseInt(file.len, 10)
+                if (Number.isFinite(declared) && declared > maxBytes) {
+                    return {
+                        ok: false,
+                        error: `${displayLabel}超过大小上限（${formatMediaSize(declared)}，上限 ${formatMediaSize(maxBytes)}）`
+                    }
+                }
+            }
+        }
+
+        try {
+            const bytes = await this.client.downloadCdnMedia({
+                cdnBaseUrl: binding.cdnBaseUrl,
+                encryptedQueryParam,
+                fullUrl,
+                aesKeyHex,
+                aesKeyBase64,
+                maxBytes,
+                timeoutMs: this.cdnTimeoutMs,
+                abortSignal
+            })
+
+            if (bytes.byteLength === 0) {
+                return { ok: false, error: `${displayLabel}内容为空，无法转发给个人助手` }
+            }
+
+            const sniffed = sniffWeixinMediaMime(bytes)
+            let mimeType: string
+            let fileName: string
+
+            if (candidate.kind === 'image') {
+                mimeType = sniffed && sniffed.startsWith('image/') ? sniffed : 'application/octet-stream'
+                const ext = getExtensionFromMime(mimeType)
+                fileName = sanitizeWeixinFileName(undefined, `weixin-image-${shortId}`, ext)
+            } else if (candidate.kind === 'video') {
+                mimeType = sniffed && sniffed.startsWith('video/') ? sniffed : 'video/mp4'
+                const ext = getExtensionFromMime(mimeType)
+                fileName = sanitizeWeixinFileName(undefined, `weixin-video-${shortId}`, ext)
+            } else {
+                const fromName = getMimeFromFileName(rawFileName)
+                if (sniffed && !(sniffed === 'application/zip' && fromName !== 'application/octet-stream')) {
+                    mimeType = sniffed === 'video/mp4' && fromName === 'audio/mp4' ? 'audio/mp4' : sniffed
+                } else {
+                    mimeType = fromName
+                }
+                const ext = getExtensionFromMime(mimeType)
+                fileName = sanitizeWeixinFileName(rawFileName, `weixin-file-${shortId}`, ext)
+            }
+
+            const staged = await this.mediaStaging.stage({
+                namespace: user.namespace,
+                workspaceUserId: user.id,
+                fileName,
+                mimeType,
+                bytes
+            })
+
+            return {
+                ok: true,
+                media: {
+                    kind: candidate.kind,
+                    fileName: staged.fileName,
+                    mimeType: staged.mimeType,
+                    bytes,
+                    stagedId: staged.id,
+                    isQuoted: candidate.isQuoted
+                }
+            }
+        } catch (error) {
+            this.logError(`inbound media download failed binding=${binding.id} kind=${candidate.kind}`, error)
+            return {
+                ok: false,
+                error: `${displayLabel}下载失败：${safeMediaErrorReason(error, maxBytes)}`
+            }
+        }
     }
 
     private async flushOfflinePendingAlerts(binding: StoredWeixinBinding, contextToken?: string): Promise<void> {
@@ -1075,18 +1623,15 @@ export class WeixinService {
         binding: StoredWeixinBinding,
         user: StoredWorkspaceUser,
         text: string,
-        contextToken?: string
+        contextToken?: string,
+        inboundMedia: DownloadedInboundMedia[] = [],
+        hasUserText = true
     ): Promise<void> {
         const assistantService = this.deps.getAssistantService()
         if (!assistantService) {
             await this.safeSendText(binding, 'Hub 正在启动个人助手服务，请稍后再试。', contextToken)
             return
         }
-
-        const existingSessionId = assistantService.findSessionId(user.namespace, user.id)
-        const preSendSeq = existingSessionId
-            ? (this.deps.store.messages.getMessages(existingSessionId, 1)[0]?.seq ?? 0)
-            : 0
 
         const typingTicket = await this.getTypingTicket(binding, contextToken)
         if (typingTicket) {
@@ -1099,41 +1644,217 @@ export class WeixinService {
             }).catch(() => {})
         }
 
+        let targetSessionId = assistantService.findSessionId(user.namespace, user.id)
+        const attachments: AttachmentMetadata[] = []
+        const uploadErrors: string[] = []
+        const engine = this.deps.getSyncEngine()
+
+        if (inboundMedia.length > 0) {
+            if (!engine) {
+                this.cancelTypingBestEffort(binding, typingTicket)
+                await this.safeSendText(binding, 'Hub 同步引擎暂不可用，无法上传附件给个人助手，请稍后重试。', contextToken)
+                return
+            }
+
+            const opened = await assistantService.open({
+                namespace: user.namespace,
+                workspaceUserId: user.id
+            })
+            if (opened.type === 'error') {
+                this.cancelTypingBestEffort(binding, typingTicket)
+                await this.safeSendText(binding, `无法启动个人助手以接收附件：${opened.message}`, contextToken)
+                return
+            }
+
+            targetSessionId = opened.sessionId
+            const session = engine.getSessionByNamespace(targetSessionId, user.namespace)
+            if (!session || !this.isSessionOwnedByUser(session, user)) {
+                this.cancelTypingBestEffort(binding, typingTicket)
+                await this.safeSendText(binding, '个人助手会话归属校验失败，已拒绝上传附件。', contextToken)
+                return
+            }
+
+            for (const media of inboundMedia) {
+                const uploaded = await this.uploadBufferToSession(engine, targetSessionId, media)
+                if (uploaded.ok) {
+                    const previewUrl = isPreviewableImageMime(media.mimeType)
+                        && media.bytes.byteLength <= MAX_WEIXIN_INBOUND_PREVIEW_BYTES
+                        ? `data:${media.mimeType};base64,${media.bytes.toString('base64')}`
+                        : undefined
+                    attachments.push({
+                        id: randomUUID(),
+                        filename: media.fileName,
+                        mimeType: media.mimeType,
+                        size: media.bytes.byteLength,
+                        path: uploaded.path,
+                        ...(previewUrl ? { previewUrl } : {})
+                    })
+                } else {
+                    uploadErrors.push(`${media.fileName}：${uploaded.error}`)
+                }
+            }
+
+            if (attachments.length === 0 && !hasUserText) {
+                this.cancelTypingBestEffort(binding, typingTicket)
+                await this.safeSendText(
+                    binding,
+                    `⚠️ 附件上传到个人助手失败：\n${uploadErrors.map((e) => `• ${e}`).join('\n')}`,
+                    contextToken
+                )
+                return
+            }
+
+            if (uploadErrors.length > 0) {
+                await this.safeSendText(
+                    binding,
+                    `⚠️ 部分附件上传到个人助手失败：\n${uploadErrors.map((e) => `• ${e}`).join('\n')}`,
+                    contextToken
+                )
+            }
+        }
+
+        const preSendSeq = targetSessionId
+            ? (this.deps.store.messages.getMessages(targetSessionId, 1)[0]?.seq ?? 0)
+            : 0
+
         // Pre-register turn when session already exists so an ultra-fast ready event is never missed.
-        if (existingSessionId) {
-            this.registerActiveTurn(binding, existingSessionId, preSendSeq, typingTicket)
+        if (targetSessionId) {
+            this.registerActiveTurn(binding, targetSessionId, preSendSeq, typingTicket)
         }
 
         const result = await assistantService.send({
             namespace: user.namespace,
             workspaceUserId: user.id,
-            text
+            text,
+            ...(attachments.length > 0 ? { attachments } : {})
         })
 
         if (result.type === 'error') {
             this.logError(`forward->assistant failed binding=${binding.id} user=${user.id} err=${result.message}`)
-            if (existingSessionId) {
-                this.finishActiveTurn(existingSessionId, binding)
-            } else if (typingTicket) {
-                void this.client.sendTyping({
-                    baseUrl: binding.baseUrl,
-                    token: binding.botToken,
-                    ilinkUserId: binding.ilinkUserId,
-                    typingTicket,
-                    status: IlinkTypingStatus.CANCEL
-                }).catch(() => {})
+            if (targetSessionId) {
+                this.finishActiveTurn(targetSessionId, binding)
+                if (engine && attachments.length > 0) {
+                    for (const att of attachments) {
+                        void engine.deleteUploadFile?.(targetSessionId, att.path).catch(() => {})
+                    }
+                }
+            } else {
+                this.cancelTypingBestEffort(binding, typingTicket)
             }
             await this.safeSendText(binding, `无法送达个人助手：${result.message}`, contextToken)
             return
         }
 
-        this.log(`forward->assistant sent binding=${binding.id} user=${user.id} session=${result.sessionId} afterSeq=${result.sessionId === existingSessionId ? preSendSeq : 0}`)
-        if (result.sessionId !== existingSessionId) {
-            if (existingSessionId) {
-                this.finishActiveTurn(existingSessionId, binding)
+        this.log(
+            `forward->assistant sent binding=${binding.id} user=${user.id} session=${result.sessionId} afterSeq=${result.sessionId === targetSessionId ? preSendSeq : 0} attachments=${attachments.length}`
+        )
+        if (result.sessionId !== targetSessionId) {
+            if (targetSessionId) {
+                this.finishActiveTurn(targetSessionId, binding)
             }
             this.registerActiveTurn(binding, result.sessionId, 0, typingTicket)
         }
+    }
+
+    private async uploadBufferToSession(
+        engine: SyncEngine,
+        sessionId: string,
+        media: { fileName: string; mimeType: string; bytes: Buffer }
+    ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+        const useChunked = media.bytes.byteLength > this.chunkedUploadThresholdBytes
+            && typeof engine.initChunkedUpload === 'function'
+            && typeof engine.uploadFileChunk === 'function'
+            && typeof engine.finalizeChunkedUpload === 'function'
+
+        if (useChunked) {
+            let uploadId: string | undefined
+            let finalized = false
+            try {
+                const init = await engine.initChunkedUpload(sessionId, {
+                    filename: media.fileName,
+                    size: media.bytes.byteLength,
+                    mimeType: media.mimeType
+                })
+                if (!init.success) {
+                    if (init.code === RPC_TARGET_MISSING_ERROR_CODE) {
+                        return await this.uploadBufferSingleRpc(engine, sessionId, media)
+                    }
+                    return { ok: false, error: init.error ?? '初始化分片上传失败' }
+                }
+                if (!init.uploadId) {
+                    return { ok: false, error: '分片上传缺少 uploadId' }
+                }
+                uploadId = init.uploadId
+                const chunkSize = Math.min(
+                    Math.max(1, init.chunkSize ?? DEFAULT_UPLOAD_CHUNK_BYTES),
+                    UPLOAD_CHUNK_MAX_BYTES
+                )
+                const totalChunks = Math.ceil(media.bytes.byteLength / chunkSize)
+                for (let index = 0; index < totalChunks; index += 1) {
+                    const start = index * chunkSize
+                    const end = Math.min(start + chunkSize, media.bytes.byteLength)
+                    const slice = media.bytes.subarray(start, end)
+                    const chunkRes = await engine.uploadFileChunk(
+                        sessionId,
+                        uploadId,
+                        index,
+                        slice.toString('base64')
+                    )
+                    if (!chunkRes.success) {
+                        await engine.abortChunkedUpload?.(sessionId, uploadId).catch(() => {})
+                        return { ok: false, error: chunkRes.error ?? `分片 ${index} 上传失败` }
+                    }
+                }
+                const finalRes = await engine.finalizeChunkedUpload(sessionId, uploadId)
+                finalized = true
+                if (!finalRes.success || !finalRes.path) {
+                    return { ok: false, error: finalRes.error ?? '合并分片上传失败' }
+                }
+                return { ok: true, path: finalRes.path }
+            } catch (error) {
+                if (uploadId && !finalized) {
+                    await engine.abortChunkedUpload?.(sessionId, uploadId).catch(() => {})
+                }
+                if (error instanceof RpcTargetMissingError) {
+                    return await this.uploadBufferSingleRpc(engine, sessionId, media)
+                }
+                return { ok: false, error: error instanceof Error ? error.message : '分片上传异常' }
+            }
+        }
+
+        return await this.uploadBufferSingleRpc(engine, sessionId, media)
+    }
+
+    private async uploadBufferSingleRpc(
+        engine: SyncEngine,
+        sessionId: string,
+        media: { fileName: string; mimeType: string; bytes: Buffer }
+    ): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+        try {
+            const res = await engine.uploadFile(
+                sessionId,
+                media.fileName,
+                media.bytes.toString('base64'),
+                media.mimeType
+            )
+            if (!res.success || !res.path) {
+                return { ok: false, error: res.error ?? '会话文件上传失败' }
+            }
+            return { ok: true, path: res.path }
+        } catch (error) {
+            return { ok: false, error: error instanceof Error ? error.message : '会话文件上传异常' }
+        }
+    }
+
+    private cancelTypingBestEffort(binding: StoredWeixinBinding | null, typingTicket: string | null): void {
+        if (!typingTicket || !binding || binding.status !== 'active') return
+        void this.client.sendTyping({
+            baseUrl: binding.baseUrl,
+            token: binding.botToken,
+            ilinkUserId: binding.ilinkUserId,
+            typingTicket,
+            status: IlinkTypingStatus.CANCEL
+        }).catch(() => {})
     }
 
     private registerActiveTurn(
@@ -1192,15 +1913,7 @@ export class WeixinService {
         if (!turn) return
         this.clearTurnTimers(turn)
         this.activeTurns.delete(sessionId)
-        if (turn.typingTicket && binding && binding.status === 'active') {
-            void this.client.sendTyping({
-                baseUrl: binding.baseUrl,
-                token: binding.botToken,
-                ilinkUserId: binding.ilinkUserId,
-                typingTicket: turn.typingTicket,
-                status: IlinkTypingStatus.CANCEL
-            }).catch(() => {})
-        }
+        this.cancelTypingBestEffort(binding, turn.typingTicket)
     }
 
     private async handleSessionReady(sessionId: string): Promise<void> {
@@ -1208,34 +1921,274 @@ export class WeixinService {
         const turn = this.activeTurns.get(sessionId)
         if (!turn) return
 
+        // Claim the turn synchronously so duplicate ready frames cannot double-deliver.
+        this.clearTurnTimers(turn)
+        this.activeTurns.delete(sessionId)
+
         const binding = this.deps.store.weixin.getById(turn.bindingId)
-        this.finishActiveTurn(sessionId, binding)
-        if (!binding || binding.status !== 'active') return
+        try {
+            if (!binding || binding.status !== 'active') return
 
-        const reply = this.extractAssistantReplyAfter(sessionId, turn.afterSeq)
-        if (!reply) {
-            this.log(`ready->weixin skipped (no text) binding=${binding.id} session=${sessionId} afterSeq=${turn.afterSeq}`)
-            return
+            const segments = this.extractAssistantTurnReply(sessionId, turn.afterSeq)
+            if (segments.length === 0) {
+                this.log(`ready->weixin skipped (no text or media) binding=${binding.id} session=${sessionId} afterSeq=${turn.afterSeq}`)
+                return
+            }
+
+            const mediaCount = segments.filter((s) => s.kind === 'media').length
+            const textLen = segments.reduce((sum, s) => sum + (s.kind === 'text' ? s.text.length : 0), 0)
+            this.log(`ready->weixin sending binding=${binding.id} session=${sessionId} textLen=${textLen} mediaCount=${mediaCount}`)
+            await this.deliverTurnSegments(binding, sessionId, segments, binding.contextToken ?? undefined)
+        } finally {
+            this.cancelTypingBestEffort(binding, turn.typingTicket)
         }
-
-        this.log(`ready->weixin sending binding=${binding.id} session=${sessionId} replyLen=${reply.length}`)
-        await this.safeSendText(binding, reply, binding.contextToken ?? undefined)
     }
 
-    private extractAssistantReplyAfter(sessionId: string, afterSeq: number): string | null {
+    private extractAssistantTurnReply(sessionId: string, afterSeq: number): OutboundReplySegment[] {
         const allAfter = this.deps.store.messages.getMessagesAfterSeq(sessionId, afterSeq)
-        const messages = allAfter.length > 200 ? allAfter.slice(-200) : allAfter
-        const parts: string[] = []
+        const messages = allAfter.length > 500 ? allAfter.slice(-500) : allAfter
+        const segments: OutboundReplySegment[] = []
+        const seenImageIds = new Set<string>()
+        const pendingTextParts: string[] = []
+
+        const flushPendingText = () => {
+            if (pendingTextParts.length === 0) return
+            segments.push({ kind: 'text', text: pendingTextParts.join('\n\n') })
+            pendingTextParts.length = 0
+        }
+
         for (const msg of messages) {
             const record = unwrapRoleWrappedRecordEnvelope(msg.content)
             if (record?.role !== 'agent') continue
+
+            const generated = extractGeneratedMediaRef(record.content)
+            if (generated) {
+                if (!seenImageIds.has(generated.imageId)) {
+                    flushPendingText()
+                    seenImageIds.add(generated.imageId)
+                    segments.push({ kind: 'media', media: generated })
+                }
+                continue
+            }
+
             const text = extractAssistantPlainText(record.content)
             if (!text) continue
             const cleaned = stripNotifySummaryFooter(text).trim()
-            if (cleaned) parts.push(cleaned)
+            if (!cleaned) continue
+
+            pendingTextParts.push(cleaned)
+
+            const inlineRefs = extractSameSessionGeneratedImageRefs(cleaned, sessionId)
+                .filter((ref) => !seenImageIds.has(ref.imageId))
+            if (inlineRefs.length > 0) {
+                flushPendingText()
+                for (const ref of inlineRefs) {
+                    seenImageIds.add(ref.imageId)
+                    segments.push({
+                        kind: 'media',
+                        media: { imageId: ref.imageId, fileName: ref.fileName }
+                    })
+                }
+            }
         }
-        if (parts.length === 0) return null
-        return parts.join('\n\n')
+
+        flushPendingText()
+        return segments
+    }
+
+    private async deliverTurnSegments(
+        binding: StoredWeixinBinding,
+        sessionId: string,
+        segments: OutboundReplySegment[],
+        contextToken?: string
+    ): Promise<void> {
+        let mediaAttempted = 0
+        let omittedMediaCount = 0
+        const fallbackNotices: string[] = []
+        let stopSending = false
+
+        for (const segment of segments) {
+            if (stopSending) break
+
+            if (segment.kind === 'text') {
+                try {
+                    await this.deliverText(binding, segment.text, contextToken)
+                } catch (error) {
+                    this.logError(`Failed to send Weixin text segment for binding=${binding.id}`, error)
+                    if (error instanceof IlinkApiError && (error.isStaleToken || error.isContextWindowError)) {
+                        stopSending = true
+                    }
+                }
+                continue
+            }
+
+            if (mediaAttempted >= this.maxOutboundMediaPerTurn) {
+                omittedMediaCount += 1
+                continue
+            }
+            mediaAttempted += 1
+
+            const outcome = await this.deliverOutboundMedia(binding, sessionId, segment.media, contextToken)
+            if (outcome.kind === 'abort') {
+                stopSending = true
+            } else if (outcome.kind === 'fallback') {
+                fallbackNotices.push(outcome.notice)
+            }
+        }
+
+        if (stopSending) return
+
+        if (omittedMediaCount > 0) {
+            fallbackNotices.push(
+                `本轮另有 ${omittedMediaCount} 个附件未通过微信发送（单轮上限 ${this.maxOutboundMediaPerTurn} 个），请在 dugong 网页端查看。`
+            )
+        }
+        if (fallbackNotices.length > 0) {
+            await this.safeSendText(
+                binding,
+                fallbackNotices.map((line) => `⚠️ ${line}`).join('\n'),
+                contextToken
+            )
+        }
+    }
+
+    private async resolveGeneratedMediaBytes(
+        namespace: string,
+        sessionId: string,
+        imageId: string
+    ): Promise<GeneratedMedia | null> {
+        const cached = await readGeneratedMedia(this.generatedMediaHome, namespace, imageId)
+        if (cached) return cached
+
+        const engine = this.deps.getSyncEngine()
+        if (engine && typeof engine.readGeneratedImage === 'function') {
+            try {
+                const rpcRes = await engine.readGeneratedImage(sessionId, imageId)
+                if (rpcRes.success && rpcRes.content) {
+                    const media: GeneratedMedia = {
+                        bytes: Buffer.from(rpcRes.content, 'base64'),
+                        mimeType: rpcRes.mimeType ?? 'application/octet-stream',
+                        fileName: rpcRes.fileName ?? 'dugong-media'
+                    }
+                    await saveGeneratedMedia(this.generatedMediaHome, namespace, imageId, media).catch(() => {})
+                    return media
+                }
+            } catch (error) {
+                this.logError(`readGeneratedImage RPC failed session=${sessionId} imageId=${imageId}`, error)
+            }
+        }
+
+        // Cover the tiny async disk write race if CLI pushed `generated-media` right before disconnecting.
+        if (this.generatedMediaRetryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, this.generatedMediaRetryDelayMs))
+            return await readGeneratedMedia(this.generatedMediaHome, namespace, imageId)
+        }
+        return null
+    }
+
+    private async deliverOutboundMedia(
+        binding: StoredWeixinBinding,
+        sessionId: string,
+        ref: OutboundGeneratedMediaRef,
+        contextToken?: string
+    ): Promise<{ kind: 'sent' } | { kind: 'fallback'; notice: string } | { kind: 'abort' }> {
+        const media = await this.resolveGeneratedMediaBytes(binding.namespace, sessionId, ref.imageId)
+        if (!media) {
+            return {
+                kind: 'fallback',
+                notice: `附件发送失败（${ref.fileName}）：媒体内容已过期或无法读取，请在 dugong 网页端查看。`
+            }
+        }
+
+        const classified = classifyOutboundWeixinMedia({
+            bytes: media.bytes,
+            declaredMimeType: ref.mimeType ?? media.mimeType,
+            fileName: ref.fileName || media.fileName,
+            limits: {
+                maxImageBytes: this.maxOutboundImageBytes,
+                maxVideoBytes: this.maxOutboundVideoBytes,
+                maxFileBytes: this.maxOutboundFileBytes
+            }
+        })
+
+        if (classified.kind === 'empty') {
+            return {
+                kind: 'fallback',
+                notice: `附件「${classified.fileName}」内容为空，未通过微信发送。`
+            }
+        }
+
+        if (classified.kind === 'too_large') {
+            return {
+                kind: 'fallback',
+                notice: `附件过大未通过微信发送：${classified.fileName}（${formatMediaSize(classified.actualBytes)}，微信通道上限 ${formatMediaSize(classified.maxBytes)}），请在 dugong 网页端查看。`
+            }
+        }
+
+        const uploadMediaType: IlinkUploadMediaTypeValue = classified.kind === 'image'
+            ? IlinkUploadMediaType.IMAGE
+            : classified.kind === 'video'
+                ? IlinkUploadMediaType.VIDEO
+                : IlinkUploadMediaType.FILE
+
+        try {
+            const uploaded = await this.client.uploadEncryptedMedia({
+                baseUrl: binding.baseUrl,
+                token: binding.botToken,
+                cdnBaseUrl: binding.cdnBaseUrl,
+                toUserId: binding.ilinkUserId,
+                mediaType: uploadMediaType,
+                plaintext: media.bytes,
+                cdnTimeoutMs: this.cdnTimeoutMs
+            })
+
+            if (classified.kind === 'image') {
+                await this.client.sendImageMessage({
+                    baseUrl: binding.baseUrl,
+                    token: binding.botToken,
+                    toUserId: binding.ilinkUserId,
+                    uploaded,
+                    contextToken
+                })
+            } else if (classified.kind === 'video') {
+                await this.client.sendVideoMessage({
+                    baseUrl: binding.baseUrl,
+                    token: binding.botToken,
+                    toUserId: binding.ilinkUserId,
+                    uploaded,
+                    contextToken
+                })
+            } else {
+                await this.client.sendFileMessage({
+                    baseUrl: binding.baseUrl,
+                    token: binding.botToken,
+                    toUserId: binding.ilinkUserId,
+                    fileName: classified.fileName,
+                    uploaded,
+                    contextToken
+                })
+            }
+
+            this.deps.store.weixin.recordOutbound(binding.id, this.now())
+            this.log(
+                `outbound media sent binding=${binding.id} kind=${classified.kind} downgraded=${classified.downgradedToFile} size=${media.bytes.byteLength}`
+            )
+            return { kind: 'sent' }
+        } catch (error) {
+            if (error instanceof IlinkApiError && error.isStaleToken) {
+                this.markBindingExpired(binding, '微信登录凭证已过期 (-14)，请重新扫码连接')
+                void this.stopMonitor(binding.id, false)
+                return { kind: 'abort' }
+            }
+            if (error instanceof IlinkApiError && error.isContextWindowError) {
+                return { kind: 'abort' }
+            }
+            this.logError(`Failed to deliver outbound Weixin media binding=${binding.id} kind=${classified.kind}`, error)
+            return {
+                kind: 'fallback',
+                notice: `附件发送失败（${classified.fileName}）：${safeMediaErrorReason(error)}，请在 dugong 网页端查看。`
+            }
+        }
     }
 
     private async getTypingTicket(binding: StoredWeixinBinding, contextToken?: string): Promise<string | null> {

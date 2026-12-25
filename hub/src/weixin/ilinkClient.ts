@@ -1,4 +1,20 @@
 import crypto from 'node:crypto'
+import {
+    aes128EcbPaddedSize,
+    buildCdnDownloadUrl,
+    buildCdnUploadUrl,
+    decryptAes128Ecb,
+    DEFAULT_WEIXIN_CDN_BASE_URL,
+    encodeOutboundAesKey,
+    encryptAes128Ecb,
+    isOfficialWeixinHostname,
+    normalizeIlinkCdnBaseUrl,
+    parseIlinkAesKey,
+    redactUrlForLog,
+    validateWeixinCdnUrl,
+    WeixinCdnSecurityError,
+    WeixinMediaTooLargeError
+} from './mediaCrypto'
 
 /**
  * Minimal native client for Tencent's official Weixin iLink Bot HTTP/JSON protocol.
@@ -6,14 +22,16 @@ import crypto from 'node:crypto'
  * Mirrors the wire format verified in `@tencent-weixin/openclaw-weixin@2.4.10`
  * without pulling in any external host framework dependency.
  *
- * Security invariant: bearer tokens and context tokens are never logged or
- * interpolated into thrown error messages.
+ * Security invariant: bearer tokens, AES keys, signed CDN query params, and
+ * context tokens are never logged or interpolated into thrown error messages.
  */
 
 export const DEFAULT_ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com'
-export const DEFAULT_ILINK_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c'
+export const DEFAULT_ILINK_CDN_BASE_URL = DEFAULT_WEIXIN_CDN_BASE_URL
 export const DEFAULT_ILINK_BOT_TYPE = '3'
 export const STALE_TOKEN_ERRCODE = -14
+
+export { normalizeIlinkCdnBaseUrl }
 
 const ILINK_APP_ID = 'bot'
 const ILINK_COMPAT_VERSION = '2.4.10'
@@ -22,6 +40,9 @@ const DUGONG_BOT_AGENT = 'dugong/1.0.0'
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000
 const DEFAULT_API_TIMEOUT_MS = 15_000
 const DEFAULT_CONFIG_TIMEOUT_MS = 10_000
+const DEFAULT_CDN_TIMEOUT_MS = 60_000
+const CDN_UPLOAD_MAX_RETRIES = 3
+const CDN_MAX_REDIRECTS = 2
 
 function buildClientVersion(version: string): number {
     const parts = version.split('.').map((p) => Number.parseInt(p, 10))
@@ -32,6 +53,15 @@ function buildClientVersion(version: string): number {
 }
 
 const ILINK_CLIENT_VERSION = String(buildClientVersion(ILINK_COMPAT_VERSION))
+
+export const IlinkUploadMediaType = {
+    IMAGE: 1,
+    VIDEO: 2,
+    FILE: 3,
+    VOICE: 4
+} as const
+
+export type IlinkUploadMediaTypeValue = (typeof IlinkUploadMediaType)[keyof typeof IlinkUploadMediaType]
 
 export const IlinkMessageType = {
     NONE: 0,
@@ -66,14 +96,79 @@ export type IlinkBaseInfo = {
     bot_agent: string
 }
 
+export type IlinkCdnMedia = {
+    encrypt_query_param?: string
+    aes_key?: string
+    encrypt_type?: number
+    full_url?: string
+}
+
+export type IlinkImageItem = {
+    media?: IlinkCdnMedia
+    thumb_media?: IlinkCdnMedia
+    aeskey?: string
+    url?: string
+    mid_size?: number
+    thumb_size?: number
+    thumb_height?: number
+    thumb_width?: number
+    hd_size?: number
+}
+
+export type IlinkVoiceItem = {
+    media?: IlinkCdnMedia
+    encode_type?: number
+    bits_per_sample?: number
+    sample_rate?: number
+    playtime?: number
+    text?: string
+}
+
+export type IlinkFileItem = {
+    media?: IlinkCdnMedia
+    file_name?: string
+    md5?: string
+    len?: string
+}
+
+export type IlinkVideoItem = {
+    media?: IlinkCdnMedia
+    video_size?: number
+    play_length?: number
+    video_md5?: string
+    thumb_media?: IlinkCdnMedia
+    thumb_size?: number
+    thumb_height?: number
+    thumb_width?: number
+}
+
+export type IlinkPartialText = {
+    start: string
+    end: string
+    startindex: number
+    endindex: number
+    quotemd5: string
+}
+
+export type IlinkRefMessage = {
+    message_item?: IlinkMessageItem
+    title?: string
+    svr_id?: string
+    partial_text?: IlinkPartialText
+}
+
 export type IlinkMessageItem = {
     type?: number
     create_time_ms?: number
+    update_time_ms?: number
     is_completed?: boolean
     msg_id?: string
+    ref_msg?: IlinkRefMessage
     text_item?: { text?: string }
-    voice_item?: { text?: string }
-    file_item?: { file_name?: string }
+    image_item?: IlinkImageItem
+    voice_item?: IlinkVoiceItem
+    file_item?: IlinkFileItem
+    video_item?: IlinkVideoItem
     tool_call_start_item?: { tool_name?: string; tool_call_id?: string }
     tool_call_result_item?: { tool_name?: string; tool_call_id?: string; status?: string }
 }
@@ -124,6 +219,38 @@ export type IlinkGetUpdatesResp = {
     msgs?: IlinkWeixinMessage[]
     get_updates_buf?: string
     longpolling_timeout_ms?: number
+}
+
+export type IlinkGetUploadUrlReq = {
+    filekey: string
+    media_type: IlinkUploadMediaTypeValue
+    to_user_id: string
+    rawsize: number
+    rawfilemd5: string
+    filesize: number
+    thumb_rawsize?: number
+    thumb_rawfilemd5?: string
+    thumb_filesize?: number
+    no_need_thumb?: boolean
+    aeskey: string
+}
+
+export type IlinkGetUploadUrlResp = {
+    ret?: number
+    errcode?: number
+    errmsg?: string
+    upload_param?: string
+    thumb_upload_param?: string
+    upload_full_url?: string
+}
+
+export type IlinkUploadedMedia = {
+    filekey: string
+    downloadEncryptedQueryParam: string
+    /** 32-char lowercase hex AES-128 key; never log. */
+    aeskeyHex: string
+    fileSize: number
+    fileSizeCiphertext: number
 }
 
 export type IlinkSendMessageResp = {
@@ -297,13 +424,6 @@ function combineAbortSignals(internal?: AbortController, external?: AbortSignal)
     }
 }
 
-const ALLOWED_WEIXIN_ROOT_DOMAINS = ['weixin.qq.com', 'wechat.com', 'wx.qq.com'] as const
-
-function isOfficialWeixinHostname(hostname: string): boolean {
-    const lower = hostname.toLowerCase()
-    return ALLOWED_WEIXIN_ROOT_DOMAINS.some((root) => lower === root || lower.endsWith(`.${root}`))
-}
-
 export function normalizeRedirectBaseUrl(host?: string | null): string | null {
     const trimmed = host?.trim()
     if (!trimmed || trimmed.length > 253) return null
@@ -336,6 +456,49 @@ export function normalizeIlinkBaseUrl(raw?: string | null): string {
         return parsed.origin
     } catch {
         return DEFAULT_ILINK_BASE_URL
+    }
+}
+
+async function readBoundedResponseBuffer(res: Response, maxBytes: number): Promise<Buffer> {
+    const contentLengthHeader = res.headers.get('content-length')
+    if (contentLengthHeader) {
+        const declared = Number.parseInt(contentLengthHeader, 10)
+        if (Number.isFinite(declared) && declared > maxBytes) {
+            try {
+                await res.body?.cancel()
+            } catch {
+                // Ignore stream cancel errors.
+            }
+            throw new WeixinMediaTooLargeError(maxBytes, declared)
+        }
+    }
+
+    if (!res.body) {
+        const buf = Buffer.from(await res.arrayBuffer())
+        if (buf.byteLength > maxBytes) {
+            throw new WeixinMediaTooLargeError(maxBytes, buf.byteLength)
+        }
+        return buf
+    }
+
+    const reader = res.body.getReader()
+    const chunks: Buffer[] = []
+    let total = 0
+    try {
+        while (true) {
+            const { done, value } = await reader.read()
+            if (done) break
+            if (!value || value.byteLength === 0) continue
+            total += value.byteLength
+            if (total > maxBytes) {
+                await reader.cancel().catch(() => {})
+                throw new WeixinMediaTooLargeError(maxBytes, total)
+            }
+            chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength))
+        }
+        return Buffer.concat(chunks, total)
+    } finally {
+        reader.releaseLock()
     }
 }
 
@@ -409,6 +572,72 @@ export class IlinkClient {
         }
     }
 
+    /**
+     * Perform a CDN HTTP request with SSRF-protected URL validation, explicit
+     * timeout, and manual redirect validation across official Weixin domains only.
+     */
+    private async fetchValidatedCdn(params: {
+        rawUrl: string
+        method: 'GET' | 'POST'
+        headers?: Record<string, string>
+        body?: Uint8Array
+        timeoutMs?: number
+        abortSignal?: AbortSignal
+    }): Promise<Response> {
+        let currentUrl = validateWeixinCdnUrl(params.rawUrl).toString()
+        const timeoutMs = params.timeoutMs ?? DEFAULT_CDN_TIMEOUT_MS
+        const internal = timeoutMs > 0 ? new AbortController() : undefined
+        const timer = internal && timeoutMs > 0
+            ? setTimeout(() => internal.abort(), timeoutMs)
+            : undefined
+        const { signal, cleanup } = combineAbortSignals(internal, params.abortSignal)
+
+        try {
+            for (let hop = 0; hop <= CDN_MAX_REDIRECTS; hop += 1) {
+                let res: Response
+                try {
+                    res = await this.fetchFn(currentUrl, {
+                        method: params.method,
+                        headers: params.headers,
+                        ...(params.body ? { body: params.body } : {}),
+                        redirect: 'manual',
+                        ...(signal ? { signal } : {})
+                    })
+                } catch (error) {
+                    if (error instanceof Error && error.name === 'AbortError') {
+                        throw error
+                    }
+                    if (error instanceof WeixinCdnSecurityError) {
+                        throw error
+                    }
+                    throw new IlinkApiError(`CDN ${params.method} transport failed at ${redactUrlForLog(currentUrl)}`)
+                }
+
+                const isRedirect = res.status >= 300 && res.status < 400
+                if (!isRedirect) {
+                    return res
+                }
+
+                // For POST uploads only permit 307/308 method-preserving redirects;
+                // for GET downloads allow standard 301/302/303/307/308 within Weixin CDN.
+                const allowedStatus = params.method === 'POST'
+                    ? (res.status === 307 || res.status === 308)
+                    : (res.status === 301 || res.status === 302 || res.status === 303 || res.status === 307 || res.status === 308)
+                const location = res.headers.get('location')
+                await res.body?.cancel().catch(() => {})
+                if (!allowedStatus || !location || hop === CDN_MAX_REDIRECTS) {
+                    throw new WeixinCdnSecurityError(`CDN redirect rejected (HTTP ${res.status} at ${redactUrlForLog(currentUrl)})`)
+                }
+                const resolvedNext = new URL(location, currentUrl).toString()
+                currentUrl = validateWeixinCdnUrl(resolvedNext).toString()
+            }
+            throw new WeixinCdnSecurityError('CDN exceeded maximum redirect hops')
+        } finally {
+            if (timer !== undefined) clearTimeout(timer)
+            cleanup()
+        }
+    }
+
     async fetchQrCode(params?: {
         baseUrl?: string
         botType?: string
@@ -464,8 +693,6 @@ export class IlinkClient {
             if (error instanceof Error && error.name === 'AbortError') {
                 return { status: 'wait' }
             }
-            // Match official openclaw-weixin: treat gateway timeouts (5xx) and transient
-            // network/socket resets as wait so QR long-polling keeps retrying.
             if (error instanceof IlinkApiError) {
                 if (error.httpStatus && error.httpStatus >= 400 && error.httpStatus < 500) {
                     throw error
@@ -524,10 +751,225 @@ export class IlinkClient {
         }
     }
 
-    async sendTextMessage(
+    async getUploadUrl(opts: IlinkApiOptions & IlinkGetUploadUrlReq): Promise<IlinkGetUploadUrlResp> {
+        const rawText = await this.postRaw({
+            baseUrl: opts.baseUrl,
+            endpoint: 'ilink/bot/getuploadurl',
+            body: JSON.stringify({
+                filekey: opts.filekey,
+                media_type: opts.media_type,
+                to_user_id: opts.to_user_id,
+                rawsize: opts.rawsize,
+                rawfilemd5: opts.rawfilemd5,
+                filesize: opts.filesize,
+                ...(opts.thumb_rawsize !== undefined ? { thumb_rawsize: opts.thumb_rawsize } : {}),
+                ...(opts.thumb_rawfilemd5 !== undefined ? { thumb_rawfilemd5: opts.thumb_rawfilemd5 } : {}),
+                ...(opts.thumb_filesize !== undefined ? { thumb_filesize: opts.thumb_filesize } : {}),
+                no_need_thumb: opts.no_need_thumb ?? true,
+                aeskey: opts.aeskey,
+                base_info: buildBaseInfo()
+            }),
+            token: opts.token,
+            timeoutMs: opts.timeoutMs ?? DEFAULT_API_TIMEOUT_MS,
+            label: 'getUploadUrl',
+            abortSignal: opts.abortSignal
+        })
+        const resp = rawText.trim() ? (JSON.parse(rawText) as IlinkGetUploadUrlResp) : {}
+        if ((resp.ret !== undefined && resp.ret !== 0) || (resp.errcode !== undefined && resp.errcode !== 0)) {
+            throw new IlinkApiError(
+                `getUploadUrl failed (ret=${resp.ret ?? 0}, errcode=${resp.errcode ?? 0}, errmsg=${resp.errmsg ?? 'none'})`,
+                { ret: resp.ret, errcode: resp.errcode, errmsg: resp.errmsg }
+            )
+        }
+        return resp
+    }
+
+    /**
+     * Encrypt a buffer with AES-128-ECB, obtain a pre-signed upload URL via
+     * `getuploadurl`, and POST ciphertext to the Weixin CDN with retry & SSRF checks.
+     */
+    async uploadEncryptedMedia(
+        opts: IlinkApiOptions & {
+            cdnBaseUrl: string
+            toUserId: string
+            mediaType: IlinkUploadMediaTypeValue
+            plaintext: Buffer
+            cdnTimeoutMs?: number
+        }
+    ): Promise<IlinkUploadedMedia> {
+        const rawsize = opts.plaintext.byteLength
+        const rawfilemd5 = crypto.createHash('md5').update(opts.plaintext).digest('hex')
+        const filesize = aes128EcbPaddedSize(rawsize)
+        const filekey = crypto.randomBytes(16).toString('hex')
+        const aesKeyRaw = crypto.randomBytes(16)
+        const aeskeyHex = aesKeyRaw.toString('hex')
+
+        const uploadUrlResp = await this.getUploadUrl({
+            baseUrl: opts.baseUrl,
+            token: opts.token,
+            timeoutMs: opts.timeoutMs,
+            abortSignal: opts.abortSignal,
+            filekey,
+            media_type: opts.mediaType,
+            to_user_id: opts.toUserId,
+            rawsize,
+            rawfilemd5,
+            filesize,
+            no_need_thumb: true,
+            aeskey: aeskeyHex
+        })
+
+        const uploadFullUrl = uploadUrlResp.upload_full_url?.trim()
+        const uploadParam = uploadUrlResp.upload_param?.trim()
+        let cdnUrl: string
+        if (uploadFullUrl) {
+            cdnUrl = validateWeixinCdnUrl(uploadFullUrl).toString()
+        } else if (uploadParam) {
+            cdnUrl = validateWeixinCdnUrl(
+                buildCdnUploadUrl({
+                    cdnBaseUrl: opts.cdnBaseUrl,
+                    uploadParam,
+                    filekey
+                })
+            ).toString()
+        } else {
+            throw new IlinkApiError('getUploadUrl returned neither upload_full_url nor upload_param')
+        }
+
+        const ciphertext = encryptAes128Ecb(opts.plaintext, aesKeyRaw)
+        const payload = new Uint8Array(ciphertext.buffer, ciphertext.byteOffset, ciphertext.byteLength)
+
+        let lastError: unknown
+        for (let attempt = 1; attempt <= CDN_UPLOAD_MAX_RETRIES; attempt += 1) {
+            try {
+                const res = await this.fetchValidatedCdn({
+                    rawUrl: cdnUrl,
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/octet-stream' },
+                    body: payload,
+                    timeoutMs: opts.cdnTimeoutMs ?? DEFAULT_CDN_TIMEOUT_MS,
+                    abortSignal: opts.abortSignal
+                })
+
+                if (res.status >= 400 && res.status < 500) {
+                    const errHeader = res.headers.get('x-error-message')
+                    await res.body?.cancel().catch(() => {})
+                    throw new IlinkApiError(
+                        `CDN upload rejected with HTTP ${res.status}${errHeader ? ` (${errHeader.slice(0, 120)})` : ''}`,
+                        { httpStatus: res.status }
+                    )
+                }
+                if (res.status !== 200) {
+                    const errHeader = res.headers.get('x-error-message')
+                    await res.body?.cancel().catch(() => {})
+                    throw new IlinkApiError(
+                        `CDN upload server error HTTP ${res.status}${errHeader ? ` (${errHeader.slice(0, 120)})` : ''}`,
+                        { httpStatus: res.status }
+                    )
+                }
+
+                const downloadParam = res.headers.get('x-encrypted-param')?.trim()
+                await res.body?.cancel().catch(() => {})
+                if (!downloadParam) {
+                    throw new IlinkApiError('CDN upload response missing x-encrypted-param header')
+                }
+
+                return {
+                    filekey,
+                    downloadEncryptedQueryParam: downloadParam,
+                    aeskeyHex,
+                    fileSize: rawsize,
+                    fileSizeCiphertext: filesize
+                }
+            } catch (error) {
+                lastError = error
+                if (error instanceof WeixinCdnSecurityError) throw error
+                if (error instanceof IlinkApiError && error.httpStatus && error.httpStatus >= 400 && error.httpStatus < 500) {
+                    throw error
+                }
+                if (opts.abortSignal?.aborted) {
+                    throw error
+                }
+                if (attempt === CDN_UPLOAD_MAX_RETRIES) {
+                    break
+                }
+            }
+        }
+
+        throw lastError instanceof Error
+            ? lastError
+            : new IlinkApiError(`CDN upload failed after ${CDN_UPLOAD_MAX_RETRIES} attempts`)
+    }
+
+    /**
+     * Download media bytes from Weixin CDN with domain allowlist validation,
+     * streaming size enforcement, timeout, and optional AES-128-ECB decryption.
+     */
+    async downloadCdnMedia(opts: {
+        cdnBaseUrl: string
+        encryptedQueryParam?: string | null
+        fullUrl?: string | null
+        aesKeyHex?: string | null
+        aesKeyBase64?: string | null
+        maxBytes: number
+        timeoutMs?: number
+        abortSignal?: AbortSignal
+    }): Promise<Buffer> {
+        const fullUrl = opts.fullUrl?.trim()
+        const queryParam = opts.encryptedQueryParam?.trim()
+        let url: string
+        if (fullUrl) {
+            url = validateWeixinCdnUrl(fullUrl).toString()
+        } else if (queryParam) {
+            url = validateWeixinCdnUrl(buildCdnDownloadUrl(queryParam, opts.cdnBaseUrl)).toString()
+        } else {
+            throw new IlinkApiError('CDN download target missing (need full_url or encrypt_query_param)')
+        }
+
+        const hasKey = Boolean(opts.aesKeyHex?.trim() || opts.aesKeyBase64?.trim())
+        const key = hasKey
+            ? parseIlinkAesKey({ hexKey: opts.aesKeyHex, base64Key: opts.aesKeyBase64 })
+            : null
+
+        // Ciphertext can be up to 16 bytes larger than plaintext due to PKCS7 padding.
+        const maxWireBytes = key ? aes128EcbPaddedSize(opts.maxBytes) : opts.maxBytes
+
+        const res = await this.fetchValidatedCdn({
+            rawUrl: url,
+            method: 'GET',
+            timeoutMs: opts.timeoutMs ?? DEFAULT_CDN_TIMEOUT_MS,
+            abortSignal: opts.abortSignal
+        })
+
+        if (!res.ok) {
+            await res.body?.cancel().catch(() => {})
+            throw new IlinkApiError(
+                `CDN download failed with HTTP ${res.status} at ${redactUrlForLog(url)}`,
+                { httpStatus: res.status }
+            )
+        }
+
+        let wireBytes: Buffer
+        try {
+            wireBytes = await readBoundedResponseBuffer(res, maxWireBytes)
+        } catch (error) {
+            if (error instanceof WeixinMediaTooLargeError) {
+                throw new WeixinMediaTooLargeError(opts.maxBytes, error.actualBytes)
+            }
+            throw error
+        }
+        const plaintext = key ? decryptAes128Ecb(wireBytes, key) : wireBytes
+        if (plaintext.byteLength > opts.maxBytes) {
+            throw new WeixinMediaTooLargeError(opts.maxBytes, plaintext.byteLength)
+        }
+        return plaintext
+    }
+
+    /** Send a single structured MessageItem downstream (iLink requires single-entry item_list). */
+    async sendMessageItem(
         opts: IlinkApiOptions & {
             toUserId: string
-            text: string
+            item: IlinkMessageItem
             contextToken?: string | null
             clientId?: string
         }
@@ -543,7 +985,7 @@ export class IlinkClient {
                     client_id: clientId,
                     message_type: IlinkMessageType.BOT,
                     message_state: IlinkMessageState.FINISH,
-                    item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: opts.text } }],
+                    item_list: [opts.item],
                     ...(opts.contextToken ? { context_token: opts.contextToken } : {})
                 },
                 base_info: buildBaseInfo()
@@ -564,6 +1006,97 @@ export class IlinkClient {
             clientId,
             ...(resp.message_id ? { serverMessageId: resp.message_id } : {})
         }
+    }
+
+    async sendTextMessage(
+        opts: IlinkApiOptions & {
+            toUserId: string
+            text: string
+            contextToken?: string | null
+            clientId?: string
+        }
+    ): Promise<{ clientId: string; serverMessageId?: string }> {
+        return await this.sendMessageItem({
+            ...opts,
+            item: {
+                type: IlinkMessageItemType.TEXT,
+                text_item: { text: opts.text }
+            }
+        })
+    }
+
+    async sendImageMessage(
+        opts: IlinkApiOptions & {
+            toUserId: string
+            uploaded: IlinkUploadedMedia
+            contextToken?: string | null
+            clientId?: string
+        }
+    ): Promise<{ clientId: string; serverMessageId?: string }> {
+        return await this.sendMessageItem({
+            ...opts,
+            item: {
+                type: IlinkMessageItemType.IMAGE,
+                image_item: {
+                    media: {
+                        encrypt_query_param: opts.uploaded.downloadEncryptedQueryParam,
+                        aes_key: encodeOutboundAesKey(opts.uploaded.aeskeyHex),
+                        encrypt_type: 1
+                    },
+                    mid_size: opts.uploaded.fileSizeCiphertext
+                }
+            }
+        })
+    }
+
+    async sendVideoMessage(
+        opts: IlinkApiOptions & {
+            toUserId: string
+            uploaded: IlinkUploadedMedia
+            contextToken?: string | null
+            clientId?: string
+        }
+    ): Promise<{ clientId: string; serverMessageId?: string }> {
+        return await this.sendMessageItem({
+            ...opts,
+            item: {
+                type: IlinkMessageItemType.VIDEO,
+                video_item: {
+                    media: {
+                        encrypt_query_param: opts.uploaded.downloadEncryptedQueryParam,
+                        aes_key: encodeOutboundAesKey(opts.uploaded.aeskeyHex),
+                        encrypt_type: 1
+                    },
+                    video_size: opts.uploaded.fileSizeCiphertext
+                }
+            }
+        })
+    }
+
+    async sendFileMessage(
+        opts: IlinkApiOptions & {
+            toUserId: string
+            fileName: string
+            uploaded: IlinkUploadedMedia
+            contextToken?: string | null
+            clientId?: string
+        }
+    ): Promise<{ clientId: string; serverMessageId?: string }> {
+        return await this.sendMessageItem({
+            ...opts,
+            item: {
+                type: IlinkMessageItemType.FILE,
+                file_item: {
+                    media: {
+                        encrypt_query_param: opts.uploaded.downloadEncryptedQueryParam,
+                        aes_key: encodeOutboundAesKey(opts.uploaded.aeskeyHex),
+                        encrypt_type: 1
+                    },
+                    file_name: opts.fileName,
+                    len: String(opts.uploaded.fileSize)
+                }
+            }
+        })
     }
 
     async getConfig(
