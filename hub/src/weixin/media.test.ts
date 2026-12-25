@@ -34,6 +34,7 @@ import {
 import { WeixinMediaStagingStore } from './mediaStore'
 import {
     classifyOutboundWeixinMedia,
+    readWeixinImageDimensions,
     sanitizeWeixinFileName,
     sniffWeixinMediaMime
 } from './mediaTypes'
@@ -1114,6 +1115,10 @@ describe('WeixinService rich media inbound & outbound flows', () => {
 
         expect(h.sentItems[0].item.text_item?.text).toContain('第一段说明')
         expect(h.sentItems[1].item.image_item?.mid_size).toBe(aes128EcbPaddedSize(SAMPLE_PNG.byteLength))
+        expect(h.sentItems[1].item.image_item?.hd_size).toBe(aes128EcbPaddedSize(SAMPLE_PNG.byteLength))
+        expect(h.sentItems[1].item.image_item?.aeskey).toBe(h.uploadedToCdn[0].aeskeyHex)
+        expect(h.sentItems[1].item.image_item?.thumb_width).toBe(1)
+        expect(h.sentItems[1].item.image_item?.thumb_height).toBe(1)
         expect(h.sentItems[1].item.image_item?.media?.encrypt_type).toBe(1)
         expect(h.sentItems[2].item.video_item?.video_size).toBe(aes128EcbPaddedSize(SAMPLE_MP4.byteLength))
         expect(h.sentItems[3].item.file_item?.file_name).toBe('clip.webm')
@@ -1122,6 +1127,21 @@ describe('WeixinService rich media inbound & outbound flows', () => {
         expect(h.sentItems[4].item.file_item?.len).toBe(String(SAMPLE_PDF.byteLength))
         expect(h.sentItems[5].item.file_item?.file_name).toBe('oversize-inline.png')
         expect(h.sentItems[7].item.image_item?.mid_size).toBe(aes128EcbPaddedSize(SAMPLE_PNG.byteLength))
+        expect(h.sentItems[7].item.image_item?.hd_size).toBe(aes128EcbPaddedSize(SAMPLE_PNG.byteLength))
+        expect(h.sentItems[7].item.image_item?.thumb_width).toBe(1)
+        expect(h.sentItems[7].item.image_item?.thumb_height).toBe(1)
+
+        // Verify lightweight header dimension parsing across PNG / GIF / JPEG / invalid bytes.
+        expect(readWeixinImageDimensions(SAMPLE_PNG)).toEqual({ width: 1, height: 1 })
+        const gifHdr = Buffer.from([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x80, 0x02, 0xe0, 0x01])
+        expect(readWeixinImageDimensions(gifHdr)).toEqual({ width: 640, height: 480 })
+        const jpegSof0 = Buffer.from([
+            0xff, 0xd8,
+            0xff, 0xe0, 0x00, 0x04, 0x00, 0x00,
+            0xff, 0xc0, 0x00, 0x0b, 0x08, 0x04, 0x65, 0x07, 0xd1, 0x03, 0x01, 0x11, 0x00
+        ])
+        expect(readWeixinImageDimensions(jpegSof0)).toEqual({ width: 2001, height: 1125 })
+        expect(readWeixinImageDimensions(Buffer.from('not-an-image'))).toBeNull()
 
         // Verify every uploaded CDN ciphertext decrypts with the exact aes_key put into sendmessage!
         const mediaSent = h.sentItems.filter((s) => s.item.type !== IlinkMessageItemType.TEXT)

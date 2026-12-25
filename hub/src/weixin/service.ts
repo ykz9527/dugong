@@ -90,13 +90,14 @@ import {
     MAX_WEIXIN_OUTBOUND_IMAGE_BYTES,
     MAX_WEIXIN_OUTBOUND_MEDIA_PER_TURN,
     MAX_WEIXIN_OUTBOUND_VIDEO_BYTES,
+    readWeixinImageDimensions,
     sanitizeWeixinFileName,
     sniffWeixinMediaMime
 } from './mediaTypes'
 
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000
 const DEFAULT_TYPING_KEEPALIVE_MS = 5_000
-const DEFAULT_TURN_TIMEOUT_MS = 5 * 60_000
+const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000
 const DEFAULT_PERMISSION_ALERT_DELAY_MS = 2 * 60_000
 const DEFAULT_ALERT_AGGREGATION_MS = 30_000
 const CONFIG_CACHE_TTL_MS = 24 * 60 * 60_000
@@ -2064,22 +2065,18 @@ export class WeixinService {
             : null
         typingTimer?.unref?.()
 
-        const timeoutTimer = setTimeout(() => {
-            const live = this.deps.store.weixin.getById(binding.id)
-            this.finishActiveTurn(sessionId, live)
-        }, remainingMs)
-        timeoutTimer.unref?.()
-
-        this.activeTurns.set(sessionId, {
+        const turn: ActiveAssistantTurn = {
             bindingId: binding.id,
             sessionId,
             afterSeq,
             createdAt,
             typingTimer,
-            timeoutTimer,
+            timeoutTimer: null,
             typingTicket,
             notifiedRequestIds: new Set()
-        })
+        }
+        this.activeTurns.set(sessionId, turn)
+        this.scheduleTurnTimeout(turn, remainingMs)
 
         if (opts?.persist !== false) {
             this.deps.store.weixin.upsertActiveTurn({
@@ -2089,6 +2086,42 @@ export class WeixinService {
                 createdAt
             })
         }
+    }
+
+    private scheduleTurnTimeout(turn: ActiveAssistantTurn, delayMs: number): void {
+        if (turn.timeoutTimer) {
+            clearTimeout(turn.timeoutTimer)
+            turn.timeoutTimer = null
+        }
+        const timer = setTimeout(() => {
+            if (this.activeTurns.get(turn.sessionId) !== turn) return
+            const live = this.deps.store.weixin.getById(turn.bindingId)
+            const now = this.now()
+            const hardDeadline = turn.createdAt + this.turnTimeoutMs * 2
+            if (live && live.status === 'active' && now < hardDeadline) {
+                const engine = this.deps.getSyncEngine()
+                const session = engine?.getSessionByNamespace(turn.sessionId, live.namespace)
+                const stillBusy = Boolean(session?.thinking)
+                    || Boolean(this.deps.store.messages.getLiveToolWork(turn.sessionId))
+                if (stillBusy) {
+                    const nextDelay = Math.max(1, Math.min(this.turnTimeoutMs, hardDeadline - now))
+                    this.log(`active turn still busy; extending timeout binding=${live.id} session=${turn.sessionId} nextDelayMs=${nextDelay}`)
+                    this.scheduleTurnTimeout(turn, nextDelay)
+                    return
+                }
+            }
+            this.finishActiveTurn(turn.sessionId, live)
+            if (live && live.status === 'active') {
+                this.log(`active turn timed out binding=${live.id} session=${turn.sessionId}`)
+                void this.safeSendText(
+                    live,
+                    '本轮处理耗时较长，已超过微信等待时长，后续结果请到 dugong 网页端查看。',
+                    live.contextToken ?? undefined
+                )
+            }
+        }, Math.max(1, delayMs))
+        timer.unref?.()
+        turn.timeoutTimer = timer
     }
 
     private clearTurnTimers(turn: ActiveAssistantTurn): void {
@@ -2469,12 +2502,14 @@ export class WeixinService {
             })
 
             if (classified.kind === 'image') {
+                const dims = readWeixinImageDimensions(media.bytes)
                 await this.client.sendImageMessage({
                     baseUrl: binding.baseUrl,
                     token: binding.botToken,
                     toUserId: binding.ilinkUserId,
                     uploaded,
-                    contextToken
+                    contextToken,
+                    ...(dims ? { width: dims.width, height: dims.height } : {})
                 })
             } else if (classified.kind === 'video') {
                 await this.client.sendVideoMessage({

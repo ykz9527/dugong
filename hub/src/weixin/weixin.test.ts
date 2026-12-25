@@ -1096,4 +1096,71 @@ describe('WeixinService end-to-end flows', () => {
         await new Promise((r) => setTimeout(r, 35))
         expect(h.sentMessages.length).toBe(4)
     })
+
+    it('extends active turn timeout while session is still thinking and sends notice instead of silent drop on hard expiry', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 7, 30, 0)
+        const h = setupHarness({ now: () => nowMs, turnTimeoutMs: 40 })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-timeout@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-timeout-test',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+
+        // 1) Session stays thinking past initial timeout -> extended rather than dropped, then delivers reply on ready.
+        h.assistantSession.thinking = true
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-long-turn',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '做一次深入排查' } }]
+        })
+
+        nowMs += 45
+        await new Promise((r) => setTimeout(r, 55))
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).not.toBeNull()
+        expect(h.sentMessages.length).toBe(0)
+
+        h.assistantSession.thinking = false
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: '深度排查已完成。' } }
+        })
+        const readyMsg = h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'event', data: { type: 'ready' } }
+        })
+        h.service.handleSyncEvent({
+            type: 'message-received',
+            sessionId: h.assistantSession.id,
+            namespace: 'default',
+            message: {
+                id: readyMsg.id,
+                seq: readyMsg.seq,
+                localId: null,
+                content: readyMsg.content,
+                createdAt: readyMsg.createdAt
+            }
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toBe('深度排查已完成。')
+
+        // 2) Idle session that truly exceeds timeout -> cleans up active turn and notifies Weixin user.
+        h.assistantSession.thinking = false
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-expired-turn',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '不会回复的测试' } }]
+        })
+        nowMs += 100
+        await new Promise((r) => setTimeout(r, 60))
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).toBeNull()
+        expect(h.sentMessages.length).toBe(2)
+        expect(h.sentMessages[1].text).toContain('已超过微信等待时长')
+    })
 })
