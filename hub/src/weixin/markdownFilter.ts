@@ -10,6 +10,55 @@ const CJK_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/
 
 export const WEIXIN_TEXT_CHUNK_LIMIT = 3800
 
+const GENERATED_IMAGE_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const MARKDOWN_GENERATED_IMAGE_RE = /!\[([^\]]*)\]\(\/api\/sessions\/([^/?#)\s]+)\/generated-images\/([^/?#)\s]+)\)/g
+
+/**
+ * Extract same-session generated-media references embedded as Markdown image links
+ * (outside fenced code blocks). Links targeting any other session are ignored to
+ * preserve strict session/user isolation.
+ */
+export function extractSameSessionGeneratedImageRefs(
+    raw: string,
+    sessionId: string
+): Array<{ imageId: string; fileName: string }> {
+    const refs: Array<{ imageId: string; fileName: string }> = []
+    const seen = new Set<string>()
+    const lines = raw.replace(/\r\n/g, '\n').split('\n')
+    let inFence = false
+
+    for (const line of lines) {
+        if (line.trimStart().startsWith('```')) {
+            inFence = !inFence
+            continue
+        }
+        if (inFence) continue
+
+        MARKDOWN_GENERATED_IMAGE_RE.lastIndex = 0
+        let match: RegExpExecArray | null
+        while ((match = MARKDOWN_GENERATED_IMAGE_RE.exec(line)) !== null) {
+            const alt = match[1]?.trim() ?? ''
+            let linkSessionId: string
+            let imageId: string
+            try {
+                linkSessionId = decodeURIComponent(match[2] ?? '')
+                imageId = decodeURIComponent(match[3] ?? '')
+            } catch {
+                continue
+            }
+            if (linkSessionId !== sessionId) continue
+            if (!GENERATED_IMAGE_ID_RE.test(imageId) || seen.has(imageId)) continue
+            seen.add(imageId)
+            refs.push({
+                imageId,
+                fileName: alt || 'dugong-media'
+            })
+        }
+    }
+
+    return refs
+}
+
 function stripInlineUnsupported(line: string): string {
     // Strip markdown image tags while keeping non-empty alt text as a quiet label.
     let out = line.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_match, alt: string) => {
