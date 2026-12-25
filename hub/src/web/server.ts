@@ -538,7 +538,8 @@ export function createWebApp(options: {
         options.store,
         activePilot,
         (namespace, workspaceUserId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId),
-        options.dugongAuth
+        options.dugongAuth,
+        options.getSyncEngine
     ))
     app.route('/api', createBugReportRoutes({
         store: options.store,

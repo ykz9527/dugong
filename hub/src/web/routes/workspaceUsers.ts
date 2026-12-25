@@ -1,6 +1,8 @@
 import {
     CreateWorkspaceUserRequestSchema,
     UpdateWorkspaceUserRequestSchema,
+    isOwnedByWorkspaceUser,
+    normalizeWorkspacePath,
     type WorkspaceUser,
     type WorkspaceUserListResponse,
     type WorkspaceUserResponse
@@ -9,6 +11,7 @@ import { Hono } from 'hono'
 import type { DugongAuth } from '../../auth'
 import type { Pilot } from '../../pilot'
 import type { Store, StoredWorkspaceUser } from '../../store'
+import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { getAuthUser, requireAdmin } from '../middleware/authz'
 
@@ -21,11 +24,26 @@ import { getAuthUser, requireAdmin } from '../middleware/authz'
  * are Kai's, those are Ming's", not to keep the two apart by force.
  */
 
+function isForbiddenMemberSelfPath(rawPath: string): boolean {
+    const trimmed = rawPath.trim()
+    if (!trimmed) return true
+    // Explicitly reject parent-directory traversal segments before normalization
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return true
+    const normalized = normalizeWorkspacePath(trimmed)
+    if (!normalized) return true
+    // Reject filesystem root (`/`), Windows drive roots (`C:`, `C:/`), and relative paths
+    if (normalized === '/' || /^[a-zA-Z]:\/?$/.test(normalized)) {
+        return true
+    }
+    return !normalized.startsWith('/') && !/^[a-zA-Z]:\//.test(normalized)
+}
+
 export function createWorkspaceUserRoutes(
     store: Store,
     pilot: Pilot,
     onDeleted?: (namespace: string, workspaceUserId: string) => void | Promise<void>,
-    dugongAuth?: DugongAuth
+    dugongAuth?: DugongAuth,
+    getSyncEngine?: () => SyncEngine | null
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -73,8 +91,18 @@ export function createWorkspaceUserRoutes(
     })
 
     app.patch('/workspace-users/:id', async (c) => {
-        const denied = requireAdmin(c, 'Only administrators can update workspace users')
-        if (denied) return denied
+        const authUser = getAuthUser(c)
+        const targetId = c.req.param('id') ?? ''
+        const isMemberSelfEdit = Boolean(authUser && authUser.role !== 'admin')
+
+        if (isMemberSelfEdit) {
+            if (targetId !== authUser!.workspaceUserId) {
+                return c.json({ error: 'Only administrators can update other users' }, 403)
+            }
+        } else {
+            const denied = requireAdmin(c, 'Only administrators can update workspace users')
+            if (denied) return denied
+        }
 
         const body = await c.req.json().catch(() => null)
         const parsed = UpdateWorkspaceUserRequestSchema.safeParse(body)
@@ -82,10 +110,41 @@ export function createWorkspaceUserRoutes(
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
 
+        if (isMemberSelfEdit && parsed.data.name !== undefined) {
+            return c.json({ error: 'Only administrators can change account names' }, 403)
+        }
+        if (isMemberSelfEdit && parsed.data.paths?.some(isForbiddenMemberSelfPath)) {
+            return c.json({ error: 'Workspace paths must be absolute subdirectories without ".." segments' }, 400)
+        }
+        if (isMemberSelfEdit && parsed.data.paths !== undefined) {
+            const engine = getSyncEngine?.()
+            const machines = engine?.getMachinesByNamespace(c.get('namespace')) ?? []
+            // When every registered machine in the namespace declares workspaceRoots,
+            // keep newly added member paths inside the union of those runner fences
+            // while still allowing members to keep/remove paths already on their account.
+            if (machines.length > 0 && machines.every((machine) => (machine.metadata?.workspaceRoots?.length ?? 0) > 0)) {
+                const allowedMachineRoots = machines.flatMap((machine) => machine.metadata?.workspaceRoots ?? [])
+                const existingPaths = new Set(
+                    (store.workspaceUsers.get(targetId, c.get('namespace'))?.paths ?? []).map(normalizeWorkspacePath)
+                )
+                const outsideFence = parsed.data.paths.some((rawPath) => {
+                    const normalized = normalizeWorkspacePath(rawPath)
+                    return !existingPaths.has(normalized) && !isOwnedByWorkspaceUser([normalized], allowedMachineRoots)
+                })
+                if (outsideFence) {
+                    return c.json({ error: 'Workspace paths must stay within configured machine workspace roots' }, 403)
+                }
+            }
+        }
+
+        const patch = isMemberSelfEdit
+            ? { ...(parsed.data.paths !== undefined ? { paths: parsed.data.paths } : {}) }
+            : parsed.data
+
         const row = store.workspaceUsers.update(
-            c.req.param('id') ?? '',
+            targetId,
             c.get('namespace'),
-            parsed.data
+            patch
         )
         if (!row) {
             return c.json({ error: 'Workspace user not found' }, 404)

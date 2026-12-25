@@ -153,6 +153,43 @@ describe('WorkspaceUserPicker', () => {
         fireEvent.keyDown(dialog, { key: 'Escape' })
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
+
+    it('renders a direct directory-settings shortcut button for logged-in non-admin members', async () => {
+        const api = makeApi([makeUser({ id: 'user-lee', name: 'lee', paths: ['/home/lee'] })])
+        const openAccountSettings = vi.fn()
+        render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <AppContextProvider
+                    value={{
+                        api,
+                        token: 't',
+                        baseUrl: 'http://localhost',
+                        authUser: {
+                            id: 'user-lee',
+                            username: 'lee',
+                            name: 'lee',
+                            role: 'member',
+                            pilot: false,
+                            namespace: 'default',
+                            workspaceUserId: 'user-lee',
+                            mustChangePassword: false
+                        },
+                        isAdmin: false,
+                        openAccountSettings
+                    }}
+                >
+                    <I18nProvider>
+                        <WorkspaceUserPicker api={api} />
+                    </I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        expect(screen.queryByRole('combobox')).toBeNull()
+        const shortcutButton = await screen.findByRole('button', { name: /lee.*Paths/i })
+        fireEvent.click(shortcutButton)
+        expect(openAccountSettings).toHaveBeenCalledTimes(1)
+    })
 })
 
 describe('switching user in another tab', () => {

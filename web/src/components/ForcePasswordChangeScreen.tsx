@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { AuthUser } from '@hapi/protocol'
+import { AUTH_PASSWORD_MIN_LENGTH, type AuthUser } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { readableError } from '@/api/client'
 import { Button } from '@/components/ui/button'
@@ -26,7 +26,7 @@ export function ForcePasswordChangeScreen(props: {
             setError(t('settings.account.enterCurrentPassword'))
             return
         }
-        if (newPassword.length < 6) {
+        if (newPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
             setError(t('login.error.passwordMinLength'))
             return
         }

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+    AUTH_PASSWORD_MIN_LENGTH,
     WORKSPACE_USER_MAX_PATHS,
     normalizeWorkspacePath,
     type AdminUser,
@@ -503,7 +504,7 @@ export default function SettingsUsersPage() {
                                 return
                             }
                             if (editorMode === 'create') {
-                                if (formPasswordMode === 'password' && formPassword.length < 6) {
+                                if (formPasswordMode === 'password' && formPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
                                     setFormError(t('login.error.passwordMinLength'))
                                     return
                                 }
@@ -654,7 +655,7 @@ export default function SettingsUsersPage() {
                         onSubmit={(e) => {
                             e.preventDefault()
                             setResetError(null)
-                            if (resetMode === 'password' && resetPassword.length < 6) {
+                            if (resetMode === 'password' && resetPassword.length < AUTH_PASSWORD_MIN_LENGTH) {
                                 setResetError(t('login.error.passwordMinLength'))
                                 return
                             }

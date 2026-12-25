@@ -324,4 +324,208 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
 
         store.close()
     })
+
+    it('allows members to freely edit their own multiple workspace paths while blocking rename and cross-user changes', async () => {
+        const { app, store, kzzWs, leeWs, memberToken } = await setupHarness()
+
+        const expTask = store.tasks.create({
+            namespace: 'default',
+            title: 'Experiment task',
+            prompt: 'run exp',
+            workdir: '/data/exp/proj',
+            spawn: { flavor: 'codex' }
+        })
+
+        // Initially outside lee's bound directories -> 403
+        const beforeRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(beforeRes.status).toBe(403)
+
+        // Member updates own paths to multiple directories (including overlapping/shared paths, no mutual exclusion)
+        const patchOwnRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/home/kzz/shared', '/data/exp'] })
+        })
+        expect(patchOwnRes.status).toBe(200)
+        const patchOwnJson = await patchOwnRes.json() as { workspaceUser: { id: string; paths: string[] } }
+        expect(patchOwnJson.workspaceUser.id).toBe(leeWs.id)
+        expect(patchOwnJson.workspaceUser.paths).toEqual(['/home/lee', '/home/kzz/shared', '/data/exp'])
+
+        // Member can now access tasks under the newly bound directory
+        const afterAddRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(afterAddRes.status).toBe(200)
+
+        // Member still cannot rename self, edit other users, create, or delete workspace users
+        const renameSelfRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ name: 'lee-renamed' })
+        })
+        expect(renameSelfRes.status).toBe(403)
+
+        const editOtherRes = await app.request(`/api/workspace-users/${kzzWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/tmp'] })
+        })
+        expect(editOtherRes.status).toBe(403)
+
+        const createRes = await app.request('/api/workspace-users', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ name: 'newbie', paths: ['/tmp/newbie'] })
+        })
+        expect(createRes.status).toBe(403)
+
+        const deleteRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'DELETE',
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(deleteRes.status).toBe(403)
+
+        // Member still cannot bind filesystem root, traversal segments, blanks, or relative paths
+        for (const badPath of ['/', '/home/..', '/a/b/../..', '/home/lee/../kzz', '', '   ', 'relative/dir']) {
+            const badPathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+                body: JSON.stringify({ paths: [badPath] })
+            })
+            expect(badPathRes.status).toBe(400)
+        }
+
+        // Member can remove the extra directory again, revoking task visibility
+        const removePathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee'] })
+        })
+        expect(removePathRes.status).toBe(200)
+
+        const afterRemoveRes = await app.request(`/api/tasks/${expTask.id}`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(afterRemoveRes.status).toBe(403)
+
+        store.close()
+    })
+
+    it('bounds member machine directory listing to workspaceRoots and fails closed to assigned paths when workspaceRoots is empty', async () => {
+        const { store, jwtSecret, dugongAuth, sseManager, cliApiToken, memberToken } = await setupHarness()
+        const visibility = new VisibilityTracker()
+        const pilot = createPilot(store.workspaceUsers, ['kzz'], (userId) => dugongAuth.isPilotUser(userId))
+
+        const machinesById = new Map<string, {
+            id: string
+            namespace: string
+            active: boolean
+            activeAt: number
+            metadata: { workspaceRoots?: string[] } | null
+        }>([
+            ['m-fenced', { id: 'm-fenced', namespace: 'default', active: true, activeAt: Date.now(), metadata: { workspaceRoots: ['/srv/work'] } }],
+            ['m-empty', { id: 'm-empty', namespace: 'default', active: true, activeAt: Date.now(), metadata: { workspaceRoots: [] } }]
+        ])
+
+        const fakeEngine = {
+            getMachine: (id: string) => machinesById.get(id) ?? null,
+            listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
+        } as unknown as import('../../sync/syncEngine').SyncEngine
+
+        const appWithMachines = createWebApp({
+            getSyncEngine: () => fakeEngine,
+            getTaskOrchestrator: () => null,
+            getTaskReview: () => null,
+            getTaskWorktree: () => null,
+            getSseManager: () => sseManager,
+            getVisibilityTracker: () => visibility,
+            jwtSecret,
+            dugongAuth,
+            store,
+            vapidPublicKey: 'test-vapid',
+            embeddedAssetMap: null,
+            pilot
+        })
+        expect(cliApiToken.length).toBeGreaterThan(0)
+
+        // Machine with workspaceRoots: member can browse inside workspaceRoots, blocked outside
+        const fencedOk = await appWithMachines.request('/api/machines/m-fenced/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/srv/work/project' })
+        })
+        expect(fencedOk.status).toBe(200)
+
+        const fencedDenied = await appWithMachines.request('/api/machines/m-fenced/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/etc' })
+        })
+        expect(fencedDenied.status).toBe(403)
+
+        // Machine with empty workspaceRoots: fails closed to member's own assigned paths
+        const emptyOwnOk = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/home/lee/sub' })
+        })
+        expect(emptyOwnOk.status).toBe(200)
+
+        const emptySysDenied = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/etc' })
+        })
+        expect(emptySysDenied.status).toBe(403)
+
+        const emptyOtherDenied = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/home/kzz' })
+        })
+        expect(emptyOtherDenied.status).toBe(403)
+
+        // When all registered machines declare workspaceRoots, member self-bind is bounded by those roots
+        const fencedOnlyEngine = {
+            getMachine: (id: string) => (id === 'm-fenced' ? machinesById.get('m-fenced') ?? null : null),
+            getMachinesByNamespace: () => [machinesById.get('m-fenced')!],
+            listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
+        } as unknown as import('../../sync/syncEngine').SyncEngine
+
+        const appFencedOnly = createWebApp({
+            getSyncEngine: () => fencedOnlyEngine,
+            getTaskOrchestrator: () => null,
+            getTaskReview: () => null,
+            getTaskWorktree: () => null,
+            getSseManager: () => sseManager,
+            getVisibilityTracker: () => visibility,
+            jwtSecret,
+            dugongAuth,
+            store,
+            vapidPublicKey: 'test-vapid',
+            embeddedAssetMap: null,
+            pilot
+        })
+
+        const leeId = store.workspaceUsers.list('default').find((u) => u.name === 'lee')!.id
+        // Keeping existing path + adding path inside machine workspaceRoots succeeds
+        const insideFenceRes = await appFencedOnly.request(`/api/workspace-users/${leeId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/srv/work/exp'] })
+        })
+        expect(insideFenceRes.status).toBe(200)
+
+        // Adding a path outside configured machine workspaceRoots (e.g. /etc) is rejected with 403
+        const outsideFenceRes = await appFencedOnly.request(`/api/workspace-users/${leeId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/etc'] })
+        })
+        expect(outsideFenceRes.status).toBe(403)
+
+        store.close()
+    })
 })

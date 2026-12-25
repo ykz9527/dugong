@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
 
 export const AUTH_USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/
-export const AUTH_PASSWORD_MIN_LENGTH = 6
+export const AUTH_PASSWORD_MIN_LENGTH = 3
 export const AUTH_PASSWORD_MAX_LENGTH = 200
 
 export const AuthUserRoleSchema = z.enum(['admin', 'member'])

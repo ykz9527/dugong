@@ -583,6 +583,7 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
                 logout: handleLogout,
                 updateAuthUser,
                 openUserManagement: () => { void router.navigate({ to: '/settings/users' }) },
+                openAccountSettings: () => { void router.navigate({ to: '/settings/general' }) },
                 titleSuggestionAvailable
             }}
         >

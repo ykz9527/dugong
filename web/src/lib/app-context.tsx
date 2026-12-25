@@ -24,6 +24,7 @@ export type AppContextValue = {
     logout?: () => Promise<void>
     updateAuthUser?: (user: AuthUser) => void
     openUserManagement?: () => void
+    openAccountSettings?: () => void
 }
 
 export type ResolvedAppContextValue = AppContextValue & {
@@ -33,6 +34,7 @@ export type ResolvedAppContextValue = AppContextValue & {
     logout: () => Promise<void>
     updateAuthUser: (user: AuthUser) => void
     openUserManagement?: () => void
+    openAccountSettings?: () => void
 }
 
 const AppContext = createContext<AppContextValue | null>(null)

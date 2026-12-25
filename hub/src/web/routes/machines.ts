@@ -16,7 +16,7 @@ import type { TaskWorktreeReaper } from '../../sync/taskWorktreeReaper'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import { isOwnedByWorkspaceUser } from '@hapi/protocol'
 import type { WebAppEnv } from '../middleware/auth'
-import { assertWorkdirAccess, getMemberAllowedRoots, requireAdmin } from '../middleware/authz'
+import { assertWorkdirAccess, getMemberAllowedRoots, isLockedMember, requireAdmin } from '../middleware/authz'
 import { requireMachine } from './guards'
 
 /** Longer gone than this, a machine is retired rather than down. */
@@ -203,10 +203,24 @@ export function createMachinesRoutes(
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
-        const store = c.get('store')
-        if (store) {
-            const workdirDenied = assertWorkdirAccess(c, store, parsed.data.path)
-            if (workdirDenied) return workdirDenied
+        // Members can freely bind multiple workspace directories on their own account,
+        // so directory browsing stays bounded by the runner's workspaceRoots fence when
+        // configured, and fails closed to assigned workspace paths when workspaceRoots is empty
+        // (while spawn/create-directory/tasks always remain strictly bounded by assigned paths).
+        if (isLockedMember(c)) {
+            const machineRoots = machine.metadata?.workspaceRoots ?? []
+            if (machineRoots.length > 0) {
+                if (!isOwnedByWorkspaceUser([parsed.data.path], machineRoots)) {
+                    return c.json({ error: 'Directory is outside machine workspace roots' }, 403)
+                }
+            } else {
+                const store = c.get('store')
+                if (!store) {
+                    return c.json({ error: 'Directory browsing requires configured workspace roots' }, 403)
+                }
+                const workdirDenied = assertWorkdirAccess(c, store, parsed.data.path)
+                if (workdirDenied) return workdirDenied
+            }
         }
 
         try {

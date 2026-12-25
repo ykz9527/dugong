@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import type { AuthUser } from '@hapi/protocol'
 import { I18nProvider } from '@/lib/i18n-context'
 import SettingsHubPage from './index'
 import SettingsGeneralPage from './general'
@@ -12,7 +13,11 @@ import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 
 const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice } = vi.hoisted(() => ({
-    context: { token: '' },
+    context: {
+        token: '',
+        authUser: null as AuthUser | null,
+        isAdmin: undefined as boolean | undefined,
+    },
     navigate: vi.fn(),
     setAppearance: vi.fn(),
     setColorTheme: vi.fn(),
@@ -26,6 +31,10 @@ const { context, navigate, setAppearance, setColorTheme, setFontScale, setTermin
 const getHubSettings = vi.fn().mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false })
 const updateHubSettings = vi.fn().mockResolvedValue({ sessionSummaryContract: true, sessionSummaryInChat: false })
 const getWorkspaceUsers = vi.fn().mockResolvedValue({ workspaceUsers: [] })
+const updateWorkspaceUser = vi.fn().mockResolvedValue({
+    workspaceUser: { id: 'u-lee', namespace: 'default', name: 'lee', paths: ['/home/lee', '/data/exp'], createdAt: 1, updatedAt: 2 }
+})
+const getMachines = vi.fn().mockResolvedValue({ machines: [], offline: [] })
 
 vi.mock('@/hooks/useColorTheme', () => ({
     useColorTheme: () => ({ colorTheme: 'default', setColorTheme }),
@@ -42,7 +51,13 @@ vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => navigate,
 }))
 
-vi.mock('@hapi/protocol', () => ({ PROTOCOL_VERSION: 1 }))
+vi.mock('@hapi/protocol', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@hapi/protocol')>()
+    return {
+        ...actual,
+        PROTOCOL_VERSION: 1,
+    }
+})
 
 vi.mock('@/hooks/useTheme', () => ({
     useAppearance: () => ({ appearance: 'system', setAppearance }),
@@ -161,9 +176,13 @@ vi.mock('@/hooks/useChatSurfaceColors', () => ({
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: { getHubSettings, updateHubSettings, getWorkspaceUsers },
+        api: { getHubSettings, updateHubSettings, getWorkspaceUsers, updateWorkspaceUser, getMachines },
         baseUrl: 'http://127.0.0.1:3006',
         token: context.token,
+        authUser: context.authUser,
+        isAdmin: context.isAdmin,
+        logout: vi.fn(),
+        updateAuthUser: vi.fn(),
     }),
 }))
 
@@ -215,7 +234,11 @@ describe('responsive settings pages', () => {
         localStorage.clear()
         getHubSettings.mockResolvedValue({ sessionSummaryContract: false, sessionSummaryInChat: false })
         updateHubSettings.mockResolvedValue({ sessionSummaryContract: true, sessionSummaryInChat: false })
+        getWorkspaceUsers.mockResolvedValue({ workspaceUsers: [] })
+        getMachines.mockResolvedValue({ machines: [], offline: [] })
         context.token = `x.${btoa(JSON.stringify({ ns: 'default' }))}.x`
+        context.authUser = null
+        context.isAdmin = undefined
     })
 
     it('renders the mobile hub categories with current summaries', () => {
@@ -248,6 +271,43 @@ describe('responsive settings pages', () => {
         expect(screen.getByRole('checkbox', { name: 'Show session status summary in chat' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
+    })
+
+    it('lets non-admin members view, add, and remove their own workspace directories in General settings', async () => {
+        context.authUser = {
+            id: 'u-lee',
+            username: 'lee',
+            name: 'lee',
+            role: 'member',
+            pilot: false,
+            namespace: 'default',
+            workspaceUserId: 'u-lee',
+            mustChangePassword: false,
+        }
+        context.isAdmin = false
+        getWorkspaceUsers.mockResolvedValue({
+            workspaceUsers: [
+                { id: 'u-lee', namespace: 'default', name: 'lee', paths: ['/home/lee'], createdAt: 1, updatedAt: 1 },
+            ],
+        })
+
+        renderPage(<SettingsGeneralPage />)
+
+        expect(await screen.findByText('/home/lee')).toBeInTheDocument()
+        expect(screen.queryByRole('checkbox', { name: 'Ask agents to emit session status summary' })).not.toBeInTheDocument()
+
+        const pathInput = screen.getByLabelText('My workspace directories')
+        fireEvent.change(pathInput, { target: { value: '/data/exp/' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Add path' }))
+
+        await waitFor(() => {
+            expect(updateWorkspaceUser).toHaveBeenCalledWith('u-lee', { paths: ['/home/lee', '/data/exp'] })
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+        await waitFor(() => {
+            expect(updateWorkspaceUser).toHaveBeenCalledWith('u-lee', { paths: [] })
+        })
     })
 
     it('renders compact display controls without dropdown popovers', () => {

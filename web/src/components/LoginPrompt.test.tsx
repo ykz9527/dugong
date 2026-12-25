@@ -133,4 +133,87 @@ describe('LoginPrompt', () => {
         expect(await screen.findByLabelText('Access token')).toBeInTheDocument()
         expect(screen.getByRole('button', { name: 'Continue' })).toBeInTheDocument()
     })
+
+    it('shows default password 123 notice when existing workspace users are present and hides it otherwise', async () => {
+        const onSessionLogin = vi.fn()
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/status')) {
+                return new Response(JSON.stringify({
+                    mode: 'password',
+                    hasExistingWorkspaceUsers: true,
+                    telegramEnabled: false
+                }), { status: 200, headers: { 'content-type': 'application/json' } })
+            }
+            if (url.endsWith('/api/auth/login')) {
+                return new Response(JSON.stringify({
+                    token: 'ba-member-token',
+                    user: {
+                        id: 'user-2',
+                        username: 'lee-model',
+                        name: "lee'model",
+                        role: 'member',
+                        pilot: false,
+                        namespace: 'default',
+                        workspaceUserId: 'user-2',
+                        mustChangePassword: false
+                    }
+                }), { status: 200, headers: { 'content-type': 'application/json' } })
+            }
+            return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })
+        }) as unknown as typeof fetch
+
+        const { unmount } = renderWithProviders(
+            <LoginPrompt
+                baseUrl="https://hub.example.com"
+                serverUrl="https://hub.example.com"
+                setServerUrl={vi.fn((value: string) => ({ ok: true as const, value }))}
+                clearServerUrl={vi.fn()}
+                onSessionLogin={onSessionLogin}
+            />
+        )
+
+        const notice = await screen.findByTestId('default-password-notice')
+        expect(notice).toHaveTextContent('123')
+
+        fireEvent.change(screen.getByLabelText('Username'), { target: { value: "lee'model" } })
+        fireEvent.change(screen.getByLabelText('Password'), { target: { value: '123' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+
+        await waitFor(() => {
+            expect(onSessionLogin).toHaveBeenCalledWith(
+                'ba-member-token',
+                expect.objectContaining({ id: 'user-2', username: 'lee-model', mustChangePassword: false })
+            )
+        })
+
+        unmount()
+
+        globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+            const url = String(input)
+            if (url.endsWith('/api/auth/status')) {
+                return new Response(JSON.stringify({
+                    mode: 'password',
+                    hasExistingWorkspaceUsers: false,
+                    telegramEnabled: false
+                }), { status: 200, headers: { 'content-type': 'application/json' } })
+            }
+            return new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })
+        }) as unknown as typeof fetch
+
+        renderWithProviders(
+            <LoginPrompt
+                baseUrl="https://hub.example.com"
+                serverUrl="https://hub.example.com"
+                setServerUrl={vi.fn((value: string) => ({ ok: true as const, value }))}
+                clearServerUrl={vi.fn()}
+                onSessionLogin={vi.fn()}
+            />
+        )
+
+        await screen.findByLabelText('Username')
+        await waitFor(() => {
+            expect(screen.queryByTestId('default-password-notice')).not.toBeInTheDocument()
+        })
+    })
 })
