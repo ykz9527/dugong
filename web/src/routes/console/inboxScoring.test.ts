@@ -202,5 +202,18 @@ describe('inboxScoring', () => {
         expect(convV5.riskScore).toBe(70)
         expect(convV5.canQuickAccept).toBe(true)
         expect(convV5.batchAction).toBeNull()
+
+        // A plain review task with no handoff yet keeps canQuickAccept (non-batch),
+        // while an awaiting-reply conversation with no handoff stays false.
+        const noHandoffItems = buildReviewInbox([
+            makeTask({ id: 'plain-no-handoff' }),
+            makeTask({ id: 'conv-no-handoff', spawn: conversation })
+        ], () => 0)
+        const plainNoHandoff = noHandoffItems.find((i) => i.task.id === 'plain-no-handoff')!
+        const convNoHandoff = noHandoffItems.find((i) => i.task.id === 'conv-no-handoff')!
+        expect(plainNoHandoff.canQuickAccept).toBe(true)
+        expect(plainNoHandoff.batchAction).toBeNull()
+        expect(convNoHandoff.canQuickAccept).toBe(false)
+        expect(convNoHandoff.batchAction).toBeNull()
     })
 })

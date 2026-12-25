@@ -147,11 +147,12 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
         !openPull
         && task.column === 'review'
         && lane === 'in-review'
-        && pendingHandoff
+        && !awaitingReply
+        && handoff?.decision == null
     )
 
     const batchAction: InboxBatchAction | null = riskLevel === 'low'
-        ? (canQuickMerge ? 'merge' : canQuickAccept ? 'accept' : null)
+        ? (canQuickMerge ? 'merge' : canQuickAccept && pendingHandoff ? 'accept' : null)
         : null
 
     return {
