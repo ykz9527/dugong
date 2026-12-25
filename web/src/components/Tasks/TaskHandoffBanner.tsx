@@ -2,7 +2,7 @@ import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getTaskKind, type TaskAutoReview, type TaskHandoff, type TaskHandoffEvidence, type TaskSummary } from '@hapi/protocol'
-import { readableError, type ApiClient } from '@/api/client'
+import { ApiError, readableError, type ApiClient } from '@/api/client'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useTasks } from '@/hooks/queries/useTasks'
@@ -99,15 +99,15 @@ export function TaskHandoffBanner(props: {
     const hasOpenPull = task.pullRequest?.state === 'open'
     const isAutoReviewing = task.autoReviewSummary?.pending === true
     const handoffDecision = task.handoffSummary?.decision ?? null
-    // Conversation cards return to `review` after merge/accept so collaboration
-    // can continue. Once this round's PR/handoff is settled and no new open PR
-    // or review is active, collapse the full handoff card into the slim notice
-    // bar until the next round delivers fresh work.
+    // Conversation cards return to `review` after merge/accept, and any card
+    // may return to `review` after a rejection if the agent pauses without
+    // submitting a new handoff. Once this round's deliverable is decided and
+    // no open PR or automatic review is active, collapse the full handoff card
+    // into the slim notice bar until fresh work arrives.
     const deliverableSettled = !hasOpenPull
         && !isAutoReviewing
         && (
-            handoffDecision === 'accepted'
-            || handoffDecision === 'merged'
+            handoffDecision !== null
             || (task.handoffSummary == null && task.pullRequest !== null && task.pullRequest.state !== 'open')
         )
 
@@ -269,10 +269,26 @@ export function TaskHandoffBannerInner(props: {
     const deployAvailable = handoffsQuery.data?.deployAvailable === true
     const reviews = reviewsQuery.data?.reviews ?? []
     const latest: TaskHandoff | null = handoffs[0] ?? null
-    const previous: TaskHandoff | null = handoffs[1] ?? null
     const latestReview: TaskAutoReview | null = reviews[0] ?? null
     const isAutoReviewing = task.autoReviewSummary?.pending === true
     const hasOpenPull = task.pullRequest?.state === 'open'
+    // A rejected handoff (or a merged handoff from an earlier round) is no
+    // longer an active deliverable. Keep an accepted handoff visible only while
+    // its open PR is still waiting to merge. Prefer a newer non-null summary
+    // decision on the same version so SSE updates take effect before the
+    // detail handoff query finishes refetching.
+    const latestDecision = latest
+        ? (task.handoffSummary?.version === latest.version && task.handoffSummary.decision !== null
+            ? task.handoffSummary.decision
+            : latest.decision)
+        : (task.handoffSummary?.decision ?? null)
+    const activeHandoff: TaskHandoff | null = latest && (
+        latestDecision === null || (latestDecision === 'accepted' && hasOpenPull)
+    )
+        ? { ...latest, decision: latestDecision }
+        : null
+    const previous: TaskHandoff | null = activeHandoff ? (handoffs[1] ?? null) : null
+    const handoffAlreadyDecided = latestDecision !== null && !(latestDecision === 'merged' && hasOpenPull)
 
     const [collapsed, setCollapsed] = useState(false)
     const [detailsOpen, setDetailsOpen] = useState(false)
@@ -287,35 +303,35 @@ export function TaskHandoffBannerInner(props: {
     const [actionNotice, setActionNotice] = useState<{ text: string; isError: boolean; showDeployLink?: boolean } | null>(null)
     const [lightboxItem, setLightboxItem] = useState<{ url: string; label: string } | null>(null)
 
-    const shouldRender = Boolean(latest || hasOpenPull || latestReview || isAutoReviewing)
+    const shouldRender = Boolean(activeHandoff || hasOpenPull || isAutoReviewing)
 
     const prevChangeSet = useMemo(
         () => new Set(previous?.changes ?? []),
         [previous]
     )
     const visibleChanges = useMemo(() => {
-        if (!latest) return []
-        if (!diffOnly || !previous) return latest.changes
-        const added = latest.changes.filter((item) => !prevChangeSet.has(item))
-        return added.length > 0 ? added : latest.changes
-    }, [latest, diffOnly, previous, prevChangeSet])
+        if (!activeHandoff) return []
+        if (!diffOnly || !previous) return activeHandoff.changes
+        const added = activeHandoff.changes.filter((item) => !prevChangeSet.has(item))
+        return added.length > 0 ? added : activeHandoff.changes
+    }, [activeHandoff, diffOnly, previous, prevChangeSet])
 
     const screenshotItems = useMemo(
-        () => (latest?.evidence ?? []).filter((item) => item.kind === 'screenshot' && Boolean(item.assetId)),
-        [latest]
+        () => (activeHandoff?.evidence ?? []).filter((item) => item.kind === 'screenshot' && Boolean(item.assetId)),
+        [activeHandoff]
     )
     const otherEvidenceItems = useMemo(
-        () => (latest?.evidence ?? []).filter((item) => !(item.kind === 'screenshot' && Boolean(item.assetId))),
-        [latest]
+        () => (activeHandoff?.evidence ?? []).filter((item) => !(item.kind === 'screenshot' && Boolean(item.assetId))),
+        [activeHandoff]
     )
     const attentionChecks = useMemo(
-        () => (latest?.checks ?? []).filter((check) => check.status !== 'pass'),
-        [latest]
+        () => (activeHandoff?.checks ?? []).filter((check) => check.status !== 'pass'),
+        [activeHandoff]
     )
 
     useEffect(() => {
         setLightboxItem(null)
-    }, [latest?.id])
+    }, [activeHandoff?.id])
 
     if (!shouldRender) return null
 
@@ -363,6 +379,9 @@ export function TaskHandoffBannerInner(props: {
             await refreshTaskQueries()
             onSettled?.()
         } catch (error) {
+            if (error instanceof ApiError && error.code === 'handoff_already_decided') {
+                await refreshTaskQueries()
+            }
             setActionError(readableError(error))
         } finally {
             setBusyAction(null)
@@ -386,6 +405,10 @@ export function TaskHandoffBannerInner(props: {
             // Saving a rule opens its dialog next; that is still to answer.
             if (!shouldSaveRule) onSettled?.()
         } catch (error) {
+            if (error instanceof ApiError && error.code === 'handoff_already_decided') {
+                setRejectOpen(false)
+                await refreshTaskQueries()
+            }
             setActionError(readableError(error))
         } finally {
             setBusyAction(null)
@@ -438,19 +461,38 @@ export function TaskHandoffBannerInner(props: {
         && task.pullRequest?.checks !== 'pending'
         && task.pullRequest?.mergeState !== 'dirty'
 
-    const passCount = latest ? latest.checks.filter((c) => c.status === 'pass').length : 0
-    const questionCount = latest ? latest.checks.filter((c) => c.status === 'question').length : 0
-    const failCount = latest ? latest.checks.filter((c) => c.status === 'fail').length : 0
+    const passCount = activeHandoff ? activeHandoff.checks.filter((c) => c.status === 'pass').length : 0
+    const questionCount = activeHandoff ? activeHandoff.checks.filter((c) => c.status === 'question').length : 0
+    const failCount = activeHandoff ? activeHandoff.checks.filter((c) => c.status === 'fail').length : 0
 
-    const changeCount = latest?.changes.length ?? 0
+    const changeCount = activeHandoff?.changes.length ?? 0
     const hasDetailsContent = Boolean(
         changeCount > 0
-        || (latest && latest.checks.length > 0)
+        || (activeHandoff && activeHandoff.checks.length > 0)
         || task.pullRequest
     )
 
     // Binary footer choice: one primary pill + optional secondary dropdown + Send back.
-    const primaryAction: { label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void } = (() => {
+    // Once the latest handoff version is already decided (and no new open-PR round
+    // has replaced it), drop accept/reject actions and keep only PR merge if open.
+    const primaryAction: { label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void } | null = (() => {
+        if (handoffAlreadyDecided) {
+            if (!canMergePull) return null
+            if (deployAvailable) {
+                return {
+                    label: t('handoff.action.mergeAndDeploy'),
+                    busyLabel: t('handoff.action.merging'),
+                    action: 'merge',
+                    onClick: () => void handleMerge(true)
+                }
+            }
+            return {
+                label: t('handoff.action.merge'),
+                busyLabel: t('handoff.action.merging'),
+                action: 'merge',
+                onClick: () => void handleMerge(false)
+            }
+        }
         if (prReadyToMerge) {
             if (deployAvailable) {
                 return {
@@ -461,9 +503,7 @@ export function TaskHandoffBannerInner(props: {
                 }
             }
             return {
-                label: latest?.decision === 'accepted'
-                    ? t('handoff.action.merge')
-                    : t('handoff.action.acceptAndMerge'),
+                label: t('handoff.action.acceptAndMerge'),
                 busyLabel: t('handoff.action.merging'),
                 action: 'merge',
                 onClick: () => void handleMerge(false)
@@ -480,6 +520,16 @@ export function TaskHandoffBannerInner(props: {
     const secondaryActions: SecondaryAction[] = (() => {
         if (!canMergePull) return []
         const items: SecondaryAction[] = []
+        if (handoffAlreadyDecided) {
+            if (deployAvailable) {
+                items.push({
+                    key: 'merge-only',
+                    label: t('handoff.action.mergeOnly'),
+                    onClick: () => void handleMerge(false)
+                })
+            }
+            return items
+        }
         if (prReadyToMerge) {
             if (deployAvailable) {
                 items.push({
@@ -488,13 +538,11 @@ export function TaskHandoffBannerInner(props: {
                     onClick: () => void handleMerge(false)
                 })
             }
-            if (latest?.decision !== 'accepted') {
-                items.push({
-                    key: 'accept-only',
-                    label: t('handoff.action.acceptOnly'),
-                    onClick: () => void handleAccept()
-                })
-            }
+            items.push({
+                key: 'accept-only',
+                label: t('handoff.action.acceptOnly'),
+                onClick: () => void handleAccept()
+            })
         } else {
             if (deployAvailable) {
                 items.push({
@@ -518,6 +566,8 @@ export function TaskHandoffBannerInner(props: {
         return items
     })()
 
+    const canReject = !handoffAlreadyDecided
+
     if (collapsed) {
         return (
             <section
@@ -528,11 +578,11 @@ export function TaskHandoffBannerInner(props: {
                 <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-xs sm:px-6">
                     <span className="pw-eyebrow text-[var(--app-fg)]">
                         {t('handoff.title')}
-                        {latest ? ` v${latest.version}` : ''}
+                        {activeHandoff ? ` v${activeHandoff.version}` : ''}
                     </span>
-                    {latest && latest.checks.length > 0 ? (
+                    {activeHandoff && activeHandoff.checks.length > 0 ? (
                         <span className="tabular-nums text-[var(--app-hint)]">
-                            ✓ {passCount}/{latest.checks.length}
+                            ✓ {passCount}/{activeHandoff.checks.length}
                             {questionCount > 0 ? (
                                 <span className="ml-1.5 font-semibold text-[var(--app-accent)]">? {questionCount}</span>
                             ) : null}
@@ -541,10 +591,10 @@ export function TaskHandoffBannerInner(props: {
                             ) : null}
                         </span>
                     ) : null}
-                    {latest ? (
+                    {activeHandoff ? (
                         <span className="text-[var(--app-hint)]">
-                            {latest.evidence.length > 0
-                                ? t('lanes.badge.evidence', { n: latest.evidence.length })
+                            {activeHandoff.evidence.length > 0
+                                ? t('lanes.badge.evidence', { n: activeHandoff.evidence.length })
                                 : t('handoff.noEvidence')}
                         </span>
                     ) : null}
@@ -566,6 +616,7 @@ export function TaskHandoffBannerInner(props: {
     }
 
     const showAttentionStrip = attentionChecks.length > 0 || screenshotItems.length > 0 || otherEvidenceItems.length > 0
+    const showFooter = Boolean(primaryAction || canReject || (postRejectPrompt && onOpenCorrection))
 
     return (
         <section
@@ -578,10 +629,10 @@ export function TaskHandoffBannerInner(props: {
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 text-xs">
                     <span className="pw-eyebrow text-[var(--app-fg)]">
                         {t('handoff.title')}
-                        {latest ? ` v${latest.version}` : ''}
+                        {activeHandoff ? ` v${activeHandoff.version}` : ''}
                     </span>
 
-                    {!latest && task.pullRequest ? (
+                    {!activeHandoff && task.pullRequest ? (
                         <a
                             href={task.pullRequest.url}
                             target="_blank"
@@ -592,9 +643,9 @@ export function TaskHandoffBannerInner(props: {
                         </a>
                     ) : null}
 
-                    {latest && latest.checks.length > 0 ? (
+                    {activeHandoff && activeHandoff.checks.length > 0 ? (
                         <span className="tabular-nums text-[var(--app-hint)]">
-                            ✓ {passCount}/{latest.checks.length}
+                            ✓ {passCount}/{activeHandoff.checks.length}
                             {questionCount > 0 ? (
                                 <span className="ml-1.5 font-semibold text-[var(--app-accent)]">? {questionCount}</span>
                             ) : null}
@@ -632,9 +683,9 @@ export function TaskHandoffBannerInner(props: {
                         </button>
                     ) : null}
 
-                    {latest?.decision ? (
+                    {activeHandoff?.decision ? (
                         <span className="rounded-full border border-[var(--app-border)] px-2 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
-                            {t(`handoff.decision.${latest.decision}`)}
+                            {t(`handoff.decision.${activeHandoff.decision}`)}
                         </span>
                     ) : null}
 
@@ -684,12 +735,12 @@ export function TaskHandoffBannerInner(props: {
 
                         {(screenshotItems.length > 0 || otherEvidenceItems.length > 0) ? (
                             <div className="flex flex-wrap items-center gap-1.5">
-                                {latest && screenshotItems.map((item) => (
+                                {activeHandoff && screenshotItems.map((item) => (
                                     <HandoffScreenshotThumb
                                         key={item.assetId}
                                         api={api}
                                         taskId={task.id}
-                                        handoffId={latest.id}
+                                        handoffId={activeHandoff.id}
                                         item={item}
                                         onOpen={(url, label) => setLightboxItem({ url, label })}
                                     />
@@ -711,9 +762,9 @@ export function TaskHandoffBannerInner(props: {
                         <div className="min-w-0">
                             <div className="flex items-center gap-2">
                                 <span className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.changes')}</span>
-                                {latest ? (
+                                {activeHandoff ? (
                                     <span className="rounded-full border border-[var(--app-border)] px-1.5 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
-                                        v{latest.version}
+                                        v{activeHandoff.version}
                                     </span>
                                 ) : null}
                                 {previous ? (
@@ -732,7 +783,7 @@ export function TaskHandoffBannerInner(props: {
                                     </button>
                                 ) : null}
                             </div>
-                            {latest && visibleChanges.length > 0 ? (
+                            {activeHandoff && visibleChanges.length > 0 ? (
                                 <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
                                     {visibleChanges.map((item, idx) => {
                                         const isNew = Boolean(previous && !prevChangeSet.has(item))
@@ -769,9 +820,9 @@ export function TaskHandoffBannerInner(props: {
 
                         <div className="min-w-0">
                             <div className="pw-eyebrow text-[var(--app-hint)]">{t('handoff.checks')}</div>
-                            {latest && latest.checks.length > 0 ? (
+                            {activeHandoff && activeHandoff.checks.length > 0 ? (
                                 <ul className="mt-1.5 space-y-1 text-[13px] leading-snug text-[var(--app-fg)]">
-                                    {latest.checks.map((check, idx) => (
+                                    {activeHandoff.checks.map((check, idx) => (
                                         <li key={`${idx}-${check.text}`} className="flex gap-2 break-words">
                                             <span
                                                 aria-hidden="true"
@@ -843,96 +894,102 @@ export function TaskHandoffBannerInner(props: {
                 ) : null}
 
                 {/* Footer binary actions */}
-                <div className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] py-2">
-                    <div className="inline-flex items-center gap-1">
-                        <button
-                            type="button"
-                            disabled={busyAction !== null}
-                            onClick={primaryAction.onClick}
-                            className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                        >
-                            {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
-                        </button>
-
-                        {secondaryActions.length > 0 ? (
-                            <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
-                                <Popover.Trigger asChild>
-                                    <button
-                                        type="button"
-                                        disabled={busyAction !== null}
-                                        data-testid="handoff-more-actions-button"
-                                        aria-label={t('handoff.action.moreActions')}
-                                        title={t('handoff.action.moreActions')}
-                                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
-                                    >
-                                        ▾
-                                    </button>
-                                </Popover.Trigger>
-                                <Popover.Portal>
-                                    <Popover.Content
-                                        side="bottom"
-                                        align="start"
-                                        sideOffset={6}
-                                        collisionPadding={8}
-                                        className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
-                                    >
-                                        {secondaryActions.map((item) => (
-                                            <button
-                                                key={item.key}
-                                                type="button"
-                                                disabled={busyAction !== null}
-                                                onClick={item.onClick}
-                                                className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
-                                            >
-                                                {item.label}
-                                            </button>
-                                        ))}
-                                    </Popover.Content>
-                                </Popover.Portal>
-                            </Popover.Root>
-                        ) : null}
-                    </div>
-
-                    <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => {
-                            setRejectOpen((v) => !v)
-                            setActionError(null)
-                        }}
-                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
-                    >
-                        {t('handoff.action.reject')}
-                    </button>
-
-                    {postRejectPrompt && onOpenCorrection ? (
-                        <div
-                            data-testid="task-handoff-reject-correction-bar"
-                            className="ml-auto flex flex-wrap items-center gap-2 text-xs"
-                        >
-                            <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
-                            <button
-                                type="button"
-                                onClick={() => onOpenCorrection(postRejectPrompt.reason)}
-                                className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
-                            >
-                                {t('correction.action')}
-                            </button>
-                            {onDismissRejectPrompt ? (
+                {showFooter ? (
+                    <div className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] py-2">
+                        {primaryAction ? (
+                            <div className="inline-flex items-center gap-1">
                                 <button
                                     type="button"
-                                    onClick={onDismissRejectPrompt}
-                                    className="cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                                    disabled={busyAction !== null}
+                                    onClick={primaryAction.onClick}
+                                    className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
                                 >
-                                    {t('button.dismiss')}
+                                    {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
                                 </button>
-                            ) : null}
-                        </div>
-                    ) : null}
-                </div>
+
+                                {secondaryActions.length > 0 ? (
+                                    <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                                        <Popover.Trigger asChild>
+                                            <button
+                                                type="button"
+                                                disabled={busyAction !== null}
+                                                data-testid="handoff-more-actions-button"
+                                                aria-label={t('handoff.action.moreActions')}
+                                                title={t('handoff.action.moreActions')}
+                                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                                            >
+                                                ▾
+                                            </button>
+                                        </Popover.Trigger>
+                                        <Popover.Portal>
+                                            <Popover.Content
+                                                side="bottom"
+                                                align="start"
+                                                sideOffset={6}
+                                                collisionPadding={8}
+                                                className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
+                                            >
+                                                {secondaryActions.map((item) => (
+                                                    <button
+                                                        key={item.key}
+                                                        type="button"
+                                                        disabled={busyAction !== null}
+                                                        onClick={item.onClick}
+                                                        className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
+                                                    >
+                                                        {item.label}
+                                                    </button>
+                                                ))}
+                                            </Popover.Content>
+                                        </Popover.Portal>
+                                    </Popover.Root>
+                                ) : null}
+                            </div>
+                        ) : null}
+
+                        {canReject ? (
+                            <button
+                                type="button"
+                                disabled={busyAction !== null}
+                                onClick={() => {
+                                    setRejectOpen((v) => !v)
+                                    setActionError(null)
+                                }}
+                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                            >
+                                {t('handoff.action.reject')}
+                            </button>
+                        ) : null}
+
+                        {postRejectPrompt && onOpenCorrection ? (
+                            <div
+                                data-testid="task-handoff-reject-correction-bar"
+                                className="ml-auto flex flex-wrap items-center gap-2 text-xs"
+                            >
+                                <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => onOpenCorrection(postRejectPrompt.reason)}
+                                    className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                                >
+                                    {t('correction.action')}
+                                </button>
+                                {onDismissRejectPrompt ? (
+                                    <button
+                                        type="button"
+                                        onClick={onDismissRejectPrompt}
+                                        className="cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                                    >
+                                        {t('button.dismiss')}
+                                    </button>
+                                ) : null}
+                            </div>
+                        ) : null}
+                    </div>
+                ) : null}
 
                 {/* Inline rejection form with optional "also save as rule / memory" */}
-                {rejectOpen ? (
+                {canReject && rejectOpen ? (
                     <form
                         onSubmit={(event) => {
                             event.preventDefault()

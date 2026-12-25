@@ -52,6 +52,9 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
     const openPull = task.pullRequest?.state === 'open' ? task.pullRequest : null
     const autoReview = task.autoReviewSummary ?? null
     const handoff = task.handoffSummary ?? null
+    const pendingHandoff = handoff?.decision === null ? handoff : null
+    const activeEvidenceHandoff = pendingHandoff
+        ?? (lane === 'mergeable' && handoff?.decision === 'accepted' ? handoff : null)
     const tags: InboxTag[] = []
     let score = 0
 
@@ -86,8 +89,8 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
     const majors = autoReview?.majors ?? 0
     const reviewFailed = autoReview?.outcome === 'failed'
     const reviewClean = autoReview?.outcome === 'ok' && majors === 0
-    const openQuestions = handoff?.questionCount ?? 0
-    const evidenceCount = handoff?.evidenceCount ?? 0
+    const openQuestions = pendingHandoff?.questionCount ?? 0
+    const evidenceCount = activeEvidenceHandoff?.evidenceCount ?? 0
 
     if (majors > 0) {
         score += 25
@@ -110,10 +113,10 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
     // over; between rounds it is simply waiting for the next message.
     const awaitingReply = lane === 'in-review'
         && getTaskKind(task) === 'conversation'
-        && (!handoff || handoff.decision !== null)
+        && !pendingHandoff
     if (awaitingReply) {
         tags.push({ key: 'console.inbox.tag.awaitingReply' })
-    } else if (handoff) {
+    } else if (activeEvidenceHandoff) {
         if (evidenceCount > 0) {
             tags.push({ key: 'lanes.badge.evidence', params: { n: evidenceCount } })
         } else {
@@ -144,10 +147,11 @@ export function scoreInboxTask(task: TaskSummary, pendingRequests: number): Inbo
         !openPull
         && task.column === 'review'
         && lane === 'in-review'
+        && pendingHandoff
     )
 
     const batchAction: InboxBatchAction | null = riskLevel === 'low'
-        ? (canQuickMerge ? 'merge' : canQuickAccept && handoff && handoff.decision === null ? 'accept' : null)
+        ? (canQuickMerge ? 'merge' : canQuickAccept ? 'accept' : null)
         : null
 
     return {

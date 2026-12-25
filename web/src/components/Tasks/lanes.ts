@@ -115,9 +115,11 @@ export function badgeForTask(task: TaskSummary, lane: TaskLane): TaskLaneBadge |
     if (lane !== 'in-review' && lane !== 'mergeable') return null
     const handoff = task.handoffSummary
     if (!handoff) return null
-    // Settled conversation rounds return to `in-review` without a pending handoff;
-    // avoid showing a stale evidence badge from the already-merged/accepted round.
-    if (lane === 'in-review' && (handoff.decision === 'accepted' || handoff.decision === 'merged')) return null
+    // Settled or rejected rounds must not carry a stale evidence badge onto the
+    // next turn; keep an accepted handoff's badge only while its open PR is
+    // still waiting to merge.
+    if (handoff.decision === 'rejected' || handoff.decision === 'merged') return null
+    if (lane === 'in-review' && handoff.decision === 'accepted') return null
     return handoff.evidenceCount > 0
         ? { key: 'lanes.badge.evidence', params: { n: handoff.evidenceCount } }
         : { key: 'lanes.badge.noEvidence' }

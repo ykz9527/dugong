@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { TaskAutoReview, TaskHandoff, TaskPullRequest, TaskSummary, WorkspaceUser } from '@hapi/protocol'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
@@ -434,5 +434,138 @@ describe('TaskHandoffBanner', () => {
             createObjectURL.mockRestore()
             revokeObjectURL.mockRestore()
         }
+    })
+
+    it('does not re-show a rejected handoff when the task returns to review without a new version, and reappears when a new version is submitted', async () => {
+        const rejectedV4: TaskHandoff = {
+            ...HANDOFF_V2,
+            id: 'h-4',
+            version: 4,
+            changes: ['Old experimental run'],
+            checks: [{ text: 'Proceed with rerun?', status: 'question' }],
+            decision: 'rejected',
+            decisionNote: '后续再说',
+            decidedAt: 300
+        }
+        const pendingV5: TaskHandoff = {
+            ...HANDOFF_V2,
+            id: 'h-5',
+            version: 5,
+            changes: ['Old experimental run', 'Updated rerun parameters'],
+            checks: [{ text: 'Metrics verified', status: 'pass' }],
+            decision: null,
+            decisionNote: null,
+            decidedAt: null,
+            createdAt: 400
+        }
+        let currentTask = makeTask({
+            column: 'review',
+            spawn: { flavor: 'codex', kind: 'conversation' },
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 4, evidenceCount: 1, questionCount: 1, decision: 'rejected' }
+        })
+        let currentHandoffs: TaskHandoff[] = [rejectedV4]
+
+        const { client } = renderBanner({
+            task: currentTask,
+            reviews: [],
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } })) as unknown as ApiClient['getTasks'],
+                getTaskHandoffs: vi.fn(async () => ({ handoffs: currentHandoffs, deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+
+        // Rejected v4 stays hidden when the conversation card returns to review without a newer handoff.
+        await new Promise((r) => setTimeout(r, 30))
+        expect(screen.queryByTestId('task-handoff-banner')).toBeNull()
+        expect(screen.queryByText('Proceed with rerun?')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+
+        // Once the agent submits v5 (decision: null), the banner reappears and still diffs against rejected v4.
+        currentTask = makeTask({
+            column: 'review',
+            spawn: { flavor: 'codex', kind: 'conversation' },
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 5, evidenceCount: 1, questionCount: 0, decision: null }
+        })
+        currentHandoffs = [pendingV5, rejectedV4]
+        await client.invalidateQueries({ queryKey: ['tasks'] })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByText(/v5/)).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        fireEvent.click(screen.getByTestId('handoff-details-toggle'))
+        fireEvent.click(screen.getByRole('button', { name: 'Diff v4' }))
+        expect(screen.queryByText('Old experimental run')).toBeNull()
+        expect(screen.getByText('Updated rerun parameters')).toBeTruthy()
+    })
+
+    it('hides rejected handoff details and accept/reject buttons on an open PR while keeping PR merge available', async () => {
+        const rejectedV2: TaskHandoff = {
+            ...HANDOFF_V2,
+            decision: 'rejected',
+            decisionNote: 'Need fixes',
+            decidedAt: 250
+        }
+        renderBanner({
+            deployAvailable: false,
+            task: makeTask({
+                column: 'review',
+                pullRequest: PULL,
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: 'rejected' }
+            }),
+            handoffs: [rejectedV2]
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByRole('link', { name: /PR #42/ })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy()
+        expect(screen.queryByText('Fallback for legacy CLI?')).toBeNull()
+        expect(screen.queryByText('dugong-verify assertions (4/4)')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept & merge' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+    })
+
+    it('refreshes task queries and collapses a stale banner when reject returns 409 handoff_already_decided', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: null }
+        })
+        const rejectTaskHandoff = vi.fn(async () => {
+            currentTask = makeTask({
+                column: 'review',
+                pullRequest: null,
+                autoReviewSummary: null,
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: 'rejected' }
+            })
+            throw new ApiError(
+                'HTTP 409 Conflict',
+                409,
+                'handoff_already_decided',
+                JSON.stringify({ error: 'Handoff v2 has already been rejected', code: 'handoff_already_decided' })
+            )
+        })
+
+        renderBanner({
+            task: currentTask,
+            reviews: [],
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } })) as unknown as ApiClient['getTasks'],
+                rejectTaskHandoff: rejectTaskHandoff as unknown as ApiClient['rejectTaskHandoff']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
+        fireEvent.change(screen.getByPlaceholderText('What needs to change?'), { target: { value: 'Again' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
     })
 })

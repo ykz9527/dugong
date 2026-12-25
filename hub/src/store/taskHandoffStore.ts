@@ -218,11 +218,18 @@ export class TaskHandoffStore {
         note: string | null = null,
         decidedAt: number = Date.now()
     ): TaskHandoff | null {
-        this.db.prepare(`
-            UPDATE task_handoffs
-            SET decision = ?, decision_note = ?, decided_at = ?
-            WHERE id = ?
-        `).run(decision, note, decidedAt, id)
+        const result = decision === 'merged'
+            ? this.db.prepare(`
+                UPDATE task_handoffs
+                SET decision = ?, decision_note = ?, decided_at = ?
+                WHERE id = ? AND (decision IS NULL OR decision = 'accepted')
+            `).run(decision, note, decidedAt, id)
+            : this.db.prepare(`
+                UPDATE task_handoffs
+                SET decision = ?, decision_note = ?, decided_at = ?
+                WHERE id = ? AND decision IS NULL
+            `).run(decision, note, decidedAt, id)
+        if (result.changes === 0) return null
         return this.get(id)
     }
 }
