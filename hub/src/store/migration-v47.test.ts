@@ -29,7 +29,7 @@ describe('schema migration v46 to v47', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(53)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(54)
 
         const trigger = store.taskTriggers.create({
             namespace: 'default',

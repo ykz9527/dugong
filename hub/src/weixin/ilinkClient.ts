@@ -1031,8 +1031,12 @@ export class IlinkClient {
             uploaded: IlinkUploadedMedia
             contextToken?: string | null
             clientId?: string
+            width?: number
+            height?: number
         }
     ): Promise<{ clientId: string; serverMessageId?: string }> {
+        const hasDims = typeof opts.width === 'number' && opts.width > 0
+            && typeof opts.height === 'number' && opts.height > 0
         return await this.sendMessageItem({
             ...opts,
             item: {
@@ -1043,7 +1047,10 @@ export class IlinkClient {
                         aes_key: encodeOutboundAesKey(opts.uploaded.aeskeyHex),
                         encrypt_type: 1
                     },
-                    mid_size: opts.uploaded.fileSizeCiphertext
+                    aeskey: opts.uploaded.aeskeyHex,
+                    mid_size: opts.uploaded.fileSizeCiphertext,
+                    hd_size: opts.uploaded.fileSizeCiphertext,
+                    ...(hasDims ? { thumb_width: opts.width, thumb_height: opts.height } : {})
                 }
             }
         })

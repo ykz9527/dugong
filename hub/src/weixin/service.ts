@@ -13,10 +13,12 @@ import {
     maskWeixinIdentifier,
     RPC_TARGET_MISSING_ERROR_CODE,
     stripNotifySummaryFooter,
+    TaskPullRequestSchema,
     unwrapRoleWrappedRecordEnvelope,
     UPLOAD_CHUNK_MAX_BYTES,
     type AttachmentMetadata,
     type SyncEvent,
+    type TaskHandoff,
     type UpdateWeixinConfigRequest,
     type WeixinAlertType,
     type WeixinBindingSummary,
@@ -34,6 +36,7 @@ import {
     formatWeixinDayKey,
     type Store,
     type StoredAssistantQuestion,
+    type StoredMessage,
     type StoredTask,
     type StoredWeixinBinding,
     type StoredWorkspaceUser
@@ -87,13 +90,14 @@ import {
     MAX_WEIXIN_OUTBOUND_IMAGE_BYTES,
     MAX_WEIXIN_OUTBOUND_MEDIA_PER_TURN,
     MAX_WEIXIN_OUTBOUND_VIDEO_BYTES,
+    readWeixinImageDimensions,
     sanitizeWeixinFileName,
     sniffWeixinMediaMime
 } from './mediaTypes'
 
 const DEFAULT_LONG_POLL_TIMEOUT_MS = 35_000
 const DEFAULT_TYPING_KEEPALIVE_MS = 5_000
-const DEFAULT_TURN_TIMEOUT_MS = 5 * 60_000
+const DEFAULT_TURN_TIMEOUT_MS = 30 * 60_000
 const DEFAULT_PERMISSION_ALERT_DELAY_MS = 2 * 60_000
 const DEFAULT_ALERT_AGGREGATION_MS = 30_000
 const CONFIG_CACHE_TTL_MS = 24 * 60 * 60_000
@@ -141,8 +145,136 @@ type QueuedAlert = {
     body: string
     urgent: boolean
     cooldownMs?: number
+    taskId?: string
     pendingPermission?: { sessionId: string; requestId: string }
     pendingQuestionId?: string
+}
+
+type ResolvedAlertTarget =
+    | { type: 'blocked'; taskId: string }
+    | { type: 'review'; taskId: string }
+    | { type: 'permission'; sessionId: string; requestId: string }
+    | { type: 'question'; questionId: string }
+    | { type: 'quota' }
+    | { type: 'unknown' }
+
+function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget {
+    const blockedMatch = dedupeKey.match(/^task:([^:]+):blocked$/)
+    if (blockedMatch) return { type: 'blocked', taskId: blockedMatch[1] }
+
+    const reviewMatch = dedupeKey.match(/^task:([^:]+):review(?::.*)?$/)
+    if (reviewMatch) return { type: 'review', taskId: reviewMatch[1] }
+
+    const permMatch = dedupeKey.match(/^perm:([^:]+):(.+)$/)
+    if (permMatch) return { type: 'permission', sessionId: permMatch[1], requestId: permMatch[2] }
+
+    if (dedupeKey.startsWith('question:') && dedupeKey.length > 'question:'.length) {
+        return { type: 'question', questionId: dedupeKey.slice('question:'.length) }
+    }
+
+    if (dedupeKey.startsWith('quota:')) {
+        return { type: 'quota' }
+    }
+
+    return { type: 'unknown' }
+}
+
+function buildBlockedAlertBody(task: StoredTask): string {
+    if (task.lastError?.trim()) {
+        return task.lastError.trim().slice(0, 160)
+    }
+    if (task.lastRunStatus) {
+        return `最近运行状态：${task.lastRunStatus}`
+    }
+    return '任务执行受阻，需要介入排查'
+}
+
+function buildReviewAlertBody(task: StoredTask, activeHandoff: TaskHandoff | null): string {
+    const attentionChecks = (activeHandoff?.checks ?? []).filter(
+        (c) => c.status === 'question' || c.status === 'fail'
+    )
+    if (attentionChecks.length > 0) {
+        return attentionChecks
+            .slice(0, 2)
+            .map((c) => `${c.status === 'fail' ? '失败' : '待决'}：${c.text}`)
+            .join('；')
+    }
+
+    const prParsed = task.pullRequest ? TaskPullRequestSchema.safeParse(task.pullRequest) : null
+    const pr = prParsed?.success ? prParsed.data : null
+    const prTitle = pr?.title.trim() ?? ''
+    const prLabel = pr
+        ? `PR #${pr.number}${prTitle ? ` ${prTitle.slice(0, 80)}` : ''}`
+        : null
+
+    if (activeHandoff) {
+        const passCount = activeHandoff.checks.filter((c) => c.status === 'pass').length
+        const changeSummary = activeHandoff.changes
+            .map((item) => item.trim())
+            .filter(Boolean)
+            .slice(0, 2)
+            .join('；')
+            .slice(0, 120)
+        const checkNote = passCount > 0 ? `${passCount} 项核验通过` : ''
+        if (prLabel) {
+            const extra = changeSummary || (checkNote ? `交付单${checkNote}` : '交付单已就绪')
+            return `${prLabel}；${extra}`
+        }
+        if (changeSummary && checkNote) {
+            return `交付单已就绪（${checkNote}）：${changeSummary}`
+        }
+        if (changeSummary) {
+            return `交付单已就绪：${changeSummary}`
+        }
+        if (checkNote) {
+            return `交付单 ${checkNote}，进入待审阅`
+        }
+        return '交付单已提交，进入待审阅'
+    }
+
+    if (prLabel) {
+        return `已关联 ${prLabel}，进入待审阅`
+    }
+
+    return '任务已完成，进入待审阅'
+}
+
+function isUserTurnMessage(content: unknown): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(content)
+    if (!record) return false
+    if (record.role === 'user') return true
+    if (record.role === 'agent' && isObject(record.content) && record.content.type === 'output') {
+        const data = isObject(record.content.data) ? record.content.data : null
+        if (!data || data.type !== 'user') return false
+        if (data.isMeta === true || data.isCompactSummary === true || data.isSidechain === true) return false
+        const message = isObject(data.message) ? data.message : null
+        const blocks = Array.isArray(message?.content) ? message.content : null
+        if (blocks && blocks.some((b) => isObject(b) && b.type === 'tool_result')) return false
+        return true
+    }
+    return false
+}
+
+function isTerminalTurnEventMessage(content: unknown): boolean {
+    const record = unwrapRoleWrappedRecordEnvelope(content)
+    if (record?.role === 'agent' && isObject(record.content)) {
+        if (record.content.type === 'event' && isObject(record.content.data)) {
+            if (record.content.data.type === 'ready') return true
+        }
+        if (record.content.type === 'output' && isObject(record.content.data)) {
+            if (
+                record.content.data.type === 'result'
+                && record.content.data.isMeta !== true
+                && record.content.data.isSidechain !== true
+            ) {
+                return true
+            }
+        }
+    }
+    if (isObject(content) && content.type === 'event' && isObject(content.data) && content.data.type === 'ready') {
+        return true
+    }
+    return false
 }
 
 type MonitorHandle = {
@@ -474,6 +606,7 @@ export class WeixinService {
     private readonly knownRequestKeys = new Set<string>()
     private readonly knownQuestionIds = new Set<string>()
     private readonly alertBuffers = new Map<string, { items: QueuedAlert[]; timer: ReturnType<typeof setTimeout> }>()
+    private readonly pendingDeliveries = new Set<Promise<void>>()
     private readonly quoteCache: WeixinQuoteCache
     private unsubscribeSync: (() => void) | null = null
     private started = false
@@ -566,6 +699,10 @@ export class WeixinService {
             this.startMonitor(binding)
         }
 
+        // Recover any persisted in-flight Weixin -> assistant turns before attaching
+        // the live sync listener so there is zero gap and zero duplicate delivery.
+        this.restoreActiveTurns()
+
         const engine = this.deps.getSyncEngine()
         if (engine) {
             this.unsubscribeSync = engine.subscribe((event) => {
@@ -591,12 +728,14 @@ export class WeixinService {
         for (const buf of this.alertBuffers.values()) clearTimeout(buf.timer)
         this.alertBuffers.clear()
 
+        // Keep persisted `weixin_active_turns` intact across hub restarts; only
+        // release in-memory timers and references here.
         for (const turn of this.activeTurns.values()) {
             this.clearTurnTimers(turn)
         }
         this.activeTurns.clear()
 
-        const stops: Promise<void>[] = []
+        const stops: Promise<void>[] = [...this.pendingDeliveries]
         for (const bindingId of [...this.monitors.keys()]) {
             stops.push(this.stopMonitor(bindingId, true))
         }
@@ -708,38 +847,34 @@ export class WeixinService {
         if (bindings.length === 0) return
 
         if (enteredBlocked) {
-            const reason = task.lastError?.trim()
-                ? task.lastError.trim().slice(0, 160)
-                : task.lastRunStatus
-                    ? `最近运行状态：${task.lastRunStatus}`
-                    : '任务执行受阻，需要介入排查'
+            const reason = buildBlockedAlertBody(task)
             for (const binding of bindings) {
                 this.queueAlert(binding, {
                     type: 'blocked',
                     dedupeKey: `task:${task.id}:blocked`,
                     title: `[阻塞] ${task.title}`,
                     body: reason,
-                    urgent: true
+                    urgent: true,
+                    taskId: task.id
                 })
             }
             return
         }
 
         if (enteredReview) {
-            const handoff = this.deps.store.taskHandoffs.latest(task.id)
-            const attentionChecks = (handoff?.checks ?? []).filter((c) => c.status === 'question' || c.status === 'fail')
-            if (attentionChecks.length === 0) return
-            const detail = attentionChecks
-                .slice(0, 2)
-                .map((c) => `${c.status === 'fail' ? '失败' : '待决'}：${c.text}`)
-                .join('；')
+            const latestHandoff = this.deps.store.taskHandoffs.latest(task.id)
+            const activeHandoff = latestHandoff && latestHandoff.decision === null ? latestHandoff : null
+            const dedupeParts = [activeHandoff?.id, task.lastRunId].filter((part): part is string => Boolean(part))
+            const dedupeSuffix = dedupeParts.length > 0 ? dedupeParts.join(':') : 'review'
+            const detail = buildReviewAlertBody(task, activeHandoff)
             for (const binding of bindings) {
                 this.queueAlert(binding, {
                     type: 'review',
-                    dedupeKey: `task:${task.id}:review:${handoff?.id ?? 'latest'}`,
+                    dedupeKey: `task:${task.id}:review:${dedupeSuffix}`,
                     title: `[待审阅] ${task.title}`,
                     body: detail,
-                    urgent: false
+                    urgent: false,
+                    taskId: task.id
                 })
             }
         }
@@ -842,6 +977,7 @@ export class WeixinService {
                 this.activeTurns.delete(sessionId)
             }
         }
+        this.deps.store.weixin.deleteActiveTurnsByBinding(bindingId)
     }
 
     private async runMonitorLoop(bindingId: string, signal: AbortSignal): Promise<void> {
@@ -1274,17 +1410,51 @@ export class WeixinService {
     private async flushOfflinePendingAlerts(binding: StoredWeixinBinding, contextToken?: string): Promise<void> {
         const pending = this.deps.store.weixin.listPendingAlerts(binding.id)
         if (pending.length === 0) return
+        const user = this.deps.store.workspaceUsers.get(binding.workspaceUserId, binding.namespace)
+        if (!user) return
 
+        const stillValid: typeof pending = []
+        const staleIds: string[] = []
+        for (const item of pending) {
+            const target = resolveAlertTargetFromDedupeKey(item.dedupeKey)
+            const typeAllowed = binding.config.alertsEnabled
+                && (target.type === 'unknown' || binding.config.alertTypes.includes(target.type))
+            if (typeAllowed && this.isAlertTargetStillActive(binding, user, target)) {
+                stillValid.push(item)
+            } else {
+                staleIds.push(item.id)
+            }
+        }
+
+        if (staleIds.length > 0) {
+            this.deps.store.weixin.deletePendingAlertsByIds(binding.id, staleIds)
+        }
+
+        if (stillValid.length === 0) {
+            if (staleIds.length > 0) {
+                this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+            }
+            return
+        }
+
+        const onlyReview = stillValid.every(
+            (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'review'
+        )
         const lines = [
-            `【离线期间有 ${pending.length} 条未读异常】`,
-            ...pending.slice(-8).map((item, idx) => `${idx + 1}. ${item.title}\n   ${item.body}`)
+            onlyReview
+                ? `【离线期间有 ${stillValid.length} 条待审阅提醒】`
+                : `【离线期间有 ${stillValid.length} 条未读异常】`,
+            ...stillValid.slice(-8).map((item, idx) => `${idx + 1}. ${item.title}\n   ${item.body}`)
         ]
         try {
             await this.deliverText(binding, lines.join('\n'), contextToken)
-            this.deps.store.weixin.clearPendingAlerts(binding.id)
+            this.deps.store.weixin.deletePendingAlertsByIds(binding.id, stillValid.map((item) => item.id))
             this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
         } catch {
-            // Keep pending alerts intact for next attempt.
+            // Keep still-valid pending alerts intact for next attempt; broadcast if stale rows were pruned.
+            if (staleIds.length > 0) {
+                this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+            }
         }
     }
 
@@ -1857,16 +2027,28 @@ export class WeixinService {
         }).catch(() => {})
     }
 
+    private trackDelivery(promise: Promise<void>): void {
+        this.pendingDeliveries.add(promise)
+        void promise.finally(() => {
+            this.pendingDeliveries.delete(promise)
+        })
+    }
+
     private registerActiveTurn(
         binding: StoredWeixinBinding,
         sessionId: string,
         afterSeq: number,
-        typingTicket: string | null
+        typingTicket: string | null,
+        opts?: { createdAt?: number; persist?: boolean }
     ): void {
         const previous = this.activeTurns.get(sessionId)
         if (previous) {
             this.clearTurnTimers(previous)
         }
+
+        const now = this.now()
+        const createdAt = opts?.createdAt ?? now
+        const remainingMs = Math.max(1, createdAt + this.turnTimeoutMs - now)
 
         const typingTimer = typingTicket
             ? setInterval(() => {
@@ -1883,22 +2065,63 @@ export class WeixinService {
             : null
         typingTimer?.unref?.()
 
-        const timeoutTimer = setTimeout(() => {
-            const live = this.deps.store.weixin.getById(binding.id)
-            this.finishActiveTurn(sessionId, live)
-        }, this.turnTimeoutMs)
-        timeoutTimer.unref?.()
-
-        this.activeTurns.set(sessionId, {
+        const turn: ActiveAssistantTurn = {
             bindingId: binding.id,
             sessionId,
             afterSeq,
-            createdAt: this.now(),
+            createdAt,
             typingTimer,
-            timeoutTimer,
+            timeoutTimer: null,
             typingTicket,
             notifiedRequestIds: new Set()
-        })
+        }
+        this.activeTurns.set(sessionId, turn)
+        this.scheduleTurnTimeout(turn, remainingMs)
+
+        if (opts?.persist !== false) {
+            this.deps.store.weixin.upsertActiveTurn({
+                sessionId,
+                bindingId: binding.id,
+                afterSeq,
+                createdAt
+            })
+        }
+    }
+
+    private scheduleTurnTimeout(turn: ActiveAssistantTurn, delayMs: number): void {
+        if (turn.timeoutTimer) {
+            clearTimeout(turn.timeoutTimer)
+            turn.timeoutTimer = null
+        }
+        const timer = setTimeout(() => {
+            if (this.activeTurns.get(turn.sessionId) !== turn) return
+            const live = this.deps.store.weixin.getById(turn.bindingId)
+            const now = this.now()
+            const hardDeadline = turn.createdAt + this.turnTimeoutMs * 2
+            if (live && live.status === 'active' && now < hardDeadline) {
+                const engine = this.deps.getSyncEngine()
+                const session = engine?.getSessionByNamespace(turn.sessionId, live.namespace)
+                const stillBusy = Boolean(session?.thinking)
+                    || Boolean(this.deps.store.messages.getLiveToolWork(turn.sessionId))
+                if (stillBusy) {
+                    const nextDelay = Math.max(1, Math.min(this.turnTimeoutMs, hardDeadline - now))
+                    this.log(`active turn still busy; extending timeout binding=${live.id} session=${turn.sessionId} nextDelayMs=${nextDelay}`)
+                    this.scheduleTurnTimeout(turn, nextDelay)
+                    return
+                }
+            }
+            this.finishActiveTurn(turn.sessionId, live)
+            if (live && live.status === 'active') {
+                this.log(`active turn timed out binding=${live.id} session=${turn.sessionId}`)
+                void this.safeSendText(
+                    live,
+                    '本轮处理耗时较长，已超过微信等待时长，后续结果请到 dugong 网页端查看。',
+                    live.contextToken ?? undefined
+                )
+            }
+        }, Math.max(1, delayMs))
+        timer.unref?.()
+        turn.timeoutTimer = timer
     }
 
     private clearTurnTimers(turn: ActiveAssistantTurn): void {
@@ -1913,7 +2136,86 @@ export class WeixinService {
         if (!turn) return
         this.clearTurnTimers(turn)
         this.activeTurns.delete(sessionId)
+        this.deps.store.weixin.deleteActiveTurn(sessionId, {
+            bindingId: turn.bindingId,
+            afterSeq: turn.afterSeq,
+            createdAt: turn.createdAt
+        })
         this.cancelTypingBestEffort(binding, turn.typingTicket)
+    }
+
+    private restoreActiveTurns(): void {
+        const now = this.now()
+        const cutoff = now - this.turnTimeoutMs
+        this.deps.store.weixin.deleteExpiredActiveTurns(cutoff)
+
+        const persisted = this.deps.store.weixin.listActiveTurns()
+        if (persisted.length === 0) return
+
+        const engine = this.deps.getSyncEngine()
+        for (const row of persisted) {
+            const match = {
+                bindingId: row.bindingId,
+                afterSeq: row.afterSeq,
+                createdAt: row.createdAt
+            }
+            if (row.createdAt + this.turnTimeoutMs <= now) {
+                this.deps.store.weixin.deleteActiveTurn(row.sessionId, match)
+                continue
+            }
+
+            const binding = this.deps.store.weixin.getById(row.bindingId)
+            const user = binding
+                ? this.deps.store.workspaceUsers.get(binding.workspaceUserId, binding.namespace)
+                : null
+            if (
+                !binding
+                || binding.status !== 'active'
+                || !user
+                || !this.isStoredSessionOwnedByUser(row.sessionId, user)
+            ) {
+                this.deps.store.weixin.deleteActiveTurn(row.sessionId, match)
+                continue
+            }
+
+            const session = engine?.getSessionByNamespace(row.sessionId, binding.namespace)
+            const stillThinking = Boolean(session?.thinking)
+            const hasOpenToolWork = this.deps.store.messages.getLiveToolWork(row.sessionId)
+            const readySuppressed = Boolean(this.deps.suppressReady?.(row.sessionId))
+
+            if (!stillThinking && !hasOpenToolWork && !readySuppressed) {
+                const terminal = this.inspectCompletedTurnReply(row.sessionId, row.afterSeq)
+                if (terminal.completed) {
+                    // Claim atomically before async delivery so a subsequent restart or
+                    // duplicate ready frame can never re-send this turn.
+                    const claimed = this.deps.store.weixin.deleteActiveTurn(row.sessionId, match)
+                    if (!claimed) continue
+
+                    if (terminal.segments.length === 0) {
+                        this.log(
+                            `recovery->weixin skipped (no text or media) binding=${binding.id} session=${row.sessionId} afterSeq=${row.afterSeq}`
+                        )
+                        continue
+                    }
+
+                    const mediaCount = terminal.segments.filter((s) => s.kind === 'media').length
+                    const textLen = terminal.segments.reduce((sum, s) => sum + (s.kind === 'text' ? s.text.length : 0), 0)
+                    this.log(
+                        `recovery->weixin sending binding=${binding.id} session=${row.sessionId} textLen=${textLen} mediaCount=${mediaCount}`
+                    )
+                    this.trackDelivery(
+                        this.deliverTurnSegments(binding, row.sessionId, terminal.segments, binding.contextToken ?? undefined)
+                    )
+                    continue
+                }
+            }
+
+            this.log(`restored active turn binding=${binding.id} session=${row.sessionId} afterSeq=${row.afterSeq}`)
+            this.registerActiveTurn(binding, row.sessionId, row.afterSeq, null, {
+                createdAt: row.createdAt,
+                persist: false
+            })
+        }
     }
 
     private async handleSessionReady(sessionId: string): Promise<void> {
@@ -1921,32 +2223,89 @@ export class WeixinService {
         const turn = this.activeTurns.get(sessionId)
         if (!turn) return
 
-        // Claim the turn synchronously so duplicate ready frames cannot double-deliver.
+        // Claim the turn synchronously in memory and SQLite so duplicate ready
+        // frames or restart recovery cannot double-deliver.
         this.clearTurnTimers(turn)
         this.activeTurns.delete(sessionId)
+        const claimed = this.deps.store.weixin.deleteActiveTurn(sessionId, {
+            bindingId: turn.bindingId,
+            afterSeq: turn.afterSeq,
+            createdAt: turn.createdAt
+        })
 
         const binding = this.deps.store.weixin.getById(turn.bindingId)
-        try {
-            if (!binding || binding.status !== 'active') return
-
-            const segments = this.extractAssistantTurnReply(sessionId, turn.afterSeq)
-            if (segments.length === 0) {
-                this.log(`ready->weixin skipped (no text or media) binding=${binding.id} session=${sessionId} afterSeq=${turn.afterSeq}`)
-                return
-            }
-
-            const mediaCount = segments.filter((s) => s.kind === 'media').length
-            const textLen = segments.reduce((sum, s) => sum + (s.kind === 'text' ? s.text.length : 0), 0)
-            this.log(`ready->weixin sending binding=${binding.id} session=${sessionId} textLen=${textLen} mediaCount=${mediaCount}`)
-            await this.deliverTurnSegments(binding, sessionId, segments, binding.contextToken ?? undefined)
-        } finally {
+        if (!claimed) {
             this.cancelTypingBestEffort(binding, turn.typingTicket)
+            return
+        }
+
+        const delivery = (async () => {
+            try {
+                if (!binding || binding.status !== 'active') return
+                const user = this.deps.store.workspaceUsers.get(binding.workspaceUserId, binding.namespace)
+                if (!user || !this.isStoredSessionOwnedByUser(sessionId, user)) return
+
+                const segments = this.extractAssistantTurnReply(sessionId, turn.afterSeq)
+                if (segments.length === 0) {
+                    this.log(`ready->weixin skipped (no text or media) binding=${binding.id} session=${sessionId} afterSeq=${turn.afterSeq}`)
+                    return
+                }
+
+                const mediaCount = segments.filter((s) => s.kind === 'media').length
+                const textLen = segments.reduce((sum, s) => sum + (s.kind === 'text' ? s.text.length : 0), 0)
+                this.log(`ready->weixin sending binding=${binding.id} session=${sessionId} textLen=${textLen} mediaCount=${mediaCount}`)
+                await this.deliverTurnSegments(binding, sessionId, segments, binding.contextToken ?? undefined)
+            } finally {
+                this.cancelTypingBestEffort(binding, turn.typingTicket)
+            }
+        })()
+        this.trackDelivery(delivery)
+        await delivery
+    }
+
+    private inspectCompletedTurnReply(
+        sessionId: string,
+        afterSeq: number
+    ): { completed: true; segments: OutboundReplySegment[] } | { completed: false } {
+        const allAfter = this.deps.store.messages.getMessagesAfterSeq(sessionId, afterSeq)
+        if (allAfter.length === 0) return { completed: false }
+
+        let firstUserIdx = -1
+        for (let i = 0; i < allAfter.length; i += 1) {
+            if (isUserTurnMessage(allAfter[i].content)) {
+                firstUserIdx = i
+                break
+            }
+        }
+
+        const searchStart = firstUserIdx >= 0 ? firstUserIdx + 1 : 0
+        let terminalEndIdx = -1
+        for (let i = searchStart; i < allAfter.length; i += 1) {
+            if (terminalEndIdx >= 0 && isUserTurnMessage(allAfter[i].content)) {
+                break
+            }
+            if (isTerminalTurnEventMessage(allAfter[i].content)) {
+                terminalEndIdx = i
+            }
+        }
+
+        if (terminalEndIdx < 0) return { completed: false }
+
+        const turnSlice = allAfter.slice(searchStart, terminalEndIdx + 1)
+        const capped = turnSlice.length > 500 ? turnSlice.slice(-500) : turnSlice
+        return {
+            completed: true,
+            segments: this.extractSegmentsFromMessages(sessionId, capped)
         }
     }
 
     private extractAssistantTurnReply(sessionId: string, afterSeq: number): OutboundReplySegment[] {
         const allAfter = this.deps.store.messages.getMessagesAfterSeq(sessionId, afterSeq)
         const messages = allAfter.length > 500 ? allAfter.slice(-500) : allAfter
+        return this.extractSegmentsFromMessages(sessionId, messages)
+    }
+
+    private extractSegmentsFromMessages(sessionId: string, messages: readonly StoredMessage[]): OutboundReplySegment[] {
         const segments: OutboundReplySegment[] = []
         const seenImageIds = new Set<string>()
         const pendingTextParts: string[] = []
@@ -2143,12 +2502,14 @@ export class WeixinService {
             })
 
             if (classified.kind === 'image') {
+                const dims = readWeixinImageDimensions(media.bytes)
                 await this.client.sendImageMessage({
                     baseUrl: binding.baseUrl,
                     token: binding.botToken,
                     toUserId: binding.ilinkUserId,
                     uploaded,
-                    contextToken
+                    contextToken,
+                    ...(dims ? { width: dims.width, height: dims.height } : {})
                 })
             } else if (classified.kind === 'video') {
                 await this.client.sendVideoMessage({
@@ -2376,7 +2737,10 @@ export class WeixinService {
         // Valve 3: Aggregation window (default 30s) to coalesce bursty alerts.
         const existing = this.alertBuffers.get(fresh.id)
         if (existing) {
-            if (!existing.items.some((item) => item.dedupeKey === alert.dedupeKey)) {
+            const idx = existing.items.findIndex((item) => item.dedupeKey === alert.dedupeKey)
+            if (idx >= 0) {
+                existing.items[idx] = alert
+            } else {
                 existing.items.push(alert)
             }
             return
@@ -2391,6 +2755,93 @@ export class WeixinService {
         this.alertBuffers.set(fresh.id, { items, timer })
     }
 
+    private resolveQueuedAlertTarget(alert: QueuedAlert): ResolvedAlertTarget {
+        if (alert.type === 'blocked' && alert.taskId) return { type: 'blocked', taskId: alert.taskId }
+        if (alert.type === 'review' && alert.taskId) return { type: 'review', taskId: alert.taskId }
+        if (alert.type === 'permission' && alert.pendingPermission) {
+            return {
+                type: 'permission',
+                sessionId: alert.pendingPermission.sessionId,
+                requestId: alert.pendingPermission.requestId
+            }
+        }
+        if (alert.type === 'question' && alert.pendingQuestionId) {
+            return { type: 'question', questionId: alert.pendingQuestionId }
+        }
+        if (alert.type === 'quota') return { type: 'quota' }
+        return resolveAlertTargetFromDedupeKey(alert.dedupeKey)
+    }
+
+    private isAlertTargetStillActive(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        target: ResolvedAlertTarget
+    ): boolean {
+        switch (target.type) {
+            case 'blocked': {
+                const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
+                return Boolean(
+                    task
+                    && task.archivedAt === null
+                    && task.column === 'blocked'
+                    && isOwnedByWorkspaceUser([task.workdir, task.worktreePath], user.paths)
+                )
+            }
+            case 'review': {
+                const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
+                return Boolean(
+                    task
+                    && task.archivedAt === null
+                    && task.column === 'review'
+                    && isOwnedByWorkspaceUser([task.workdir, task.worktreePath], user.paths)
+                )
+            }
+            case 'permission': {
+                const engine = this.deps.getSyncEngine()
+                const session = engine?.getSessionByNamespace(target.sessionId, binding.namespace)
+                return Boolean(
+                    session
+                    && session.active
+                    && this.isSessionOwnedByUser(session, user)
+                    && session.agentState?.requests?.[target.requestId]
+                )
+            }
+            case 'question': {
+                const question = this.deps.store.assistant.getQuestion(target.questionId, binding.namespace)
+                return Boolean(question && question.workspaceUserId === user.id && question.status === 'open')
+            }
+            case 'quota':
+            case 'unknown':
+                return true
+        }
+    }
+
+    private refreshQueuedAlert(binding: StoredWeixinBinding, item: QueuedAlert): QueuedAlert {
+        const target = this.resolveQueuedAlertTarget(item)
+        if (target.type === 'blocked') {
+            const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
+            if (task) {
+                return {
+                    ...item,
+                    title: `[阻塞] ${task.title}`,
+                    body: buildBlockedAlertBody(task)
+                }
+            }
+        } else if (target.type === 'review') {
+            const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
+            if (task) {
+                const latestHandoff = this.deps.store.taskHandoffs.latest(task.id)
+                const activeHandoff = latestHandoff && latestHandoff.decision === null ? latestHandoff : null
+                return {
+                    ...item,
+                    title: `[待审阅] ${task.title}`,
+                    body: buildReviewAlertBody(task, activeHandoff)
+                }
+            }
+        }
+        return item
+    }
+
     private async flushAlertBuffer(bindingId: string, items: QueuedAlert[]): Promise<void> {
         if (items.length === 0) return
         const binding = this.deps.store.weixin.getById(bindingId)
@@ -2399,12 +2850,25 @@ export class WeixinService {
         if (!user) return
 
         const now = this.now()
-        // Re-check cooldown before sending (protects against duplicate queuing).
-        const eligible = items.filter((item) => {
-            const cooldownMs = item.cooldownMs ?? binding.config.cooldownMinutes * 60_000
-            const lastSentAt = this.deps.store.weixin.getLastAlertSentAt(binding.id, item.dedupeKey)
-            return lastSentAt === null || now - lastSentAt >= cooldownMs
-        })
+        // Re-check alert type enablement, web suppression, cooldown, AND live entity
+        // state before delivery so recovered/resolved alerts are discarded without
+        // consuming daily quota or writing dedupe records.
+        const eligible = items
+            .filter((item) => {
+                if (!binding.config.alertTypes.includes(item.type)) return false
+                if (
+                    !item.urgent
+                    && binding.config.suppressWhenWebActive
+                    && this.deps.visibilityTracker?.hasVisibleConnection(binding.namespace)
+                ) {
+                    return false
+                }
+                const cooldownMs = item.cooldownMs ?? binding.config.cooldownMinutes * 60_000
+                const lastSentAt = this.deps.store.weixin.getLastAlertSentAt(binding.id, item.dedupeKey)
+                if (lastSentAt !== null && now - lastSentAt < cooldownMs) return false
+                return this.isAlertTargetStillActive(binding, user, this.resolveQueuedAlertTarget(item))
+            })
+            .map((item) => this.refreshQueuedAlert(binding, item))
         if (eligible.length === 0) return
 
         // Valve 4: Quiet hours, temporary mute, daily proactive cap, and 24h context window.
@@ -2448,12 +2912,15 @@ export class WeixinService {
         })
 
         const hasActionable = eligible.some((i) => i.pendingPermission || i.pendingQuestionId)
+        const onlyReview = eligible.every((i) => i.type === 'review')
         const header = eligible.length === 1
-            ? '【dugong 异常提醒】'
-            : `【dugong 异常汇总 · ${eligible.length} 项】`
+            ? (onlyReview ? '【dugong 待审阅提醒】' : '【dugong 异常提醒】')
+            : (onlyReview ? `【dugong 待审阅汇总 · ${eligible.length} 项】` : `【dugong 异常汇总 · ${eligible.length} 项】`)
         const footer = hasActionable
             ? '\n回复“批准 #编号”“拒绝 #编号”“保持 #编号”，或直接发消息让个人助手排查。'
-            : '\n直接回复消息可让个人助手继续排查。'
+            : onlyReview
+                ? '\n可在 dugong 查看审阅，或直接回复消息让个人助手处理。'
+                : '\n直接回复消息可让个人助手继续排查。'
         const messageText = `${header}\n${formattedLines.join('\n')}${footer}`
 
         try {
@@ -2540,6 +3007,25 @@ export class WeixinService {
             return scope.workspaceUserId === user.id
         }
         return scope.length > 0 && isOwnedByWorkspaceUser(scope, user.paths)
+    }
+
+    private isStoredSessionOwnedByUser(sessionId: string, user: StoredWorkspaceUser): boolean {
+        const engineSession = this.deps.getSyncEngine()?.getSessionByNamespace(sessionId, user.namespace)
+        if (engineSession) {
+            return this.isSessionOwnedByUser(engineSession, user)
+        }
+        const stored = this.deps.store.sessions.getSessionByNamespace(sessionId, user.namespace)
+        if (!stored) return false
+        const assistantSessionId = this.deps.store.assistant.getSessionId(user.id, user.namespace)
+        if (assistantSessionId && assistantSessionId === stored.id) return true
+        if (isObject(stored.metadata)) {
+            if (stored.metadata.role === 'assistant') {
+                return stored.metadata.workspaceUserId === user.id
+            }
+            const path = asString(stored.metadata.path)
+            if (path) return isOwnedByWorkspaceUser([path], user.paths)
+        }
+        return false
     }
 
     private findBindingsOwningPaths(namespace: string, paths: Array<string | null | undefined>): StoredWeixinBinding[] {

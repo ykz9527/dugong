@@ -2700,7 +2700,7 @@ export default {
   'weixin.alerts.type.blocked': 'Task blocked / failed',
   'weixin.alerts.type.permission': 'Permission stuck > 2 min',
   'weixin.alerts.type.question': 'Assistant open question',
-  'weixin.alerts.type.review': 'Handoff waiting with issues',
+  'weixin.alerts.type.review': 'Task ready for review',
   'weixin.alerts.type.quota': 'Quota low / sign-in error',
   'weixin.alerts.suppressWeb': 'Suppress routine stalls while web is active',
   'weixin.alerts.suppressWebDesc': 'Keep only blocked and quota alerts when you are viewing dugong.',

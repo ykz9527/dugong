@@ -2704,7 +2704,7 @@ export default {
   'weixin.alerts.type.blocked': '任务阻塞 / 失败',
   'weixin.alerts.type.permission': '权限卡住超过 2 分钟',
   'weixin.alerts.type.question': '助手待答决策',
-  'weixin.alerts.type.review': '交付单待审阅（含问题项）',
+  'weixin.alerts.type.review': '任务进入待审阅',
   'weixin.alerts.type.quota': '配额不足 / 登录失效',
   'weixin.alerts.suppressWeb': 'Web 前台活跃时抑制普通卡点',
   'weixin.alerts.suppressWebDesc': '你在浏览器打开 dugong 时，仅保留阻塞与配额异常。',

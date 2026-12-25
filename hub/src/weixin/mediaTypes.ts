@@ -273,6 +273,108 @@ export function sanitizeWeixinFileName(
     return truncateUtf8(candidate, maxBytes).trim() || `${fallbackStem}${fallbackExt}`
 }
 
+export type WeixinImageDimensions = {
+    width: number
+    height: number
+}
+
+const MAX_REASONABLE_IMAGE_DIM = 65_535
+
+function validDims(width: number, height: number): WeixinImageDimensions | null {
+    if (!Number.isInteger(width) || !Number.isInteger(height)) return null
+    if (width <= 0 || height <= 0 || width > MAX_REASONABLE_IMAGE_DIM || height > MAX_REASONABLE_IMAGE_DIM) {
+        return null
+    }
+    return { width, height }
+}
+
+/**
+ * Lightweight header-only image dimension parser (PNG, JPEG, GIF, WebP, BMP)
+ * with zero native/external dependencies. Returns `null` if unknown/truncated.
+ */
+export function readWeixinImageDimensions(bytes: Uint8Array): WeixinImageDimensions | null {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+
+    // PNG: 8-byte signature + IHDR length(4) + 'IHDR'(4) + width(4 BE) + height(4 BE)
+    if (
+        bytes.length >= 24
+        && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+        && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a
+        && bytes[12] === 0x49 && bytes[13] === 0x48 && bytes[14] === 0x44 && bytes[15] === 0x52
+    ) {
+        return validDims(view.getUint32(16, false), view.getUint32(20, false))
+    }
+
+    // GIF87a / GIF89a: width(2 LE) at 6, height(2 LE) at 8
+    if (bytes.length >= 10) {
+        const hdr = asciiSlice(bytes, 0, 6)
+        if (hdr === 'GIF87a' || hdr === 'GIF89a') {
+            return validDims(view.getUint16(6, true), view.getUint16(8, true))
+        }
+    }
+
+    // BMP: 'BM', BITMAPINFOHEADER width(4 LE signed) at 18, height(4 LE signed) at 22
+    if (bytes.length >= 26 && bytes[0] === 0x42 && bytes[1] === 0x4d) {
+        const dibSize = view.getUint32(14, true)
+        if (dibSize >= 40) {
+            return validDims(Math.abs(view.getInt32(18, true)), Math.abs(view.getInt32(22, true)))
+        }
+        if (dibSize === 12 && bytes.length >= 22) {
+            return validDims(view.getUint16(18, true), view.getUint16(20, true))
+        }
+    }
+
+    // WebP: RIFF....WEBP + chunk ('VP8X' | 'VP8L' | 'VP8 ')
+    if (bytes.length >= 30 && asciiSlice(bytes, 0, 4) === 'RIFF' && asciiSlice(bytes, 8, 12) === 'WEBP') {
+        const chunk = asciiSlice(bytes, 12, 16)
+        if (chunk === 'VP8X') {
+            const w = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16))
+            const h = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16))
+            return validDims(w, h)
+        }
+        if (chunk === 'VP8L' && bytes[20] === 0x2f) {
+            const bits = view.getUint32(21, true)
+            const w = (bits & 0x3fff) + 1
+            const h = ((bits >> 14) & 0x3fff) + 1
+            return validDims(w, h)
+        }
+        if (chunk === 'VP8 ' && bytes[23] === 0x9d && bytes[24] === 0x01 && bytes[25] === 0x2a) {
+            const w = view.getUint16(26, true) & 0x3fff
+            const h = view.getUint16(28, true) & 0x3fff
+            return validDims(w, h)
+        }
+    }
+
+    // JPEG: walk markers after SOI (0xFF 0xD8) to first SOF frame header
+    if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+        let offset = 2
+        while (offset + 4 <= bytes.length) {
+            if (bytes[offset] !== 0xff) break
+            while (offset < bytes.length && bytes[offset] === 0xff) offset += 1
+            if (offset >= bytes.length) break
+            const marker = bytes[offset]!
+            offset += 1
+            if (marker === 0xd9 || marker === 0xda) break // EOI / SOS
+            if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue // standalone markers
+            if (offset + 2 > bytes.length) break
+            const segLen = view.getUint16(offset, false)
+            if (segLen < 2 || offset + segLen > bytes.length) break
+            const isSof = (marker >= 0xc0 && marker <= 0xc3)
+                || (marker >= 0xc5 && marker <= 0xc7)
+                || (marker >= 0xc9 && marker <= 0xcb)
+                || (marker >= 0xcd && marker <= 0xcf)
+            if (isSof && segLen >= 7) {
+                const height = view.getUint16(offset + 3, false)
+                const width = view.getUint16(offset + 5, false)
+                return validDims(width, height)
+            }
+            offset += segLen
+        }
+    }
+
+    return null
+}
+
 export function formatMediaSize(bytes: number): string {
     if (!Number.isFinite(bytes) || bytes < 0) return '0 B'
     if (bytes < 1024) return `${bytes} B`

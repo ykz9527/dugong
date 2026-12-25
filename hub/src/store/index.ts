@@ -28,7 +28,7 @@ import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
 import { GardenerStore, GARDENER_SCHEMA_SQL } from './gardenerStore'
-import { WeixinStore, WEIXIN_SCHEMA_SQL } from './weixinStore'
+import { WeixinStore, WEIXIN_ACTIVE_TURNS_SCHEMA_SQL, WEIXIN_SCHEMA_SQL } from './weixinStore'
 
 export type {
     NativeDevicePlatform,
@@ -93,9 +93,16 @@ export { TaskCorrectionStore } from './taskCorrectionStore'
 export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
-export { WeixinBotAlreadyBoundError, WeixinStore, formatWeixinDayKey, type StoredWeixinBinding, type StoredWeixinPendingAlert } from './weixinStore'
+export {
+    WeixinBotAlreadyBoundError,
+    WeixinStore,
+    formatWeixinDayKey,
+    type StoredWeixinActiveTurn,
+    type StoredWeixinBinding,
+    type StoredWeixinPendingAlert
+} from './weixinStore'
 
-export const SCHEMA_VERSION: number = 53
+export const SCHEMA_VERSION: number = 54
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -132,7 +139,8 @@ const REQUIRED_TABLES = [
     'weixin_bindings',
     'weixin_alert_dedupe',
     'weixin_daily_quota',
-    'weixin_pending_alerts'
+    'weixin_pending_alerts',
+    'weixin_active_turns'
 ] as const
 
 /**
@@ -711,6 +719,7 @@ export class Store {
             50: () => this.migrateFromV50ToV51(),
             51: () => this.migrateFromV51ToV52(),
             52: () => this.migrateFromV52ToV53(),
+            53: () => this.migrateFromV53ToV54(),
         })
 
         if (currentVersion === 0) {
@@ -1596,6 +1605,11 @@ export class Store {
     /** v52->v53: link external channel bindings (`users`) to personal auth accounts. */
     private migrateFromV52ToV53(): void {
         this.addColumnIfMissing('users', 'user_id')
+    }
+
+    /** v53->v54: persist in-flight Weixin personal-assistant turns across hub restarts. */
+    private migrateFromV53ToV54(): void {
+        this.db.exec(WEIXIN_ACTIVE_TURNS_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with
