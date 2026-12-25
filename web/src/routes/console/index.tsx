@@ -64,8 +64,10 @@ import { buildProjectOverview, type ProjectGroup } from './projectOverview'
 const TaskDetailPanel = lazy(() => import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel })))
 
 // Their own chunk, outside `routes/`: ECharts is large and only this page draws.
-const OverviewCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.OverviewCharts })))
-const DetailCharts = lazy(() => import('@/components/charts/DispatchCharts').then((m) => ({ default: m.DetailCharts })))
+let dispatchChartsPromise: Promise<typeof import('@/components/charts/DispatchCharts')> | null = null
+const loadDispatchCharts = () => (dispatchChartsPromise ??= import('@/components/charts/DispatchCharts'))
+const OverviewCharts = lazy(() => loadDispatchCharts().then((m) => ({ default: m.OverviewCharts })))
+const DetailCharts = lazy(() => loadDispatchCharts().then((m) => ({ default: m.DetailCharts })))
 const UserUsage = lazy(() => import('@/components/charts/UserUsage'))
 
 const CHARTS_HIDDEN_KEY = 'dugong.console.chartsHidden'
