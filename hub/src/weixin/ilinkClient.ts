@@ -297,7 +297,7 @@ function combineAbortSignals(internal?: AbortController, external?: AbortSignal)
     }
 }
 
-const ALLOWED_WEIXIN_ROOT_DOMAINS = ['weixin.qq.com', 'wechat.com', 'wx.qq.com', 'qq.com'] as const
+const ALLOWED_WEIXIN_ROOT_DOMAINS = ['weixin.qq.com', 'wechat.com', 'wx.qq.com'] as const
 
 function isOfficialWeixinHostname(hostname: string): boolean {
     const lower = hostname.toLowerCase()
