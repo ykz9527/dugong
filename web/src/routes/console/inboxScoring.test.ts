@@ -141,4 +141,79 @@ describe('inboxScoring', () => {
         expect(filterReviewInbox(items, 'mergeable').map((i) => i.task.id)).toEqual(['pr-green'])
         expect(filterReviewInbox(items, 'high')).toEqual([])
     })
+
+    it('ignores stale questions and evidence on rejected/decided handoffs until a new version is submitted', () => {
+        const conversation = { flavor: 'claude', kind: 'conversation' } as TaskSummary['spawn']
+        const items = buildReviewInbox([
+            makeTask({
+                id: 'conv-rejected',
+                spawn: conversation,
+                handoffSummary: { version: 4, evidenceCount: 2, questionCount: 2, decision: 'rejected' }
+            }),
+            makeTask({
+                id: 'conv-accepted',
+                spawn: conversation,
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: 'accepted' }
+            }),
+            makeTask({
+                id: 'task-rejected',
+                handoffSummary: { version: 1, evidenceCount: 3, questionCount: 1, decision: 'rejected' }
+            }),
+            makeTask({
+                id: 'pr-rejected',
+                pullRequest: makePull(),
+                handoffSummary: { version: 1, evidenceCount: 2, questionCount: 1, decision: 'rejected' }
+            }),
+            makeTask({
+                id: 'conv-v5',
+                spawn: conversation,
+                handoffSummary: { version: 5, evidenceCount: 1, questionCount: 1, decision: null }
+            })
+        ], () => 0)
+
+        const convRejected = items.find((i) => i.task.id === 'conv-rejected')!
+        expect(convRejected.tags.map((tag) => tag.key)).toEqual(['console.inbox.tag.awaitingReply'])
+        expect(convRejected.riskScore).toBe(50)
+        expect(convRejected.riskLevel).toBe('medium')
+        expect(convRejected.canQuickAccept).toBe(false)
+        expect(convRejected.batchAction).toBeNull()
+
+        const convAccepted = items.find((i) => i.task.id === 'conv-accepted')!
+        expect(convAccepted.tags.map((tag) => tag.key)).toEqual(['console.inbox.tag.awaitingReply'])
+        expect(convAccepted.riskScore).toBe(50)
+        expect(convAccepted.canQuickAccept).toBe(false)
+
+        const taskRejected = items.find((i) => i.task.id === 'task-rejected')!
+        expect(taskRejected.tags.map((tag) => tag.key)).toEqual(['lanes.badge.noEvidence'])
+        expect(taskRejected.riskScore).toBe(60)
+        expect(taskRejected.riskLevel).toBe('medium')
+        expect(taskRejected.canQuickAccept).toBe(false)
+        expect(taskRejected.batchAction).toBeNull()
+
+        const prRejected = items.find((i) => i.task.id === 'pr-rejected')!
+        expect(prRejected.tags.map((tag) => tag.key)).toEqual(['lanes.note.mergeable'])
+        expect(prRejected.riskScore).toBe(20)
+        expect(prRejected.riskLevel).toBe('low')
+        expect(prRejected.canQuickMerge).toBe(true)
+        expect(prRejected.batchAction).toBe('merge')
+
+        const convV5 = items.find((i) => i.task.id === 'conv-v5')!
+        expect(convV5.tags.map((tag) => tag.key)).toEqual(['console.inbox.tag.questions', 'lanes.badge.evidence'])
+        expect(convV5.riskScore).toBe(70)
+        expect(convV5.canQuickAccept).toBe(true)
+        expect(convV5.batchAction).toBeNull()
+
+        // A plain review task with no handoff yet keeps canQuickAccept (non-batch),
+        // while an awaiting-reply conversation with no handoff stays false.
+        const noHandoffItems = buildReviewInbox([
+            makeTask({ id: 'plain-no-handoff' }),
+            makeTask({ id: 'conv-no-handoff', spawn: conversation })
+        ], () => 0)
+        const plainNoHandoff = noHandoffItems.find((i) => i.task.id === 'plain-no-handoff')!
+        const convNoHandoff = noHandoffItems.find((i) => i.task.id === 'conv-no-handoff')!
+        expect(plainNoHandoff.canQuickAccept).toBe(true)
+        expect(plainNoHandoff.batchAction).toBeNull()
+        expect(convNoHandoff.canQuickAccept).toBe(false)
+        expect(convNoHandoff.batchAction).toBeNull()
+    })
 })

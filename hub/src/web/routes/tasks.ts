@@ -20,6 +20,7 @@ import {
     toTaskSummary,
     type Task,
     type TaskDetailResponse,
+    type TaskHandoff,
     type TaskHandoffListResponse,
     type TaskListResponse,
     type TaskRun,
@@ -133,6 +134,19 @@ function toTaskRun(row: StoredTaskRun): TaskRun | null {
         endedAt: row.endedAt,
         error: row.error
     }
+}
+
+/** Refuse duplicate or conflicting decisions against a handoff version that was already decided. */
+function handoffAlreadyDecidedResponse(
+    c: Context<WebAppEnv>,
+    handoff: Pick<TaskHandoff, 'version' | 'decision'>
+): Response {
+    return c.json({
+        error: `Handoff v${handoff.version} has already been ${handoff.decision}`,
+        code: 'handoff_already_decided',
+        decision: handoff.decision,
+        version: handoff.version
+    }, 409)
 }
 
 /** Resolve `:id` within the caller's namespace, or produce the 404. */
@@ -308,6 +322,8 @@ export function createTasksRoutes(options: {
         getDeployer,
         publish
     } = options
+
+    const rejectingTaskIds = new Set<string>()
 
     const requireReview = (c: Context<WebAppEnv>): TaskReviewService | Response => {
         const review = getTaskReview()
@@ -965,10 +981,22 @@ export function createTasksRoutes(options: {
         if (resolved instanceof Response) return resolved
 
         const namespace = c.get('namespace')
+        const hasOpenPull = resolved.task.pullRequest?.state === 'open'
         const latest = store.taskHandoffs.latest(resolved.row.id)
-        const handoff = latest && latest.decision === null
-            ? store.taskHandoffs.decide(latest.id, 'accepted')
-            : latest
+        if (latest && latest.decision !== null && !(latest.decision === 'merged' && hasOpenPull)) {
+            return handoffAlreadyDecidedResponse(c, latest)
+        }
+        let handoff = latest
+        if (latest && latest.decision === null) {
+            const decided = store.taskHandoffs.decide(latest.id, 'accepted')
+            if (!decided) {
+                const currentLatest = store.taskHandoffs.get(latest.id)
+                return currentLatest && currentLatest.decision !== null
+                    ? handoffAlreadyDecidedResponse(c, currentLatest)
+                    : c.json({ error: 'Handoff not found' }, 404)
+            }
+            handoff = decided
+        }
 
         const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
         const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
@@ -994,49 +1022,67 @@ export function createTasksRoutes(options: {
         }
 
         const namespace = c.get('namespace')
+        const hasOpenPull = resolved.task.pullRequest?.state === 'open'
         const latest = store.taskHandoffs.latest(resolved.row.id)
-        const label = latest ? `交付单 v${latest.version}` : '当前改动'
+        if (latest && latest.decision !== null && !(latest.decision === 'merged' && hasOpenPull)) {
+            return handoffAlreadyDecidedResponse(c, latest)
+        }
+        if (rejectingTaskIds.has(resolved.row.id)) {
+            return c.json({
+                error: 'Handoff rejection is already in progress',
+                code: 'handoff_decision_in_progress'
+            }, 409)
+        }
+
+        const pendingHandoff = latest && latest.decision === null ? latest : null
+        const label = pendingHandoff ? `交付单 v${pendingHandoff.version}` : '当前改动'
         const message = `验收打回（${label}）：\n${parsed.data.reason}\n\n请根据上述意见修改并验证，完成后提交新版交付单。`
 
-        const engine = getSyncEngine()
-        const orchestrator = getTaskOrchestrator()
-        const live = resolved.row.currentSessionId ? engine?.getSession(resolved.row.currentSessionId) : undefined
-        if (live?.active && engine) {
-            try {
-                await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp' })
-            } catch (error) {
-                return c.json({
-                    error: `Failed to deliver rejection to session: ${error instanceof Error ? error.message : String(error)}`
-                }, 502)
+        rejectingTaskIds.add(resolved.row.id)
+        try {
+            const engine = getSyncEngine()
+            const orchestrator = getTaskOrchestrator()
+            const live = resolved.row.currentSessionId ? engine?.getSession(resolved.row.currentSessionId) : undefined
+            if (live?.active && engine) {
+                try {
+                    await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp' })
+                } catch (error) {
+                    return c.json({
+                        error: `Failed to deliver rejection to session: ${error instanceof Error ? error.message : String(error)}`
+                    }, 502)
+                }
+            } else if (orchestrator) {
+                const resumed = await orchestrator.continueTask(resolved.row.id, namespace, {
+                    origin: 'followup',
+                    prompt: message
+                })
+                if (resumed.outcome !== 'started') {
+                    return c.json({
+                        error: 'message' in resumed ? resumed.message : `Could not resume task (${resumed.outcome})`,
+                        code: resumed.outcome
+                    }, 409)
+                }
+            } else {
+                return c.json({ error: 'Not connected' }, 503)
             }
-        } else if (orchestrator) {
-            const resumed = await orchestrator.continueTask(resolved.row.id, namespace, {
-                origin: 'followup',
-                prompt: message
-            })
-            if (resumed.outcome !== 'started') {
-                return c.json({
-                    error: 'message' in resumed ? resumed.message : `Could not resume task (${resumed.outcome})`,
-                    code: resumed.outcome
-                }, 409)
+
+            const handoff = pendingHandoff
+                ? (store.taskHandoffs.decide(pendingHandoff.id, 'rejected', parsed.data.reason)
+                    ?? store.taskHandoffs.get(pendingHandoff.id))
+                : latest
+
+            let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
+            if (current.column !== 'running') {
+                current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
             }
-        } else {
-            return c.json({ error: 'Not connected' }, 503)
+            publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+            const task = toTask(current)
+            return task
+                ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
+                : c.json({ error: 'Task row is not readable' }, 500)
+        } finally {
+            rejectingTaskIds.delete(resolved.row.id)
         }
-
-        const handoff = latest
-            ? store.taskHandoffs.decide(latest.id, 'rejected', parsed.data.reason)
-            : null
-
-        let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
-        if (current.column !== 'running') {
-            current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
-        }
-        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
-        const task = toTask(current)
-        return task
-            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
-            : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     /** Resume a finished task's agent to commit/push uncommitted or unmerged worktree changes. */
@@ -1130,8 +1176,8 @@ export function createTasksRoutes(options: {
         if (merged.outcome !== 'ok') return reviewFailureResponse(c, merged)
 
         const latest = store.taskHandoffs.latest(resolved.row.id)
-        const handoff = latest && latest.decision !== 'merged'
-            ? store.taskHandoffs.decide(latest.id, 'merged')
+        const handoff = latest && (latest.decision === null || latest.decision === 'accepted')
+            ? (store.taskHandoffs.decide(latest.id, 'merged') ?? store.taskHandoffs.get(latest.id))
             : latest
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row

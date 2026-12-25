@@ -168,4 +168,38 @@ describe('lanes', () => {
             ['mergeable', ['conv-pr']]
         ])
     })
+
+    it('hides stale awaiting-accept notes and evidence badges for rejected handoffs and restores them on new versions', () => {
+        const rejectedInReview = task({
+            id: 'rejected-conv',
+            column: 'review',
+            spawn: { flavor: 'codex', kind: 'conversation' },
+            handoffSummary: { version: 4, evidenceCount: 2, questionCount: 1, decision: 'rejected' }
+        })
+        const rejectedMergeable = task({
+            id: 'rejected-pr',
+            column: 'review',
+            pullRequest: pull(),
+            handoffSummary: { version: 2, evidenceCount: 3, questionCount: 1, decision: 'rejected' }
+        })
+        const acceptedMergeable = task({
+            id: 'accepted-pr',
+            column: 'review',
+            pullRequest: pull(),
+            handoffSummary: { version: 2, evidenceCount: 2, questionCount: 0, decision: 'accepted' }
+        })
+        const freshV5 = task({
+            id: 'fresh-conv',
+            column: 'review',
+            spawn: { flavor: 'codex', kind: 'conversation' },
+            handoffSummary: { version: 5, evidenceCount: 1, questionCount: 0, decision: null }
+        })
+
+        expect(noteForTask(rejectedInReview, 'in-review')).toBeNull()
+        expect(badgeForTask(rejectedInReview, 'in-review')).toBeNull()
+        expect(badgeForTask(rejectedMergeable, 'mergeable')).toBeNull()
+        expect(badgeForTask(acceptedMergeable, 'mergeable')).toEqual({ key: 'lanes.badge.evidence', params: { n: 2 } })
+        expect(noteForTask(freshV5, 'in-review')).toEqual({ key: 'lanes.note.awaitingAccept', red: false })
+        expect(badgeForTask(freshV5, 'in-review')).toEqual({ key: 'lanes.badge.evidence', params: { n: 1 } })
+    })
 })

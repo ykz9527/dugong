@@ -373,4 +373,142 @@ describe('task handoffs end-to-end routes', () => {
         expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('accepted')
         expect(h.store.tasks.get(task.id)?.column).toBe('review')
     })
+
+    it('rejects duplicate/conflicting decisions on already-decided handoffs, preserves history, and allows deciding newer versions', async () => {
+        const h = buildHarness({ deployRepoMatch: false })
+        const { task } = h.createTaskWithSession('/home/kzz/dugong', 'sess-idempotent')
+        const v1 = h.store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['v1 changes'],
+            checks: [{ text: 'Ready?', status: 'question' }],
+            evidence: []
+        })
+
+        // First rejection succeeds.
+        const firstReject = await h.apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '后续再说' })
+        })
+        expect(firstReject.status).toBe(200)
+        expect(h.sentMessages).toHaveLength(1)
+        const rejectedSnapshot = h.store.taskHandoffs.get(v1.id)
+        expect(rejectedSnapshot?.decision).toBe('rejected')
+        expect(rejectedSnapshot?.decisionNote).toBe('后续再说')
+
+        // Agent returns to review without submitting v2.
+        h.store.tasks.move(task.id, 'default', 'review')
+
+        // Repeating reject on already-rejected v1 is blocked with 409 without sending another message or mutating v1.
+        const dupReject = await h.apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '重复打回' })
+        })
+        expect(dupReject.status).toBe(409)
+        expect(await dupReject.json()).toMatchObject({
+            code: 'handoff_already_decided',
+            decision: 'rejected',
+            version: 1
+        })
+        expect(h.sentMessages).toHaveLength(1)
+        expect(h.store.tasks.get(task.id)?.column).toBe('review')
+        expect(h.store.taskHandoffs.get(v1.id)?.decisionNote).toBe('后续再说')
+        expect(h.store.taskHandoffs.get(v1.id)?.decidedAt).toBe(rejectedSnapshot?.decidedAt)
+
+        // Accepting an already-rejected v1 is also blocked with 409 and does not move the task to done.
+        const acceptRejected = await h.apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+        expect(acceptRejected.status).toBe(409)
+        expect(await acceptRejected.json()).toMatchObject({
+            code: 'handoff_already_decided',
+            decision: 'rejected',
+            version: 1
+        })
+        expect(h.store.tasks.get(task.id)?.column).toBe('review')
+        expect(h.store.taskHandoffs.get(v1.id)?.decision).toBe('rejected')
+
+        // Once the agent submits v2, accept succeeds on v2 and v1 history remains intact.
+        const v2 = h.store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['v2 changes'],
+            checks: [{ text: 'Verified', status: 'pass' }],
+            evidence: []
+        })
+        const acceptV2 = await h.apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+        expect(acceptV2.status).toBe(200)
+        expect(h.store.taskHandoffs.get(v2.id)?.decision).toBe('accepted')
+        expect(h.store.taskHandoffs.get(v1.id)?.decision).toBe('rejected')
+        expect(h.store.taskHandoffs.get(v1.id)?.decisionNote).toBe('后续再说')
+
+        // Duplicate accept and reject on already-accepted v2 are both rejected with 409.
+        const dupAccept = await h.apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+        expect(dupAccept.status).toBe(409)
+        expect(await dupAccept.json()).toMatchObject({
+            code: 'handoff_already_decided',
+            decision: 'accepted',
+            version: 2
+        })
+        const rejectAccepted = await h.apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '反悔了' })
+        })
+        expect(rejectAccepted.status).toBe(409)
+        expect(h.sentMessages).toHaveLength(1)
+        expect(h.store.taskHandoffs.get(v2.id)?.decision).toBe('accepted')
+
+        // GET /tasks/:id/handoffs still returns full history (v2 accepted + v1 rejected with note).
+        const historyRes = await h.apiApp.request(`/tasks/${task.id}/handoffs`)
+        expect(historyRes.status).toBe(200)
+        const historyBody = await historyRes.json() as { handoffs: Array<{ version: number; decision: string | null; decisionNote: string | null }> }
+        expect(historyBody.handoffs.map((item) => [item.version, item.decision, item.decisionNote])).toEqual([
+            [2, 'accepted', null],
+            [1, 'rejected', '后续再说']
+        ])
+    })
+
+    it('preserves a rejected handoff decision when merging an open PR directly, while upgrading accepted to merged', async () => {
+        const h = buildHarness({ deployRepoMatch: false })
+        const pull: TaskPullRequest = {
+            url: 'https://github.com/ykz9527/dugong/pull/88',
+            number: 88,
+            state: 'open',
+            title: 'PR with rejected handoff',
+            headBranch: 'feat/pr-88',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: 'ccccccc3333'
+        }
+        const { task: rejectedTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-pr-rej', pull)
+        const rejHandoff = h.store.taskHandoffs.create({ taskId: rejectedTask.id, changes: ['v1'], checks: [], evidence: [] })
+        h.store.taskHandoffs.decide(rejHandoff.id, 'rejected', '先别合并旧版')
+
+        const mergeRejectedRes = await h.apiApp.request(`/tasks/${rejectedTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(mergeRejectedRes.status).toBe(200)
+        expect(h.store.taskHandoffs.get(rejHandoff.id)?.decision).toBe('rejected')
+        expect(h.store.taskHandoffs.get(rejHandoff.id)?.decisionNote).toBe('先别合并旧版')
+        expect(h.store.tasks.get(rejectedTask.id)?.column).toBe('done')
+
+        // Merging a PR whose handoff was accepted-only still upgrades decision from accepted -> merged.
+        const { task: acceptedTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-pr-acc', { ...pull, number: 89 })
+        const accHandoff = h.store.taskHandoffs.create({ taskId: acceptedTask.id, changes: ['v1'], checks: [], evidence: [] })
+        const accRes = await h.apiApp.request(`/tasks/${acceptedTask.id}/handoff/accept`, { method: 'POST' })
+        expect(accRes.status).toBe(200)
+        expect(h.store.taskHandoffs.get(accHandoff.id)?.decision).toBe('accepted')
+
+        const mergeAcceptedRes = await h.apiApp.request(`/tasks/${acceptedTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(mergeAcceptedRes.status).toBe(200)
+        expect(h.store.taskHandoffs.get(accHandoff.id)?.decision).toBe('merged')
+    })
 })
