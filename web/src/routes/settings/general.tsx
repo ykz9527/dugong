@@ -304,7 +304,7 @@ export default function SettingsGeneralPage() {
                                     ))}
                                 </SelectControl>
                             ) : null}
-                            {pickerMachine ? (
+                            {pickerMachine && (isAdmin || pickerRoots.length > 0 || myPaths.length > 0) ? (
                                 <Button
                                     type="button"
                                     size="sm"
@@ -321,8 +321,8 @@ export default function SettingsGeneralPage() {
                             <DirectoryPicker
                                 api={api}
                                 machineId={pickerMachine.id}
-                                roots={pickerRoots}
-                                initialPath={pickerRoots[0] || pickerMachine.metadata?.homeDir || '/'}
+                                roots={!isAdmin && pickerRoots.length === 0 ? myPaths : pickerRoots}
+                                initialPath={pickerRoots[0] || myPaths[0] || pickerMachine.metadata?.homeDir || '/'}
                                 onPick={(picked) => void handleAddPath(picked)}
                                 onClose={() => setPickerOpen(false)}
                             />

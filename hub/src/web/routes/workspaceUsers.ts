@@ -1,6 +1,7 @@
 import {
     CreateWorkspaceUserRequestSchema,
     UpdateWorkspaceUserRequestSchema,
+    normalizeWorkspacePath,
     type WorkspaceUser,
     type WorkspaceUserListResponse,
     type WorkspaceUserResponse
@@ -20,6 +21,16 @@ import { getAuthUser, requireAdmin } from '../middleware/authz'
  * the whole list, because the point is to let a shared hub say "these cards
  * are Kai's, those are Ming's", not to keep the two apart by force.
  */
+
+function isForbiddenMemberSelfPath(rawPath: string): boolean {
+    const normalized = normalizeWorkspacePath(rawPath)
+    if (!normalized) return false
+    // Reject filesystem root (`/`), Windows drive roots (`C:`, `C:/`), and relative paths
+    if (normalized === '/' || /^[a-zA-Z]:\/?$/.test(normalized)) {
+        return true
+    }
+    return !normalized.startsWith('/') && !/^[a-zA-Z]:\//.test(normalized)
+}
 
 export function createWorkspaceUserRoutes(
     store: Store,
@@ -94,6 +105,9 @@ export function createWorkspaceUserRoutes(
 
         if (isMemberSelfEdit && parsed.data.name !== undefined) {
             return c.json({ error: 'Only administrators can change account names' }, 403)
+        }
+        if (isMemberSelfEdit && parsed.data.paths?.some(isForbiddenMemberSelfPath)) {
+            return c.json({ error: 'Workspace paths must be absolute subdirectories (filesystem root is not allowed)' }, 400)
         }
 
         const patch = isMemberSelfEdit

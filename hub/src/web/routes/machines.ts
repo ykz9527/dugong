@@ -204,12 +204,22 @@ export function createMachinesRoutes(
             return c.json({ error: 'Invalid body' }, 400)
         }
         // Members can freely bind multiple workspace directories on their own account,
-        // so directory browsing stays bounded by the runner's workspaceRoots fence
-        // (while spawn/create-directory/tasks remain strictly bounded by assigned paths).
+        // so directory browsing stays bounded by the runner's workspaceRoots fence when
+        // configured, and fails closed to assigned workspace paths when workspaceRoots is empty
+        // (while spawn/create-directory/tasks always remain strictly bounded by assigned paths).
         if (isLockedMember(c)) {
             const machineRoots = machine.metadata?.workspaceRoots ?? []
-            if (machineRoots.length > 0 && !isOwnedByWorkspaceUser([parsed.data.path], machineRoots)) {
-                return c.json({ error: 'Directory is outside machine workspace roots' }, 403)
+            if (machineRoots.length > 0) {
+                if (!isOwnedByWorkspaceUser([parsed.data.path], machineRoots)) {
+                    return c.json({ error: 'Directory is outside machine workspace roots' }, 403)
+                }
+            } else {
+                const store = c.get('store')
+                if (!store) {
+                    return c.json({ error: 'Directory browsing requires configured workspace roots' }, 403)
+                }
+                const workdirDenied = assertWorkdirAccess(c, store, parsed.data.path)
+                if (workdirDenied) return workdirDenied
             }
         }
 

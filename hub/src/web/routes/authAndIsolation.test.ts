@@ -387,6 +387,16 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
         })
         expect(deleteRes.status).toBe(403)
 
+        // Member still cannot bind filesystem root or relative paths
+        for (const badPath of ['/', '/home/..', 'relative/dir']) {
+            const badPathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
+                method: 'PATCH',
+                headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+                body: JSON.stringify({ paths: [badPath] })
+            })
+            expect(badPathRes.status).toBe(400)
+        }
+
         // Member can remove the extra directory again, revoking task visibility
         const removePathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
             method: 'PATCH',
@@ -399,6 +409,83 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             headers: { authorization: `Bearer ${memberToken}` }
         })
         expect(afterRemoveRes.status).toBe(403)
+
+        store.close()
+    })
+
+    it('bounds member machine directory listing to workspaceRoots and fails closed to assigned paths when workspaceRoots is empty', async () => {
+        const { store, jwtSecret, dugongAuth, sseManager, cliApiToken, memberToken } = await setupHarness()
+        const visibility = new VisibilityTracker()
+        const pilot = createPilot(store.workspaceUsers, ['kzz'], (userId) => dugongAuth.isPilotUser(userId))
+
+        const machinesById = new Map<string, {
+            id: string
+            namespace: string
+            active: boolean
+            activeAt: number
+            metadata: { workspaceRoots?: string[] } | null
+        }>([
+            ['m-fenced', { id: 'm-fenced', namespace: 'default', active: true, activeAt: Date.now(), metadata: { workspaceRoots: ['/srv/work'] } }],
+            ['m-empty', { id: 'm-empty', namespace: 'default', active: true, activeAt: Date.now(), metadata: { workspaceRoots: [] } }]
+        ])
+
+        const fakeEngine = {
+            getMachine: (id: string) => machinesById.get(id) ?? null,
+            listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
+        } as unknown as import('../../sync/syncEngine').SyncEngine
+
+        const appWithMachines = createWebApp({
+            getSyncEngine: () => fakeEngine,
+            getTaskOrchestrator: () => null,
+            getTaskReview: () => null,
+            getTaskWorktree: () => null,
+            getSseManager: () => sseManager,
+            getVisibilityTracker: () => visibility,
+            jwtSecret,
+            dugongAuth,
+            store,
+            vapidPublicKey: 'test-vapid',
+            embeddedAssetMap: null,
+            pilot
+        })
+        expect(cliApiToken.length).toBeGreaterThan(0)
+
+        // Machine with workspaceRoots: member can browse inside workspaceRoots, blocked outside
+        const fencedOk = await appWithMachines.request('/api/machines/m-fenced/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/srv/work/project' })
+        })
+        expect(fencedOk.status).toBe(200)
+
+        const fencedDenied = await appWithMachines.request('/api/machines/m-fenced/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/etc' })
+        })
+        expect(fencedDenied.status).toBe(403)
+
+        // Machine with empty workspaceRoots: fails closed to member's own assigned paths
+        const emptyOwnOk = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/home/lee/sub' })
+        })
+        expect(emptyOwnOk.status).toBe(200)
+
+        const emptySysDenied = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/etc' })
+        })
+        expect(emptySysDenied.status).toBe(403)
+
+        const emptyOtherDenied = await appWithMachines.request('/api/machines/m-empty/list-directory', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ path: '/home/kzz' })
+        })
+        expect(emptyOtherDenied.status).toBe(403)
 
         store.close()
     })
