@@ -387,8 +387,8 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
         })
         expect(deleteRes.status).toBe(403)
 
-        // Member still cannot bind filesystem root or relative paths
-        for (const badPath of ['/', '/home/..', 'relative/dir']) {
+        // Member still cannot bind filesystem root, traversal segments, blanks, or relative paths
+        for (const badPath of ['/', '/home/..', '/a/b/../..', '/home/lee/../kzz', '', '   ', 'relative/dir']) {
             const badPathRes = await app.request(`/api/workspace-users/${leeWs.id}`, {
                 method: 'PATCH',
                 headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
@@ -486,6 +486,45 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             body: JSON.stringify({ path: '/home/kzz' })
         })
         expect(emptyOtherDenied.status).toBe(403)
+
+        // When all registered machines declare workspaceRoots, member self-bind is bounded by those roots
+        const fencedOnlyEngine = {
+            getMachine: (id: string) => (id === 'm-fenced' ? machinesById.get('m-fenced') ?? null : null),
+            getMachinesByNamespace: () => [machinesById.get('m-fenced')!],
+            listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
+        } as unknown as import('../../sync/syncEngine').SyncEngine
+
+        const appFencedOnly = createWebApp({
+            getSyncEngine: () => fencedOnlyEngine,
+            getTaskOrchestrator: () => null,
+            getTaskReview: () => null,
+            getTaskWorktree: () => null,
+            getSseManager: () => sseManager,
+            getVisibilityTracker: () => visibility,
+            jwtSecret,
+            dugongAuth,
+            store,
+            vapidPublicKey: 'test-vapid',
+            embeddedAssetMap: null,
+            pilot
+        })
+
+        const leeId = store.workspaceUsers.list('default').find((u) => u.name === 'lee')!.id
+        // Keeping existing path + adding path inside machine workspaceRoots succeeds
+        const insideFenceRes = await appFencedOnly.request(`/api/workspace-users/${leeId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/srv/work/exp'] })
+        })
+        expect(insideFenceRes.status).toBe(200)
+
+        // Adding a path outside configured machine workspaceRoots (e.g. /etc) is rejected with 403
+        const outsideFenceRes = await appFencedOnly.request(`/api/workspace-users/${leeId}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ paths: ['/home/lee', '/etc'] })
+        })
+        expect(outsideFenceRes.status).toBe(403)
 
         store.close()
     })
