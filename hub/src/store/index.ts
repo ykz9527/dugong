@@ -95,7 +95,7 @@ export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
 export { WeixinBotAlreadyBoundError, WeixinStore, formatWeixinDayKey, type StoredWeixinBinding, type StoredWeixinPendingAlert } from './weixinStore'
 
-export const SCHEMA_VERSION: number = 52
+export const SCHEMA_VERSION: number = 53
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -459,6 +459,11 @@ export class Store {
         this.weixin = new WeixinStore(this.db)
     }
 
+    /** Raw bun:sqlite handle shared with embedded Better Auth tables. */
+    get database(): Database {
+        return this.db
+    }
+
     /**
      * Atomically records a CLI prompt-consumption acknowledgement and returns
      * the persisted session activity timestamp. A duplicate or sibling-stamped
@@ -705,6 +710,7 @@ export class Store {
             49: () => this.migrateFromV49ToV50(),
             50: () => this.migrateFromV50ToV51(),
             51: () => this.migrateFromV51ToV52(),
+            52: () => this.migrateFromV52ToV53(),
         })
 
         if (currentVersion === 0) {
@@ -845,6 +851,7 @@ export class Store {
                 platform TEXT NOT NULL,
                 platform_user_id TEXT NOT NULL,
                 namespace TEXT NOT NULL DEFAULT 'default',
+                user_id TEXT,
                 created_at INTEGER NOT NULL,
                 UNIQUE(platform, platform_user_id)
             );
@@ -1584,6 +1591,11 @@ export class Store {
     /** v51->v52: per-user Weixin iLink assistant bindings and alert throttle state. */
     private migrateFromV51ToV52(): void {
         this.db.exec(WEIXIN_SCHEMA_SQL)
+    }
+
+    /** v52->v53: link external channel bindings (`users`) to personal auth accounts. */
+    private migrateFromV52ToV53(): void {
+        this.addColumnIfMissing('users', 'user_id')
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

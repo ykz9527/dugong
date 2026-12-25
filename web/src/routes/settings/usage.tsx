@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { AgentQuotaAccount, AgentQuotaBucket, AgentQuotaCredits, UsageQuotasResponse, UsageSummaryBucket } from '@hapi/protocol/apiTypes'
 import { Button } from '@/components/ui/button'
 import { SettingsPageContent, SettingsRow, SettingsSection, settingsPillClass, settingsRowClass } from '@/components/settings/SettingsPrimitives'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { formatTokens } from '@/lib/formatTokens'
@@ -245,7 +246,8 @@ function UsageBarList(props: { rows: UsageSummaryBucket[]; empty: string }) {
 }
 
 export default function SettingsUsagePage() {
-    const { api } = useAppContext()
+    const { api, token, isAdmin: ctxIsAdmin } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t } = useTranslation()
     const [range, setRange] = useState<UsageRange>('7d')
     const [timeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC')
@@ -255,7 +257,7 @@ export default function SettingsUsagePage() {
             if (!api) throw new Error('API unavailable')
             return await api.getUsageSummary(range, timeZone)
         },
-        enabled: Boolean(api),
+        enabled: Boolean(api) && isAdmin,
         staleTime: 30_000,
         refetchOnWindowFocus: false,
         retry: false
@@ -264,6 +266,16 @@ export default function SettingsUsagePage() {
     const cacheHitRate = query.data && query.data.totals.inputTokens > 0
         ? `${((query.data.totals.cacheReadTokens / query.data.totals.inputTokens) * 100).toFixed(1)}%`
         : '0%'
+
+    if (!isAdmin) {
+        return (
+            <SettingsPageContent>
+                <SettingsSection>
+                    <SettingsRow label={t('console.users.adminOnly')} />
+                </SettingsSection>
+            </SettingsPageContent>
+        )
+    }
 
     return (
         <SettingsPageContent>

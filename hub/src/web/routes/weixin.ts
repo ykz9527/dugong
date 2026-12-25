@@ -9,6 +9,7 @@ import { Hono, type Context } from 'hono'
 import type { Store } from '../../store'
 import type { WeixinService } from '../../weixin/service'
 import type { WebAppEnv } from '../middleware/auth'
+import { resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * Web-plane endpoints for binding and configuring the active workspace user's
@@ -26,12 +27,15 @@ export function createWeixinRoutes(options: {
     const app = new Hono<WebAppEnv>()
 
     const requireUser = (c: Context<WebAppEnv>, id: string | undefined) => {
-        if (!id) return null
-        return store.workspaceUsers.get(id, c.get('namespace'))
+        const resolvedId = resolveCallerWorkspaceUserId(c, id, { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        if (!resolvedId) return null
+        return store.workspaceUsers.get(resolvedId, c.get('namespace'))
     }
 
     app.get('/weixin/binding', (c) => {
         const user = requireUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -58,6 +62,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
         const user = requireUser(c, parsed.data.workspaceUserId)
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -76,6 +81,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: 'Hub is still starting up' }, 503)
         }
         const user = requireUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -102,6 +108,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
         const user = requireUser(c, parsed.data.workspaceUserId)
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -128,6 +135,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
         const user = requireUser(c, parsed.data.workspaceUserId)
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -151,6 +159,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
         const user = requireUser(c, parsed.data.workspaceUserId)
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
@@ -164,6 +173,7 @@ export function createWeixinRoutes(options: {
             return c.json({ error: 'Hub is still starting up' }, 503)
         }
         const user = requireUser(c, c.req.query('workspaceUser'))
+        if (user instanceof Response) return user
         if (!user) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }

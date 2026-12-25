@@ -42,6 +42,7 @@ import type { TaskReviewFailure, TaskReviewService } from '../../sync/taskReview
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
 import { normalizeWorktreePath } from '../../sync/taskWorktreeReaper'
 import type { WebAppEnv } from '../middleware/auth'
+import { assertSessionAccess, assertTaskAccess, assertWorkdirAccess } from '../middleware/authz'
 import { requireMachine, requireSyncEngine } from './guards'
 import { resolveWorkspaceScope, taskInScope, type WorkspaceScope } from './workspaceScope'
 
@@ -158,6 +159,8 @@ function requireTask(
     if (!row) {
         return c.json({ error: 'Task not found' }, 404)
     }
+    const denied = assertTaskAccess(c, store, row)
+    if (denied) return denied
     const task = toTask(row)
     if (!task) {
         return c.json({ error: 'Task row is not readable', code: 'task_corrupt' }, 500)
@@ -412,6 +415,8 @@ export function createTasksRoutes(options: {
         }
 
         const body = parsed.data
+        const workdirDenied = assertWorkdirAccess(c, store, body.workdir)
+        if (workdirDenied) return workdirDenied
         if (body.start && !body.machineId) {
             return c.json({ error: 'start requires a machineId' }, 400)
         }
@@ -491,6 +496,13 @@ export function createTasksRoutes(options: {
         const orchestrator = requireOrchestrator(c, getTaskOrchestrator)
         if (orchestrator instanceof Response) return orchestrator
 
+        const engine = getSyncEngine()
+        const sessionToAdopt = engine?.getSession(parsed.data.sessionId)
+        if (sessionToAdopt) {
+            const sessionDenied = assertSessionAccess(c, store, sessionToAdopt)
+            if (sessionDenied) return sessionDenied
+        }
+
         // The orchestrator owns the adoption rules; this only maps its answer.
         const machineDenial: { response: Response | null } = { response: null }
         const result = orchestrator.adoptSession(parsed.data.sessionId, {
@@ -543,6 +555,10 @@ export function createTasksRoutes(options: {
         }
 
         const body = parsed.data
+        if (body.workdir !== undefined) {
+            const workdirDenied = assertWorkdirAccess(c, store, body.workdir)
+            if (workdirDenied) return workdirDenied
+        }
         if (body.machineId) {
             const denied = checkMachineAccess(c, getSyncEngine, body.machineId)
             if (denied) return denied

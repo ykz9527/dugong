@@ -3,10 +3,12 @@ import { streamSSE } from 'hono/streaming'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import type { SSEManager } from '../../sse/sseManager'
-import type { SyncEngine } from '../../sync/syncEngine'
+import type { Store } from '../../store'
+import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { VisibilityState } from '../../visibility/visibilityTracker'
 import type { VisibilityTracker } from '../../visibility/visibilityTracker'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser, isSessionVisibleToUser, isTaskVisibleToUser } from '../middleware/authz'
 import { compressSseResponse } from '../sseCompression'
 import { requireSession } from './guards'
 
@@ -33,6 +35,52 @@ const visibilitySchema = z.object({
     visibility: z.enum(['visible', 'hidden'])
 })
 
+function isEventVisibleToMember(
+    event: SyncEvent,
+    authUser: NonNullable<ReturnType<typeof getAuthUser>>,
+    store: Store,
+    engine: SyncEngine | null
+): boolean {
+    if ('workspaceUserId' in event && typeof event.workspaceUserId === 'string') {
+        return event.workspaceUserId === authUser.workspaceUserId
+    }
+    if (event.type === 'bug-reports-updated') {
+        return !event.reporterId || event.reporterId === authUser.workspaceUserId
+    }
+    if (event.type === 'task-updated') {
+        const taskData = event.data as { workdir?: string; worktreePath?: string | null } | undefined
+        if (taskData && typeof taskData.workdir === 'string') {
+            return isTaskVisibleToUser(
+                { workdir: taskData.workdir, worktreePath: taskData.worktreePath ?? null },
+                authUser,
+                store
+            )
+        }
+        const stored = store.tasks.get(event.taskId)
+        return stored ? isTaskVisibleToUser(stored, authUser, store) : false
+    }
+    if ('sessionId' in event && typeof event.sessionId === 'string') {
+        const liveSession = engine?.getSession(event.sessionId)
+        if (liveSession) {
+            return isSessionVisibleToUser(liveSession, authUser, store)
+        }
+        const rawData = ('data' in event ? event.data : undefined) as Partial<Session> | undefined
+        if (rawData && rawData.metadata) {
+            return isSessionVisibleToUser(rawData as Session, authUser, store)
+        }
+        const stored = store.sessions.getSession(event.sessionId)
+        if (stored) {
+            return isSessionVisibleToUser(
+                { ...stored, metadata: stored.metadata as Session['metadata'] } as unknown as Session,
+                authUser,
+                store
+            )
+        }
+        return false
+    }
+    return true
+}
+
 export function createEventsRoutes(
     getSseManager: () => SSEManager | null,
     getSyncEngine: () => SyncEngine | null,
@@ -50,9 +98,17 @@ export function createEventsRoutes(
         const all = parseBoolean(query.all)
         const sessionId = parseOptionalId(query.sessionId)
         const machineId = parseOptionalId(query.machineId)
-        // The workspace user the tab is filtered to (none: sees everyone's
-        // work); only used to decide who a toast is for.
-        const workspaceUserId = parseOptionalId(query.workspaceUserId)
+        const authUser = getAuthUser(c)
+        const store = c.get('store')
+        const requestedWorkspaceUserId = parseOptionalId(query.workspaceUserId)
+        // Non-admin members are strictly locked to their own workspaceUserId
+        // and cannot receive other users' private SSE events.
+        const workspaceUserId = authUser && authUser.role !== 'admin'
+            ? authUser.workspaceUserId
+            : requestedWorkspaceUserId
+        const canReceiveEvent = authUser && authUser.role !== 'admin' && store
+            ? (event: SyncEvent) => isEventVisibleToMember(event, authUser, store, getSyncEngine())
+            : undefined
         const omitMessageBodies = query.messages === 'none'
         const subscriptionId = randomUUID()
         const visibility = parseVisibility(query.visibility)
@@ -98,10 +154,12 @@ export function createEventsRoutes(
                 all,
                 sessionId: resolvedSessionId,
                 machineId,
+                authUserId: authUser?.id ?? null,
                 workspaceUserId,
                 omitMessageBodies,
                 visibility,
                 resumeFrom,
+                canReceiveEvent,
                 send: (event, eventId) => stream.writeSSE({ data: JSON.stringify(event), id: eventId }),
                 close: () => stream.abort(),
                 sendHeartbeat: async () => {

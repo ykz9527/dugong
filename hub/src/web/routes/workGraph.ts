@@ -13,6 +13,8 @@ import {
     WorkGraphValidationError
 } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { assertSessionAccess } from '../middleware/authz'
+import type { Session } from '../../sync/syncEngine'
 
 const workGraphBodyLimit = bodyLimit({
     maxSize: WORK_GRAPH_MAX_BODY_BYTES,
@@ -67,6 +69,11 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
         const relatedSessionId = c.req.query('related_session_id')
         if (!relatedSessionId) {
             return c.json({ error: 'related_session_id query parameter is required' }, 400)
+        }
+        const relatedSession = store.sessions.getSession(relatedSessionId)
+        if (relatedSession && relatedSession.namespace === namespace) {
+            const denied = assertSessionAccess(c, store, relatedSession as unknown as Session)
+            if (denied) return denied
         }
         const limitRaw = c.req.query('limit')
         const limit = limitRaw ? Number(limitRaw) : undefined

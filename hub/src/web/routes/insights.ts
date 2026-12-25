@@ -5,6 +5,7 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store } from '../../store'
 import { collectSessionInsights } from '../../sync/dispatchInsights'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 
 /** Reading a month of every session takes about a second; the charts are days wide. */
 const CACHE_MS = 5 * 60 * 1000
@@ -31,13 +32,19 @@ export function createInsightsRoutes(store: Store, admins: string[] | null = rea
         } catch {
             return c.json({ error: 'Invalid timeZone' }, 400)
         }
-        const userId = c.req.query('workspaceUser')
-        const user = userId ? store.workspaceUsers.get(userId, namespace) : null
-        if (userId && !user) {
+        const authUser = getAuthUser(c)
+        const requestedUserId = c.req.query('workspaceUser')
+        const effectiveUserId = authUser && authUser.role !== 'admin'
+            ? authUser.workspaceUserId
+            : requestedUserId
+        const user = effectiveUserId ? store.workspaceUsers.get(effectiveUserId, namespace) : null
+        if (effectiveUserId && !user) {
             return c.json({ error: 'Workspace user not found', code: 'workspace_user_not_found' }, 404)
         }
-        const isAdmin = namespace === GIT_HOST_OWNER_NAMESPACE
-            && (admins === null || (user !== null && matchesBugAdmin(user, admins)))
+        const isAdmin = authUser
+            ? authUser.role === 'admin'
+            : namespace === GIT_HOST_OWNER_NAMESPACE
+                && (admins === null || (user !== null && matchesBugAdmin(user, admins)))
 
         const key = `${namespace} ${timeZone}`
         let collected = cache.get(key)

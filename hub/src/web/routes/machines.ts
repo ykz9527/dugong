@@ -14,7 +14,9 @@ import { RPC_TARGET_MISSING_ERROR_CODE } from '@hapi/protocol/rpcMethods'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { TaskWorktreeReaper } from '../../sync/taskWorktreeReaper'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { isOwnedByWorkspaceUser } from '@hapi/protocol'
 import type { WebAppEnv } from '../middleware/auth'
+import { assertWorkdirAccess, getMemberAllowedRoots, requireAdmin } from '../middleware/authz'
 import { requireMachine } from './guards'
 
 /** Longer gone than this, a machine is retired rather than down. */
@@ -44,6 +46,8 @@ export function createMachinesRoutes(
     })
 
     app.get('/machines/worktrees', (c) => {
+        const denied = requireAdmin(c, 'Only administrators can inspect machine worktrees')
+        if (denied) return denied
         const reaper = getTaskWorktreeReaper?.()
         if (!reaper) {
             return c.json({ summaries: [], retainDays: 0 })
@@ -56,6 +60,8 @@ export function createMachinesRoutes(
     })
 
     app.post('/machines/:id/worktrees/cleanup', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can clean up machine worktrees')
+        if (denied) return denied
         const engine = getSyncEngine()
         const reaper = getTaskWorktreeReaper?.()
         if (!engine || !reaper) {
@@ -89,6 +95,8 @@ export function createMachinesRoutes(
     })
 
     app.patch('/machines/:id', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can rename machines')
+        if (denied) return denied
         const engine = getSyncEngine()
         if (!engine) {
             return c.json({ error: 'Not connected' }, 503)
@@ -143,6 +151,11 @@ export function createMachinesRoutes(
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
+        const store = c.get('store')
+        if (store) {
+            const workdirDenied = assertWorkdirAccess(c, store, parsed.data.directory)
+            if (workdirDenied) return workdirDenied
+        }
         if (
             (parsed.data.agent === 'agy' || parsed.data.agent === 'dsh')
             && parsed.data.startingMode
@@ -190,6 +203,11 @@ export function createMachinesRoutes(
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
         }
+        const store = c.get('store')
+        if (store) {
+            const workdirDenied = assertWorkdirAccess(c, store, parsed.data.path)
+            if (workdirDenied) return workdirDenied
+        }
 
         try {
             const result = await engine.listMachineDirectory(machineId, parsed.data.path, parsed.data.includeHidden)
@@ -215,6 +233,11 @@ export function createMachinesRoutes(
         const parsed = MachineCreateDirectoryRequestSchema.safeParse(body)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body' }, 400)
+        }
+        const store = c.get('store')
+        if (store) {
+            const workdirDenied = assertWorkdirAccess(c, store, parsed.data.path)
+            if (workdirDenied) return workdirDenied
         }
 
         try {
@@ -243,7 +266,10 @@ export function createMachinesRoutes(
             return c.json({ error: 'Invalid body' }, 400)
         }
 
+        const store = c.get('store')
+        const allowedRoots = store ? getMemberAllowedRoots(c, store) : null
         const uniquePaths = Array.from(new Set(parsed.data.paths.map((path) => path.trim()).filter(Boolean)))
+            .filter((candidate) => allowedRoots === null || isOwnedByWorkspaceUser([candidate], allowedRoots))
         if (uniquePaths.length === 0) {
             return c.json({ exists: {} })
         }
@@ -470,6 +496,8 @@ export function createMachinesRoutes(
     })
 
     app.post('/machines/:id/restart-runner', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can restart runners')
+        if (denied) return denied
         const engine = getSyncEngine()
         if (!engine) {
             return c.json({ error: 'Not connected' }, 503)

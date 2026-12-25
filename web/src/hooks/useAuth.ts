@@ -1,10 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { AuthUser } from '@hapi/protocol'
 import { ApiClient, ApiError } from '@/api/client'
 import type { AuthResponse } from '@/types/api'
 
 export type AuthSource =
+    | { type: 'session'; token: string; user?: AuthUser }
     | { type: 'telegram'; initData: string }
     | { type: 'accessToken'; token: string }
+
+function toAuthUser(raw: AuthResponse['user'] | null | undefined): AuthUser | null {
+    if (!raw || typeof raw.id !== 'string' || !raw.role || !raw.workspaceUserId) {
+        return null
+    }
+    return {
+        id: raw.id,
+        username: raw.username ?? raw.name ?? raw.id,
+        name: raw.name ?? raw.firstName ?? raw.username ?? raw.id,
+        role: raw.role,
+        pilot: raw.pilot === true,
+        namespace: raw.namespace ?? 'default',
+        workspaceUserId: raw.workspaceUserId,
+        mustChangePassword: raw.mustChangePassword === true
+    }
+}
 
 function decodeJwtExpMs(token: string): number | null {
     const parts = token.split('.')
@@ -26,26 +44,20 @@ function decodeJwtExpMs(token: string): number | null {
     }
 }
 
-function getAuthPayload(source: AuthSource): { initData: string } | { accessToken: string } {
-    if (source.type === 'telegram') {
-        return { initData: source.initData }
-    }
-    return { accessToken: source.token }
-}
-
 function isNotBoundError(error: unknown): boolean {
     return error instanceof ApiError && error.status === 401 && error.code === 'not_bound'
 }
 
+function isPasswordAuthRequiredError(error: unknown): boolean {
+    return error instanceof ApiError && error.status === 403 && error.code === 'password_auth_required'
+}
+
 const ACCESS_TOKEN_PREFIX = 'hapi_access_token::'
 const SESSION_PREFIX = 'dugong_session::'
-// A cached session is only reused with this much life left; the refresh timer
-// below renews it a minute before expiry anyway.
 const SESSION_REUSE_MIN_TTL_MS = 5 * 60_000
 
 type CachedSession = { source: string; token: string; user: AuthResponse['user'] }
 
-/** Which login a cached session came from, without storing the secret twice. */
 function sourceFingerprint(source: AuthSource): string | null {
     if (source.type !== 'accessToken') return null
     let hash = 0x811c9dc5
@@ -55,11 +67,6 @@ function sourceFingerprint(source: AuthSource): string | null {
     return (hash >>> 0).toString(36)
 }
 
-/**
- * The JWT from the last `/api/auth`, kept across page loads. Without it every
- * open waits one full round trip for a fresh JWT before it can ask for any
- * data - about half a second on a phone through the relay.
- */
 function readCachedSession(baseUrl: string, source: AuthSource): CachedSession | null {
     const fingerprint = sourceFingerprint(source)
     if (!fingerprint) return null
@@ -74,12 +81,11 @@ function readCachedSession(baseUrl: string, source: AuthSource): CachedSession |
     }
 }
 
-/** Logout: drop the cached JWT along with the access token it came from. */
 export function clearCachedSession(baseUrl: string): void {
     try {
         localStorage.removeItem(`${SESSION_PREFIX}${baseUrl}`)
     } catch {
-        // Ignore storage errors (private mode, full quota, etc.)
+        // Ignore storage errors
     }
 }
 
@@ -94,7 +100,7 @@ function writeCachedSession(baseUrl: string, source: AuthSource, auth: AuthRespo
             localStorage.removeItem(`${SESSION_PREFIX}${baseUrl}`)
         }
     } catch {
-        // Ignore storage errors (private mode, full quota, etc.)
+        // Ignore storage errors
     }
 }
 
@@ -102,34 +108,63 @@ function rememberAccessToken(baseUrl: string, accessToken: string): void {
     try {
         localStorage.setItem(`${ACCESS_TOKEN_PREFIX}${baseUrl}`, accessToken)
     } catch {
-        // Ignore storage errors (private mode, full quota, etc.)
+        // Ignore storage errors
     }
 }
 
-export function useAuth(authSource: AuthSource | null, baseUrl: string): {
+export function useAuth(
+    authSource: AuthSource | null,
+    baseUrl: string,
+    options?: {
+        onSessionInvalid?: () => void
+        onAuthUserUpdated?: (user: AuthUser) => void
+    }
+): {
     token: string | null
     user: AuthResponse['user'] | null
+    authUser: AuthUser | null
     api: ApiClient | null
     isLoading: boolean
     error: string | null
     needsBinding: boolean
-    bind: (accessToken: string) => Promise<void>
+    bind: (credentials: string | { username: string; password: string }) => Promise<void>
+    updateAuthUser: (user: AuthUser) => void
 } {
     const [token, setToken] = useState<string | null>(null)
     const [user, setUser] = useState<AuthResponse['user'] | null>(null)
+    const [authUser, setAuthUser] = useState<AuthUser | null>(null)
     const [isLoading, setIsLoading] = useState<boolean>(false)
     const [error, setError] = useState<string | null>(null)
     const [needsBinding, setNeedsBinding] = useState<boolean>(false)
     const refreshPromiseRef = useRef<Promise<string | null> | null>(null)
     const tokenRef = useRef<string | null>(null)
     const lastRefreshAttemptRef = useRef<number>(0)
+    const onSessionInvalidRef = useRef(options?.onSessionInvalid)
+    onSessionInvalidRef.current = options?.onSessionInvalid
+    const onAuthUserUpdatedRef = useRef(options?.onAuthUserUpdated)
+    onAuthUserUpdatedRef.current = options?.onAuthUserUpdated
 
-    // Stable reference for auth source to use in effects
     const authSourceRef = useRef(authSource)
     authSourceRef.current = authSource
     tokenRef.current = token
 
-    const refreshAuth = useCallback(async (options?: {
+    const updateAuthUser = useCallback((next: AuthUser) => {
+        setAuthUser(next)
+        setUser({
+            id: next.id,
+            username: next.username,
+            name: next.name,
+            firstName: next.name,
+            role: next.role,
+            pilot: next.pilot,
+            namespace: next.namespace,
+            workspaceUserId: next.workspaceUserId,
+            mustChangePassword: next.mustChangePassword
+        })
+        onAuthUserUpdatedRef.current?.(next)
+    }, [])
+
+    const refreshAuth = useCallback(async (refreshOptions?: {
         minTtlMs?: number
         hardFail?: boolean
         force?: boolean
@@ -140,15 +175,38 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             return null
         }
 
+        // Better Auth bearer session: revalidate against `/api/auth/me` on 401/force.
+        if (currentSource.type === 'session') {
+            if (!refreshOptions?.force) {
+                return currentToken
+            }
+            try {
+                const client = new ApiClient(currentSource.token, { baseUrl })
+                const { user: fresh } = await client.getAuthMe()
+                updateAuthUser(fresh)
+                return currentSource.token
+            } catch (err) {
+                if (err instanceof ApiError && err.status === 401) {
+                    tokenRef.current = null
+                    setToken(null)
+                    setUser(null)
+                    setAuthUser(null)
+                    setError('Session expired. Please sign in again.')
+                    onSessionInvalidRef.current?.()
+                }
+                return null
+            }
+        }
+
         const expMs = currentToken ? decodeJwtExpMs(currentToken) : null
-        const minTtlMs = options?.minTtlMs ?? 0
+        const minTtlMs = refreshOptions?.minTtlMs ?? 0
         const now = Date.now()
         const ttlMs = expMs ? expMs - now : null
         const needsRefreshForTtl = ttlMs !== null && ttlMs <= minTtlMs
-        if (!options?.force && ttlMs !== null && ttlMs > minTtlMs) {
+        if (!refreshOptions?.force && ttlMs !== null && ttlMs > minTtlMs) {
             return currentToken
         }
-        if (!options?.force && !needsRefreshForTtl && now - lastRefreshAttemptRef.current < 15_000) {
+        if (!refreshOptions?.force && !needsRefreshForTtl && now - lastRefreshAttemptRef.current < 15_000) {
             return currentToken
         }
         if (refreshPromiseRef.current) {
@@ -160,29 +218,45 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
 
             try {
                 const client = new ApiClient('', { baseUrl })
-                const auth = await client.authenticate(getAuthPayload(currentSource))
+                const payload = currentSource.type === 'telegram'
+                    ? { initData: currentSource.initData }
+                    : { accessToken: currentSource.token }
+                const auth = await client.authenticate(payload)
                 writeCachedSession(baseUrl, currentSource, auth)
                 tokenRef.current = auth.token
                 setToken(auth.token)
                 setUser(auth.user)
+                setAuthUser(toAuthUser(auth.user))
                 setError(null)
                 setNeedsBinding(false)
                 return auth.token
-            } catch (error) {
-                if (currentSource.type === 'telegram' && isNotBoundError(error)) {
+            } catch (err) {
+                if (currentSource.type === 'telegram' && isNotBoundError(err)) {
                     tokenRef.current = null
                     setToken(null)
                     setUser(null)
+                    setAuthUser(null)
                     setError(null)
                     setNeedsBinding(true)
                     return null
                 }
-                const isExpired = expMs ? Date.now() >= expMs : false
-                if (options?.hardFail || isExpired) {
+                if (isPasswordAuthRequiredError(err)) {
                     writeCachedSession(baseUrl, currentSource, null)
                     tokenRef.current = null
                     setToken(null)
                     setUser(null)
+                    setAuthUser(null)
+                    setError(null)
+                    onSessionInvalidRef.current?.()
+                    return null
+                }
+                const isExpired = expMs ? Date.now() >= expMs : false
+                if (refreshOptions?.hardFail || isExpired) {
+                    writeCachedSession(baseUrl, currentSource, null)
+                    tokenRef.current = null
+                    setToken(null)
+                    setUser(null)
+                    setAuthUser(null)
                     const msg = currentSource.type === 'telegram'
                         ? 'Session expired. Reopen the Mini App from Telegram.'
                         : 'Session expired. Please login again.'
@@ -202,9 +276,9 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
                 refreshPromiseRef.current = null
             }
         }
-    }, [baseUrl])
+    }, [baseUrl, updateAuthUser])
 
-    const bind = useCallback(async (accessToken: string) => {
+    const bind = useCallback(async (credentials: string | { username: string; password: string }) => {
         const currentSource = authSourceRef.current
         if (!currentSource || currentSource.type !== 'telegram') {
             setError('Binding is only supported in Telegram.')
@@ -215,28 +289,26 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         setError(null)
         try {
             const client = new ApiClient('', { baseUrl })
-            const auth = await client.bind({ initData: currentSource.initData, accessToken })
+            const payload = typeof credentials === 'string'
+                ? { initData: currentSource.initData, accessToken: credentials }
+                : { initData: currentSource.initData, username: credentials.username, password: credentials.password }
+            const auth = await client.bind(payload)
             tokenRef.current = auth.token
             setToken(auth.token)
             setUser(auth.user)
+            setAuthUser(toAuthUser(auth.user))
             setNeedsBinding(false)
-            // Persist the CLI access token so Settings → Companion pairing QR
-            // can encode the same long-lived token in the deeplink. The PWA
-            // already does this for browser/CLI logins via useAuthSource.
-            rememberAccessToken(baseUrl, accessToken)
-        } catch (error) {
-            setError(error instanceof Error ? error.message : 'Binding failed')
-            throw error
+            if (typeof credentials === 'string') {
+                rememberAccessToken(baseUrl, credentials)
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : 'Binding failed')
+            throw err
         } finally {
             setIsLoading(false)
         }
     }, [baseUrl])
 
-    // Keep the ApiClient referentially stable across token *refreshes*: the client always reads
-    // the live token via getToken (tokenRef), so it never needs rebuilding when the token value
-    // changes — only when auth presence toggles (login/logout). Rebuilding on every refresh churns
-    // `api`'s identity, which remounts everything keyed on it (VoiceBackendSession `[props.api]`,
-    // GeneratedImageCard `[ctx.api, ...]`) and drives the remount/refetch storm. Issue #927.
     const hasToken = token !== null
     const api = useMemo(() => (
         hasToken
@@ -248,14 +320,13 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             : null
     ), [baseUrl, refreshAuth, hasToken])
 
-    // Declared before the auth effect: on a base URL change this reset must
-    // run first, or it would wipe the cached session the auth effect restores.
     useEffect(() => {
         tokenRef.current = null
         refreshPromiseRef.current = null
         lastRefreshAttemptRef.current = 0
         setToken(null)
         setUser(null)
+        setAuthUser(null)
         setError(null)
         setNeedsBinding(false)
     }, [baseUrl])
@@ -265,18 +336,60 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
 
         async function run() {
             if (!authSource) {
-                // No auth source - waiting for login
+                tokenRef.current = null
+                setToken(null)
+                setUser(null)
+                setAuthUser(null)
                 setNeedsBinding(false)
+                return
+            }
+
+            // Personal Better Auth session token: verify & sync live user profile
+            if (authSource.type === 'session') {
+                if (authSource.user) {
+                    tokenRef.current = authSource.token
+                    setToken(authSource.token)
+                    updateAuthUser(authSource.user)
+                    setError(null)
+                    setNeedsBinding(false)
+                } else {
+                    setIsLoading(true)
+                }
+                try {
+                    const client = new ApiClient(authSource.token, { baseUrl })
+                    const { user: fresh } = await client.getAuthMe()
+                    if (isCancelled) return
+                    tokenRef.current = authSource.token
+                    setToken(authSource.token)
+                    updateAuthUser(fresh)
+                    setError(null)
+                    setNeedsBinding(false)
+                } catch (err) {
+                    if (isCancelled) return
+                    if (err instanceof ApiError && err.status === 401) {
+                        tokenRef.current = null
+                        setToken(null)
+                        setUser(null)
+                        setAuthUser(null)
+                        setError(null)
+                        onSessionInvalidRef.current?.()
+                    } else if (!authSource.user) {
+                        setError(err instanceof Error ? err.message : 'Auth failed')
+                    }
+                } finally {
+                    if (!isCancelled) {
+                        setIsLoading(false)
+                    }
+                }
                 return
             }
 
             const cached = readCachedSession(baseUrl, authSource)
             if (cached) {
-                // A hub that no longer accepts it answers 401, and the
-                // client's onUnauthorized fetches a fresh one.
                 tokenRef.current = cached.token
                 setToken(cached.token)
                 setUser(cached.user)
+                setAuthUser(toAuthUser(cached.user))
                 setError(null)
                 setNeedsBinding(false)
                 return
@@ -286,20 +399,34 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
             setError(null)
             setNeedsBinding(false)
             try {
-                const client = new ApiClient('', { baseUrl }) // temporary for auth call
-                const auth = await client.authenticate(getAuthPayload(authSource))
+                const client = new ApiClient('', { baseUrl })
+                const payload = authSource.type === 'telegram'
+                    ? { initData: authSource.initData }
+                    : { accessToken: authSource.token }
+                const auth = await client.authenticate(payload)
                 if (isCancelled) return
                 writeCachedSession(baseUrl, authSource, auth)
+                tokenRef.current = auth.token
                 setToken(auth.token)
                 setUser(auth.user)
+                setAuthUser(toAuthUser(auth.user))
                 setNeedsBinding(false)
             } catch (e) {
                 if (isCancelled) return
                 if (authSource.type === 'telegram' && isNotBoundError(e)) {
                     setToken(null)
                     setUser(null)
+                    setAuthUser(null)
                     setError(null)
                     setNeedsBinding(true)
+                    return
+                }
+                if (isPasswordAuthRequiredError(e)) {
+                    setToken(null)
+                    setUser(null)
+                    setAuthUser(null)
+                    setError(null)
+                    onSessionInvalidRef.current?.()
                     return
                 }
                 setNeedsBinding(false)
@@ -316,10 +443,10 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         return () => {
             isCancelled = true
         }
-    }, [authSource, baseUrl])
+    }, [authSource, baseUrl, updateAuthUser])
 
     useEffect(() => {
-        if (!token || !authSource) {
+        if (!token || !authSource || authSource.type === 'session') {
             return
         }
 
@@ -358,7 +485,7 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
     }, [authSource, refreshAuth, token])
 
     useEffect(() => {
-        if (!authSource) {
+        if (!authSource || authSource.type === 'session') {
             return
         }
 
@@ -381,5 +508,5 @@ export function useAuth(authSource: AuthSource | null, baseUrl: string): {
         }
     }, [authSource, refreshAuth])
 
-    return { token, user, api, isLoading, error, needsBinding, bind }
+    return { token, user, authUser, api, isLoading, error, needsBinding, bind, updateAuthUser }
 }

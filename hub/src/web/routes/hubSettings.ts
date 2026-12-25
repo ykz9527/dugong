@@ -7,6 +7,7 @@ import {
     type Settings
 } from '../../config/settings'
 import type { WebAppEnv } from '../middleware/auth'
+import { requireAdmin } from '../middleware/authz'
 
 const OWNER_ONLY_ERROR = 'Hub settings are only available to the hub owner'
 
@@ -29,9 +30,8 @@ export function createHubSettingsRoutes(dataDir: string): Hono<WebAppEnv> {
     })
 
     app.put('/hub-settings', async (c) => {
-        if (c.get('namespace') !== 'default') {
-            return c.json({ error: OWNER_ONLY_ERROR }, 403)
-        }
+        const denied = requireAdmin(c, OWNER_ONLY_ERROR)
+        if (denied) return denied
         const json = await c.req.json().catch(() => null)
         const parsed = UpdateHubSettingsRequestSchema.safeParse(json)
         if (!parsed.success) {

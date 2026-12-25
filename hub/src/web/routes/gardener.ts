@@ -14,6 +14,7 @@ import { hydrateGardenerReport, type GardenerService } from '../../gardener/serv
 import type { Pilot } from '../../pilot'
 import { GardenerConfigExistsError, type Store, type StoredWorkspaceUser } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * dugong 2.0 F11 Weekly Gardener routes.
@@ -40,10 +41,15 @@ export function createGardenerRoutes(options: {
 
     const requirePilotUser = (
         c: Context<WebAppEnv>,
-        workspaceUserId: string
+        workspaceUserId: string | undefined
     ): { namespace: string; user: StoredWorkspaceUser } | Response => {
         const namespace = c.get('namespace')
-        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        const resolvedId = resolveCallerWorkspaceUserId(c, workspaceUserId, { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        if (!resolvedId) {
+            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+        }
+        const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
             return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
@@ -51,12 +57,16 @@ export function createGardenerRoutes(options: {
         return { namespace, user }
     }
 
-    app.get('/gardener', (c) => {
-        const workspaceUserId = c.req.query('workspaceUser')?.trim()
-        if (!workspaceUserId) {
-            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+    const assertGardenerOwner = (c: Context<WebAppEnv>, workspaceUserId: string): Response | null => {
+        const authUser = getAuthUser(c)
+        if (authUser && authUser.role !== 'admin' && authUser.workspaceUserId !== workspaceUserId) {
+            return c.json({ error: 'Access denied' }, 403)
         }
-        const ctx = requirePilotUser(c, workspaceUserId)
+        return null
+    }
+
+    app.get('/gardener', (c) => {
+        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const configs = store.gardener.listForUser(ctx.namespace, ctx.user.id)
@@ -106,6 +116,8 @@ export function createGardenerRoutes(options: {
         const namespace = c.get('namespace')
         const config = store.gardener.get(c.req.param('id'), namespace)
         if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
@@ -133,6 +145,8 @@ export function createGardenerRoutes(options: {
         const namespace = c.get('namespace')
         const config = store.gardener.get(c.req.param('id'), namespace)
         if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
@@ -145,6 +159,8 @@ export function createGardenerRoutes(options: {
         const namespace = c.get('namespace')
         const config = store.gardener.get(c.req.param('id'), namespace)
         if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
@@ -162,6 +178,8 @@ export function createGardenerRoutes(options: {
         if (!report) return c.json({ error: 'Gardener report not found' }, 404)
         const config = store.gardener.get(report.configId, namespace)
         if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)

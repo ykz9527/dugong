@@ -4,6 +4,7 @@ import type { Pilot } from '../../pilot'
 import type { Store } from '../../store'
 import { computeTrustSummary, TrustSessionTurnCache } from '../../trust/metrics'
 import type { WebAppEnv } from '../middleware/auth'
+import { resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * dugong 2.0 F12 trust metrics route (`GET /api/trust/summary`).
@@ -20,7 +21,9 @@ export function createTrustRoutes(options: {
     const app = new Hono<WebAppEnv>()
 
     app.get('/trust/summary', async (c) => {
-        const workspaceUserId = c.req.query('workspaceUser')?.trim()
+        const resolvedId = resolveCallerWorkspaceUserId(c, c.req.query('workspaceUser')?.trim(), { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        const workspaceUserId = resolvedId
         if (!workspaceUserId) {
             return c.json({ error: 'workspaceUser query parameter is required' }, 400)
         }

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { z } from 'zod'
 import type { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 
 const subscriptionSchema = z.object({
     endpoint: z.string().min(1),
@@ -36,12 +37,16 @@ export function createPushRoutes(store: Store, vapidPublicKey: string): Hono<Web
         }
 
         const namespace = c.get('namespace')
+        const authUser = getAuthUser(c)
         const { endpoint, keys, workspaceUserId } = parsed.data
+        const effectiveWorkspaceUserId = authUser && authUser.role !== 'admin'
+            ? authUser.workspaceUserId
+            : (workspaceUserId ?? authUser?.workspaceUserId ?? null)
         store.push.addPushSubscription(namespace, {
             endpoint,
             p256dh: keys.p256dh,
             auth: keys.auth,
-            workspaceUserId: workspaceUserId ?? null
+            workspaceUserId: effectiveWorkspaceUserId
         })
 
         return c.json({ ok: true })

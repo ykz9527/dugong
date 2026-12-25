@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { GardenerConfig, GardenerReport, TaskTrigger } from '@hapi/protocol'
 import { readableError } from '@/api/client'
-import { getNamespaceFromToken } from '@/components/settings/SettingsNav'
+import { resolveNamespace } from '@/components/settings/SettingsNav'
 import {
     SettingsPageContent,
     SettingsRow,
@@ -30,14 +30,15 @@ function formatRelativeTime(ts: number | null, neverLabel: string): string {
 }
 
 export default function ConsoleAutomationPage() {
-    const { api, token } = useAppContext()
+    const { api, token, namespace: ctxNamespace } = useAppContext()
+    const namespace = resolveNamespace(ctxNamespace, token)
     const { t } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
     const automationFue = useFue('console-automation')
 
-    const isOwner = getNamespaceFromToken(token) === 'default'
+    const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
 

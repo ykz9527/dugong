@@ -2,6 +2,7 @@ import type { Context } from 'hono'
 import type { Store } from '../../store'
 import type { Machine, Session, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { assertSessionAccess } from '../middleware/authz'
 
 export function requireSyncEngine(
     c: Context<WebAppEnv>,
@@ -41,6 +42,10 @@ export function requireSession(
         const status = access.reason === 'access-denied' ? 403 : 404
         const error = access.reason === 'access-denied' ? 'Session access denied' : 'Session not found'
         return c.json({ error }, status)
+    }
+    const denied = assertSessionAccess(c, options?.store ?? c.get('store'), access.session)
+    if (denied) {
+        return denied
     }
     if (options?.rejectArchivedTask) {
         const archived = rejectArchivedTaskSession(c, options.store, access.sessionId)

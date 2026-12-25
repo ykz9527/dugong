@@ -6,6 +6,7 @@ export interface ConsoleSubTab {
     labelKey: string
     pilotOnly?: boolean
     ownerOnly?: boolean
+    adminOnly?: boolean
 }
 
 export interface ConsoleTab {
@@ -80,7 +81,7 @@ export const consoleTabs: readonly ConsoleTab[] = [
         matchPaths: ['/console/system', '/console/machines', '/console/usage'],
         subTabs: [
             { id: 'machines', path: '/console/machines', labelKey: 'console.system.sub.machines' },
-            { id: 'usage', path: '/console/usage', labelKey: 'console.system.sub.usage', ownerOnly: true },
+            { id: 'usage', path: '/console/usage', labelKey: 'console.system.sub.usage', adminOnly: true },
         ],
     },
 ]

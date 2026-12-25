@@ -25,6 +25,7 @@ const terminalCloseSchema = z.object({
 export type TerminalHandlersDeps = {
     io: SocketServer
     getSession: (sessionId: string) => { active: boolean; namespace: string } | null
+    canAccessSession?: (socket: SocketWithData, sessionId: string) => boolean
     terminalRegistry: TerminalRegistry
     maxTerminalsPerSocket: number
     maxTerminalsPerSession: number
@@ -199,6 +200,10 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
         const session = getSession(sessionId)
         if (!namespace || !session || session.namespace !== namespace || !session.active) {
             emitTerminalError(terminalId, 'Session is inactive or unavailable.')
+            return
+        }
+        if (deps.canAccessSession && !deps.canAccessSession(socket, sessionId)) {
+            emitTerminalError(terminalId, 'Session access denied.')
             return
         }
 
@@ -385,7 +390,13 @@ export function registerTerminalHandlers(socket: SocketWithData, deps: TerminalH
     // view anyway via canViewAgentTerminal, so there is no live viewer to inform.
     const isAuthorizedSession = (sessionId: string): boolean => {
         const session = getSession(sessionId)
-        return Boolean(namespace && session && session.namespace === namespace && session.active)
+        if (!namespace || !session || session.namespace !== namespace || !session.active) {
+            return false
+        }
+        if (deps.canAccessSession && !deps.canAccessSession(socket, sessionId)) {
+            return false
+        }
+        return true
     }
     const tellCliIfNoViewers = (sessionId: string): void => {
         const size = socket.nsp.adapter.rooms.get(agentTerminalRoom(sessionId))?.size ?? 0

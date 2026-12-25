@@ -25,6 +25,7 @@ import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
 import { installConsoleCapture } from './bugReports/logRing'
+import { DugongAuth } from './auth'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
@@ -238,6 +239,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     const store = new Store(config.dbPath)
     const jwtSecret = await getOrCreateJwtSecret()
+    const dugongAuth = new DugongAuth({
+        store,
+        jwtSecret,
+        baseURL: config.publicUrl || `http://localhost:${config.listenPort}`
+    })
+    await dugongAuth.initialize({
+        bugAdmins: readBugAdmins(),
+        pilotUsers: readPilotUsers()
+    })
     const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
     const vapidSubject = process.env.VAPID_SUBJECT ?? 'https://github.com/ykz9527/dugong'
     const pushService = new PushService(vapidKeys, vapidSubject, store)
@@ -248,6 +258,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const socketServer = createSocketServer({
         store,
         jwtSecret,
+        dugongAuth,
         corsOrigins,
         getSession: (sessionId) => {
             if (syncEngine) {
@@ -280,9 +291,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         return goal ? store.taskGoals.leadMarker(goal.id) : null
     })
 
-    const pilot = createPilot(store.workspaceUsers, readPilotUsers())
+    const pilot = createPilot(store.workspaceUsers, readPilotUsers(), (userId) => dugongAuth.isPilotUser(userId))
     if (pilot.enabled) {
-        console.log(`[Hub] dugong 2.0 pilot: ${readPilotUsers().join(', ')}`)
+        const envPilots = readPilotUsers()
+        if (envPilots.length > 0) {
+            console.log(`[Hub] dugong 2.0 pilot (env seed): ${envPilots.join(', ')}`)
+        }
         syncEngine.setPilotHandoffPolicy(({ existingSessionId }) => {
             if (!existingSessionId) return false
             const task = store.tasks.getBySession(existingSessionId)
@@ -773,7 +787,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     const onBugReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
         broadcastBugReportsUpdated(report)
-        void notifyBugReportUpdate(pushService, store, readBugAdmins(), report, update)
+        void notifyBugReportUpdate(pushService, store, readBugAdmins(), report, update, dugongAuth.listActiveAdminUserIds())
         if (update.status === 'queued') void bugFixer?.kick()
     }
     const onForwardedReportUpdated = (report: StoredBugReport, update: BugReportUpdate) => {
@@ -947,7 +961,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         retireTaskSession,
         onTaskChanged: broadcastTaskChanged,
-        notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload),
+        notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload, dugongAuth.listActiveAdminUserIds()),
         sendToTask: sendToFixCard
     }) : null
 
@@ -1042,6 +1056,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
+        dugongAuth,
         store,
         vapidPublicKey: vapidKeys.publicKey,
         socketEngine: socketServer.engine,

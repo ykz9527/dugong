@@ -70,7 +70,8 @@ export async function notifyBugAdmins(
     store: Store,
     push: BugReportPushSender,
     admins: string[] | null,
-    payload: PushPayload
+    payload: PushPayload,
+    dbAdminIds?: readonly string[] | null
 ): Promise<void> {
-    await sendPushToBugAdmins(push, { workspaceUsers: store.workspaceUsers, admins }, payload)
+    await sendPushToBugAdmins(push, { workspaceUsers: store.workspaceUsers, admins, dbAdminIds }, payload)
 }

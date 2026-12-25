@@ -74,11 +74,11 @@ export function getWorkspaceUser(db: Database, id: string, namespace: string): S
 
 export function createWorkspaceUser(
     db: Database,
-    input: { namespace: string; name: string; paths: readonly string[] }
+    input: { id?: string; namespace: string; name: string; paths: readonly string[] }
 ): StoredWorkspaceUser {
     const now = Date.now()
     const row: DbWorkspaceUserRow = {
-        id: randomUUID(),
+        id: input.id ?? randomUUID(),
         namespace: input.namespace,
         name: input.name.trim(),
         paths: JSON.stringify(sanitizeWorkspacePaths(input.paths)),

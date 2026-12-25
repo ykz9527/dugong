@@ -6,9 +6,11 @@ import {
     type WorkspaceUserResponse
 } from '@hapi/protocol'
 import { Hono } from 'hono'
+import type { DugongAuth } from '../../auth'
 import type { Pilot } from '../../pilot'
 import type { Store, StoredWorkspaceUser } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser, requireAdmin } from '../middleware/authz'
 
 /**
  * Workspace users: who works out of which directories.
@@ -22,7 +24,8 @@ import type { WebAppEnv } from '../middleware/auth'
 export function createWorkspaceUserRoutes(
     store: Store,
     pilot: Pilot,
-    onDeleted?: (namespace: string, workspaceUserId: string) => void | Promise<void>
+    onDeleted?: (namespace: string, workspaceUserId: string) => void | Promise<void>,
+    dugongAuth?: DugongAuth
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
 
@@ -37,12 +40,22 @@ export function createWorkspaceUserRoutes(
     })
 
     app.get('/workspace-users', (c) => {
-        const rows = store.workspaceUsers.list(c.get('namespace'))
+        const authUser = getAuthUser(c)
+        const namespace = c.get('namespace')
+        if (authUser && authUser.role !== 'admin') {
+            const self = store.workspaceUsers.get(authUser.workspaceUserId, namespace)
+            const response: WorkspaceUserListResponse = { workspaceUsers: self ? [toWorkspaceUser(self)] : [] }
+            return c.json(response)
+        }
+        const rows = store.workspaceUsers.list(namespace)
         const response: WorkspaceUserListResponse = { workspaceUsers: rows.map(toWorkspaceUser) }
         return c.json(response)
     })
 
     app.post('/workspace-users', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can create workspace users')
+        if (denied) return denied
+
         const body = await c.req.json().catch(() => null)
         const parsed = CreateWorkspaceUserRequestSchema.safeParse(body)
         if (!parsed.success) {
@@ -54,11 +67,15 @@ export function createWorkspaceUserRoutes(
             name: parsed.data.name,
             paths: parsed.data.paths
         })
+        dugongAuth?.ensureAuthUserForWorkspaceUser(row)
         const response: WorkspaceUserResponse = { workspaceUser: toWorkspaceUser(row) }
         return c.json(response, 201)
     })
 
     app.patch('/workspace-users/:id', async (c) => {
+        const denied = requireAdmin(c, 'Only administrators can update workspace users')
+        if (denied) return denied
+
         const body = await c.req.json().catch(() => null)
         const parsed = UpdateWorkspaceUserRequestSchema.safeParse(body)
         if (!parsed.success) {
@@ -73,18 +90,23 @@ export function createWorkspaceUserRoutes(
         if (!row) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
+        dugongAuth?.ensureAuthUserForWorkspaceUser(row)
         const response: WorkspaceUserResponse = { workspaceUser: toWorkspaceUser(row) }
         return c.json(response)
     })
 
     app.delete('/workspace-users/:id', async (c) => {
-        const id = c.req.param('id') ?? ''
+        const denied = requireAdmin(c, 'Only administrators can delete workspace users')
+        if (denied) return denied
+
+        const targetId = c.req.param('id') ?? ''
         const namespace = c.get('namespace')
-        await onDeleted?.(namespace, id)
-        const removed = store.workspaceUsers.delete(id, namespace)
+        await onDeleted?.(namespace, targetId)
+        const removed = store.workspaceUsers.delete(targetId, namespace)
         if (!removed) {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
+        dugongAuth?.removeAuthUserIfPresent(targetId)
         return c.json({ ok: true })
     })
 

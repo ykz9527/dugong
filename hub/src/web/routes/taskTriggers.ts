@@ -17,6 +17,7 @@ import type { Pilot } from '../../pilot'
 import type { Store, StoredWorkspaceUser } from '../../store'
 import { hydrateTriggerEvent, type TaskTriggerService } from '../../sync/taskTriggerService'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * dugong 2.0 F10 external event trigger routes.
@@ -46,13 +47,18 @@ export function createTaskTriggerRoutes(options: {
 
     const requirePilotUser = (
         c: Context<WebAppEnv>,
-        workspaceUserId: string
+        workspaceUserId: string | undefined
     ): { namespace: string; user: StoredWorkspaceUser } | Response => {
         const namespace = c.get('namespace')
         if (!isGitHostOwner(namespace)) {
             return c.json({ error: 'Triggers are only available in the default namespace' }, 403)
         }
-        const user = store.workspaceUsers.get(workspaceUserId, namespace)
+        const resolvedId = resolveCallerWorkspaceUserId(c, workspaceUserId, { strict: true })
+        if (resolvedId instanceof Response) return resolvedId
+        if (!resolvedId) {
+            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+        }
+        const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
             return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
@@ -60,12 +66,16 @@ export function createTaskTriggerRoutes(options: {
         return { namespace, user }
     }
 
-    app.get('/triggers', async (c) => {
-        const workspaceUserId = c.req.query('workspaceUser')?.trim()
-        if (!workspaceUserId) {
-            return c.json({ error: 'workspaceUser query parameter is required' }, 400)
+    const assertTriggerOwner = (c: Context<WebAppEnv>, workspaceUserId: string): Response | null => {
+        const authUser = getAuthUser(c)
+        if (authUser && authUser.role !== 'admin' && authUser.workspaceUserId !== workspaceUserId) {
+            return c.json({ error: 'Access denied' }, 403)
         }
-        const ctx = requirePilotUser(c, workspaceUserId)
+        return null
+    }
+
+    app.get('/triggers', async (c) => {
+        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const triggers = store.taskTriggers.listForUser(ctx.namespace, ctx.user.id)
@@ -143,6 +153,8 @@ export function createTaskTriggerRoutes(options: {
         }
         const trigger = store.taskTriggers.get(c.req.param('id'), namespace)
         if (!trigger) return c.json({ error: 'Trigger not found' }, 404)
+        const ownerDenied = assertTriggerOwner(c, trigger.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
@@ -194,6 +206,8 @@ export function createTaskTriggerRoutes(options: {
         }
         const trigger = store.taskTriggers.get(c.req.param('id'), namespace)
         if (!trigger) return c.json({ error: 'Trigger not found' }, 404)
+        const ownerDenied = assertTriggerOwner(c, trigger.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
@@ -209,6 +223,8 @@ export function createTaskTriggerRoutes(options: {
         }
         const trigger = store.taskTriggers.get(c.req.param('id'), namespace)
         if (!trigger) return c.json({ error: 'Trigger not found' }, 404)
+        const ownerDenied = assertTriggerOwner(c, trigger.workspaceUserId)
+        if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
             return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)

@@ -6,19 +6,11 @@ import type { WorkspaceUserStore } from './store/workspaceUserStore'
 /**
  * Who gets the dugong 2.0 behaviour (`docs/dugong-2.0/README.md`).
  *
- * 2.0 changes how a card moves (PR polling, CI feedback, automatic review,
- * lanes) on a hub other people use every day. Until it has earned its keep,
- * it runs only for the workspace users named in `DUGONG_PILOT_USERS`, and
- * every 2.0 code path asks this object first. Everyone else — and the
- * Everyone view — keeps today's behaviour.
- *
- * Unset means nobody: unlike `DUGONG_BUG_ADMINS`, an empty list switches 2.0
- * off rather than opening it to the whole namespace, because the safe default
- * for a behaviour change is "not yet".
- *
- * Only the owner namespace: that is where the git host token and the PR flow
- * live (`isGitHostOwner`), and names are only unique within a namespace.
- * Like the rest of workspace-user scoping this is a lens, not a login.
+ * When embedded user accounts (`auth_user`) are enabled, the per-user `pilot`
+ * toggle in the database is authoritative (seeded from `DUGONG_PILOT_USERS` on
+ * initial migration so existing pilot users keep their access). When no
+ * `auth_user` row exists (e.g. unit tests without auth state), falls back to
+ * the `DUGONG_PILOT_USERS` list.
  */
 export type Pilot = {
     readonly enabled: boolean
@@ -34,12 +26,22 @@ export function readPilotUsers(env: NodeJS.ProcessEnv = process.env): string[] {
         .filter((entry) => entry.length > 0)
 }
 
-export function createPilot(workspaceUsers: Pick<WorkspaceUserStore, 'list'>, entries: readonly string[]): Pilot {
-    const enabled = entries.length > 0
-    const includesUser: Pilot['includesUser'] = (user) =>
-        enabled
-        && user.namespace === GIT_HOST_OWNER_NAMESPACE
-        && (entries.includes(user.id) || entries.includes(user.name))
+export function createPilot(
+    workspaceUsers: Pick<WorkspaceUserStore, 'list'>,
+    entries: readonly string[],
+    isPilotFromDb?: (userId: string) => boolean | null
+): Pilot {
+    const enabled = entries.length > 0 || Boolean(isPilotFromDb)
+    const includesUser: Pilot['includesUser'] = (user) => {
+        if (!enabled || user.namespace !== GIT_HOST_OWNER_NAMESPACE) return false
+        if (isPilotFromDb) {
+            const dbFlag = isPilotFromDb(user.id)
+            if (dbFlag !== null) {
+                return dbFlag
+            }
+        }
+        return entries.includes(user.id) || entries.includes(user.name)
+    }
 
     return {
         enabled,

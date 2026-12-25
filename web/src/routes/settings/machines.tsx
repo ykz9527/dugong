@@ -10,6 +10,7 @@ import type {
 import type { ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { Button } from '@/components/ui/button'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { useTranslation } from '@/lib/use-translation'
 import { formatRelativeTime } from '@/lib/relativeTime'
@@ -857,12 +858,13 @@ function MachineRow(props: {
 
 export default function SettingsMachinesPage() {
     const { t } = useTranslation()
-    const { api } = useAppContext()
+    const { api, token, isAdmin: ctxIsAdmin } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { machines } = useMachines(api, true)
     const { data: worktreesData } = useQuery({
         queryKey: queryKeys.machineWorktrees,
         queryFn: () => api!.getMachineWorktrees(),
-        enabled: Boolean(api?.getMachineWorktrees) && machines.length > 0,
+        enabled: Boolean(api?.getMachineWorktrees) && isAdmin && machines.length > 0,
         staleTime: 30_000,
     })
 

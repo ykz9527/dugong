@@ -24,7 +24,7 @@ export class WorkspaceUserStore {
         return getWorkspaceUser(this.db, id, namespace)
     }
 
-    create(input: { namespace: string; name: string; paths: readonly string[] }): StoredWorkspaceUser {
+    create(input: { id?: string; namespace: string; name: string; paths: readonly string[] }): StoredWorkspaceUser {
         return createWorkspaceUser(this.db, input)
     }
 

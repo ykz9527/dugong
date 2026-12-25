@@ -34,6 +34,7 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import type { Store, StoredBugReport, StoredTask } from '../../store'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
+import { getAuthUser } from '../middleware/authz'
 import { settleDeployedFixTask, type DeployActionResult, type DeployService } from '../../deploy/service'
 import { toDeployRun } from '../../store/deployRunStore'
 
@@ -164,11 +165,17 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
     /** The selected workspace user, if it exists in this namespace. */
     const resolveViewer = (c: Context<WebAppEnv>, workspaceUserId: string | null | undefined) => {
         const namespace = c.get('namespace')
-        const user = workspaceUserId ? store.workspaceUsers.get(workspaceUserId, namespace) : null
-        const isAdmin = namespace === GIT_HOST_OWNER_NAMESPACE && (
-            admins === null
-            || (user !== null && matchesBugAdmin(user, admins))
-        )
+        const authUser = getAuthUser(c)
+        const effectiveUserId = authUser && authUser.role !== 'admin'
+            ? authUser.workspaceUserId
+            : (workspaceUserId ?? authUser?.workspaceUserId ?? null)
+        const user = effectiveUserId ? store.workspaceUsers.get(effectiveUserId, namespace) : null
+        const isAdmin = authUser
+            ? authUser.role === 'admin'
+            : namespace === GIT_HOST_OWNER_NAMESPACE && (
+                admins === null
+                || (user !== null && matchesBugAdmin(user, admins))
+            )
         return { namespace, user, isAdmin }
     }
 
