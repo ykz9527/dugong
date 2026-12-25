@@ -82,19 +82,18 @@ export function createBindRoutes(
             }
         }
 
-        // Legacy access token binding (disabled once personal accounts are active)
-        if (dugongAuth?.hasActivatedUsers()) {
-            return c.json({
-                error: 'Password authentication is enabled. Bind using your username and password.',
-                code: 'password_auth_required'
-            }, 403)
-        }
-
+        // Legacy access token binding (disabled per-namespace once personal accounts are active)
         const parsedToken = parseAccessToken(parsed.data.accessToken)
         if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
             return c.json({ error: 'Invalid access token' }, 401)
         }
         const namespace = parsedToken.namespace
+        if (dugongAuth?.hasActivatedUsers(namespace)) {
+            return c.json({
+                error: 'Password authentication is enabled. Bind using your username and password.',
+                code: 'password_auth_required'
+            }, 403)
+        }
 
         const existingUser = store.users.getUser('telegram', telegramUserId)
         if (existingUser && existingUser.namespace !== namespace) {

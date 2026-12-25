@@ -168,9 +168,6 @@ export function createSocketServer(deps: SocketServerDeps): {
                 next()
                 return
             }
-            if (deps.dugongAuth.hasActivatedUsers()) {
-                return next(new Error('Invalid token'))
-            }
         }
 
         try {
@@ -178,6 +175,9 @@ export function createSocketServer(deps: SocketServerDeps): {
             const parsed = jwtPayloadSchema.safeParse(verified.payload)
             if (!parsed.success) {
                 return next(new Error('Invalid token payload'))
+            }
+            if (deps.dugongAuth?.hasActivatedUsers(parsed.data.ns)) {
+                return next(new Error('Invalid token'))
             }
             socket.data.userId = parsed.data.uid
             socket.data.namespace = parsed.data.ns
@@ -196,13 +196,15 @@ export function createSocketServer(deps: SocketServerDeps): {
                 return deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
             },
             canAccessSession: (sock, sessionId) => {
-                const authUser = sock.data.authUser ?? null
-                if (!authUser || authUser.role === 'admin') {
-                    return true
-                }
                 const session = deps.getSession?.(sessionId) ?? deps.store.sessions.getSession(sessionId)
                 if (!session) return false
-                return isSessionVisibleToUser(session as unknown as import('../sync/syncEngine').Session, authUser, deps.store)
+                const authUser = sock.data.authUser ?? null
+                if (authUser) {
+                    if (session.namespace !== authUser.namespace) return false
+                    if (authUser.role === 'admin') return true
+                    return isSessionVisibleToUser(session as unknown as import('../sync/syncEngine').Session, authUser, deps.store)
+                }
+                return Boolean(sock.data.namespace && session.namespace === sock.data.namespace)
             },
             terminalRegistry,
             maxTerminalsPerSocket,

@@ -204,18 +204,18 @@ export function createAuthRoutes(
             }
         }
 
-        // Access Token authentication (CLI_API_TOKEN) — disabled once user accounts are active
+        // Access Token authentication (CLI_API_TOKEN) — disabled per-namespace once user accounts are active
         if ('accessToken' in parsed.data) {
-            if (dugongAuth?.hasActivatedUsers()) {
-                return c.json({
-                    error: 'Password authentication is enabled. Sign in with username and password.',
-                    code: 'password_auth_required'
-                }, 403)
-            }
             const configuration = getConfiguration()
             const parsedToken = parseAccessToken(parsed.data.accessToken)
             if (!parsedToken || !constantTimeEquals(parsedToken.baseToken, configuration.cliApiToken)) {
                 return c.json({ error: 'Invalid access token' }, 401)
+            }
+            if (dugongAuth?.hasActivatedUsers(parsedToken.namespace)) {
+                return c.json({
+                    error: 'Password authentication is enabled. Sign in with username and password.',
+                    code: 'password_auth_required'
+                }, 403)
             }
             const userId = await getOrCreateOwnerId()
             const namespace = parsedToken.namespace
@@ -261,7 +261,7 @@ export function createAuthRoutes(
             }
         }
 
-        if (dugongAuth?.hasActivatedUsers()) {
+        if (dugongAuth?.hasActivatedUsers(storedUser.namespace)) {
             return c.json({ error: 'not_bound' }, 401)
         }
 

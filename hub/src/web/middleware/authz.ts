@@ -82,7 +82,13 @@ export function isSessionVisibleToUser(
     authUser: AuthUser | null,
     store: Store
 ): boolean {
-    if (!authUser || authUser.role === 'admin') {
+    if (!authUser) {
+        return true
+    }
+    if (session.namespace && session.namespace !== authUser.namespace) {
+        return false
+    }
+    if (authUser.role === 'admin') {
         return true
     }
     const metadata = session.metadata

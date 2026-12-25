@@ -10,6 +10,7 @@ import { createPilot } from '../../pilot'
 import { SSEManager } from '../../sse/sseManager'
 import { Store } from '../../store'
 import { VisibilityTracker } from '../../visibility/visibilityTracker'
+import { isSessionVisibleToUser } from '../middleware/authz'
 import { createWebApp } from '../server'
 
 const tempDirs: string[] = []
@@ -103,22 +104,24 @@ afterAll(() => {
 })
 
 describe('Auth routes, admin RBAC, and strict member isolation', () => {
-    it('blocks legacy CLI_API_TOKEN login and HS256 JWTs once password auth is active', async () => {
-        const { app, jwtSecret, store } = await setupHarness()
+    it('blocks legacy CLI_API_TOKEN login and HS256 JWTs per-namespace once password auth is active', async () => {
+        const { app, jwtSecret, store, dugongAuth, cliApiToken, kzzWs } = await setupHarness()
 
         const statusRes = await app.request('/api/auth/status')
         expect(statusRes.status).toBe(200)
         expect((await statusRes.json() as { mode: string }).mode).toBe('password')
+        expect(dugongAuth.hasActivatedUsers('default')).toBe(true)
+        expect(dugongAuth.hasActivatedUsers('team-b')).toBe(false)
 
-        // Shared token web login is rejected
+        // Shared token web login is rejected in the activated namespace (`default`)
         const legacyLogin = await app.request('/api/auth', {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ accessToken: 'test-shared-cli-token-123456' })
+            body: JSON.stringify({ accessToken: cliApiToken })
         })
         expect(legacyLogin.status).toBe(403)
 
-        // Legacy HS256 JWT is rejected by middleware
+        // Legacy HS256 JWT is rejected by middleware for the activated namespace (`default`)
         const forgedJwt = await new SignJWT({ uid: 1, ns: 'default' })
             .setProtectedHeader({ alg: 'HS256' })
             .setIssuedAt()
@@ -128,6 +131,27 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             headers: { authorization: `Bearer ${forgedJwt}` }
         })
         expect(protectedRes.status).toBe(401)
+
+        // Other namespaces without activated password accounts remain unaffected
+        const tenantLogin = await app.request('/api/auth', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ accessToken: `${cliApiToken}:team-b` })
+        })
+        expect(tenantLogin.status).toBe(200)
+        const tenantPayload = await tenantLogin.json() as { token: string }
+        const tenantTasksRes = await app.request('/api/tasks', {
+            headers: { authorization: `Bearer ${tenantPayload.token}` }
+        })
+        expect(tenantTasksRes.status).toBe(200)
+
+        // Admins are still strictly confined to their own namespace for session visibility
+        const adminUser = dugongAuth.getUserById(kzzWs.id)!
+        expect(isSessionVisibleToUser(
+            { id: 's-other-ns', namespace: 'team-b', active: true, metadata: null } as unknown as import('../../sync/syncEngine').Session,
+            adminUser,
+            store
+        )).toBe(false)
 
         store.close()
     })

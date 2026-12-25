@@ -294,16 +294,24 @@ export class DugongAuth {
         return Boolean(row?.ok)
     }
 
-    /** True once any user has activated a password credential. */
-    hasActivatedUsers(): boolean {
+    /** True once any non-banned user has activated a password credential (optionally scoped to `namespace`). */
+    hasActivatedUsers(namespace?: string): boolean {
         if (!this.hasAuthTables()) return false
-        const row = this.db.prepare(`
-            SELECT 1 AS ok
-            FROM auth_user u
-            INNER JOIN auth_account a ON a.userId = u.id AND a.providerId = 'credential' AND a.password IS NOT NULL
-            WHERE COALESCE(u.banned, 0) = 0
-            LIMIT 1
-        `).get() as { ok: number } | undefined
+        const row = namespace
+            ? this.db.prepare(`
+                SELECT 1 AS ok
+                FROM auth_user u
+                INNER JOIN auth_account a ON a.userId = u.id AND a.providerId = 'credential' AND a.password IS NOT NULL
+                WHERE COALESCE(u.banned, 0) = 0 AND u.namespace = ?
+                LIMIT 1
+            `).get(namespace) as { ok: number } | undefined
+            : this.db.prepare(`
+                SELECT 1 AS ok
+                FROM auth_user u
+                INNER JOIN auth_account a ON a.userId = u.id AND a.providerId = 'credential' AND a.password IS NOT NULL
+                WHERE COALESCE(u.banned, 0) = 0
+                LIMIT 1
+            `).get() as { ok: number } | undefined
         return Boolean(row?.ok)
     }
 

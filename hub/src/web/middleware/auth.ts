@@ -67,11 +67,6 @@ export function createAuthMiddleware(
                 await next()
                 return
             }
-            // Once any password-authenticated user is active, do not accept
-            // legacy shared-token HS256 JWTs.
-            if (dugongAuth.hasActivatedUsers()) {
-                return c.json({ error: 'Invalid or expired session' }, 401)
-            }
         }
 
         try {
@@ -79,6 +74,11 @@ export function createAuthMiddleware(
             const parsed = jwtPayloadSchema.safeParse(verified.payload)
             if (!parsed.success) {
                 return c.json({ error: 'Invalid token payload' }, 401)
+            }
+            // Once password-authenticated users are active in this namespace,
+            // reject legacy shared-token HS256 JWTs for that namespace.
+            if (dugongAuth?.hasActivatedUsers(parsed.data.ns)) {
+                return c.json({ error: 'Invalid or expired session' }, 401)
             }
 
             c.set('userId', parsed.data.uid)

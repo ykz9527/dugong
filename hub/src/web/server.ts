@@ -858,13 +858,15 @@ export async function startWebServer(options: {
                     const authUser = await options.dugongAuth.verifySessionToken(token)
                     if (authUser) {
                         authorized = true
-                    } else if (options.dugongAuth.hasActivatedUsers()) {
-                        return new Response('Invalid token', { status: 401 })
                     }
                 }
                 if (!authorized) {
                     try {
-                        await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                        const verified = await jwtVerify(token, options.jwtSecret, { algorithms: ['HS256'] })
+                        const ns = typeof verified.payload.ns === 'string' ? verified.payload.ns : undefined
+                        if (!ns || options.dugongAuth?.hasActivatedUsers(ns)) {
+                            return new Response('Invalid token', { status: 401 })
+                        }
                     } catch {
                         return new Response('Invalid token', { status: 401 })
                     }
