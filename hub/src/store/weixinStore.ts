@@ -10,6 +10,17 @@ import {
 } from '@hapi/protocol'
 import { safeJsonParse } from './json'
 
+export const WEIXIN_ACTIVE_TURNS_SCHEMA_SQL = `
+    CREATE TABLE IF NOT EXISTS weixin_active_turns (
+        session_id TEXT PRIMARY KEY,
+        binding_id TEXT NOT NULL REFERENCES weixin_bindings(id) ON DELETE CASCADE,
+        after_seq INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_weixin_active_turns_binding
+        ON weixin_active_turns(binding_id, created_at ASC);
+`
+
 export const WEIXIN_SCHEMA_SQL = `
     CREATE TABLE IF NOT EXISTS weixin_bindings (
         id TEXT PRIMARY KEY,
@@ -60,6 +71,7 @@ export const WEIXIN_SCHEMA_SQL = `
     );
     CREATE INDEX IF NOT EXISTS idx_weixin_pending_alerts_binding
         ON weixin_pending_alerts(binding_id, created_at ASC);
+${WEIXIN_ACTIVE_TURNS_SCHEMA_SQL}
 `
 
 export class WeixinBotAlreadyBoundError extends Error {
@@ -99,6 +111,13 @@ export type StoredWeixinPendingAlert = {
     createdAt: number
 }
 
+export type StoredWeixinActiveTurn = {
+    sessionId: string
+    bindingId: string
+    afterSeq: number
+    createdAt: number
+}
+
 type DbWeixinBindingRow = {
     id: string
     namespace: string
@@ -126,6 +145,13 @@ type DbPendingAlertRow = {
     dedupe_key: string
     title: string
     body: string
+    created_at: number
+}
+
+type DbActiveTurnRow = {
+    session_id: string
+    binding_id: string
+    after_seq: number
     created_at: number
 }
 
@@ -473,6 +499,90 @@ export class WeixinStore {
 
     clearPendingAlerts(bindingId: string): void {
         this.db.prepare('DELETE FROM weixin_pending_alerts WHERE binding_id = ?').run(bindingId)
+    }
+
+    deletePendingAlertsByIds(bindingId: string, ids: readonly string[]): number {
+        if (ids.length === 0) return 0
+        const placeholders = ids.map(() => '?').join(', ')
+        const result = this.db.prepare(
+            `DELETE FROM weixin_pending_alerts WHERE binding_id = ? AND id IN (${placeholders})`
+        ).run(bindingId, ...ids)
+        return result.changes
+    }
+
+    // --- Persisted active assistant turns (survive hub restarts) ---
+
+    upsertActiveTurn(turn: StoredWeixinActiveTurn): void {
+        this.db.prepare(`
+            INSERT INTO weixin_active_turns (session_id, binding_id, after_seq, created_at)
+            VALUES (@session_id, @binding_id, @after_seq, @created_at)
+            ON CONFLICT(session_id) DO UPDATE SET
+                binding_id = excluded.binding_id,
+                after_seq = excluded.after_seq,
+                created_at = excluded.created_at
+        `).run({
+            session_id: turn.sessionId,
+            binding_id: turn.bindingId,
+            after_seq: turn.afterSeq,
+            created_at: turn.createdAt
+        })
+    }
+
+    getActiveTurn(sessionId: string): StoredWeixinActiveTurn | null {
+        const row = this.db.prepare(
+            'SELECT * FROM weixin_active_turns WHERE session_id = ? LIMIT 1'
+        ).get(sessionId) as DbActiveTurnRow | undefined
+        return row
+            ? {
+                sessionId: row.session_id,
+                bindingId: row.binding_id,
+                afterSeq: row.after_seq,
+                createdAt: row.created_at
+            }
+            : null
+    }
+
+    listActiveTurns(): StoredWeixinActiveTurn[] {
+        const rows = this.db.prepare(
+            'SELECT * FROM weixin_active_turns ORDER BY created_at ASC'
+        ).all() as DbActiveTurnRow[]
+        return rows.map((row) => ({
+            sessionId: row.session_id,
+            bindingId: row.binding_id,
+            afterSeq: row.after_seq,
+            createdAt: row.created_at
+        }))
+    }
+
+    deleteActiveTurn(
+        sessionId: string,
+        match?: { bindingId: string; afterSeq: number; createdAt: number }
+    ): boolean {
+        if (match) {
+            const result = this.db.prepare(`
+                DELETE FROM weixin_active_turns
+                WHERE session_id = ? AND binding_id = ? AND after_seq = ? AND created_at = ?
+            `).run(sessionId, match.bindingId, match.afterSeq, match.createdAt)
+            return result.changes > 0
+        }
+        const result = this.db.prepare(
+            'DELETE FROM weixin_active_turns WHERE session_id = ?'
+        ).run(sessionId)
+        return result.changes > 0
+    }
+
+    deleteActiveTurnsByBinding(bindingId: string): number {
+        const result = this.db.prepare(
+            'DELETE FROM weixin_active_turns WHERE binding_id = ?'
+        ).run(bindingId)
+        return result.changes
+    }
+
+    deleteExpiredActiveTurns(cutoffCreatedAt: number): number {
+        const result = this.db.prepare(
+            'DELETE FROM weixin_active_turns WHERE created_at <= ?'
+        ).run(cutoffCreatedAt)
+        return result.changes
     }
 
     /** Public safe summary for API responses; never exposes `botToken` or `contextToken`. */

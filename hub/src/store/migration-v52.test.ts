@@ -24,6 +24,7 @@ describe('schema migration v51 to v52', () => {
 
         const raw = new Database(dbPath)
         raw.exec(`
+            DROP TABLE IF EXISTS weixin_active_turns;
             DROP TABLE weixin_pending_alerts;
             DROP TABLE weixin_daily_quota;
             DROP TABLE weixin_alert_dedupe;

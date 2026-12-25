@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import type { SyncEvent } from '@hapi/protocol'
-import { Store } from '../store'
+import type { SyncEvent, TaskPullRequest } from '@hapi/protocol'
+import { formatWeixinDayKey, Store } from '../store'
 import type { AssistantService } from '../sync/assistantService'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import { parseWeixinCommand } from './commands'
@@ -104,6 +104,7 @@ describe('WeixinService end-to-end flows', () => {
     function setupHarness(opts?: {
         fetchFn?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
         now?: () => number
+        turnTimeoutMs?: number
     }) {
         const store = new Store(':memory:')
         cleanups.push(() => store.close())
@@ -215,28 +216,46 @@ describe('WeixinService end-to-end flows', () => {
             if (url.includes('ilink/bot/getconfig')) {
                 return jsonResponse({ ret: 0, typing_ticket: 'ticket-1' })
             }
+            if (url.includes('ilink/bot/getupdates')) {
+                return await new Promise<Response>((resolve, reject) => {
+                    const signal = init?.signal
+                    if (signal?.aborted) {
+                        reject(new DOMException('Aborted', 'AbortError'))
+                        return
+                    }
+                    signal?.addEventListener('abort', () => {
+                        reject(new DOMException('Aborted', 'AbortError'))
+                    }, { once: true })
+                })
+            }
             if (url.includes('ilink/bot/sendtyping') || url.includes('notifystart') || url.includes('notifystop')) {
                 return jsonResponse({ ret: 0 })
             }
             return jsonResponse({ ret: 0 })
         }
 
-        const service = new WeixinService({
-            store,
-            getSyncEngine: () => syncEngine,
-            getAssistantService: () => assistantService,
-            publish: (event) => events.push(event),
-            client: new IlinkClient({ fetchFn: opts?.fetchFn ?? defaultFetch }),
-            now: opts?.now,
-            permissionAlertDelayMs: 15,
-            alertAggregationMs: 15,
-            loginPollTimeoutMs: 500,
-            loginPollSleepMs: 5,
-            generateTerminalQr: async () => '[QR]',
-            log: () => {},
-            logError: () => {}
-        })
-        cleanups.push(() => service.stop())
+        const createService = (serviceOpts?: { now?: () => number; turnTimeoutMs?: number }) => {
+            const instance = new WeixinService({
+                store,
+                getSyncEngine: () => syncEngine,
+                getAssistantService: () => assistantService,
+                publish: (event) => events.push(event),
+                client: new IlinkClient({ fetchFn: opts?.fetchFn ?? defaultFetch }),
+                now: serviceOpts?.now ?? opts?.now,
+                permissionAlertDelayMs: 15,
+                alertAggregationMs: 15,
+                turnTimeoutMs: serviceOpts?.turnTimeoutMs ?? opts?.turnTimeoutMs,
+                loginPollTimeoutMs: 500,
+                loginPollSleepMs: 5,
+                generateTerminalQr: async () => '[QR]',
+                log: () => {},
+                logError: () => {}
+            })
+            cleanups.push(() => instance.stop())
+            return instance
+        }
+
+        const service = createService()
 
         return {
             store,
@@ -250,6 +269,10 @@ describe('WeixinService end-to-end flows', () => {
             sessions,
             assistantSession,
             service,
+            createService,
+            emitToSubscribers: (event: SyncEvent) => {
+                for (const fn of listeners) fn(event)
+            },
             emitSync: (event: SyncEvent) => {
                 service.handleSyncEvent(event)
                 for (const fn of listeners) fn(event)
@@ -574,5 +597,503 @@ describe('WeixinService end-to-end flows', () => {
         expect(res.ok).toBe(false)
         expect(h.store.weixin.getById(binding.id)?.status).toBe('expired')
         expect(h.events.some((e) => e.type === 'weixin-binding-updated' && e.workspaceUserId === h.alice.id)).toBe(true)
+    })
+
+    it('drops recovered or resolved alerts before flush without charging daily quota or dedupe state', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai
+        const h = setupHarness({ now: () => fixedNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-fresh@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-fresh-check',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-fresh', fixedNow)
+        h.store.weixin.updateConfig('default', h.alice.id, {
+            alertTypes: ['blocked', 'permission', 'question', 'review', 'quota']
+        })
+
+        // 1) Task transiently enters blocked and recovers to running within the 30s buffer.
+        const transientTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '短暂阻塞任务',
+            prompt: 'fix transient',
+            workdir: '/work/alice/transient',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(transientTask)
+        const blocked = h.store.tasks.move(transientTask.id, 'default', 'blocked')!
+        h.service.onTaskChanged(blocked)
+        const recovered = h.store.tasks.move(transientTask.id, 'default', 'running')!
+        h.service.onTaskChanged(recovered)
+
+        // 2) Task transiently enters review and moves to done before flush.
+        const reviewTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '已人工收尾任务',
+            prompt: 'review then done',
+            workdir: '/work/alice/review-done',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(reviewTask)
+        const inReview = h.store.tasks.move(reviewTask.id, 'default', 'review')!
+        h.service.onTaskChanged(inReview)
+        const doneTask = h.store.tasks.move(reviewTask.id, 'default', 'done')!
+        h.service.onTaskChanged(doneTask)
+
+        // 3) Permission stuck alert queued, then resolved before aggregation flush.
+        const workerSession: Session = {
+            ...h.assistantSession,
+            id: 'sess-worker-1',
+            metadata: { path: '/work/alice/app', host: '37.1', flavor: 'codex' },
+            agentState: {
+                controlledByUser: false,
+                requests: {
+                    'req-stale': { tool: 'Bash', arguments: { command: 'ls' }, createdAt: fixedNow }
+                }
+            }
+        }
+        h.sessions.set(workerSession.id, workerSession)
+        h.emitSync({ type: 'session-updated', sessionId: workerSession.id, namespace: 'default' })
+        await new Promise((r) => setTimeout(r, 20)) // past permissionAlertDelayMs (15ms), now in alert buffer
+        delete workerSession.agentState!.requests!['req-stale']
+
+        // 4) Open question queued, then answered before aggregation flush.
+        const q = h.store.assistant.createQuestion({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            taskId: null,
+            question: '是否开启缓存？',
+            options: ['开启', '关闭'],
+            chosen: '开启',
+            rationale: '默认开启',
+            rollback: '可随时关闭'
+        })
+        h.emitSync({ type: 'assistant-questions-updated', namespace: 'default', workspaceUserId: h.alice.id })
+        h.store.assistant.closeQuestion(q.id, 'default', 'confirmed', '开启')
+
+        await new Promise((r) => setTimeout(r, 40))
+
+        const dayKey = formatWeixinDayKey(fixedNow, 'Asia/Shanghai')
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.getDailyProactiveCount(binding.id, dayKey)).toBe(0)
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `task:${transientTask.id}:blocked`)).toBeNull()
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `task:${reviewTask.id}:review:review`)).toBeNull()
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, 'perm:sess-worker-1:req-stale')).toBeNull()
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `question:${q.id}`)).toBeNull()
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+
+        // When the same task later becomes genuinely blocked, it must NOT be suppressed by stale dedupe.
+        const blockedAgain = h.store.tasks.move(transientTask.id, 'default', 'blocked')!
+        h.service.onTaskChanged(blockedAgain)
+        await new Promise((r) => setTimeout(r, 40))
+
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('[阻塞] 短暂阻塞任务')
+        expect(h.store.weixin.getDailyProactiveCount(binding.id, dayKey)).toBe(1)
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `task:${transientTask.id}:blocked`)).toBe(fixedNow)
+    })
+
+    it('drops stale offline/quiet-hours alerts on catch-up flush and delivers only still-active ones', async () => {
+        const quietNow = Date.UTC(2026, 11, 25, 16, 0, 0) // 00:00 Asia/Shanghai (inside quiet hours 23:00-08:00)
+        const h = setupHarness({ now: () => quietNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-quiet@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-quiet-check',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-quiet', quietNow)
+
+        const taskRecovered = h.store.tasks.create({
+            namespace: 'default',
+            title: '静默期间已恢复',
+            prompt: 'p1',
+            workdir: '/work/alice/q1',
+            column: 'running',
+            spawn: {}
+        })
+        const taskStillBlocked = h.store.tasks.create({
+            namespace: 'default',
+            title: '静默期间仍阻塞',
+            prompt: 'p2',
+            workdir: '/work/alice/q2',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(taskRecovered)
+        h.service.onTaskChanged(taskStillBlocked)
+        h.service.onTaskChanged(h.store.tasks.move(taskRecovered.id, 'default', 'blocked')!)
+        h.service.onTaskChanged(h.store.tasks.move(taskStillBlocked.id, 'default', 'blocked')!)
+
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(2)
+
+        // First task recovers before user wakes the bot.
+        h.store.tasks.move(taskRecovered.id, 'default', 'running')
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-wake-quiet',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/status' } }]
+        })
+
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+        const catchup = h.sentMessages.find((m) => m.text.includes('离线期间有 1 条未读异常'))
+        expect(catchup).toBeDefined()
+        expect(catchup!.text).toContain('静默期间仍阻塞')
+        expect(catchup!.text).not.toContain('静默期间已恢复')
+
+        // If all pending offline alerts have recovered, catch-up sends no alert message at all.
+        h.store.tasks.move(taskStillBlocked.id, 'default', 'running')
+        h.store.weixin.enqueuePendingAlert(binding.id, {
+            dedupeKey: `task:${taskStillBlocked.id}:blocked`,
+            title: '[阻塞] 静默期间仍阻塞',
+            body: 'old error'
+        }, quietNow)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(1)
+
+        const beforeCount = h.sentMessages.length
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-wake-2',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/help' } }]
+        })
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+        const newMessages = h.sentMessages.slice(beforeCount)
+        expect(newMessages.some((m) => m.text.includes('离线期间'))).toBe(false)
+    })
+
+    it('persists active assistant turns across hub restarts, delivers live post-restart replies, and avoids partial output', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 6, 30, 0)
+        const h = setupHarness({ now: () => nowMs, turnTimeoutMs: 5 * 60_000 })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-restart-live@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-restart-live',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-deploy',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '部署并重启 dugong-local-hub' } }]
+        })
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).not.toBeNull()
+
+        // Assistant writes an intermediate progress message (no ready event yet) right before hub stops.
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: '正在执行部署重启，请稍候…' } }
+        })
+
+        // Simulate hub restart: old service stops (must NOT delete SQLite turn), new service boots.
+        await h.service.stop()
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).not.toBeNull()
+
+        nowMs += 5_000
+        const restarted = h.createService({ now: () => nowMs, turnTimeoutMs: 5 * 60_000 })
+        restarted.start()
+        await new Promise((r) => setTimeout(r, 25))
+
+        // Half-written turn without ready must NOT be delivered prematurely.
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).not.toBeNull()
+
+        // Assistant completes the turn after hub comes back up and emits live ready.
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: 'dugong-local-hub 重启完成，所有检查通过。' } }
+        })
+        const readyMsg = h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'event', data: { type: 'ready' } }
+        })
+        h.emitToSubscribers({
+            type: 'message-received',
+            sessionId: h.assistantSession.id,
+            namespace: 'default',
+            message: {
+                id: readyMsg.id,
+                seq: readyMsg.seq,
+                localId: null,
+                content: readyMsg.content,
+                createdAt: readyMsg.createdAt
+            }
+        })
+        await new Promise((r) => setTimeout(r, 30))
+
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('正在执行部署重启，请稍候…')
+        expect(h.sentMessages[0].text).toContain('dugong-local-hub 重启完成，所有检查通过。')
+        expect(h.sentMessages[0].contextToken).toBe('ctx-deploy')
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).toBeNull()
+
+        // Duplicate ready frame or another restart must never re-send the turn.
+        h.emitToSubscribers({
+            type: 'message-received',
+            sessionId: h.assistantSession.id,
+            namespace: 'default',
+            message: {
+                id: readyMsg.id,
+                seq: readyMsg.seq,
+                localId: null,
+                content: readyMsg.content,
+                createdAt: readyMsg.createdAt
+            }
+        })
+        await restarted.stop()
+        const restartedAgain = h.createService({ now: () => nowMs + 1000, turnTimeoutMs: 5 * 60_000 })
+        restartedAgain.start()
+        await new Promise((r) => setTimeout(r, 25))
+        expect(h.sentMessages.length).toBe(1)
+    })
+
+    it('delivers completed turn on startup recovery when ready happened during restart, respects thinking guard and TTL', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 6, 40, 0)
+        const h = setupHarness({ now: () => nowMs, turnTimeoutMs: 60_000 })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-restart-catchup@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-restart-catchup',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-missed-ready',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '检查部署状态' } }]
+        })
+        await h.service.stop()
+
+        // Assistant finished and persisted reply + ready while hub was restarting.
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: '服务已在线，延迟正常。' } }
+        })
+        h.store.messages.addMessage(h.assistantSession.id, {
+            role: 'agent',
+            content: { type: 'event', data: { type: 'ready' } }
+        })
+
+        // If session is still marked thinking, startup recovery must hold off and wait for live ready.
+        h.assistantSession.thinking = true
+        const thinkingBoot = h.createService({ now: () => nowMs + 2_000, turnTimeoutMs: 60_000 })
+        thinkingBoot.start()
+        await new Promise((r) => setTimeout(r, 25))
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).not.toBeNull()
+        await thinkingBoot.stop()
+
+        // Once session is not thinking, startup recovery delivers the missed terminal reply once and cleans up.
+        h.assistantSession.thinking = false
+        const recoveredBoot = h.createService({ now: () => nowMs + 4_000, turnTimeoutMs: 60_000 })
+        recoveredBoot.start()
+        await new Promise((r) => setTimeout(r, 30))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toBe('服务已在线，延迟正常。')
+        expect(h.sentMessages[0].contextToken).toBe('ctx-missed-ready')
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).toBeNull()
+        await recoveredBoot.stop()
+
+        // Second restart must be strictly idempotent (no duplicate send).
+        const thirdBoot = h.createService({ now: () => nowMs + 6_000, turnTimeoutMs: 60_000 })
+        thirdBoot.start()
+        await new Promise((r) => setTimeout(r, 25))
+        expect(h.sentMessages.length).toBe(1)
+        await thirdBoot.stop()
+
+        // Expired persisted turn past TTL is pruned without delivery.
+        h.store.weixin.upsertActiveTurn({
+            sessionId: h.assistantSession.id,
+            bindingId: binding.id,
+            afterSeq: 0,
+            createdAt: nowMs
+        })
+        const expiredBoot = h.createService({ now: () => nowMs + 120_000, turnTimeoutMs: 60_000 })
+        expiredBoot.start()
+        await new Promise((r) => setTimeout(r, 25))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.store.weixin.getActiveTurn(h.assistantSession.id)).toBeNull()
+    })
+
+    it('sends review alerts for no-handoff, PR-linked, all-green handoff, and issue handoff tasks with round-safe dedupe', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai
+        const h = setupHarness({ now: () => fixedNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-review@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-review-test',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-review', fixedNow)
+
+        // By default `review` is disabled -> no alert.
+        const defaultTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '默认不推审阅',
+            prompt: 'p0',
+            workdir: '/work/alice/r0',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(defaultTask)
+        h.service.onTaskChanged(h.store.tasks.move(defaultTask.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+        expect(h.sentMessages.length).toBe(0)
+
+        // Enable `review` alert type.
+        h.store.weixin.updateConfig('default', h.alice.id, {
+            alertTypes: ['blocked', 'permission', 'question', 'review', 'quota']
+        })
+
+        // 1) No handoff, no PR -> concise default review summary.
+        const plainTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '普通修复任务',
+            prompt: 'p1',
+            workdir: '/work/alice/r1',
+            column: 'running',
+            spawn: {}
+        })
+        const run1 = h.store.tasks.startRun({ taskId: plainTask.id, namespace: 'default', origin: 'user' })
+        expect(run1.outcome).toBe('started')
+        h.service.onTaskChanged(h.store.tasks.get(plainTask.id)!)
+        if (run1.outcome === 'started') {
+            h.store.tasks.finishRun(run1.run.id, { status: 'succeeded', column: 'review' })
+        }
+        const plainReview = h.store.tasks.get(plainTask.id)!
+        h.service.onTaskChanged(plainReview)
+        await new Promise((r) => setTimeout(r, 35))
+
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('【dugong 待审阅提醒】')
+        expect(h.sentMessages[0].text).toContain('[待审阅] 普通修复任务')
+        expect(h.sentMessages[0].text).toContain('任务已完成，进入待审阅')
+
+        // Same run toggling review -> running -> review within cooldown is deduped (no spam).
+        h.service.onTaskChanged(h.store.tasks.move(plainTask.id, 'default', 'running')!)
+        h.service.onTaskChanged(h.store.tasks.move(plainTask.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+        expect(h.sentMessages.length).toBe(1)
+
+        // Round 2 on the same no-handoff task with a new run ID must still notify despite 15m cooldown.
+        const run2 = h.store.tasks.startRun({ taskId: plainTask.id, namespace: 'default', origin: 'followup' })
+        expect(run2.outcome).toBe('started')
+        h.service.onTaskChanged(h.store.tasks.get(plainTask.id)!)
+        const pr: TaskPullRequest = {
+            url: 'https://github.com/ykz9527/dugong/pull/128',
+            number: 128,
+            state: 'open',
+            title: '修复微信通知体验',
+            headBranch: 'fix/weixin',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: fixedNow
+        }
+        h.store.tasks.setPullRequest(plainTask.id, 'default', pr)
+        if (run2.outcome === 'started') {
+            h.store.tasks.finishRun(run2.run.id, { status: 'succeeded', column: 'review' })
+        }
+        h.service.onTaskChanged(h.store.tasks.get(plainTask.id)!)
+        await new Promise((r) => setTimeout(r, 35))
+
+        expect(h.sentMessages.length).toBe(2)
+        expect(h.sentMessages[1].text).toContain('[待审阅] 普通修复任务')
+        expect(h.sentMessages[1].text).toContain('PR #128')
+        expect(h.sentMessages[1].text).toContain('修复微信通知体验')
+
+        // 2) All-green handoff -> notifies with handoff summary and pass check count.
+        const greenTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '全绿交付单任务',
+            prompt: 'p2',
+            workdir: '/work/alice/r2',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(greenTask)
+        h.store.taskHandoffs.create({
+            taskId: greenTask.id,
+            changes: ['补齐单测与状态复核'],
+            checks: [
+                { text: 'bun typecheck', status: 'pass' },
+                { text: 'bun run test', status: 'pass' }
+            ],
+            evidence: []
+        })
+        h.service.onTaskChanged(h.store.tasks.move(greenTask.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+
+        expect(h.sentMessages.length).toBe(3)
+        expect(h.sentMessages[2].text).toContain('[待审阅] 全绿交付单任务')
+        expect(h.sentMessages[2].text).toContain('2 项核验通过')
+        expect(h.sentMessages[2].text).toContain('补齐单测与状态复核')
+
+        // 3) Handoff with fail/question checks -> prioritizes anomaly/question summary.
+        const issueTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '异常交付单任务',
+            prompt: 'p3',
+            workdir: '/work/alice/r3',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(issueTask)
+        h.store.taskHandoffs.create({
+            taskId: issueTask.id,
+            changes: ['调整超时策略'],
+            checks: [
+                { text: '单测通过', status: 'pass' },
+                { text: 'E2E 回归', status: 'fail' },
+                { text: '是否开启默认重试', status: 'question' }
+            ],
+            evidence: []
+        })
+        h.service.onTaskChanged(h.store.tasks.move(issueTask.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+
+        expect(h.sentMessages.length).toBe(4)
+        expect(h.sentMessages[3].text).toContain('[待审阅] 异常交付单任务')
+        expect(h.sentMessages[3].text).toContain('失败：E2E 回归')
+        expect(h.sentMessages[3].text).toContain('待决：是否开启默认重试')
+
+        // 4) Other user's task (Bob) must never alert Alice.
+        const bobTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Bob 专属任务',
+            prompt: 'p4',
+            workdir: '/work/bob/app',
+            column: 'running',
+            spawn: {}
+        })
+        h.service.onTaskChanged(bobTask)
+        h.service.onTaskChanged(h.store.tasks.move(bobTask.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+        expect(h.sentMessages.length).toBe(4)
     })
 })

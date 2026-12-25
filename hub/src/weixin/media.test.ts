@@ -668,32 +668,49 @@ describe('WeixinService rich media inbound & outbound flows', () => {
                 })
                 return jsonResponse({ ret: 0, message_id: `srv-${sentItems.length}` })
             }
+            if (url.includes('ilink/bot/getupdates')) {
+                return await new Promise<Response>((_resolve, reject) => {
+                    const signal = init?.signal
+                    if (signal?.aborted) {
+                        reject(new DOMException('Aborted', 'AbortError'))
+                        return
+                    }
+                    signal?.addEventListener('abort', () => {
+                        reject(new DOMException('Aborted', 'AbortError'))
+                    }, { once: true })
+                })
+            }
             if (url.includes('ilink/bot/getconfig')) {
                 return jsonResponse({ ret: 0, typing_ticket: 'ticket-rich' })
             }
             return jsonResponse({ ret: 0 })
         }
 
-        const service = new WeixinService({
-            store,
-            getSyncEngine: () => syncEngine,
-            getAssistantService: () => assistantService,
-            publish: (event) => events.push(event),
-            client: new IlinkClient({ fetchFn }),
-            generatedMediaHome,
-            generatedMediaRetryDelayMs: 5,
-            mediaTempDir,
-            chunkedUploadThresholdBytes: opts?.chunkedUploadThresholdBytes,
-            maxInboundImageBytes: opts?.maxInboundImageBytes,
-            maxInboundFileBytes: opts?.maxInboundFileBytes,
-            maxOutboundImageBytes: opts?.maxOutboundImageBytes,
-            maxOutboundVideoBytes: opts?.maxOutboundVideoBytes,
-            maxOutboundFileBytes: opts?.maxOutboundFileBytes,
-            maxOutboundMediaPerTurn: opts?.maxOutboundMediaPerTurn,
-            log: (m) => logs.push(m),
-            logError: (m, err) => logs.push(`ERR:${m}:${err instanceof Error ? err.message : String(err ?? '')}`)
-        })
-        cleanups.push(() => service.stop())
+        const createService = () => {
+            const instance = new WeixinService({
+                store,
+                getSyncEngine: () => syncEngine,
+                getAssistantService: () => assistantService,
+                publish: (event) => events.push(event),
+                client: new IlinkClient({ fetchFn }),
+                generatedMediaHome,
+                generatedMediaRetryDelayMs: 5,
+                mediaTempDir,
+                chunkedUploadThresholdBytes: opts?.chunkedUploadThresholdBytes,
+                maxInboundImageBytes: opts?.maxInboundImageBytes,
+                maxInboundFileBytes: opts?.maxInboundFileBytes,
+                maxOutboundImageBytes: opts?.maxOutboundImageBytes,
+                maxOutboundVideoBytes: opts?.maxOutboundVideoBytes,
+                maxOutboundFileBytes: opts?.maxOutboundFileBytes,
+                maxOutboundMediaPerTurn: opts?.maxOutboundMediaPerTurn,
+                log: (m) => logs.push(m),
+                logError: (m, err) => logs.push(`ERR:${m}:${err instanceof Error ? err.message : String(err ?? '')}`)
+            })
+            cleanups.push(() => instance.stop())
+            return instance
+        }
+
+        const service = createService()
 
         const binding = store.weixin.upsertBinding({
             namespace: 'default',
@@ -720,7 +737,8 @@ describe('WeixinService rich media inbound & outbound flows', () => {
             assistantSends,
             singleUploads,
             chunkedUploads,
-            service
+            service,
+            createService
         }
     }
 
@@ -1217,5 +1235,57 @@ describe('WeixinService rich media inbound & outbound flows', () => {
         await new Promise((r) => setTimeout(r, 30))
 
         expect(h.store.weixin.getById(h.binding.id)?.status).toBe('expired')
+    })
+
+    it('recovers and delivers both text and generated media when ready occurs during hub restart', async () => {
+        const h = setupRichHarness()
+        await saveGeneratedMedia(h.generatedMediaHome, 'default', 'restart-shot-1', {
+            bytes: SAMPLE_PNG,
+            mimeType: 'image/png',
+            fileName: 'verify.png'
+        })
+
+        await h.service.handleInboundMessage(h.binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-rich-restart',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '重启后给我发截图' } }]
+        })
+        await h.service.stop()
+
+        h.store.messages.addMessage(h.assistantSessionId, {
+            role: 'agent',
+            content: { type: 'codex', data: { type: 'message', message: '已重启完成，附上验证截图：' } }
+        })
+        h.store.messages.addMessage(h.assistantSessionId, {
+            role: 'agent',
+            content: {
+                type: 'codex',
+                data: { type: 'generated-image', imageId: 'restart-shot-1', fileName: 'verify.png', mimeType: 'image/png' }
+            }
+        })
+        h.store.messages.addMessage(h.assistantSessionId, {
+            role: 'agent',
+            content: { type: 'event', data: { type: 'ready' } }
+        })
+
+        const restarted = h.createService()
+        restarted.start()
+        await new Promise((r) => setTimeout(r, 40))
+
+        expect(h.sentItems.length).toBe(2)
+        expect(h.sentItems[0].item.type).toBe(IlinkMessageItemType.TEXT)
+        expect(h.sentItems[0].item.text_item?.text).toBe('已重启完成，附上验证截图：')
+        expect(h.sentItems[1].item.type).toBe(IlinkMessageItemType.IMAGE)
+        expect(h.sentItems[1].contextToken).toBe('ctx-rich-restart')
+        expect(h.store.weixin.getActiveTurn(h.assistantSessionId)).toBeNull()
+        expect(h.logs.join('\n')).not.toContain('super-secret-bot-token-xyz')
+
+        // Second restart must not duplicate text or media.
+        await restarted.stop()
+        const restartedAgain = h.createService()
+        restartedAgain.start()
+        await new Promise((r) => setTimeout(r, 30))
+        expect(h.sentItems.length).toBe(2)
     })
 })
