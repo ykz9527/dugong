@@ -1041,6 +1041,9 @@ export function useSSE(options: {
             if (event.type === 'assistant-questions-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.assistantQuestions(event.workspaceUserId) })
             }
+            if (event.type === 'weixin-binding-updated') {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.weixinBinding(event.workspaceUserId) })
+            }
             if (event.type === 'goals-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(event.workspaceUserId) })
             }

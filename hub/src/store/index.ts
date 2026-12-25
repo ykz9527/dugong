@@ -28,6 +28,7 @@ import { SkillRepoStore, SKILL_REPO_SCHEMA_SQL } from './skillRepoStore'
 import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectionStore'
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
 import { GardenerStore, GARDENER_SCHEMA_SQL } from './gardenerStore'
+import { WeixinStore, WEIXIN_SCHEMA_SQL } from './weixinStore'
 
 export type {
     NativeDevicePlatform,
@@ -92,8 +93,9 @@ export { TaskCorrectionStore } from './taskCorrectionStore'
 export type { StoredTaskTriggerEvent } from './taskTriggerStore'
 export { TaskTriggerStore } from './taskTriggerStore'
 export { GardenerConfigExistsError, GardenerStore } from './gardenerStore'
+export { WeixinBotAlreadyBoundError, WeixinStore, formatWeixinDayKey, type StoredWeixinBinding, type StoredWeixinPendingAlert } from './weixinStore'
 
-export const SCHEMA_VERSION: number = 51
+export const SCHEMA_VERSION: number = 52
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -126,7 +128,11 @@ const REQUIRED_TABLES = [
     'task_triggers',
     'task_trigger_events',
     'gardener_configs',
-    'gardener_reports'
+    'gardener_reports',
+    'weixin_bindings',
+    'weixin_alert_dedupe',
+    'weixin_daily_quota',
+    'weixin_pending_alerts'
 ] as const
 
 /**
@@ -380,6 +386,7 @@ export class Store {
     readonly taskCorrections: TaskCorrectionStore
     readonly taskTriggers: TaskTriggerStore
     readonly gardener: GardenerStore
+    readonly weixin: WeixinStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -449,6 +456,7 @@ export class Store {
         this.taskCorrections = new TaskCorrectionStore(this.db)
         this.taskTriggers = new TaskTriggerStore(this.db)
         this.gardener = new GardenerStore(this.db)
+        this.weixin = new WeixinStore(this.db)
     }
 
     /**
@@ -696,6 +704,7 @@ export class Store {
             48: () => this.migrateFromV48ToV49(),
             49: () => this.migrateFromV49ToV50(),
             50: () => this.migrateFromV50ToV51(),
+            51: () => this.migrateFromV51ToV52(),
         })
 
         if (currentVersion === 0) {
@@ -979,6 +988,7 @@ export class Store {
         this.db.exec(TASK_CORRECTION_SCHEMA_SQL)
         this.db.exec(TASK_TRIGGER_SCHEMA_SQL)
         this.db.exec(GARDENER_SCHEMA_SQL)
+        this.db.exec(WEIXIN_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
     }
@@ -1569,6 +1579,11 @@ export class Store {
             DROP TABLE IF EXISTS task_goals;
         `)
         this.db.exec(TASK_GOAL_SCHEMA_SQL)
+    }
+
+    /** v51->v52: per-user Weixin iLink assistant bindings and alert throttle state. */
+    private migrateFromV51ToV52(): void {
+        this.db.exec(WEIXIN_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

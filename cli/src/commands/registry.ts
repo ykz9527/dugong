@@ -23,6 +23,7 @@ import { inspectPeerCommand } from './inspectPeer'
 import { sandboxRelayCommand } from './sandboxRelay'
 import { deployRunCommand } from './deployRun'
 import { handoffCommand } from './handoff'
+import { weixinCommand } from './weixin'
 import type { CommandContext, CommandDefinition } from './types'
 
 // Gemini CLI was sunset (Google stopped serving the consumer Gemini CLI on
@@ -66,7 +67,8 @@ const COMMANDS: CommandDefinition[] = [
     inspectPeerCommand,
     sandboxRelayCommand,
     deployRunCommand,
-    handoffCommand
+    handoffCommand,
+    weixinCommand
 ]
 
 const commandMap = new Map<string, CommandDefinition>()

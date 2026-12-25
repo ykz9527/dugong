@@ -14,7 +14,7 @@
 | 06 | [会话文件与 Diff](./references/features/06-session-files-diff.md) | `/sessions/$sessionId/files`、`/sessions/$sessionId/file` | `basic` |
 | 07 | [会话终端](./references/features/07-session-terminal.md) | `/sessions/$sessionId/terminal` | `basic` |
 | 08 | [工作区目录浏览](./references/features/08-workspace-browser.md) | `/browse` | `basic` |
-| 09 | [任务助理面板](./references/features/09-assistant-panel.md) | 顶栏助理按钮（桌面侧栏 / 手机全屏） | `pilot-lanes` |
+| 09 | [任务助理面板](./references/features/09-assistant-panel.md) | 顶栏助理按钮（桌面侧栏 / 手机全屏）、`/settings/weixin` | `pilot-lanes` |
 | 10 | [问题报告弹窗](./references/features/10-bug-report-dialog.md) | 顶栏报告图标 / 会话 `⋯` 菜单 | `basic` |
 | 11 | [问题报告进度与管理员控制台](./references/features/11-settings-bug-reports.md) | 左侧栏「我的反馈」、`/console/reports`、`/settings/bug-reports` | `bug-reports` |
 | 12 | [设置：索引、通用、显示与关于](./references/features/12-settings-general-display.md) | `/settings`、`/settings/general`、`/settings/display`、`/settings/about` | `basic` |

@@ -69,6 +69,9 @@ import type { GoalLead } from '../sync/goalLead'
 import { createCliGoalLeadRoutes } from './routes/cliGoalLead'
 import { createGardenerRoutes } from './routes/gardener'
 import { createGitHostRoutes } from './routes/gitHost'
+import { createWeixinRoutes } from './routes/weixin'
+import { createCliWeixinRoutes } from './routes/cliWeixin'
+import type { WeixinService } from '../weixin/service'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import type { Server as BunServer, ServerWebSocket } from 'bun'
@@ -316,6 +319,7 @@ export function createWebApp(options: {
     getTaskTriggers?: () => TaskTriggerService | null
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
+    getWeixinService?: () => WeixinService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -384,15 +388,24 @@ export function createWebApp(options: {
         return next()
     })
 
+    const publishAndNotify = (event: Parameters<SSEManager['broadcast']>[0]) => {
+        options.getSseManager()?.broadcast(event)
+        options.getWeixinService?.()?.handleSyncEvent(event)
+    }
+
     app.route('/cli', createCliRoutes(options.getSyncEngine))
     app.route('/cli', createCliAssistantRoutes({
         store: options.store,
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
         isReviewing: options.isTaskAutoReviewing,
-        publish: (event) => options.getSseManager()?.broadcast(event),
+        publish: publishAndNotify,
         pilot: options.pilot,
         getGoalLead: options.getGoalLead
+    }))
+    app.route('/cli', createCliWeixinRoutes({
+        store: options.store,
+        getWeixinService: options.getWeixinService ?? (() => null)
     }))
     app.route('/cli', createCliGoalLeadRoutes({ getGoalLead: options.getGoalLead ?? (() => null) }))
     const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
@@ -406,7 +419,7 @@ export function createWebApp(options: {
         dataDir: configuration.dataDir,
         pilot: activePilot,
         isReviewing: options.isTaskAutoReviewing,
-        publish: (event) => options.getSseManager()?.broadcast(event)
+        publish: publishAndNotify
     }))
     app.route('/cli', createCliTaskMemoryRoutes({
         store: options.store,
@@ -456,7 +469,11 @@ export function createWebApp(options: {
     app.route('/api', createMachinesRoutes(options.getSyncEngine, options.getTaskWorktreeReaper))
     app.route('/api', createStorageRoutes(configuration.dbPath))
     app.route('/api', createHubSettingsRoutes(configuration.dataDir))
-    app.route('/api', createUsageRoutes(options.store, options.getSyncEngine))
+    app.route('/api', createUsageRoutes(
+        options.store,
+        options.getSyncEngine,
+        (accountKey, title, detail) => options.getWeixinService?.()?.reportQuotaAlert('default', accountKey, title, detail)
+    ))
     app.route('/api', createInsightsRoutes(options.store))
     app.route('/api', createGithubStarsRoutes())
     app.route('/api', createGitRoutes(options.getSyncEngine))
@@ -493,7 +510,7 @@ export function createWebApp(options: {
         isReviewing: options.isTaskAutoReviewing,
         getFixer: options.bugReports?.getFixer,
         getDeployer: options.bugReports?.getDeployer,
-        publish: (event) => options.getSseManager()?.broadcast(event)
+        publish: publishAndNotify
     }))
     app.route('/api', createTaskGoalRoutes({
         store: options.store,
@@ -505,7 +522,11 @@ export function createWebApp(options: {
         store: options.store,
         getTaskScheduler: options.getTaskScheduler ?? (() => null)
     }))
-    app.route('/api', createWorkspaceUserRoutes(options.store, activePilot))
+    app.route('/api', createWorkspaceUserRoutes(
+        options.store,
+        activePilot,
+        (namespace, workspaceUserId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId)
+    ))
     app.route('/api', createBugReportRoutes({
         store: options.store,
         getSyncEngine: options.getSyncEngine,
@@ -526,8 +547,12 @@ export function createWebApp(options: {
     }))
     app.route('/api', createAssistantRoutes({
         store: options.store,
-        publish: (event) => options.getSseManager()?.broadcast(event),
+        publish: publishAndNotify,
         getAssistantService: options.getAssistantService ?? (() => null)
+    }))
+    app.route('/api', createWeixinRoutes({
+        store: options.store,
+        getWeixinService: options.getWeixinService ?? (() => null)
     }))
     app.route('/api', createCorrectionRoutes({
         store: options.store,
@@ -702,6 +727,7 @@ export async function startWebServer(options: {
     getTaskTriggers?: () => TaskTriggerService | null
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
+    getWeixinService?: () => WeixinService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -730,6 +756,7 @@ export async function startWebServer(options: {
         getTaskTriggers: options.getTaskTriggers,
         getGoalLead: options.getGoalLead,
         getGardenerService: options.getGardenerService,
+        getWeixinService: options.getWeixinService,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,

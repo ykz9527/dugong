@@ -73,6 +73,13 @@ export class AssistantCompaction {
         return true
     }
 
+    /** Non-destructive check for secondary listeners (e.g. Weixin bridge). */
+    isQuietCompactionInFlight(sessionId: string): boolean {
+        if ((this.quietReadies.get(sessionId) ?? 0) > 0) return true
+        const phase = this.state.get(sessionId)?.phase
+        return phase === 'curating' || phase === 'compacting'
+    }
+
     handle(event: SyncEvent): void {
         if (event.type !== 'message-received') return
         const session = this.deps.getSession(event.sessionId)

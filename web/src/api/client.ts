@@ -154,7 +154,12 @@ import type {
     SetAssistantAgentRequest,
     SetAssistantMachineRequest,
     UndoAssistantMemoryRequest,
-    UpdateAssistantMemoryRequest
+    UpdateAssistantMemoryRequest,
+    UpdateWeixinConfigRequest,
+    WeixinBindingResponse,
+    WeixinLoginStartResponse,
+    WeixinLoginStatusResponse,
+    WeixinTestMessageResponse
 } from '@hapi/protocol'
 import type { CancelMessageResponse, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
 import type { TranscriptionMode, TranscriptionProvider, TranscriptionProviderInfo } from '@hapi/protocol/voice'
@@ -2217,6 +2222,57 @@ export class ApiClient {
         return await this.request<GardenerSpawnCardResponse>(`/api/gardener/reports/${encodeURIComponent(reportId)}/spawn-card`, {
             method: 'POST',
             body: JSON.stringify(findingKey ? { findingKey } : {})
+        })
+    }
+
+    // --- Personal assistant Weixin channel -----------------------------
+
+    async getWeixinBinding(workspaceUserId: string): Promise<WeixinBindingResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<WeixinBindingResponse>(`/api/weixin/binding?${params.toString()}`)
+    }
+
+    async startWeixinLogin(workspaceUserId: string, force = false): Promise<WeixinLoginStartResponse> {
+        return await this.request<WeixinLoginStartResponse>('/api/weixin/login/start', {
+            method: 'POST',
+            body: JSON.stringify({ workspaceUserId, force })
+        })
+    }
+
+    async getWeixinLoginStatus(workspaceUserId: string, sessionKey: string): Promise<WeixinLoginStatusResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId, sessionKey })
+        return await this.request<WeixinLoginStatusResponse>(`/api/weixin/login/status?${params.toString()}`)
+    }
+
+    async submitWeixinVerifyCode(
+        workspaceUserId: string,
+        sessionKey: string,
+        verifyCode: string
+    ): Promise<WeixinLoginStatusResponse> {
+        return await this.request<WeixinLoginStatusResponse>('/api/weixin/login/verify', {
+            method: 'POST',
+            body: JSON.stringify({ workspaceUserId, sessionKey, verifyCode })
+        })
+    }
+
+    async updateWeixinConfig(payload: UpdateWeixinConfigRequest): Promise<WeixinBindingResponse> {
+        return await this.request<WeixinBindingResponse>('/api/weixin/config', {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async sendWeixinTestMessage(workspaceUserId: string): Promise<WeixinTestMessageResponse> {
+        return await this.request<WeixinTestMessageResponse>('/api/weixin/test', {
+            method: 'POST',
+            body: JSON.stringify({ workspaceUserId })
+        })
+    }
+
+    async unbindWeixin(workspaceUserId: string): Promise<{ ok: boolean }> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<{ ok: boolean }>(`/api/weixin/binding?${params.toString()}`, {
+            method: 'DELETE'
         })
     }
 }
