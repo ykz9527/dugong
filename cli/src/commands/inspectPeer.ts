@@ -87,9 +87,11 @@ export async function handleInspectPeerCommand(args: string[]): Promise<void> {
         throw new PingPeerError('bad_args', 'missing session id; usage: dugong inspect-peer <session-id>')
     }
 
+    const callerSessionId = process.env.DUGONG_SESSION_ID?.trim() || undefined
     const result = await inspectPeer({
         sessionIdPrefix: parsed.sessionIdPrefix,
-        messageLimit: parsed.messageLimit
+        messageLimit: parsed.messageLimit,
+        callerSessionId
     })
     console.log(formatInspectPeerReport(result))
 }

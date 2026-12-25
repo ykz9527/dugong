@@ -122,27 +122,25 @@ if (!isFile(imagePath)) {
     process.exit(2)
 }
 
-const token = process.env.CLI_API_TOKEN ?? JSON.parse(readFileSync(SETTINGS, 'utf8')).cliApiToken
+const token = (process.env.CLI_API_TOKEN ?? JSON.parse(readFileSync(SETTINGS, 'utf8')).cliApiToken ?? '').trim()
 if (!token) {
     console.error('missing CLI_API_TOKEN env and no cliApiToken in settings')
     process.exit(2)
 }
-const authRes = await fetch(`${DUGONG_HOST}/api/auth`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accessToken: token }),
-})
-if (!authRes.ok) {
-    console.error('auth failed', authRes.status)
-    process.exit(3)
+const hapiSessionId = process.env.DUGONG_SESSION_ID?.trim()
+const authHeaders = {
+    Authorization: `Bearer ${token}`,
+    ...(hapiSessionId ? { 'X-Dugong-Caller-Session-Id': hapiSessionId } : {}),
 }
-const { token: jwt } = await authRes.json()
-const authHeaders = { Authorization: `Bearer ${jwt}` }
 
 async function fetchSessionDetail(sessionId) {
-    const detailRes = await fetch(`${DUGONG_HOST}/api/sessions/${encodeURIComponent(sessionId)}`, {
+    const detailRes = await fetch(`${DUGONG_HOST}/cli/peers/sessions/${encodeURIComponent(sessionId)}`, {
         headers: authHeaders,
     })
+    if (detailRes.status === 401) {
+        console.error('auth failed', detailRes.status)
+        process.exit(3)
+    }
     if (!detailRes.ok) {
         return null
     }
@@ -151,16 +149,19 @@ async function fetchSessionDetail(sessionId) {
 }
 
 async function listSessions() {
-    const sessionsRes = await fetch(`${DUGONG_HOST}/api/sessions?limit=500`, {
+    const sessionsRes = await fetch(`${DUGONG_HOST}/cli/peers/sessions?limit=500`, {
         headers: authHeaders,
     })
+    if (!sessionsRes.ok) {
+        console.error('auth/list failed', sessionsRes.status)
+        process.exit(3)
+    }
     const sessionsBody = await sessionsRes.json()
     return sessionsBody.sessions ?? sessionsBody
 }
 
 let session
 const wantsSelf = !sessionArg || SELF_TOKENS.has(sessionArg)
-const hapiSessionId = process.env.DUGONG_SESSION_ID?.trim()
 
 if (wantsSelf) {
     if (!hapiSessionId) {
@@ -170,10 +171,10 @@ if (wantsSelf) {
         )
         process.exit(4)
     }
-    // Preferred path (#1119): direct GET, no /api/sessions list.
+    // Preferred path (#1119): direct GET, no session list.
     session = await fetchSessionDetail(hapiSessionId)
     if (!session) {
-        console.error(`GET /api/sessions/${hapiSessionId} failed (DUGONG_SESSION_ID set but hub has no such row)`)
+        console.error(`GET /cli/peers/sessions/${hapiSessionId} failed (DUGONG_SESSION_ID set but hub has no such row)`)
         process.exit(4)
     }
 } else {

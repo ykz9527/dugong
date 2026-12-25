@@ -462,13 +462,27 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ accessToken: ctx.token })
         })
-        const jwt = auth.ok ? (await auth.json() as { token?: string }).token : undefined
-        if (!jwt) throw new StepFailure(`/api/auth 返回 ${auth.status}`)
-        for (const path of ['/api/sessions', '/api/tasks']) {
-            const response = await fetch(`${url}${path}`, { headers: { authorization: `Bearer ${jwt}` } })
-            if (!response.ok) throw new StepFailure(`${path} 返回 ${response.status}`)
+        const authBody = await auth.json().catch(() => null) as { token?: string; code?: string } | null
+        if (auth.status === 403 && authBody?.code === 'password_auth_required') {
+            const statusRes = await fetch(`${url}/api/auth/status`)
+            const statusBody = statusRes.ok ? await statusRes.json().catch(() => null) as { mode?: string } | null : null
+            if (statusBody?.mode !== 'password') {
+                throw new StepFailure(`/api/auth/status 返回 ${statusRes.status}`)
+            }
+            const cliSessions = await fetch(`${url}/cli/peers/sessions?limit=1`, {
+                headers: { authorization: `Bearer ${ctx.token}` }
+            })
+            if (!cliSessions.ok) throw new StepFailure(`/cli/peers/sessions 返回 ${cliSessions.status}`)
+            lines.push('/api/auth/status、/cli/peers/sessions 正常')
+        } else {
+            const jwt = auth.ok ? authBody?.token : undefined
+            if (!jwt) throw new StepFailure(`/api/auth 返回 ${auth.status}`)
+            for (const path of ['/api/sessions', '/api/tasks']) {
+                const response = await fetch(`${url}${path}`, { headers: { authorization: `Bearer ${jwt}` } })
+                if (!response.ok) throw new StepFailure(`${path} 返回 ${response.status}`)
+            }
+            lines.push('/api/sessions、/api/tasks 正常')
         }
-        lines.push('/api/sessions、/api/tasks 正常')
 
         const index = await fetch(`${url}/`, { headers: { 'accept-encoding': 'gzip' } })
         const html = index.ok ? await index.text() : ''

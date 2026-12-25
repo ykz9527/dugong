@@ -8,6 +8,7 @@ import type { ApiSessionClient } from '@/api/apiSession'
 import { AwaitedBackgroundTasks } from '@/api/awaitedBackgroundTasks'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 import * as hubSkillLookup from './hubSkillLookup'
+import * as pingPeerMod from '@/modules/pingPeer/pingPeer'
 
 type ToolResult = {
     content?: Array<{ type: string; text?: string }>
@@ -251,6 +252,56 @@ describe('startHappyServer skill_lookup', () => {
             'memory_read',
             'report_progress'
         ])
+    })
+
+    it('forwards callerSessionId on MCP list_peers, inspect_peer, and ping_peer calls', async () => {
+        const listSpy = vi.spyOn(pingPeerMod, 'listPeerSessions').mockResolvedValueOnce([
+            { id: 'sess-1', active: true, updatedAt: 20, metadata: { name: 'Self', flavor: 'codex' } },
+            { id: 'peer-2', active: true, updatedAt: 10, metadata: { name: 'Peer', flavor: 'claude' } }
+        ])
+        const inspectSpy = vi.spyOn(pingPeerMod, 'inspectPeer').mockResolvedValueOnce({
+            sessionId: 'peer-2',
+            name: 'Peer',
+            active: true,
+            thinking: false,
+            flavor: 'claude',
+            path: '/home/lee/proj',
+            lifecycleState: null,
+            updatedAt: 10,
+            messages: []
+        })
+        const pingSpy = vi.spyOn(pingPeerMod, 'pingPeer').mockResolvedValueOnce({
+            sessionId: 'peer-2',
+            name: 'Peer',
+            resumed: false
+        })
+
+        try {
+            const mcp = await connect(false)
+            const listRes = await mcp.callTool({ name: 'list_peers', arguments: { limit: 10 } }) as ToolResult
+            expect(listRes.isError).toBe(false)
+            expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ callerSessionId: 'sess-1' }))
+
+            const inspectRes = await mcp.callTool({ name: 'inspect_peer', arguments: { sessionIdPrefix: 'peer-2', messageLimit: 5 } }) as ToolResult
+            expect(inspectRes.isError).toBe(false)
+            expect(inspectSpy).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-2',
+                messageLimit: 5,
+                callerSessionId: 'sess-1'
+            })
+
+            const pingRes = await mcp.callTool({ name: 'ping_peer', arguments: { sessionIdPrefix: 'peer-2', message: 'hello' } }) as ToolResult
+            expect(pingRes.isError).toBe(false)
+            expect(pingSpy).toHaveBeenCalledWith({
+                sessionIdPrefix: 'peer-2',
+                message: 'hello',
+                callerSessionId: 'sess-1'
+            })
+        } finally {
+            listSpy.mockRestore()
+            inspectSpy.mockRestore()
+            pingSpy.mockRestore()
+        }
     })
 
     it('gives a bug fix card the progress tool and nothing that reads host files or reaches other sessions', async () => {

@@ -693,7 +693,22 @@ export async function runDoctor(options?: {
                     body: JSON.stringify({ accessToken: state.hub.token }),
                     signal: AbortSignal.timeout(3_000)
                 })
-                checks.push(authRes.ok
+                let authVerified = authRes.ok
+                let failDetail = `Hub /api/auth failed with HTTP ${authRes.status} (token mismatch or wrong hub)`
+                if (!authVerified && authRes.status === 403) {
+                    const authBody = await authRes.json().catch(() => null) as { code?: string } | null
+                    if (authBody?.code === 'password_auth_required') {
+                        const cliRes = await fetch(`${state.hub.url}/cli/peers/sessions?limit=1`, {
+                            headers: { authorization: `Bearer ${state.hub.token}` },
+                            signal: AbortSignal.timeout(3_000)
+                        })
+                        authVerified = cliRes.ok
+                        if (!authVerified) {
+                            failDetail = `Hub /cli/peers/sessions failed with HTTP ${cliRes.status} (token mismatch or wrong hub)`
+                        }
+                    }
+                }
+                checks.push(authVerified
                     ? {
                         id: 'hub-health',
                         status: 'pass',
@@ -703,7 +718,7 @@ export async function runDoctor(options?: {
                     : {
                         id: 'hub-health',
                         status: 'fail',
-                        message: `Hub /api/auth failed with HTTP ${authRes.status} (token mismatch or wrong hub)`
+                        message: failDetail
                     })
             }
         } catch (error) {

@@ -33,7 +33,7 @@ ${chalk.bold('Usage:')}
 ${chalk.bold('Notes:')}
   Do not reinvent JWT + curl for peer handoffs. Prefer this command or MCP ping_peer / list_peers.
   Resolves by id prefix (8 chars OK). Same hub token/namespace as this CLI.
-  Inactive sessions are resumed via POST /api/sessions/:id/resume, then messaged.
+  Inactive sessions are resumed via POST /cli/peers/sessions/:id/resume, then messaged.
   When a user cites [title](/sessions/<id>) or Copy-reference
   See session "…" (/sessions/<id>) for context, pass that <id> here.
   On a remote runner, --list needs DUGONG_API_URL set to the runner hub, plus
@@ -139,10 +139,16 @@ function envWaitActiveSecs(): number | undefined {
     return value
 }
 
+function envCallerSessionId(): string | undefined {
+    const raw = process.env.DUGONG_SESSION_ID?.trim()
+    return raw || undefined
+}
+
 async function handleList(): Promise<void> {
     const maxRows = 30
     const sessions = await listPeerSessions({
-        limit: peerListFetchLimit(maxRows)
+        limit: peerListFetchLimit(maxRows),
+        callerSessionId: envCallerSessionId()
     })
     console.log(formatPeerSessionsList(sessions, {
         maxRows,
@@ -180,6 +186,7 @@ export async function handlePingPeerCommand(args: string[]): Promise<void> {
     const result = await pingPeer({
         sessionIdPrefix: parsed.sessionIdPrefix,
         message,
+        callerSessionId: envCallerSessionId(),
         waitActiveSecs: parsed.waitActiveSecs ?? envWaitActiveSecs(),
         onProgress: (line) => console.log(`dugong ping-peer: ${line}`)
     })

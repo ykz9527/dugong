@@ -10,6 +10,7 @@ import { buildHubRequestHeaders } from '@/api/hubExtraHeaders'
 import { readSettings } from '@/persistence'
 import { projectPath } from '@/projectPath'
 import { cursorHapiMcpServerId } from '@/cursor/utils/cursorMcpOverlay'
+import { CLI_CALLER_SESSION_HEADER } from '@/modules/pingPeer/pingPeer'
 
 export type InlineMediaDoctorCheck = {
     ok: boolean
@@ -48,22 +49,28 @@ export function shellSingleQuote(value: string): string {
     return `'${value.replaceAll("'", "'\"'\"'")}'`
 }
 
-async function hubJwt(): Promise<string | null> {
+async function resolveCliApiToken(): Promise<string | null> {
     const settings = await readSettings()
-    const token = process.env.CLI_API_TOKEN ?? settings.cliApiToken
-    if (!token) {
-        return null
-    }
-    const res = await fetch(`${configuration.apiUrl}/api/auth`, {
-        method: 'POST',
-        headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ accessToken: token }),
+    const token = (process.env.CLI_API_TOKEN ?? settings.cliApiToken ?? '').trim()
+    return token || null
+}
+
+function cliPeerHeaders(accessToken: string, callerSessionId?: string): Record<string, string> {
+    const trimmedCaller = callerSessionId?.trim()
+    return buildHubRequestHeaders({
+        Authorization: `Bearer ${accessToken}`,
+        ...(trimmedCaller ? { [CLI_CALLER_SESSION_HEADER]: trimmedCaller } : {})
     })
-    if (!res.ok) {
-        return null
+}
+
+class HubAuthProbeError extends Error {
+    readonly status: number | null
+
+    constructor(message: string, status: number | null = null) {
+        super(message)
+        this.name = 'HubAuthProbeError'
+        this.status = status
     }
-    const body = (await res.json()) as { token?: string }
-    return body.token ?? null
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -86,10 +93,30 @@ export function formatInlineMediaCommand(
     return `cd ${q(scriptDir)} && bun scripts/tooling/dugong-display-image.mjs ${q(sessionPrefix)} ${q(samplePath)} "title"`
 }
 
-export async function collectInlineMediaSessionBridges(jwt: string): Promise<InlineMediaSessionBridge[]> {
-    const listRes = await fetch(`${configuration.apiUrl}/api/sessions?limit=200`, {
-        headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }),
-    })
+export async function collectInlineMediaSessionBridges(
+    accessToken: string,
+    options?: {
+        callerSessionId?: string
+        apiUrl?: string
+        fetchImpl?: typeof fetch
+    }
+): Promise<InlineMediaSessionBridge[]> {
+    const apiUrl = (options?.apiUrl ?? configuration.apiUrl).trim().replace(/\/+$/, '')
+    const fetchImpl = options?.fetchImpl ?? fetch
+    const headers = cliPeerHeaders(accessToken, options?.callerSessionId)
+
+    let listRes: Response
+    try {
+        listRes = await fetchImpl(`${apiUrl}/cli/peers/sessions?limit=200`, { headers })
+    } catch (error) {
+        throw new HubAuthProbeError(
+            error instanceof Error ? error.message : 'hub unreachable',
+            null
+        )
+    }
+    if (listRes.status === 401 || listRes.status === 403) {
+        throw new HubAuthProbeError(`hub auth rejected (${listRes.status})`, listRes.status)
+    }
     if (!listRes.ok) {
         throw new Error(`sessions list failed: ${listRes.status}`)
     }
@@ -104,9 +131,9 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
         const listMeta = asRecord(summary.metadata)
         const listMcp = listMeta && typeof listMeta.hapiMcpUrl === 'string' ? listMeta.hapiMcpUrl : null
 
-        const detailRes = await fetch(
-            `${configuration.apiUrl}/api/sessions/${encodeURIComponent(summary.id)}`,
-            { headers: buildHubRequestHeaders({ Authorization: `Bearer ${jwt}` }) }
+        const detailRes = await fetchImpl(
+            `${apiUrl}/cli/peers/sessions/${encodeURIComponent(summary.id)}`,
+            { headers }
         )
         if (!detailRes.ok) continue
         const detailBody = (await detailRes.json()) as { session?: unknown }
@@ -129,7 +156,11 @@ export async function collectInlineMediaSessionBridges(jwt: string): Promise<Inl
     return bridges
 }
 
-export async function runDoctorInlineMedia(): Promise<number> {
+export async function runDoctorInlineMedia(options?: {
+    fetchImpl?: typeof fetch
+    accessToken?: string | null
+    apiUrl?: string
+}): Promise<number> {
     console.log(chalk.bold.cyan('\n🖼️  dugong inline media doctor\n'))
 
     const checks: InlineMediaDoctorCheck[] = []
@@ -148,7 +179,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
         detail: sdkOk ? 'resolvable from cli or repo root' : 'not found — optional outside source checkout',
     })
 
-    const envSessionId = process.env.DUGONG_SESSION_ID
+    const envSessionId = process.env.DUGONG_SESSION_ID?.trim() || undefined
     if (envSessionId) {
         checks.push({
             ok: true,
@@ -157,16 +188,48 @@ export async function runDoctorInlineMedia(): Promise<number> {
         })
     }
 
-    let jwt: string | null = null
-    try {
-        jwt = await hubJwt()
-    } catch {
-        jwt = null
+    const apiUrl = options?.apiUrl ?? configuration.apiUrl
+    let token: string | null = null
+    if (options && 'accessToken' in options) {
+        token = options.accessToken?.trim() || null
+    } else {
+        try {
+            token = await resolveCliApiToken()
+        } catch {
+            token = null
+        }
     }
+
+    let authOk = false
+    let authDetail = 'CLI_API_TOKEN missing or auth failed'
+    let bridges: InlineMediaSessionBridge[] = []
+    let probeError: string | null = null
+
+    if (token) {
+        try {
+            bridges = await collectInlineMediaSessionBridges(token, {
+                callerSessionId: envSessionId,
+                apiUrl,
+                fetchImpl: options?.fetchImpl,
+            })
+            authOk = true
+            authDetail = apiUrl
+        } catch (error) {
+            if (error instanceof HubAuthProbeError) {
+                authOk = false
+                authDetail = error.message
+            } else {
+                authOk = true
+                authDetail = apiUrl
+                probeError = error instanceof Error ? error.message : String(error)
+            }
+        }
+    }
+
     checks.push({
-        ok: jwt !== null,
+        ok: authOk,
         label: 'Hub auth',
-        detail: jwt ? configuration.apiUrl : 'CLI_API_TOKEN missing or auth failed',
+        detail: authDetail,
     })
 
     for (const check of checks) {
@@ -176,17 +239,13 @@ export async function runDoctorInlineMedia(): Promise<number> {
         console.log(`${mark} ${check.label}: ${chalk.gray(check.detail)}`)
     }
 
-    if (!jwt) {
+    if (!authOk) {
         console.log(chalk.red('\nCannot probe sessions without hub auth.\n'))
         return 1
     }
 
-    let bridges: InlineMediaSessionBridge[] = []
-    try {
-        bridges = await collectInlineMediaSessionBridges(jwt)
-    } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error)
-        console.log(chalk.red(`\n✗ Session probe failed: ${msg}\n`))
+    if (probeError) {
+        console.log(chalk.red(`\n✗ Session probe failed: ${probeError}\n`))
         return 1
     }
 
@@ -247,7 +306,7 @@ export async function runDoctorInlineMedia(): Promise<number> {
     }
 
     // Core health: hub auth + live bridge or session id. Repo shell helper is optional.
-    const ok = jwt !== null && (withBridge.length > 0 || Boolean(envSessionId))
+    const ok = authOk && (withBridge.length > 0 || Boolean(envSessionId))
 
     if (ok) {
         console.log(chalk.green('\n✓ Inline media path available\n'))
