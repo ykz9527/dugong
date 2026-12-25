@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+    CLI_CALLER_SESSION_HEADER,
     PingPeerError,
     exitCodeForPingPeerError,
     pingPeer,
@@ -12,18 +13,23 @@ type MockResponse = {
     data: unknown
 }
 
+type MockRequestConfig = {
+    params?: Record<string, unknown>
+    headers?: Record<string, string>
+}
+
 function createHttpMock(handlers: {
-    post?: (url: string, body?: unknown) => MockResponse | Promise<MockResponse>
-    get?: (url: string, config?: { params?: Record<string, unknown> }) => MockResponse | Promise<MockResponse>
+    post?: (url: string, body?: unknown, config?: MockRequestConfig) => MockResponse | Promise<MockResponse>
+    get?: (url: string, config?: MockRequestConfig) => MockResponse | Promise<MockResponse>
 }) {
     return {
-        post: vi.fn(async (url: string, body?: unknown) => {
+        post: vi.fn(async (url: string, body?: unknown, config?: MockRequestConfig) => {
             if (!handlers.post) {
                 throw new Error(`unexpected POST ${url}`)
             }
-            return handlers.post(url, body)
+            return handlers.post(url, body, config)
         }),
-        get: vi.fn(async (url: string, config?: { params?: Record<string, unknown> }) => {
+        get: vi.fn(async (url: string, config?: MockRequestConfig) => {
             if (!handlers.get) {
                 throw new Error(`unexpected GET ${url}`)
             }
@@ -71,22 +77,21 @@ describe('pingPeer', () => {
         sleepCalls = []
     })
 
-    it('sends to an already-active session without resume', async () => {
+    it('sends to an already-active session via /cli/peers without /api/auth or resume', async () => {
         const sessionId = '05d9f0f2-9273-4137-933c-07459a1146a2'
+        const seenHeaders: Array<Record<string, string> | undefined> = []
         const http = createHttpMock({
-            post: (url, body) => {
-                if (url.endsWith('/api/auth')) {
-                    expect(body).toEqual({ accessToken: 'tok' })
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+            post: (url, body, config) => {
+                seenHeaders.push(config?.headers)
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/messages`)) {
                     expect(body).toEqual({ text: 'hello peer' })
                     return { status: 200, data: { ok: true } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             },
-            get: (url) => {
-                if (url.endsWith('/api/sessions')) {
+            get: (url, config) => {
+                seenHeaders.push(config?.headers)
+                if (url.endsWith('/cli/peers/sessions')) {
                     return {
                         status: 200,
                         data: {
@@ -98,7 +103,7 @@ describe('pingPeer', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     return {
                         status: 200,
                         data: {
@@ -117,6 +122,7 @@ describe('pingPeer', () => {
         const result = await pingPeer({
             sessionIdPrefix: '05d9f0f2',
             message: 'hello peer',
+            callerSessionId: 'caller-sess-1',
             accessToken: 'tok',
             apiUrl: 'http://127.0.0.1:3006',
             http: http as never
@@ -127,7 +133,11 @@ describe('pingPeer', () => {
             name: 'Orchestrator',
             resumed: false
         })
-        expect(http.post).toHaveBeenCalledTimes(2)
+        expect(http.post).toHaveBeenCalledTimes(1)
+        for (const h of seenHeaders) {
+            expect(h?.Authorization).toBe('Bearer tok')
+            expect(h?.[CLI_CALLER_SESSION_HEADER]).toBe('caller-sess-1')
+        }
     })
 
     it('resumes an inactive session, waits for active, then sends', async () => {
@@ -137,20 +147,17 @@ describe('pingPeer', () => {
 
         const http = createHttpMock({
             post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/resume`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/resume`)) {
                     return { status: 200, data: { type: 'success', sessionId, resumed: true } }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/messages`)) {
                     expect(active).toBe(true)
                     return { status: 200, data: { ok: true } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             },
             get: (url) => {
-                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                if (url.endsWith('/cli/peers/sessions') && !url.includes(sessionId)) {
                     return {
                         status: 200,
                         data: {
@@ -162,7 +169,7 @@ describe('pingPeer', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     polls += 1
                     if (polls >= 3) {
                         active = true
@@ -208,14 +215,11 @@ describe('pingPeer', () => {
 
         const http = createHttpMock({
             post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/resume`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/resume`)) {
                     resumeCalls += 1
                     return { status: 200, data: { type: 'success', sessionId, resumed: true } }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/messages`)) {
                     expect(active).toBe(true)
                     expect(resumeCalls).toBe(1)
                     return { status: 200, data: { ok: true } }
@@ -223,7 +227,7 @@ describe('pingPeer', () => {
                 throw new Error(`unexpected POST ${url}`)
             },
             get: (url) => {
-                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                if (url.endsWith('/cli/peers/sessions') && !url.includes(sessionId)) {
                     return {
                         status: 200,
                         data: {
@@ -236,7 +240,7 @@ describe('pingPeer', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     return {
                         status: 200,
                         data: {
@@ -281,17 +285,14 @@ describe('pingPeer', () => {
 
         const http = createHttpMock({
             post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/messages`)) {
                     expect(piSessionId).toBe('pi-ready-1')
                     return { status: 200, data: { ok: true } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             },
             get: (url) => {
-                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                if (url.endsWith('/cli/peers/sessions') && !url.includes(sessionId)) {
                     return {
                         status: 200,
                         data: {
@@ -303,7 +304,7 @@ describe('pingPeer', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     getCount += 1
                     if (getCount >= 2) {
                         piSessionId = 'pi-ready-1'
@@ -341,10 +342,7 @@ describe('pingPeer', () => {
         const sessionId = 'deadbeef-1111-1111-1111-111111111111'
         const http = createHttpMock({
             post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/resume`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/resume`)) {
                     return {
                         status: 503,
                         data: { type: 'error', code: 'no_machine_online', message: 'no runner' }
@@ -353,7 +351,7 @@ describe('pingPeer', () => {
                 throw new Error(`unexpected POST ${url}`)
             },
             get: (url) => {
-                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                if (url.endsWith('/cli/peers/sessions') && !url.includes(sessionId)) {
                     return {
                         status: 200,
                         data: {
@@ -365,7 +363,7 @@ describe('pingPeer', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     return {
                         status: 200,
                         data: {
@@ -541,14 +539,14 @@ describe('formatPeerSessionsList', () => {
 })
 
 describe('listPeerSessions auth failures', () => {
-    it('hints at auth login and hub URL when JWT exchange fails', async () => {
+    it('hints at auth login and hub URL when CLI peer auth fails', async () => {
         const { listPeerSessions, PingPeerError } = await import('./pingPeer')
         const http = createHttpMock({
-            post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 401, data: { error: 'invalid token' } }
+            get: (url) => {
+                if (url.endsWith('/cli/peers/sessions')) {
+                    return { status: 401, data: { error: 'Invalid token' } }
                 }
-                throw new Error(`unexpected POST ${url}`)
+                throw new Error(`unexpected GET ${url}`)
             }
         })
 
@@ -601,15 +599,11 @@ describe('listSessions query params', () => {
         const sessionId = 'zzzzzzzz-9999-9999-9999-999999999999'
 
         const listHttp = createHttpMock({
-            post: (url) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                throw new Error(`unexpected POST ${url}`)
-            },
             get: (url, config) => {
-                if (url.endsWith('/api/sessions')) {
+                if (url.endsWith('/cli/peers/sessions')) {
                     listParams.push(config?.params)
+                    expect(config?.headers?.Authorization).toBe('Bearer tok')
+                    expect(config?.headers?.[CLI_CALLER_SESSION_HEADER]).toBe('caller-1')
                     return {
                         status: 200,
                         data: { sessions: [{ id: sessionId, active: true, updatedAt: 1, metadata: { name: 'Z' } }] }
@@ -621,6 +615,7 @@ describe('listSessions query params', () => {
         await listPeerSessions({
             apiUrl: 'http://hub.test',
             accessToken: 'tok',
+            callerSessionId: 'caller-1',
             http: listHttp as never,
             limit: 40
         })
@@ -628,17 +623,14 @@ describe('listSessions query params', () => {
 
         const pingHttp = createHttpMock({
             post: (url, body) => {
-                if (url.endsWith('/api/auth')) {
-                    return { status: 200, data: { token: 'jwt' } }
-                }
-                if (url.endsWith(`/api/sessions/${sessionId}/messages`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}/messages`)) {
                     expect(body).toMatchObject({ text: 'hi' })
                     return { status: 200, data: { ok: true } }
                 }
                 throw new Error(`unexpected POST ${url}`)
             },
             get: (url, config) => {
-                if (url.endsWith('/api/sessions') && !url.includes(sessionId)) {
+                if (url.endsWith('/cli/peers/sessions') && !url.includes(sessionId)) {
                     pingParams.push(config?.params)
                     return {
                         status: 200,
@@ -652,7 +644,7 @@ describe('listSessions query params', () => {
                         }
                     }
                 }
-                if (url.endsWith(`/api/sessions/${sessionId}`)) {
+                if (url.endsWith(`/cli/peers/sessions/${sessionId}`)) {
                     return {
                         status: 200,
                         data: { session: { id: sessionId, active: true, metadata: { name: 'Target' } } }

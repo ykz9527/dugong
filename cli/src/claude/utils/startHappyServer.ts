@@ -384,6 +384,7 @@ function createHapiMcpServer(
             const result = await pingPeer({
                 sessionIdPrefix: args.sessionIdPrefix,
                 message: args.message,
+                callerSessionId: client.sessionId,
             });
             return {
                 content: [
@@ -423,6 +424,7 @@ function createHapiMcpServer(
             const result = await inspectPeer({
                 sessionIdPrefix: args.sessionIdPrefix,
                 messageLimit: args.messageLimit,
+                callerSessionId: client.sessionId,
             });
             return {
                 content: [
@@ -462,6 +464,7 @@ function createHapiMcpServer(
             const limit = args.limit ?? 30;
             const sessions = await listPeerSessions({
                 limit: peerListFetchLimit(limit, { excludeCaller: true }),
+                callerSessionId: client.sessionId,
             });
             const peers = sessions.filter((session) => session.id !== client.sessionId);
             const hasMore = peers.length > limit;

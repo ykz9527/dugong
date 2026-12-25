@@ -41,6 +41,7 @@ import { createInsightsRoutes } from './routes/insights'
 import { createGithubStarsRoutes } from './routes/githubStars'
 import { createGitRoutes } from './routes/git'
 import { createCliRoutes } from './routes/cli'
+import { createCliPeerRoutes } from './routes/cliPeers'
 import { createCliAssistantRoutes } from './routes/cliAssistant'
 import { createCliHandoffRoutes } from './routes/cliHandoff'
 import { createCliTaskMemoryRoutes } from './routes/cliTaskMemories'
@@ -397,6 +398,11 @@ export function createWebApp(options: {
     }
 
     app.route('/cli', createCliRoutes(options.getSyncEngine))
+    app.route('/cli', createCliPeerRoutes({
+        getSyncEngine: options.getSyncEngine,
+        store: options.store,
+        dugongAuth: options.dugongAuth
+    }))
     app.route('/cli', createCliAssistantRoutes({
         store: options.store,
         getSyncEngine: options.getSyncEngine,

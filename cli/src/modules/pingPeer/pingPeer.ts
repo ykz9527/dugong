@@ -1,11 +1,13 @@
 /**
- * Resume-if-inactive + wait-active + POST /api/sessions/:id/messages,
+ * Resume-if-inactive + wait-active + POST /cli/peers/sessions/:id/messages,
  * plus read-only inspectPeer (GET session + messages, never resume).
  *
  * Shared by `dugong ping-peer` / `dugong inspect-peer` and MCP `ping_peer` /
- * `inspect_peer`. Uses the same hub JWT flow as the web app
- * (`POST /api/auth` with CLI_API_TOKEN), scoped to the token's namespace.
- * Callers must not invent parallel auth or arbitrary hosts.
+ * `inspect_peer` / `list_peers`. Authenticates directly against the CLI-plane
+ * `/cli/peers/*` routes with `CLI_API_TOKEN[:namespace]`, passing
+ * `X-Dugong-Caller-Session-Id` when invoked from a session so the hub enforces
+ * Better Auth member isolation. Callers must not invent parallel auth or
+ * arbitrary hosts.
  */
 
 import axios, { type AxiosInstance } from 'axios'
@@ -49,9 +51,12 @@ export type PingPeerSessionSummary = {
     } | null
 }
 
+export const CLI_CALLER_SESSION_HEADER = 'X-Dugong-Caller-Session-Id'
+
 export type PingPeerOptions = {
     sessionIdPrefix: string
     message: string
+    callerSessionId?: string
     waitActiveSecs?: number
     apiUrl?: string
     accessToken?: string
@@ -68,6 +73,7 @@ export type PingPeerResult = {
 }
 
 export type ListPeerSessionsOptions = {
+    callerSessionId?: string
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -118,48 +124,12 @@ function resolveAccessToken(accessToken?: string): string {
     return token
 }
 
-function authFailedMessage(apiUrl: string, detail: string): string {
-    return `failed to exchange access token for JWT (${detail}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
-}
-
-async function exchangeJwt(
-    apiUrl: string,
-    accessToken: string,
-    http: AxiosInstance
-): Promise<string> {
-    try {
-        const response = await http.post(
-            `${apiUrl}/api/auth`,
-            { accessToken },
-            {
-                headers: buildHubRequestHeaders({ 'Content-Type': 'application/json' }),
-                timeout: 10_000,
-                validateStatus: () => true
-            }
-        )
-        const token = typeof response.data?.token === 'string' ? response.data.token : ''
-        if (response.status < 200 || response.status >= 300 || !token) {
-            const detail = typeof response.data?.error === 'string'
-                ? response.data.error
-                : `HTTP ${response.status}`
-            throw new PingPeerError('auth_failed', authFailedMessage(apiUrl, detail))
-        }
-        return token
-    } catch (error) {
-        if (error instanceof PingPeerError) {
-            throw error
-        }
-        throw new PingPeerError(
-            'auth_failed',
-            authFailedMessage(apiUrl, error instanceof Error ? error.message : String(error))
-        )
-    }
-}
-
-function authHeaders(jwt: string): Record<string, string> {
+function authHeaders(accessToken: string, callerSessionId?: string): Record<string, string> {
+    const trimmedCaller = callerSessionId?.trim()
     return buildHubRequestHeaders({
-        Authorization: `Bearer ${jwt}`,
-        'Content-Type': 'application/json'
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        ...(trimmedCaller ? { [CLI_CALLER_SESSION_HEADER]: trimmedCaller } : {})
     })
 }
 
@@ -193,9 +163,9 @@ export function resolveSessionByPrefix(
 
 async function listSessions(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     http: AxiosInstance,
-    options: { limit?: number; order?: 'updatedAt' } = {}
+    options: { limit?: number; order?: 'updatedAt'; callerSessionId?: string } = {}
 ): Promise<PingPeerSessionSummary[]> {
     const params: Record<string, string | number> = {}
     if (options.limit !== undefined) {
@@ -204,16 +174,24 @@ async function listSessions(
     if (options.order !== undefined) {
         params.order = options.order
     }
-    const response = await http.get(
-        `${apiUrl}/api/sessions`,
-        {
-            headers: authHeaders(jwt),
-            // Omit params when unbounded so ping/inspect keep full-namespace resolution.
-            ...(Object.keys(params).length > 0 ? { params } : {}),
-            timeout: 15_000,
-            validateStatus: () => true
-        }
-    )
+    let response
+    try {
+        response = await http.get(
+            `${apiUrl}/cli/peers/sessions`,
+            {
+                headers: authHeaders(accessToken, options.callerSessionId),
+                // Omit params when unbounded so ping/inspect keep full-namespace resolution.
+                ...(Object.keys(params).length > 0 ? { params } : {}),
+                timeout: 15_000,
+                validateStatus: () => true
+            }
+        )
+    } catch (error) {
+        throw new PingPeerError(
+            'auth_failed',
+            `failed to list sessions (${error instanceof Error ? error.message : String(error)}). Hub URL: ${apiUrl}. ${AUTH_RECOVERY_HINT}`
+        )
+    }
     if (response.status < 200 || response.status >= 300) {
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
@@ -237,14 +215,15 @@ async function listSessions(
 
 async function getSession(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    callerSessionId?: string
 ): Promise<PingPeerSessionSummary> {
     const response = await http.get(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}`,
+        `${apiUrl}/cli/peers/sessions/${encodeURIComponent(sessionId)}`,
         {
-            headers: authHeaders(jwt),
+            headers: authHeaders(accessToken, callerSessionId),
             timeout: 10_000,
             validateStatus: () => true
         }
@@ -253,22 +232,24 @@ async function getSession(
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
             : `HTTP ${response.status}`
-        throw new PingPeerError('not_found', `failed to load session ${sessionId} (${detail})`)
+        const code: PingPeerErrorCode = response.status === 401 || response.status === 403 ? 'auth_failed' : 'not_found'
+        throw new PingPeerError(code, `failed to load session ${sessionId} (${detail})`)
     }
     return response.data.session as PingPeerSessionSummary
 }
 
 async function resumeSession(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    callerSessionId?: string
 ): Promise<void> {
     const response = await http.post(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/resume`,
+        `${apiUrl}/cli/peers/sessions/${encodeURIComponent(sessionId)}/resume`,
         {},
         {
-            headers: authHeaders(jwt),
+            headers: authHeaders(accessToken, callerSessionId),
             timeout: 30_000,
             validateStatus: () => true
         }
@@ -283,23 +264,25 @@ async function resumeSession(
             : typeof response.data?.code === 'string'
                 ? response.data.code
                 : `HTTP ${response.status}`
-    throw new PingPeerError('resume_failed', `resume failed: ${detail}`)
+    const code: PingPeerErrorCode = response.status === 401 || response.status === 403 ? 'auth_failed' : 'resume_failed'
+    throw new PingPeerError(code, `resume failed: ${detail}`)
 }
 
 async function waitUntilActive(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
     waitActiveSecs: number,
     http: AxiosInstance,
     sleep: (ms: number) => Promise<void>,
     now: () => number,
-    onProgress?: (message: string) => void
+    onProgress?: (message: string) => void,
+    callerSessionId?: string
 ): Promise<void> {
     const deadline = now() + waitActiveSecs * 1000
     onProgress?.(`waiting up to ${waitActiveSecs}s for active state...`)
     while (now() < deadline) {
-        const session = await getSession(apiUrl, jwt, sessionId, http)
+        const session = await getSession(apiUrl, accessToken, sessionId, http, callerSessionId)
         if (session.active) {
             return
         }
@@ -313,20 +296,21 @@ async function waitUntilActive(
 
 async function waitForPiReady(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
     waitActiveSecs: number,
     http: AxiosInstance,
     sleep: (ms: number) => Promise<void>,
     now: () => number,
-    onProgress?: (message: string) => void
+    onProgress?: (message: string) => void,
+    callerSessionId?: string
 ): Promise<void> {
     // active can precede piSessionId (tiann/hapi#1143). Instant /messages before
     // get_state settles wedges (Prompt accepted / agent_start / silence).
     onProgress?.(`flavor=pi - waiting up to ${waitActiveSecs}s for metadata.piSessionId...`)
     const deadline = now() + waitActiveSecs * 1000
     while (now() < deadline) {
-        const session = await getSession(apiUrl, jwt, sessionId, http)
+        const session = await getSession(apiUrl, accessToken, sessionId, http, callerSessionId)
         const piSessionId = session.metadata?.piSessionId
         if (typeof piSessionId === 'string' && piSessionId.length > 0) {
             onProgress?.(`piSessionId=${piSessionId}`)
@@ -342,16 +326,17 @@ async function waitForPiReady(
 
 async function sendMessage(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
     message: string,
-    http: AxiosInstance
+    http: AxiosInstance,
+    callerSessionId?: string
 ): Promise<void> {
     const response = await http.post(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+        `${apiUrl}/cli/peers/sessions/${encodeURIComponent(sessionId)}/messages`,
         { text: message },
         {
-            headers: authHeaders(jwt),
+            headers: authHeaders(accessToken, callerSessionId),
             timeout: 30_000,
             validateStatus: () => true
         }
@@ -364,7 +349,8 @@ async function sendMessage(
         : typeof response.data?.code === 'string'
             ? response.data.code
             : `HTTP ${response.status}`
-    throw new PingPeerError('send_failed', `send failed: ${detail}`)
+    const code: PingPeerErrorCode = response.status === 401 || response.status === 403 ? 'auth_failed' : 'send_failed'
+    throw new PingPeerError(code, `send failed: ${detail}`)
 }
 
 export async function listPeerSessions(
@@ -373,10 +359,10 @@ export async function listPeerSessions(
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
     const http = options.http ?? axios
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    return listSessions(apiUrl, jwt, http, {
+    return listSessions(apiUrl, accessToken, http, {
         limit: options.limit ?? 200,
-        order: options.order ?? 'updatedAt'
+        order: options.order ?? 'updatedAt',
+        callerSessionId: options.callerSessionId
     })
 }
 
@@ -472,29 +458,29 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
+    const callerSessionId = options.callerSessionId
     const http = options.http ?? axios
     const sleep = options.sleep ?? defaultSleep
     const now = options.now ?? Date.now
     const onProgress = options.onProgress
 
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    const sessions = await listSessions(apiUrl, jwt, http)
+    const sessions = await listSessions(apiUrl, accessToken, http, { callerSessionId })
     const matched = resolveSessionByPrefix(sessions, prefix)
     const name = resolvePeerSessionLabel(matched)
     onProgress?.(`resolved ${matched.id}  active=${matched.active}  name="${name}"`)
 
     let resumed = false
     const ensureActive = async (progressMessage: string): Promise<PingPeerSessionSummary> => {
-        const session = await getSession(apiUrl, jwt, matched.id, http)
+        const session = await getSession(apiUrl, accessToken, matched.id, http, callerSessionId)
         if (session.active) {
             return session
         }
         onProgress?.(progressMessage)
-        await resumeSession(apiUrl, jwt, matched.id, http)
+        await resumeSession(apiUrl, accessToken, matched.id, http, callerSessionId)
         resumed = true
-        await waitUntilActive(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+        await waitUntilActive(apiUrl, accessToken, matched.id, waitActiveSecs, http, sleep, now, onProgress, callerSessionId)
         onProgress?.('session active')
-        return getSession(apiUrl, jwt, matched.id, http)
+        return getSession(apiUrl, accessToken, matched.id, http, callerSessionId)
     }
 
     // Prefer the list snapshot for the first resume decision, then re-check before
@@ -505,18 +491,18 @@ export async function pingPeer(options: PingPeerOptions): Promise<PingPeerResult
 
     let live = await ensureActive('session went inactive before send; requesting resume...')
     if (live.metadata?.flavor === 'pi') {
-        await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+        await waitForPiReady(apiUrl, accessToken, matched.id, waitActiveSecs, http, sleep, now, onProgress, callerSessionId)
         const beforePiResume = resumed
         live = await ensureActive('session went inactive before send; requesting resume...')
         if (resumed && !beforePiResume && live.metadata?.flavor === 'pi') {
             // Fresh agent after mid-wait resume: wait for piSessionId again (#1143).
-            await waitForPiReady(apiUrl, jwt, matched.id, waitActiveSecs, http, sleep, now, onProgress)
+            await waitForPiReady(apiUrl, accessToken, matched.id, waitActiveSecs, http, sleep, now, onProgress, callerSessionId)
             live = await ensureActive('session went inactive before send; requesting resume...')
         }
     }
 
     onProgress?.(`sending message (${message.length} chars)...`)
-    await sendMessage(apiUrl, jwt, matched.id, message, http)
+    await sendMessage(apiUrl, accessToken, matched.id, message, http, callerSessionId)
 
     return {
         sessionId: matched.id,
@@ -548,6 +534,7 @@ export type InspectPeerOptions = {
     sessionIdPrefix: string
     /** Recent message page size (default 30, clamped 1..100). */
     messageLimit?: number
+    callerSessionId?: string
     apiUrl?: string
     accessToken?: string
     http?: AxiosInstance
@@ -622,15 +609,16 @@ export function extractInspectMessageSnippet(content: unknown): InspectPeerMessa
 
 async function fetchSessionMessages(
     apiUrl: string,
-    jwt: string,
+    accessToken: string,
     sessionId: string,
     limit: number,
-    http: AxiosInstance
+    http: AxiosInstance,
+    callerSessionId?: string
 ): Promise<InspectPeerMessage[]> {
     const response = await http.get(
-        `${apiUrl}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
+        `${apiUrl}/cli/peers/sessions/${encodeURIComponent(sessionId)}/messages`,
         {
-            headers: authHeaders(jwt),
+            headers: authHeaders(accessToken, callerSessionId),
             params: { limit },
             timeout: 20_000,
             validateStatus: () => true
@@ -640,7 +628,8 @@ async function fetchSessionMessages(
         const detail = typeof response.data?.error === 'string'
             ? response.data.error
             : `HTTP ${response.status}`
-        throw new PingPeerError('not_found', `failed to load messages for ${sessionId} (${detail})`)
+        const code: PingPeerErrorCode = response.status === 401 || response.status === 403 ? 'auth_failed' : 'not_found'
+        throw new PingPeerError(code, `failed to load messages for ${sessionId} (${detail})`)
     }
     const rows = Array.isArray(response.data?.messages) ? response.data.messages : []
     const out: InspectPeerMessage[] = []
@@ -670,14 +659,14 @@ export async function inspectPeer(options: InspectPeerOptions): Promise<InspectP
 
     const apiUrl = resolveApiUrl(options.apiUrl)
     const accessToken = resolveAccessToken(options.accessToken)
+    const callerSessionId = options.callerSessionId
     const http = options.http ?? axios
 
-    const jwt = await exchangeJwt(apiUrl, accessToken, http)
-    const sessions = await listSessions(apiUrl, jwt, http)
+    const sessions = await listSessions(apiUrl, accessToken, http, { callerSessionId })
     const matched = resolveSessionByPrefix(sessions, prefix)
-    const live = await getSession(apiUrl, jwt, matched.id, http)
+    const live = await getSession(apiUrl, accessToken, matched.id, http, callerSessionId)
     const meta = live.metadata ?? matched.metadata ?? null
-    const messages = await fetchSessionMessages(apiUrl, jwt, matched.id, messageLimit, http)
+    const messages = await fetchSessionMessages(apiUrl, accessToken, matched.id, messageLimit, http, callerSessionId)
 
     return {
         sessionId: matched.id,
