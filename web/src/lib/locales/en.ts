@@ -2621,6 +2621,8 @@ export default {
   'goals.brief.reject': 'Keep the old one',
   'goals.brief.full': 'Full',
   'goals.brief.less': 'Less',
+  'goals.strip.collapse': 'Collapse',
+  'goals.strip.expand': 'Expand',
   'goals.grant.label': 'What the lead may do',
   'goals.grant.1': 'Cards only',
   'goals.grant.2': 'May merge',

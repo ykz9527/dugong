@@ -2625,6 +2625,8 @@ export default {
   'goals.brief.reject': '不改',
   'goals.brief.full': '全文',
   'goals.brief.less': '收起',
+  'goals.strip.collapse': '收起',
+  'goals.strip.expand': '展开',
   'goals.grant.label': '主对话能做到哪一步',
   'goals.grant.1': '只开卡',
   'goals.grant.2': '能合并',
