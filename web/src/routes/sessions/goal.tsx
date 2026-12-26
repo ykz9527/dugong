@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
@@ -32,6 +32,25 @@ const CARD_DOT: Record<GoalCardView['state'], string> = {
 
 const ghostButton = 'shrink-0 px-2 text-[13px] font-semibold text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)] disabled:opacity-40'
 
+function readStoredCollapsed(key: string): boolean | null {
+    try {
+        const raw = window.sessionStorage.getItem(key)
+        if (raw === '1') return true
+        if (raw === '0') return false
+    } catch {
+        // Ignore storage errors in restricted contexts.
+    }
+    return null
+}
+
+function writeStoredCollapsed(key: string, collapsed: boolean): void {
+    try {
+        window.sessionStorage.setItem(key, collapsed ? '1' : '0')
+    } catch {
+        // Ignore storage errors in restricted contexts.
+    }
+}
+
 /**
  * A goal: its progress strip on top (what waits for the owner, the cards,
  * the grant, the brief), the lead conversation below. Layout B of the
@@ -52,6 +71,27 @@ export default function GoalPage() {
     )
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
+    const [finishing, setFinishing] = useState(false)
+
+    const storageKey = `dugong.goalStripCollapsed.${goalId}`
+    const [storedCollapsed, setStoredCollapsed] = useState<boolean | null>(() => readStoredCollapsed(storageKey))
+
+    useEffect(() => {
+        setStoredCollapsed(readStoredCollapsed(storageKey))
+        setFinishing(false)
+    }, [storageKey])
+
+    const confirming = Boolean(
+        goal && ((goal.status === 'aligning' && goal.brief !== null) || goal.pendingBrief !== null)
+    )
+    const prevConfirmingRef = useRef(confirming)
+    useEffect(() => {
+        if (confirming && !prevConfirmingRef.current) {
+            setStoredCollapsed(false)
+            writeStoredCollapsed(storageKey, false)
+        }
+        prevConfirmingRef.current = confirming
+    }, [confirming, storageKey])
 
     if (!enabled || (!isLoading && !goal)) {
         return <div className="px-6 py-10 text-[14px] text-[var(--app-hint)]">{t('goals.notFound')}</div>
@@ -82,14 +122,23 @@ export default function GoalPage() {
         ? `${getFlavorLabel(view.lead.spawn.flavor)}${view.lead.spawn.model ? ` · ${view.lead.spawn.model}` : ''}`
         : null
 
+    const hasPendingAttention = confirming || goal.asks.length > 0
+    const defaultCollapsed = !(hasPendingAttention || goal.status === 'paused' || (goal.status === 'aligning' && !goal.brief))
+    const collapsed = finishing ? false : (storedCollapsed ?? defaultCollapsed)
+    const toggleCollapsed = () => {
+        const next = !collapsed
+        setStoredCollapsed(next)
+        writeStoredCollapsed(storageKey, next)
+    }
+
     return (
         <div className="flex h-full min-h-0 flex-col">
-            <header className="flex flex-wrap items-center gap-3 border-b border-[var(--app-rule)] px-4 py-3 sm:px-5">
+            <header className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-[var(--app-rule)] px-4 py-2.5 sm:px-5">
                 <Link to="/sessions" {...PRESERVE_SESSION_SIDEBAR_SCROLL} className="text-[20px] leading-none text-[var(--app-hint)] hover:text-[var(--app-fg)] split:hidden" aria-label={t('goals.title')}>
                     ←
                 </Link>
                 <div className="min-w-0 flex-1">
-                    <h1 className="truncate text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{goal.title}</h1>
+                    <h1 className="truncate text-[16px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{goal.title}</h1>
                     <p className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
                         <GoalIcon className="h-3 w-3 shrink-0" />
                         <span>{t(view.note.key, view.note.params)}</span>
@@ -100,11 +149,50 @@ export default function GoalPage() {
                         {leadAgent ? (
                             <span className="text-[var(--app-hint)]">· {leadAgent}</span>
                         ) : null}
+                        {collapsed ? (
+                            <span className="tabular-nums text-[var(--app-hint)]">· {t('goals.meter.cards', { n: goal.taskIds.length, budget: goal.cardBudget })}</span>
+                        ) : null}
                     </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                    {collapsed && goal.status === 'review' ? (
+                        <Button size="sm" disabled={busy} onClick={() => setFinishing(true)}>
+                            {t('goals.action.finish')}
+                        </Button>
+                    ) : null}
+                    {collapsed && goal.status === 'paused' ? (
+                        <Button size="sm" disabled={busy} onClick={() => act('resume')}>
+                            {t('goals.action.resume')}
+                        </Button>
+                    ) : null}
+                    <button
+                        type="button"
+                        data-testid="goal-strip-toggle"
+                        aria-expanded={!collapsed}
+                        onClick={toggleCollapsed}
+                        className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
+                    >
+                        {collapsed && hasPendingAttention ? (
+                            <span className="h-1.5 w-1.5 rounded-full bg-[var(--app-accent)]" aria-hidden="true" />
+                        ) : null}
+                        <span>{collapsed ? `${t('goals.strip.expand')} ⌄` : `${t('goals.strip.collapse')} ⌃`}</span>
+                    </button>
                 </div>
             </header>
 
-            <GoalStrip view={view} busy={busy} error={error} onAct={act} onAnswer={answer} />
+            {!collapsed ? (
+                <GoalStrip
+                    view={view}
+                    busy={busy}
+                    error={error}
+                    finishing={finishing}
+                    onSetFinishing={setFinishing}
+                    onAct={act}
+                    onAnswer={answer}
+                />
+            ) : error ? (
+                <p role="alert" className="border-b border-[var(--app-border)] px-4 py-2 text-[13px] text-[var(--app-accent)] sm:px-5">{error}</p>
+            ) : null}
 
             <div className="relative min-h-0 flex-1 overflow-hidden">
                 {leadSessionId ? (
@@ -127,15 +215,16 @@ function GoalStrip(props: {
     view: GoalView
     busy: boolean
     error: string | null
+    finishing: boolean
+    onSetFinishing: (value: boolean) => void
     onAct: (action: 'confirm' | 'reject-brief' | 'grant' | 'budget' | 'pause' | 'resume' | 'finish' | 'reopen', payload?: Record<string, unknown>) => void
     onAnswer: (ask: TaskGoalAsk, action: 'approve' | 'dismiss') => void
 }) {
     const { t } = useTranslation()
-    const { view, busy } = props
+    const { view, busy, finishing, onSetFinishing } = props
     const { goal } = view
     const [grant, setGrant] = useState<TaskGoalGrantLevel>(() => goal.isolation === 'simple' ? 1 : DEFAULT_TASK_GOAL_GRANT)
     const [briefOpen, setBriefOpen] = useState(false)
-    const [finishing, setFinishing] = useState(false)
     const [stopOpen, setStopOpen] = useState(true)
     const confirmed = goal.briefConfirmedAt !== null
     const live = goal.status !== 'done'
@@ -146,7 +235,7 @@ function GoalStrip(props: {
 
     return (
         <section
-            className={`app-scroll-y shrink-0 border-b border-[var(--app-border)] px-4 sm:px-5 ${confirming ? 'max-h-[75%]' : 'max-h-[45%]'}`}
+            className={`app-scroll-y shrink-0 border-b border-[var(--app-border)] px-4 sm:px-5 ${confirming ? 'max-h-[70%]' : 'max-h-[40%]'}`}
             data-testid="goal-strip"
         >
             {goal.status === 'aligning' && !goal.brief ? (
@@ -209,7 +298,7 @@ function GoalStrip(props: {
                     ) : null}
                     {goal.status === 'review' ? (
                         <AskRow title={t('goals.phase.review')} detail={t('goals.review.detail')}>
-                            <Button size="sm" disabled={busy} onClick={() => setFinishing(true)}>{t('goals.action.finish')}</Button>
+                            <Button size="sm" disabled={busy} onClick={() => onSetFinishing(true)}>{t('goals.action.finish')}</Button>
                         </AskRow>
                     ) : null}
                     {goal.asks.map((ask) => (
@@ -222,7 +311,7 @@ function GoalStrip(props: {
             ) : null}
 
             {finishing ? (
-                <div className="mt-3 border-t border-[var(--app-rule)] py-3" data-testid="goal-finish">
+                <div className="mt-2.5 border-t border-[var(--app-rule)] py-2.5" data-testid="goal-finish">
                     <h2 className="text-[15px] font-medium text-[var(--app-fg)]">{t('goals.finish.title')}</h2>
                     {open.length > 0 ? (
                         <>
@@ -249,13 +338,13 @@ function GoalStrip(props: {
                     )}
                     <p className="mt-2 text-xs text-[var(--app-hint)]">{t('goals.finish.note')}</p>
                     <div className="mt-2 flex justify-end gap-2">
-                        <button type="button" className={ghostButton} onClick={() => setFinishing(false)}>{t('goals.finish.cancel')}</button>
-                        <Button size="sm" disabled={busy} onClick={() => { setFinishing(false); props.onAct('finish', { stopOpen }) }}>{t('goals.finish.confirm')}</Button>
+                        <button type="button" className={ghostButton} onClick={() => onSetFinishing(false)}>{t('goals.finish.cancel')}</button>
+                        <Button size="sm" disabled={busy} onClick={() => { onSetFinishing(false); props.onAct('finish', { stopOpen }) }}>{t('goals.finish.confirm')}</Button>
                     </div>
                 </div>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2">
                 <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
                     {view.cards.length === 0 ? (
                         <span className="text-[13px] text-[var(--app-hint)]">{t('goals.cards.none')}</span>
@@ -278,7 +367,7 @@ function GoalStrip(props: {
                     <button type="button" className={ghostButton} disabled={busy} onClick={() => props.onAct('pause')}>{t('goals.action.pause')}</button>
                 ) : null}
                 {live && goal.status !== 'review' ? (
-                    <Button size="sm" variant="outline" disabled={busy} onClick={() => setFinishing(true)}>{t('goals.action.finish')}</Button>
+                    <Button size="sm" variant="outline" disabled={busy} onClick={() => onSetFinishing(true)}>{t('goals.action.finish')}</Button>
                 ) : null}
                 {!live ? (
                     <>
@@ -289,16 +378,30 @@ function GoalStrip(props: {
             </div>
 
             {confirmed && goal.brief ? (
-                <div className="border-t border-[var(--app-border)] py-2 text-[14px] leading-[1.5]">
-                    <span className="pw-eyebrow mr-2 text-[var(--app-hint)]">{t('goals.brief.title')}</span>
-                    {briefOpen ? <BriefBlock brief={goal.brief} /> : <span>{goal.brief.goal}</span>}
-                    <button type="button" className={ghostButton} onClick={() => setBriefOpen((value) => !value)}>
-                        {t(briefOpen ? 'goals.brief.less' : 'goals.brief.full')}
-                    </button>
+                <div className="border-t border-[var(--app-border)] py-1.5 text-[13px] leading-[1.45]">
+                    {briefOpen ? (
+                        <>
+                            <div className="flex items-center justify-between gap-2">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('goals.brief.title')}</span>
+                                <button type="button" className={ghostButton} onClick={() => setBriefOpen(false)}>
+                                    {t('goals.brief.less')}
+                                </button>
+                            </div>
+                            <BriefBlock brief={goal.brief} />
+                        </>
+                    ) : (
+                        <div className="flex items-center gap-2">
+                            <span className="pw-eyebrow shrink-0 text-[var(--app-hint)]">{t('goals.brief.title')}</span>
+                            <span className="min-w-0 flex-1 truncate text-[var(--app-fg)]">{goal.brief.goal}</span>
+                            <button type="button" className={ghostButton} onClick={() => setBriefOpen(true)}>
+                                {t('goals.brief.full')}
+                            </button>
+                        </div>
+                    )}
                 </div>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-3 text-xs font-semibold tabular-nums text-[var(--app-hint)]">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-2 text-xs font-semibold tabular-nums text-[var(--app-hint)]">
                 <span>{t('goals.meter.cards', { n: goal.taskIds.length, budget: goal.cardBudget })}</span>
                 <span>{t('goals.meter.wakes', { n: goal.wakesToday, max: TASK_GOAL_DAILY_WAKES })}</span>
                 {live && atBudget ? (
