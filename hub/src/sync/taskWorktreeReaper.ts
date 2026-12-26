@@ -263,23 +263,45 @@ export class TaskWorktreeReaper {
             }
         }
 
+        const findMergedPull = (primary: StoredTask) => {
+            const direct = readStoredPull(primary)
+            if (direct) return direct.state === 'merged' ? direct : null
+            const normalizedPath = normalizeWorktreePath(primary.worktreePath!)
+            const sibling = orderedCandidates.find((other) =>
+                other.id !== primary.id
+                && isFinishedReclaimCandidate(other, this.deps.isSessionBusy)
+                && other.worktreePath !== null
+                && normalizeWorktreePath(other.worktreePath) === normalizedPath
+                && readStoredPull(other)?.state === 'merged'
+            )
+            return sibling ? readStoredPull(sibling) : null
+        }
+
         const buildSkippedItem = (
             task: StoredTask,
-            extra: Pick<MachineWorktreeSkippedItem, 'reason' | 'changedFiles' | 'message'>
-        ): MachineWorktreeSkippedItem => ({
-            taskId: task.id,
-            title: task.title,
-            branch: task.branch,
-            worktreePath: task.worktreePath!,
-            sessionId: task.currentSessionId,
-            updatedAt: finishedAtMs(task),
-            archived: task.archivedAt !== null,
-            ...extra
-        })
+            extra: Pick<MachineWorktreeSkippedItem, 'reason' | 'changedFiles' | 'message' | 'headSha' | 'detached' | 'mergedPull'> & {
+                branch?: string | null
+            }
+        ): MachineWorktreeSkippedItem => {
+            const { branch, ...rest } = extra
+            return {
+                taskId: task.id,
+                title: task.title,
+                branch: branch !== undefined ? branch : task.branch,
+                worktreePath: task.worktreePath!,
+                sessionId: task.currentSessionId,
+                updatedAt: finishedAtMs(task),
+                archived: task.archivedAt !== null,
+                ...rest
+            }
+        }
 
         for (const task of candidates) {
-            const pull = readStoredPull(task)
-            const mergedHeadSha = pull?.state === 'merged' && pull.headSha ? pull.headSha : undefined
+            const mergedPullSnapshot = findMergedPull(task)
+            const mergedHeadSha = mergedPullSnapshot?.headSha || undefined
+            const mergedPull = mergedPullSnapshot
+                ? { number: mergedPullSnapshot.number, headBranch: mergedPullSnapshot.headBranch }
+                : undefined
             const outcome = await this.deps.worktree.teardown(task, {
                 force,
                 keepUnmerged: !force,
@@ -299,6 +321,10 @@ export class TaskWorktreeReaper {
                 case 'dirty':
                     result.skippedDirty += 1
                     skippedItems.push(buildSkippedItem(task, {
+                        branch: outcome.detached ? null : (outcome.branch ?? task.branch),
+                        ...(outcome.headSha ? { headSha: outcome.headSha } : {}),
+                        ...(outcome.detached ? { detached: true } : {}),
+                        ...(mergedPull ? { mergedPull } : {}),
                         reason: 'dirty',
                         changedFiles: outcome.changedFiles
                     }))
@@ -306,6 +332,10 @@ export class TaskWorktreeReaper {
                 case 'unmerged':
                     result.skippedUnmerged += 1
                     skippedItems.push(buildSkippedItem(task, {
+                        branch: outcome.detached ? null : (outcome.branch ?? task.branch),
+                        ...(outcome.headSha ? { headSha: outcome.headSha } : {}),
+                        ...(outcome.detached ? { detached: true } : {}),
+                        ...(mergedPull ? { mergedPull } : {}),
                         reason: 'unmerged'
                     }))
                     break

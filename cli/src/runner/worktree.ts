@@ -303,13 +303,55 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export type WorktreeHead = {
+  /** Checked-out local branch name, or `null` when HEAD is detached. */
+  branch: string | null;
+  /** Full commit SHA of HEAD in the worktree. */
+  headSha: string;
+};
+
+/**
+ * Read the actual checked-out branch (or detached state) and commit SHA of a
+ * linked worktree. Throws when HEAD cannot be resolved to a commit so callers
+ * can fail closed instead of guessing from stale task metadata.
+ */
+export async function readWorktreeHead(worktreePath: string): Promise<WorktreeHead> {
+  const headSha = (await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], worktreePath)).stdout.trim();
+  if (!headSha) {
+    throw new Error('Unable to resolve worktree HEAD commit.');
+  }
+
+  let branch: string | null = null;
+  try {
+    const sym = (await runGit(['symbolic-ref', '--quiet', 'HEAD'], worktreePath)).stdout.trim();
+    const prefix = 'refs/heads/';
+    if (sym.startsWith(prefix)) {
+      branch = sym.slice(prefix.length) || null;
+    }
+  } catch {
+    // Exit code 1 means detached HEAD.
+    branch = null;
+  }
+
+  return { branch, headSha };
+}
+
+function headOutcomeMeta(head: WorktreeHead | null): { branch?: string; headSha?: string; detached?: boolean } {
+  if (!head) return {};
+  return {
+    ...(head.branch ? { branch: head.branch } : { detached: true }),
+    headSha: head.headSha
+  };
+}
+
 /**
  * The runner side of the RemoveWorktree RPC.
  *
  * Refuses anything that is not a linked worktree (a mistyped path must not
  * take out a primary checkout), keeps uncommitted work unless `force` is set,
  * and fails closed: if the worktree's state cannot be read, nothing is
- * removed. With `probe` it only reports `dirty` or `clean`.
+ * removed. With `probe` it only reports `dirty`, `clean` (or `unmerged` when
+ * `keepUnmerged` is also set).
  */
 export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<RemoveWorktreeResponse> {
   const { worktreePath } = request;
@@ -335,21 +377,41 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
       };
     }
     if (changedFiles > 0) {
-      return { outcome: 'dirty', changedFiles };
+      if (request.probe === true && request.keepUnmerged !== true) {
+        return { outcome: 'dirty', changedFiles };
+      }
+      const dirtyHead = await readWorktreeHead(worktreePath).catch(() => null);
+      return { outcome: 'dirty', changedFiles, ...headOutcomeMeta(dirtyHead) };
     }
   }
 
-  if (request.probe === true) {
+  if (request.probe === true && request.keepUnmerged !== true) {
     return { outcome: 'clean' };
   }
 
-  if (request.keepUnmerged === true && request.branch
-    && !(await isBranchSafeToReclaim({
+  let worktreeHead: WorktreeHead | null = null;
+  if (request.keepUnmerged === true) {
+    try {
+      worktreeHead = await readWorktreeHead(worktreePath);
+    } catch (error) {
+      return {
+        outcome: 'error',
+        message: `Could not read the worktree's HEAD, so it was left in place: ${errorMessage(error)}`
+      };
+    }
+    if (!(await isWorktreeHeadSafeToReclaim({
       repoRoot,
-      branch: request.branch,
+      head: worktreeHead,
+      originalBranch: request.branch,
       mergedHeadSha: request.mergedHeadSha
     }))) {
-    return { outcome: 'unmerged' };
+      return { outcome: 'unmerged', ...headOutcomeMeta(worktreeHead) };
+    }
+    if (request.probe === true) {
+      return { outcome: 'clean', merged: true, ...headOutcomeMeta(worktreeHead) };
+    }
+  } else {
+    worktreeHead = await readWorktreeHead(worktreePath).catch(() => null);
   }
 
   const removal = await removeWorktree({ repoRoot, worktreePath });
@@ -357,9 +419,15 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
     return { outcome: 'error', message: removal.error };
   }
 
-  const branch = request.branch
-    ? await deleteMergedBranch({ repoRoot, branch: request.branch })
-    : 'skipped' as const;
+  if (!request.branch) {
+    return { outcome: 'removed', branch: 'skipped' };
+  }
+
+  const branch = await cleanupReclaimedBranches({
+    repoRoot,
+    taskBranch: request.branch,
+    checkedOutBranch: worktreeHead?.branch ?? null
+  });
   return { outcome: 'removed', branch };
 }
 
@@ -384,49 +452,214 @@ export async function branchHasNewCommits(options: { repoRoot: string; branch: s
   }
 }
 
+const RECLAIM_TARGET_REFS = [
+  'HEAD',
+  'refs/heads/main',
+  'refs/heads/master',
+  'refs/remotes/origin/HEAD',
+  'refs/remotes/origin/main',
+  'refs/remotes/origin/master'
+] as const;
+
+async function resolveCommitSha(repoRoot: string, ref: string): Promise<string | null> {
+  try {
+    const sha = (await runGit(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], repoRoot)).stdout.trim();
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTreeSha(repoRoot: string, ref: string): Promise<string | null> {
+  try {
+    const sha = (await runGit(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{tree}`], repoRoot)).stdout.trim();
+    return sha || null;
+  } catch {
+    return null;
+  }
+}
+
+async function isAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): Promise<boolean> {
+  try {
+    await runGit(['merge-base', '--is-ancestor', ancestorRef, descendantRef], repoRoot);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function resolveSymbolicRef(repoRoot: string, ref: string): Promise<string | null> {
+  try {
+    const target = (await runGit(['symbolic-ref', '--quiet', ref], repoRoot)).stdout.trim();
+    return target || null;
+  } catch {
+    return null;
+  }
+}
+
+async function isProtectedDefaultBranch(repoRoot: string, branch: string): Promise<boolean> {
+  if (branch === 'main' || branch === 'master') return true;
+  const originHead = await resolveSymbolicRef(repoRoot, 'refs/remotes/origin/HEAD');
+  const prefix = 'refs/remotes/origin/';
+  return originHead !== null && originHead.startsWith(prefix) && originHead.slice(prefix.length) === branch;
+}
+
 /**
- * Whether `branch` can be safely reclaimed under `keepUnmerged`:
- *  1. It has not moved since creation (`!branchHasNewCommits`), OR
- *  2. Its current tip matches a forge-confirmed merged PR `mergedHeadSha`
- *     (meaning zero local commits were added after the PR was merged), OR
- *  3. Git itself reports `refs/heads/<branch>` is already an ancestor of `HEAD`.
+ * Whether `headSha` is already integrated into `targetRef` using strictly local
+ * git data (zero network):
+ *  1. Equal to or ancestor of `targetRef` (fast-forward / merge commit), OR
+ *  2. Zero-diff against a `targetRef` that has moved past their common base
+ *     (squash-merge when `targetRef` matches the worktree tree), OR
+ *  3. Every non-merge commit in `targetRef..headSha` has an equivalent patch
+ *     already present in `targetRef` via `git cherry` (single-commit squash,
+ *     rebase, or cherry-pick even after newer commits landed on `targetRef`).
+ */
+async function isCommitIntegratedIntoRef(repoRoot: string, headSha: string, targetRef: string): Promise<boolean> {
+  const targetSha = await resolveCommitSha(repoRoot, targetRef);
+  if (!targetSha) return false;
+
+  if (headSha === targetSha || await isAncestor(repoRoot, headSha, targetSha)) {
+    return true;
+  }
+
+  let mergeBase: string | null = null;
+  try {
+    mergeBase = (await runGit(['merge-base', targetSha, headSha], repoRoot)).stdout.trim() || null;
+  } catch {
+    return false;
+  }
+  if (!mergeBase) return false;
+
+  if (mergeBase !== targetSha) {
+    const [headTree, targetTree] = await Promise.all([
+      resolveTreeSha(repoRoot, headSha),
+      resolveTreeSha(repoRoot, targetSha)
+    ]);
+    if (headTree && targetTree && headTree === targetTree) {
+      return true;
+    }
+  }
+
+  try {
+    const mergeCount = (await runGit(['rev-list', '--merges', '--count', `${targetSha}..${headSha}`], repoRoot)).stdout.trim();
+    if (mergeCount !== '0') return false;
+
+    const cherry = (await runGit(['cherry', targetSha, headSha], repoRoot)).stdout;
+    const lines = cherry.split('\n').map((line) => line.trim()).filter(Boolean);
+    if (lines.length > 0 && lines.every((line) => line.startsWith('- '))) {
+      return true;
+    }
+  } catch {
+    // Treat git cherry failures conservatively as not integrated.
+  }
+
+  return false;
+}
+
+/**
+ * Whether a worktree's actual checked-out `HEAD` can be safely reclaimed under
+ * `keepUnmerged`:
+ *  1. Still on its original branch (or no original branch recorded) and that
+ *     branch has not moved since creation (`!branchHasNewCommits`), OR
+ *  2. Current `HEAD` matches or is an ancestor of a forge-confirmed merged PR
+ *     `mergedHeadSha`, OR
+ *  3. Current `HEAD` is already integrated into a local integration ref
+ *     (`HEAD`, `main`, `master`, `origin/HEAD`, `origin/main`, `origin/master`).
+ */
+export async function isWorktreeHeadSafeToReclaim(options: {
+  repoRoot: string;
+  head: WorktreeHead;
+  originalBranch?: string;
+  mergedHeadSha?: string;
+}): Promise<boolean> {
+  const { repoRoot, head, originalBranch } = options;
+
+  // Only trust reflog-untouched on the original task branch (or when no
+  // original branch was tracked). If the session cut a new branch from an
+  // unmerged old branch without adding more commits, its reflog has a single
+  // entry even though its tip is still unmerged.
+  if (head.branch && (!originalBranch || head.branch === originalBranch)) {
+    if (!(await branchHasNewCommits({ repoRoot, branch: head.branch }))) {
+      return true;
+    }
+  }
+
+  const mergedSha = options.mergedHeadSha?.trim().toLowerCase();
+  if (mergedSha && /^[0-9a-f]{7,40}$/.test(mergedSha)) {
+    if (
+      head.headSha.toLowerCase().startsWith(mergedSha)
+      || await isAncestor(repoRoot, head.headSha, mergedSha)
+    ) {
+      return true;
+    }
+  }
+
+  const selfRef = head.branch ? `refs/heads/${head.branch}` : null;
+  const repoHeadTarget = selfRef ? await resolveSymbolicRef(repoRoot, 'HEAD') : null;
+
+  for (const targetRef of RECLAIM_TARGET_REFS) {
+    if (selfRef && (targetRef === selfRef || (targetRef === 'HEAD' && repoHeadTarget === selfRef))) {
+      continue;
+    }
+    if (await isCommitIntegratedIntoRef(repoRoot, head.headSha, targetRef)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether `branch` can be safely reclaimed under `keepUnmerged`.
  */
 export async function isBranchSafeToReclaim(options: {
   repoRoot: string;
   branch: string;
   mergedHeadSha?: string;
 }): Promise<boolean> {
-  if (!(await branchHasNewCommits({ repoRoot: options.repoRoot, branch: options.branch }))) {
-    return true;
-  }
-
-  let tip: string;
-  try {
-    tip = (await runGit(['rev-parse', `refs/heads/${options.branch}`], options.repoRoot)).stdout.trim();
-  } catch {
+  const tip = await resolveCommitSha(options.repoRoot, `refs/heads/${options.branch}`);
+  if (!tip) {
     return false;
   }
-
-  const mergedSha = options.mergedHeadSha?.trim().toLowerCase();
-  if (mergedSha && mergedSha.length >= 7 && tip.toLowerCase().startsWith(mergedSha)) {
-    return true;
-  }
-
-  // Check local HEAD as well as local remote-tracking default refs so a branch
-  // merged on the remote is still recognized when the primary checkout has not
-  // been pulled recently. All checks stay strictly local (zero network).
-  for (const targetRef of ['HEAD', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main', 'refs/remotes/origin/master']) {
-    try {
-      await runGit(['merge-base', '--is-ancestor', `refs/heads/${options.branch}`, targetRef], options.repoRoot);
-      return true;
-    } catch {
-      // Ref missing or branch not an ancestor of this ref; try next.
-    }
-  }
-  return false;
+  return await isWorktreeHeadSafeToReclaim({
+    repoRoot: options.repoRoot,
+    head: { branch: options.branch, headSha: tip },
+    originalBranch: options.branch,
+    mergedHeadSha: options.mergedHeadSha
+  });
 }
 
 export type DeleteBranchOutcome = 'deleted' | 'kept-unmerged' | 'not-found' | 'failed';
+
+async function cleanupReclaimedBranches(options: {
+  repoRoot: string;
+  taskBranch: string;
+  checkedOutBranch: string | null;
+}): Promise<DeleteBranchOutcome | 'skipped'> {
+  const candidates: string[] = [];
+  if (
+    options.checkedOutBranch
+    && options.checkedOutBranch !== options.taskBranch
+    && !(await isProtectedDefaultBranch(options.repoRoot, options.checkedOutBranch))
+  ) {
+    candidates.push(options.checkedOutBranch);
+  }
+  if (!(await isProtectedDefaultBranch(options.repoRoot, options.taskBranch))) {
+    candidates.push(options.taskBranch);
+  }
+  if (candidates.length === 0) {
+    return 'skipped';
+  }
+
+  const outcomes: DeleteBranchOutcome[] = [];
+  for (const branch of candidates) {
+    outcomes.push(await deleteMergedBranch({ repoRoot: options.repoRoot, branch }));
+  }
+
+  if (outcomes.includes('kept-unmerged')) return 'kept-unmerged';
+  if (outcomes.includes('failed')) return 'failed';
+  if (outcomes.includes('deleted')) return 'deleted';
+  return 'not-found';
+}
 
 /**
  * Delete a task branch, but only if git considers it fully merged.

@@ -368,4 +368,73 @@ describe('TaskWorktreeReaper (F15)', () => {
         expect(store.tasks.get(busyDone.id)?.worktreePath).toBe('/wt/busy-done')
         expect(store.tasks.get(busyDone.id)?.archivedAt).toBeNull()
     })
+
+    it('reports the actual checked-out unmerged branch (or detached HEAD) and mergedPull context in skippedItems', async () => {
+        const store = new Store(':memory:')
+        const switchedCard = store.tasks.create({
+            namespace: 'default',
+            title: 'Switched branch card',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(switchedCard.id, 'default', { branch: 'dugong-1222-b220', worktreePath: '/wt/switched' })
+        store.tasks.setPullRequest(switchedCard.id, 'default', {
+            url: 'https://github.com/a/b/pull/17',
+            number: 17,
+            state: 'merged',
+            title: 'result split',
+            headBranch: 'result-split',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: Date.now(),
+            headSha: '33c4a6b1234567'
+        })
+
+        const detachedCard = store.tasks.create({
+            namespace: 'default',
+            title: 'Detached HEAD card',
+            prompt: 'p',
+            workdir: '/repo',
+            machineId: 'm1',
+            column: 'done',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(detachedCard.id, 'default', { branch: 'dugong-old-detached', worktreePath: '/wt/detached' })
+
+        const reaper = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            worktree: {
+                teardown: async (task): Promise<WorktreeTeardownResult> => {
+                    if (task.id === switchedCard.id) {
+                        return { outcome: 'unmerged', branch: 'feat/wip-extra', headSha: 'abcdef1234567' }
+                    }
+                    return { outcome: 'unmerged', detached: true, headSha: '9999999abcdef' }
+                }
+            },
+            log: () => {}
+        })
+
+        const result = await reaper.reclaimForMachine('m1', 'default', { includeRecent: true })
+        expect(result.skippedUnmerged).toBe(2)
+        expect(result.skippedItems).toContainEqual(expect.objectContaining({
+            taskId: switchedCard.id,
+            branch: 'feat/wip-extra',
+            headSha: 'abcdef1234567',
+            mergedPull: { number: 17, headBranch: 'result-split' },
+            reason: 'unmerged'
+        }))
+        expect(result.skippedItems).toContainEqual(expect.objectContaining({
+            taskId: detachedCard.id,
+            branch: null,
+            detached: true,
+            headSha: '9999999abcdef',
+            reason: 'unmerged'
+        }))
+    })
 })
