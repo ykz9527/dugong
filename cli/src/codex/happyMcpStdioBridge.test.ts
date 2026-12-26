@@ -188,4 +188,75 @@ describe('runHappyMcpStdioBridge tool forwarding', () => {
         ])
     })
 
+    it('registers and forwards all goal-lead tools with goal-lead goal_get schema', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            [
+                'display_image',
+                'inspect_peer',
+                'goal_get',
+                'goal_brief_write',
+                'goal_task_create',
+                'goal_task_message',
+                'goal_task_answer',
+                'goal_pr_merge',
+                'goal_deploy',
+                'goal_ask_owner',
+                'goal_ready',
+            ].join(',')
+        ])
+
+        expect([...harness.tools.keys()]).toEqual([
+            'display_image',
+            'inspect_peer',
+            'goal_get',
+            'goal_brief_write',
+            'goal_task_create',
+            'goal_task_message',
+            'goal_task_answer',
+            'goal_pr_merge',
+            'goal_deploy',
+            'goal_ask_owner',
+            'goal_ready',
+        ])
+
+        // Goal-lead `goal_get` takes no arguments (must not collide with assistant's `{ goalId }`).
+        const goalGetSchema = harness.configs.get('goal_get')?.inputSchema as { safeParse: (v: unknown) => { success: boolean } }
+        expect(goalGetSchema.safeParse({}).success).toBe(true)
+
+        const createHandler = harness.tools.get('goal_task_create')
+        await expect(createHandler?.({
+            title: 'Slide 1',
+            prompt: 'Build slide 1 in track-a/',
+            isolation: 'simple',
+        })).resolves.toEqual({
+            content: [{ type: 'text', text: 'forwarded' }],
+            isError: false,
+        })
+        expect(harness.callTool).toHaveBeenCalledWith({
+            name: 'goal_task_create',
+            arguments: {
+                title: 'Slide 1',
+                prompt: 'Build slide 1 in track-a/',
+                isolation: 'simple',
+            },
+        })
+    })
+
+    it('keeps assistant goal_get schema when assistant tools are passed without goal-lead tools', async () => {
+        await runHappyMcpStdioBridge([
+            '--url',
+            'http://127.0.0.1:43006',
+            '--tools',
+            'goal_list,goal_get'
+        ])
+
+        expect([...harness.tools.keys()]).toEqual(['goal_list', 'goal_get'])
+        const goalGetSchema = harness.configs.get('goal_get')?.inputSchema as { safeParse: (v: unknown) => { success: boolean } }
+        expect(goalGetSchema.safeParse({}).success).toBe(false)
+        expect(goalGetSchema.safeParse({ goalId: 'goal-1' }).success).toBe(true)
+    })
+
 })

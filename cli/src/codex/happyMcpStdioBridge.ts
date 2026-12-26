@@ -24,6 +24,7 @@ import {
 } from '@hapi/protocol/sessionCitation';
 import { ASSISTANT_TOOL_NAMES, registerAssistantTools, type AssistantToolRegistrar } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES, registerBugfixTools, type BugfixToolRegistrar } from '@/claude/utils/bugfixTools';
+import { GOAL_LEAD_TOOL_NAMES, registerGoalLeadTools } from '@/claude/utils/goalLeadTools';
 import { HANDOFF_TOOL_NAMES, registerHandoffTools, type HandoffToolRegistrar } from '@/claude/utils/handoffTools';
 import { TASK_MEMORY_TOOL_NAMES, registerTaskMemoryTools, type TaskMemoryToolRegistrar } from '@/claude/utils/taskMemoryTools';
 import { TASK_PROGRESS_TOOL_NAMES, registerTaskProgressTools, type TaskProgressToolRegistrar } from '@/claude/utils/taskProgressTools';
@@ -328,10 +329,45 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       );
     }
 
+    // Goal lead tools: `goal_get` exists in both assistantTools (takes goalId)
+    // and goalLeadTools (no args; hub resolves the goal from DUGONG_GOAL_LEAD).
+    // Presence of any goal-lead-only tool identifies a goal-lead bridge so
+    // `goal_get` uses the goal-lead schema rather than the assistant schema.
+    const isGoalLeadBridge = GOAL_LEAD_TOOL_NAMES.some(
+      (name) => name !== 'goal_get' && toolNames.has(name)
+    );
+    const goalLeadToolNames = isGoalLeadBridge
+      ? new Set<string>(GOAL_LEAD_TOOL_NAMES.filter((name) => toolNames.has(name)))
+      : new Set<string>();
+    if (goalLeadToolNames.size > 0) {
+      // Above goalLeadTools.ts's 120 s hub call timeout so card spawns / merges
+      // never hit the 60 s MCP SDK default.
+      const goalLeadCallOptions = { timeout: 130_000 };
+      const forwarding: AssistantToolRegistrar = {
+        registerTool: (name, config) => {
+          if (!goalLeadToolNames.has(name)) return;
+          server.registerTool<any, any>(name, config, async (args: Record<string, unknown>) => {
+            try {
+              const client = await ensureHttpClient();
+              return await client.callTool({ name, arguments: args }, undefined, goalLeadCallOptions) as any;
+            } catch (error) {
+              return {
+                content: [{ type: 'text' as const, text: `Failed: ${error instanceof Error ? error.message : String(error)}` }],
+                isError: true,
+              };
+            }
+          });
+        },
+      };
+      registerGoalLeadTools(forwarding, '');
+    }
+
     // Task assistant tools: take their definitions from the HTTP server's own
     // registration and swap each handler for a forward, so the schemas live in
     // one place. The HTTP side already knows the session.
-    const assistantToolNames = new Set<string>(ASSISTANT_TOOL_NAMES.filter((name) => toolNames.has(name)));
+    const assistantToolNames = new Set<string>(
+      ASSISTANT_TOOL_NAMES.filter((name) => toolNames.has(name) && !goalLeadToolNames.has(name))
+    );
     if (assistantToolNames.size > 0) {
       const forwarding: AssistantToolRegistrar = {
         registerTool: (name, config) => {
