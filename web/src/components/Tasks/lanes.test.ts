@@ -201,5 +201,21 @@ describe('lanes', () => {
         expect(badgeForTask(acceptedMergeable, 'mergeable')).toEqual({ key: 'lanes.badge.evidence', params: { n: 2 } })
         expect(noteForTask(freshV5, 'in-review')).toEqual({ key: 'lanes.note.awaitingAccept', red: false })
         expect(badgeForTask(freshV5, 'in-review')).toEqual({ key: 'lanes.badge.evidence', params: { n: 1 } })
+
+        const supersededInReview = task({
+            id: 'superseded-conv',
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' },
+            handoffSummary: { version: 1, evidenceCount: 6, questionCount: 2, decision: 'superseded' }
+        })
+        const supersededMergeable = task({
+            id: 'superseded-pr',
+            column: 'review',
+            pullRequest: pull(),
+            handoffSummary: { version: 1, evidenceCount: 3, questionCount: 1, decision: 'superseded' }
+        })
+        expect(noteForTask(supersededInReview, 'in-review')).toBeNull()
+        expect(badgeForTask(supersededInReview, 'in-review')).toBeNull()
+        expect(badgeForTask(supersededMergeable, 'mergeable')).toBeNull()
     })
 })

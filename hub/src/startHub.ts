@@ -362,11 +362,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 }
             )
         },
-        sendMessage: async (sessionId, text) => {
+        sendMessage: async (sessionId, text, sendOptions) => {
             if (!syncEngine) {
                 throw new Error('Hub is still starting up')
             }
-            await syncEngine.sendMessage(sessionId, { text, sentFrom: 'webapp' })
+            await syncEngine.sendMessage(sessionId, {
+                text,
+                sentFrom: 'webapp',
+                ...(sendOptions?.handoffAction ? { handoffAction: sendOptions.handoffAction } : {})
+            })
         },
         abortSession: async (sessionId) => {
             await syncEngine?.abortSession(sessionId)

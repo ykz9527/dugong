@@ -1681,3 +1681,392 @@ describe('conversation vs task lifecycle kind', () => {
         expect(store.tasks.get(conv.id)?.column).toBe('running')
     })
 })
+
+describe('superseding pending handoffs on newer user conversation', () => {
+    it('supersedes a pending v1 handoff when the user sends a follow-up message directly, keeps it superseded back in review, and activates v2 once submitted', async () => {
+        orchestrator.start()
+        const task = makeTask({ title: 'PPT v1/v2', spawn: { flavor: 'claude', kind: 'conversation' } })
+        seedSession('sess-ppt', { active: true, thinking: false })
+        store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: 'sess-ppt', column: 'review' })
+        const run = store.tasks.getActiveRun(task.id)!
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE task_runs SET started_at = ? WHERE id = ?').run(Date.now() - 120_000, run.id)
+
+        const tHandoff = Date.now()
+        const v1 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['V1 12 页母库'],
+            checks: [{ text: '方案 A 还是 B？', status: 'question' }],
+            evidence: [{ kind: 'screenshot', label: 'slide-1.png', assetId: 'a-1' }],
+            createdAt: tHandoff
+        })
+        published = []
+
+        // User sends a direct feedback message in chat instead of clicking Reject.
+        emit({
+            type: 'message-received',
+            sessionId: 'sess-ppt',
+            message: {
+                id: 'm-user-v2',
+                seq: 10,
+                localId: 'local-user-v2',
+                content: {
+                    role: 'user',
+                    content: { type: 'text', text: '重做 V2：去大黑块、改为双色' },
+                    meta: { sentFrom: 'webapp', deliveryMode: 'queue' }
+                },
+                createdAt: tHandoff + 500
+            }
+        })
+
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBe('superseded')
+        expect(store.taskHandoffs.get(v1.id)?.decidedAt).toBeNumber()
+        expect(published.some((item) => item.id === task.id)).toBe(true)
+
+        // Agent works on V2 sample slides and returns to review WITHOUT submitting v2.
+        sessions.set('sess-ppt', { id: 'sess-ppt', namespace: 'default', active: true, thinking: true })
+        emit({ type: 'session-updated', sessionId: 'sess-ppt' })
+        expect(store.tasks.get(task.id)?.column).toBe('running')
+
+        sessions.set('sess-ppt', { id: 'sess-ppt', namespace: 'default', active: true, thinking: false })
+        emit({ type: 'session-updated', sessionId: 'sess-ppt' })
+        expect(store.tasks.get(task.id)?.column).toBe('review')
+        expect(store.taskHandoffs.latest(task.id)?.id).toBe(v1.id)
+        expect(store.taskHandoffs.latest(task.id)?.decision).toBe('superseded')
+
+        // Later the agent submits v2 -> v2 is pending while v1 remains superseded in history.
+        const v2 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['V2 双色样板页'],
+            checks: [{ text: '样板对齐', status: 'pass' }],
+            evidence: [],
+            createdAt: tHandoff + 2000
+        })
+        expect(v2.version).toBe(2)
+        expect(store.taskHandoffs.latest(task.id)?.decision).toBeNull()
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBe('superseded')
+
+        // Attachment-only user message (no text) and CLI terminal message also supersede a pending handoff.
+        emit({
+            type: 'message-received',
+            sessionId: 'sess-ppt',
+            message: {
+                id: 'm-user-att',
+                seq: 11,
+                localId: 'local-user-att',
+                content: {
+                    role: 'user',
+                    content: {
+                        type: 'text',
+                        text: '',
+                        attachments: [{ id: 'att-1', filename: 'ref.png', mimeType: 'image/png', size: 120, path: '/tmp/ref.png' }]
+                    },
+                    meta: { sentFrom: 'webapp' }
+                },
+                createdAt: tHandoff + 2500
+            }
+        })
+        expect(store.taskHandoffs.get(v2.id)?.decision).toBe('superseded')
+
+        const v3 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['V3'],
+            checks: [],
+            evidence: [],
+            createdAt: tHandoff + 3000
+        })
+        emit({
+            type: 'message-received',
+            sessionId: 'sess-ppt',
+            message: {
+                id: 'm-cli-user',
+                seq: 12,
+                localId: null,
+                content: {
+                    role: 'user',
+                    content: { type: 'text', text: 'CLI 端直接补一条要求' },
+                    meta: { sentFrom: 'cli' }
+                },
+                createdAt: tHandoff + 3500
+            }
+        })
+        expect(store.taskHandoffs.get(v3.id)?.decision).toBe('superseded')
+    })
+
+    it('never overwrites accepted, rejected, or merged handoffs when the user sends later messages', () => {
+        orchestrator.start()
+        for (const decision of ['accepted', 'rejected', 'merged'] as const) {
+            const sid = `sess-${decision}`
+            const task = makeTask({ title: `Card ${decision}` })
+            seedSession(sid, { active: true, thinking: false })
+            store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: sid, column: 'review' })
+            const createdAt = Date.now()
+            const handoff = store.taskHandoffs.create({
+                taskId: task.id,
+                changes: ['done'],
+                checks: [],
+                evidence: [],
+                createdAt
+            })
+            store.taskHandoffs.decide(handoff.id, decision, `note-${decision}`, createdAt + 10)
+
+            emit({
+                type: 'message-received',
+                sessionId: sid,
+                message: {
+                    id: `m-${decision}`,
+                    seq: 1,
+                    localId: `l-${decision}`,
+                    content: { role: 'user', content: { type: 'text', text: '顺便再问个问题' }, meta: { sentFrom: 'webapp' } },
+                    createdAt: createdAt + 100
+                }
+            })
+
+            const after = store.taskHandoffs.get(handoff.id)
+            expect(after?.decision).toBe(decision)
+            expect(after?.decisionNote).toBe(`note-${decision}`)
+            expect(after?.decidedAt).toBe(createdAt + 10)
+        }
+    })
+
+    it('does not supersede a pending handoff on non-user, internal, compaction, echo, automation, reject, or historical messages', () => {
+        orchestrator.start()
+        const task = makeTask({ title: 'Guard internal messages' })
+        seedSession('sess-guard', { active: true, thinking: false })
+        store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: 'sess-guard', column: 'review' })
+
+        const tHandoff = Date.now()
+        const v1 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['v1'],
+            checks: [{ text: 'Check?', status: 'question' }],
+            evidence: [],
+            createdAt: tHandoff
+        })
+
+        const nonSupersedingEvents: SyncEvent[] = [
+            // Agent output / compaction summary
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-1',
+                    seq: 1,
+                    localId: null,
+                    content: {
+                        role: 'agent',
+                        content: { type: 'output', data: { type: 'user', isCompactSummary: true, message: { content: 'Compacted summary' } } }
+                    },
+                    createdAt: tHandoff + 10
+                }
+            },
+            // OpenCode / agent compaction status event
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-2',
+                    seq: 2,
+                    localId: 'opencode:compaction:started',
+                    content: { role: 'agent', content: { type: 'event', data: { type: 'status', message: 'Compacting context' } } },
+                    createdAt: tHandoff + 20
+                }
+            },
+            // Hub automation feedback (CI / auto-review)
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-3',
+                    seq: 3,
+                    localId: 'l-auto',
+                    content: { role: 'user', content: { type: 'text', text: 'CI failed on PR #1' }, meta: { sentFrom: 'automation', automation: 'ci' } },
+                    createdAt: tHandoff + 30
+                }
+            },
+            // CLI transcript echo of an earlier hub-sent prompt
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-4',
+                    seq: 4,
+                    localId: null,
+                    content: { role: 'user', content: { type: 'text', text: 'Fix it.' }, meta: { sentFrom: 'cli', isTranscriptEcho: true } },
+                    createdAt: tHandoff + 40
+                }
+            },
+            // User-role compaction notice / slash command / system tags / meta flags
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-5',
+                    seq: 5,
+                    localId: 'l-compact',
+                    content: { role: 'user', content: { type: 'text', text: '/compact keep summary' }, meta: { sentFrom: 'webapp' } },
+                    createdAt: tHandoff + 50
+                }
+            },
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-6',
+                    seq: 6,
+                    localId: null,
+                    content: { role: 'user', content: { type: 'text', text: '<task-notification>bg done</task-notification>' }, meta: { sentFrom: 'cli' } },
+                    createdAt: tHandoff + 60
+                }
+            },
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-7',
+                    seq: 7,
+                    localId: null,
+                    content: { role: 'user', content: { type: 'text', text: '<system-reminder>context compacted</system-reminder>' }, meta: { sentFrom: 'cli' } },
+                    createdAt: tHandoff + 70
+                }
+            },
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-8',
+                    seq: 8,
+                    localId: null,
+                    content: { role: 'user', content: { type: 'text', text: 'Summary of prior turns' }, meta: { isCompactSummary: true } },
+                    createdAt: tHandoff + 80
+                }
+            },
+            // Reject-tagged message (handled by /handoff/reject to record `rejected` + reason)
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-9',
+                    seq: 9,
+                    localId: 'l-reject',
+                    content: { role: 'user', content: { type: 'text', text: '验收打回（交付单 v1）' }, meta: { sentFrom: 'webapp', handoffAction: 'reject' } },
+                    createdAt: tHandoff + 90
+                }
+            },
+            // Historical replayed user message predating v1
+            {
+                type: 'message-received',
+                sessionId: 'sess-guard',
+                message: {
+                    id: 'm-10',
+                    seq: 10,
+                    localId: null,
+                    content: { role: 'user', content: { type: 'text', text: 'Earlier message before v1' }, meta: { sentFrom: 'webapp' } },
+                    createdAt: tHandoff - 1000
+                }
+            }
+        ]
+
+        for (const event of nonSupersedingEvents) {
+            emit(event)
+        }
+
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBeNull()
+    })
+
+    it('waits until a future-scheduled user message is actually consumed before superseding, and handles followup continueTask', async () => {
+        const sentWithOpts: Array<{ sessionId: string; text: string; handoffAction?: string }> = []
+        orchestrator.stop()
+        orchestrator = new TaskOrchestrator({
+            store,
+            getSession: (id) => sessions.get(id) ?? null,
+            spawnSession: async () => ({ type: 'success', sessionId: 'sess-1' }),
+            reopenSession: async (id) => ({ type: 'success', sessionId: id }),
+            sendMessage: async (sessionId, text, opts) => {
+                sentWithOpts.push({ sessionId, text, handoffAction: opts?.handoffAction })
+            },
+            subscribe: (listener) => {
+                listeners.push(listener)
+                return () => { listeners = listeners.filter((entry) => entry !== listener) }
+            },
+            onTaskChanged: (t) => published.push(t),
+            reattachWindowMs: 0,
+            logger: { error: () => {} }
+        })
+        orchestrator.start()
+
+        const task = makeTask({ title: 'Scheduled & followup' })
+        seedSession('sess-sched', { active: true, thinking: false })
+        const started = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: 'sess-sched', column: 'review' })
+        if (started.outcome !== 'started') throw new Error('startRun failed')
+        store.tasks.finishRun(started.run.id, { status: 'succeeded', column: 'review' })
+
+        const now = Date.now()
+        const v1 = store.taskHandoffs.create({ taskId: task.id, changes: ['v1'], checks: [], evidence: [], createdAt: now })
+        const scheduledAt = now + 60_000
+        const msg = store.messages.addMessage(
+            'sess-sched',
+            { role: 'user', content: { type: 'text', text: '1 分钟后继续改 V2' }, meta: { sentFrom: 'webapp' } },
+            'local-sched-1',
+            scheduledAt,
+            now + 10
+        )
+
+        // Scheduling for the future must NOT supersede v1 yet.
+        emit({
+            type: 'message-received',
+            sessionId: 'sess-sched',
+            message: {
+                id: msg.id,
+                seq: msg.seq,
+                localId: msg.localId,
+                content: msg.content,
+                createdAt: msg.createdAt,
+                invokedAt: null,
+                scheduledAt
+            }
+        })
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBeNull()
+
+        // Once the scheduled message matures and is consumed by CLI, v1 becomes superseded.
+        store.messages.markMessagesInvoked('sess-sched', ['local-sched-1'], scheduledAt + 5)
+        emit({
+            type: 'messages-consumed',
+            sessionId: 'sess-sched',
+            localIds: ['local-sched-1'],
+            invokedAt: scheduledAt + 5
+        })
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBe('superseded')
+
+        // continueTask without prompt (automation reopen) must NOT supersede v2.
+        const v2 = store.taskHandoffs.create({ taskId: task.id, changes: ['v2'], checks: [], evidence: [], createdAt: scheduledAt + 100 })
+        const autoReopen = await orchestrator.continueTask(task.id, 'default', { origin: 'followup' })
+        expect(autoReopen.outcome).toBe('started')
+        expect(store.taskHandoffs.get(v2.id)?.decision).toBeNull()
+        if (autoReopen.outcome === 'started') {
+            store.tasks.finishRun(autoReopen.runId, { status: 'succeeded', column: 'review' })
+        }
+
+        // continueTask with preservePendingHandoff (reject route) passes handoffAction='reject' and preserves v2 for reject.
+        const rejectResume = await orchestrator.continueTask(task.id, 'default', {
+            origin: 'followup',
+            prompt: '验收打回：补测试',
+            preservePendingHandoff: true
+        })
+        expect(rejectResume.outcome).toBe('started')
+        expect(sentWithOpts.at(-1)?.handoffAction).toBe('reject')
+        expect(store.taskHandoffs.get(v2.id)?.decision).toBeNull()
+        if (rejectResume.outcome === 'started') {
+            store.tasks.finishRun(rejectResume.runId, { status: 'succeeded', column: 'review' })
+        }
+
+        // continueTask with a normal followup prompt supersedes v2.
+        const followupResume = await orchestrator.continueTask(task.id, 'default', {
+            origin: 'followup',
+            prompt: '请顺手把样式也改一下'
+        })
+        expect(followupResume.outcome).toBe('started')
+        expect(sentWithOpts.at(-1)?.handoffAction).toBeUndefined()
+        expect(store.taskHandoffs.get(v2.id)?.decision).toBe('superseded')
+    })
+})

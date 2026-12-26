@@ -110,6 +110,14 @@ export class TaskHandoffStore {
         const id = input.id ?? randomUUID()
         const now = input.createdAt ?? Date.now()
         return this.db.transaction(() => {
+            // At most one handoff per task stays pending (`decision IS NULL`).
+            // Submitting a newer version supersedes any earlier undecided draft
+            // without touching already-decided (`accepted` / `rejected` / `merged`) history.
+            this.db.prepare(`
+                UPDATE task_handoffs
+                SET decision = 'superseded', decided_at = ?
+                WHERE task_id = ? AND decision IS NULL
+            `).run(now, input.taskId)
             const latestRow = this.db.prepare(
                 'SELECT COALESCE(MAX(version), 0) AS max_version FROM task_handoffs WHERE task_id = ?'
             ).get(input.taskId) as { max_version: number }
@@ -231,5 +239,41 @@ export class TaskHandoffStore {
             `).run(decision, note, decidedAt, id)
         if (result.changes === 0) return null
         return this.get(id)
+    }
+
+    /**
+     * Mark the task's pending (`decision IS NULL`) handoff(s) as `superseded`
+     * when a newer human turn moves the conversation past it.
+     *
+     * Never overwrites already-decided (`accepted` / `rejected` / `merged` / `superseded`)
+     * rows. When `messageAt` is given, skips pending handoffs created strictly
+     * after that timestamp so replayed historical messages cannot invalidate a newer handoff.
+     */
+    supersedePending(
+        taskId: string,
+        options?: { note?: string | null; decidedAt?: number; messageAt?: number }
+    ): TaskHandoff | null {
+        return this.db.transaction(() => {
+            const latest = this.latest(taskId)
+            if (!latest || latest.decision !== null) return null
+            if (options?.messageAt !== undefined && options.messageAt < latest.createdAt) {
+                return null
+            }
+            const decidedAt = options?.decidedAt ?? Date.now()
+            const note = options?.note ?? null
+            const result = options?.messageAt !== undefined
+                ? this.db.prepare(`
+                    UPDATE task_handoffs
+                    SET decision = 'superseded', decision_note = ?, decided_at = ?
+                    WHERE task_id = ? AND decision IS NULL AND created_at <= ?
+                `).run(note, decidedAt, taskId, options.messageAt)
+                : this.db.prepare(`
+                    UPDATE task_handoffs
+                    SET decision = 'superseded', decision_note = ?, decided_at = ?
+                    WHERE task_id = ? AND decision IS NULL
+                `).run(note, decidedAt, taskId)
+            if (result.changes === 0) return null
+            return this.get(latest.id)
+        })()
     }
 }

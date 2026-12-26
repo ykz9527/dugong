@@ -377,7 +377,7 @@ export async function computeTrustSummary(
         } else if (h.decision === 'rejected') {
             handoffsRejected += 1
             if (repo) repo.handoffsDecided += 1
-        } else {
+        } else if (h.decision === null) {
             handoffsPending += 1
         }
     }

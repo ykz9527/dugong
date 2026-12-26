@@ -785,6 +785,7 @@ export default {
   'handoff.decision.accepted': 'Accepted',
   'handoff.decision.rejected': 'Sent back',
   'handoff.decision.merged': 'Merged',
+  'handoff.decision.superseded': 'Superseded',
   'queuedMessages.steeredBadgeTitle': 'Steered into the active turn',
 
   // Scratchlist (per-session workbench, issue #11)

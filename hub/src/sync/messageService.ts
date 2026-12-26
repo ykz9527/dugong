@@ -890,6 +890,9 @@ export class MessageService {
             automation?: string
             /** With `sentFrom: 'automation'`: PR provenance used to cancel stale queued feedback. */
             automationMeta?: { prNumber?: number; headSha?: string }
+            /** Set by `POST /tasks/:id/handoff/reject` so the rejection prompt does
+             *  not auto-supersede the pending handoff before `reject` marks it `rejected`. */
+            handoffAction?: 'reject'
             /**
              * Task assistant: what the person is looking at, for the CLI to put
              * in front of the prompt. Stored with the message (so it can be
@@ -930,6 +933,7 @@ export class MessageService {
                 ...(payload.automation ? { automation: payload.automation } : {}),
                 ...(payload.automationMeta?.prNumber !== undefined ? { automationPrNumber: payload.automationMeta.prNumber } : {}),
                 ...(payload.automationMeta?.headSha ? { automationHeadSha: payload.automationMeta.headSha } : {}),
+                ...(payload.handoffAction ? { handoffAction: payload.handoffAction } : {}),
                 ...(payload.taskContext ? { taskContext: payload.taskContext } : {})
             }
         }

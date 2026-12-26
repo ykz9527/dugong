@@ -8,6 +8,7 @@ import { createConfiguration } from '../../configuration'
 import { createPilot } from '../../pilot'
 import { Store } from '../../store'
 import type { SyncEvent } from '../../sync/syncEngine'
+import { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskReviewService } from '../../sync/taskReview'
 import type { DeployService } from '../../deploy/service'
 import type { WebAppEnv } from '../middleware/auth'
@@ -510,5 +511,296 @@ describe('task handoffs end-to-end routes', () => {
         })
         expect(mergeAcceptedRes.status).toBe(200)
         expect(h.store.taskHandoffs.get(accHandoff.id)?.decision).toBe('merged')
+    })
+
+    it('blocks accept/reject with 409 when a pending handoff was superseded by direct user chat, allows v2, and preserves rejected on explicit reject', async () => {
+        const store = new Store(':memory:')
+        const dataDir = makeTempDir()
+        store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+        const pilot = createPilot(store.workspaceUsers, ['kzz'])
+
+        const listeners: Array<(event: SyncEvent) => void> = []
+        const emit = (event: SyncEvent) => {
+            for (const listener of listeners) listener(event)
+        }
+        let sessionActive = true
+        let sessionThinking = false
+        const published: SyncEvent[] = []
+        const sentPayloads: Array<{ sessionId: string; text: string; sentFrom?: string; handoffAction?: string }> = []
+
+        const dispatchMessage = async (
+            sessionId: string,
+            payload: { text: string; sentFrom?: string; handoffAction?: 'reject' }
+        ) => {
+            sentPayloads.push({ sessionId, ...payload })
+            const msg = store.messages.addMessage(
+                sessionId,
+                {
+                    role: 'user',
+                    content: { type: 'text', text: payload.text },
+                    meta: {
+                        sentFrom: payload.sentFrom ?? 'webapp',
+                        ...(payload.handoffAction ? { handoffAction: payload.handoffAction } : {})
+                    }
+                },
+                `local-${sentPayloads.length}`
+            )
+            emit({
+                type: 'message-received',
+                sessionId,
+                message: {
+                    id: msg.id,
+                    seq: msg.seq,
+                    localId: msg.localId,
+                    content: msg.content,
+                    createdAt: msg.createdAt,
+                    invokedAt: msg.invokedAt,
+                    scheduledAt: msg.scheduledAt
+                }
+            })
+        }
+
+        const orchestrator = new TaskOrchestrator({
+            store,
+            getSession: (id) => ({ id, namespace: 'default', active: sessionActive, thinking: sessionThinking }),
+            spawnSession: async () => ({ type: 'error', message: 'unused' }),
+            reopenSession: async (id) => {
+                sessionActive = true
+                return { type: 'success', sessionId: id }
+            },
+            sendMessage: async (sessionId, text, opts) => {
+                await dispatchMessage(sessionId, { text, sentFrom: 'webapp', handoffAction: opts?.handoffAction })
+            },
+            subscribe: (listener) => {
+                listeners.push(listener)
+                return () => {
+                    const idx = listeners.indexOf(listener)
+                    if (idx >= 0) listeners.splice(idx, 1)
+                }
+            },
+            onTaskChanged: (row) => {
+                published.push({ type: 'task-updated', taskId: row.id, namespace: row.namespace, data: row })
+            },
+            reattachWindowMs: 0,
+            logger: { error: () => {} }
+        })
+        orchestrator.start()
+
+        try {
+            const fakeReview = {
+                mergePullRequest: async (taskId: string, namespace: string) => {
+                    const row = store.tasks.getByNamespace(taskId, namespace)
+                    const pull = row?.pullRequest as TaskPullRequest | null
+                    if (!pull) return { outcome: 'no-pull-request' as const, message: 'No PR' }
+                    const merged: TaskPullRequest = { ...pull, state: 'merged', mergeCommitSha: 'deadbeef' }
+                    store.tasks.setPullRequest(taskId, namespace, merged)
+                    return { outcome: 'ok' as const, value: merged }
+                }
+            } as unknown as TaskReviewService
+
+            const apiApp = new Hono<WebAppEnv>()
+            apiApp.use('*', async (c, next) => {
+                c.set('namespace', 'default')
+                c.set('userId', 1)
+                await next()
+            })
+            apiApp.route('/', createTasksRoutes({
+                store,
+                dataDir,
+                publish: (event) => published.push(event),
+                getSyncEngine: () => ({
+                    getSession: (id: string) => ({ id, active: sessionActive }),
+                    sendMessage: dispatchMessage
+                } as never),
+                getTaskOrchestrator: () => orchestrator,
+                getTaskReview: () => fakeReview,
+                getTaskWorktree: () => null
+            }))
+
+            process.env.CLI_API_TOKEN = 'test-cli-token'
+            const cliApp = new Hono()
+            cliApp.route('/cli', createCliHandoffRoutes({
+                store,
+                dataDir,
+                pilot,
+                publish: (event) => published.push(event)
+            }))
+
+            const session = store.sessions.getOrCreateSession('tag-ppt-e2e', { path: '/home/kzz/ppt' }, {}, 'default')
+            const task = store.tasks.create({
+                namespace: 'default',
+                title: 'PPT 制作任务',
+                prompt: '制作 12 页母库',
+                workdir: '/home/kzz/ppt',
+                machineId: 'm-1',
+                spawn: { flavor: 'claude', kind: 'conversation' }
+            })
+            const run = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: session.id, column: 'review' })
+            if (run.outcome !== 'started') throw new Error('startRun failed')
+            store.tasks.finishRun(run.run.id, { status: 'succeeded', column: 'review' })
+
+            // 1. Agent submits v1 handoff.
+            const submitV1 = await cliApp.request('/cli/tasks/handoff', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-cli-token', 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sessionId: session.id,
+                    changes: ['V1 12 页母库'],
+                    checks: [{ text: '方案 A 还是 B？', status: 'question' }],
+                    evidence: []
+                })
+            })
+            expect(submitV1.status).toBe(201)
+            const v1Id = ((await submitV1.json()) as { handoff: { id: string } }).handoff.id
+
+            // 2. User directly writes feedback in chat instead of clicking Reject.
+            await dispatchMessage(session.id, { text: '重做 V2：去大黑块、改为双色', sentFrom: 'webapp' })
+            expect(store.taskHandoffs.get(v1Id)?.decision).toBe('superseded')
+
+            // Agent does V2 sample slides without submitting a new handoff, returns to review.
+            sessionThinking = true
+            emit({ type: 'session-updated', sessionId: session.id })
+            expect(store.tasks.get(task.id)?.column).toBe('running')
+            sessionThinking = false
+            emit({ type: 'session-updated', sessionId: session.id })
+            expect(store.tasks.get(task.id)?.column).toBe('review')
+
+            // GET /tasks hydrates handoffSummary.decision === 'superseded'.
+            const listRes = await apiApp.request('/tasks')
+            const listBody = await listRes.json() as { tasks: Array<{ id: string; handoffSummary?: { version: number; decision: string | null } }> }
+            expect(listBody.tasks.find((item) => item.id === task.id)?.handoffSummary).toMatchObject({
+                version: 1,
+                decision: 'superseded'
+            })
+
+            // Accepting or rejecting superseded v1 is refused with 409 handoff_already_decided.
+            const acceptStale = await apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+            expect(acceptStale.status).toBe(409)
+            expect(await acceptStale.json()).toMatchObject({
+                code: 'handoff_already_decided',
+                decision: 'superseded',
+                version: 1
+            })
+            const rejectStale = await apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: '旧卡片不应再被打回' })
+            })
+            expect(rejectStale.status).toBe(409)
+            expect(await rejectStale.json()).toMatchObject({
+                code: 'handoff_already_decided',
+                decision: 'superseded',
+                version: 1
+            })
+
+            // 3. Agent submits v2 -> explicit Reject on live session marks v2 `rejected` (NOT superseded) with reason intact.
+            const submitV2 = await cliApp.request('/cli/tasks/handoff', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-cli-token', 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sessionId: session.id,
+                    changes: ['V2 双色样板'],
+                    checks: [{ text: '双色对齐', status: 'pass' }],
+                    evidence: []
+                })
+            })
+            expect(submitV2.status).toBe(201)
+            const v2Id = ((await submitV2.json()) as { handoff: { id: string } }).handoff.id
+
+            const rejectV2 = await apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: '字号再放大一档' })
+            })
+            expect(rejectV2.status).toBe(200)
+            expect(store.taskHandoffs.get(v2Id)?.decision).toBe('rejected')
+            expect(store.taskHandoffs.get(v2Id)?.decisionNote).toBe('字号再放大一档')
+
+            // 4. Agent submits v3 while session is inactive -> explicit Reject via continueTask also marks v3 `rejected` (NOT superseded).
+            sessionActive = false
+            const submitV3 = await cliApp.request('/cli/tasks/handoff', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-cli-token', 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sessionId: session.id,
+                    changes: ['V3 调整字号'],
+                    checks: [],
+                    evidence: []
+                })
+            })
+            expect(submitV3.status).toBe(201)
+            const v3Id = ((await submitV3.json()) as { handoff: { id: string } }).handoff.id
+            const rejectV3 = await apiApp.request(`/tasks/${task.id}/handoff/reject`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ reason: '再补一页封面' })
+            })
+            expect(rejectV3.status).toBe(200)
+            expect(store.taskHandoffs.get(v3Id)?.decision).toBe('rejected')
+            expect(store.taskHandoffs.get(v3Id)?.decisionNote).toBe('再补一页封面')
+
+            // 5. Agent submits v4 -> Accept succeeds while v1(superseded), v2(rejected), v3(rejected) history stay intact.
+            const submitV4 = await cliApp.request('/cli/tasks/handoff', {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-cli-token', 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    sessionId: session.id,
+                    changes: ['V4 终版'],
+                    checks: [{ text: '验收通过', status: 'pass' }],
+                    evidence: []
+                })
+            })
+            expect(submitV4.status).toBe(201)
+            const acceptV4 = await apiApp.request(`/tasks/${task.id}/handoff/accept`, { method: 'POST' })
+            expect(acceptV4.status).toBe(200)
+
+            const historyRes = await apiApp.request(`/tasks/${task.id}/handoffs`)
+            const historyBody = await historyRes.json() as { handoffs: Array<{ version: number; decision: string | null; decisionNote: string | null }> }
+            expect(historyBody.handoffs.map((item) => [item.version, item.decision, item.decisionNote])).toEqual([
+                [4, 'accepted', null],
+                [3, 'rejected', '再补一页封面'],
+                [2, 'rejected', '字号再放大一档'],
+                [1, 'superseded', null]
+            ])
+
+            // 6. Merging an open PR whose latest handoff is superseded succeeds and preserves `superseded`.
+            const prSession = store.sessions.getOrCreateSession('tag-pr-sup', { path: '/home/kzz/dugong' }, {}, 'default')
+            const prTask = store.tasks.create({
+                namespace: 'default',
+                title: 'PR with superseded handoff',
+                prompt: 'fix',
+                workdir: '/home/kzz/dugong',
+                machineId: 'm-1',
+                spawn: { flavor: 'codex' }
+            })
+            store.tasks.startRun({ taskId: prTask.id, namespace: 'default', origin: 'user', sessionId: prSession.id, column: 'review' })
+            store.tasks.setPullRequest(prTask.id, 'default', {
+                url: 'https://github.com/ykz9527/dugong/pull/99',
+                number: 99,
+                state: 'open',
+                title: 'PR 99',
+                headBranch: 'feat/99',
+                baseBranch: 'main',
+                isDraft: false,
+                mergeable: true,
+                checks: 'passing',
+                checkedAt: 1,
+                headSha: 'abc1234'
+            })
+            const prHandoff = store.taskHandoffs.create({ taskId: prTask.id, changes: ['v1'], checks: [], evidence: [] })
+            store.taskHandoffs.supersedePending(prTask.id)
+
+            const mergeSupRes = await apiApp.request(`/tasks/${prTask.id}/handoff/merge`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ method: 'squash', deploy: false })
+            })
+            expect(mergeSupRes.status).toBe(200)
+            expect(store.taskHandoffs.get(prHandoff.id)?.decision).toBe('superseded')
+            expect(store.tasks.get(prTask.id)?.column).toBe('done')
+        } finally {
+            orchestrator.stop()
+            store.close()
+        }
     })
 })

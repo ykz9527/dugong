@@ -1164,6 +1164,8 @@ export class SyncEngine {
             automation?: string
             /** See `MessageService.sendMessage`. */
             automationMeta?: { prNumber?: number; headSha?: string }
+            /** See `MessageService.sendMessage`. */
+            handoffAction?: 'reject'
             /** Task assistant only: see `MessageService.sendMessage`. */
             taskContext?: string
         }
