@@ -29,15 +29,16 @@ export type WorktreeTeardownSkipReason =
 
 export type WorktreeTeardownResult =
     | { outcome: 'removed'; branch: 'deleted' | 'kept-unmerged' | 'not-found' | 'failed' | 'skipped' }
-    | { outcome: 'dirty'; changedFiles: number }
+    | { outcome: 'dirty'; changedFiles: number; branch?: string; headSha?: string; detached?: boolean }
     | { outcome: 'not-a-worktree' }
-    | { outcome: 'unmerged' }
+    | { outcome: 'unmerged'; branch?: string; headSha?: string; detached?: boolean }
     | { outcome: 'skipped'; reason: WorktreeTeardownSkipReason }
     | { outcome: 'error'; message: string }
 
 export type WorktreeProbeResult =
-    | { outcome: 'clean' }
-    | { outcome: 'dirty'; changedFiles: number }
+    | { outcome: 'clean'; merged?: boolean; branch?: string; headSha?: string; detached?: boolean }
+    | { outcome: 'dirty'; changedFiles: number; branch?: string; headSha?: string; detached?: boolean }
+    | { outcome: 'unmerged'; branch?: string; headSha?: string; detached?: boolean }
     | { outcome: 'not-a-worktree' }
     | { outcome: 'skipped'; reason: WorktreeTeardownSkipReason }
     | { outcome: 'error'; message: string }
@@ -56,18 +57,31 @@ export class TaskWorktreeService {
     }
 
     /**
-     * Ask the runner whether the task's worktree holds uncommitted work,
+     * Ask the runner whether the task's worktree holds uncommitted work (and,
+     * when `keepUnmerged` is set, whether its current HEAD is safe to reclaim),
      * without touching it. Archive and delete call this first, so a dirty
      * worktree is refused before the agent is stopped or the run cancelled.
      */
-    async probe(task: StoredTask): Promise<WorktreeProbeResult> {
+    async probe(
+        task: StoredTask,
+        options?: { keepUnmerged?: boolean; mergedHeadSha?: string }
+    ): Promise<WorktreeProbeResult> {
         const target = this.target(task)
         if ('outcome' in target) return target
 
-        const result = await this.call(target.machineId, { worktreePath: target.worktreePath, probe: true })
+        const result = await this.call(target.machineId, {
+            worktreePath: target.worktreePath,
+            probe: true,
+            ...(options?.keepUnmerged ? {
+                keepUnmerged: true,
+                ...(task.branch ? { branch: task.branch } : {}),
+                ...(options.mergedHeadSha ? { mergedHeadSha: options.mergedHeadSha } : {})
+            } : {})
+        })
         switch (result.outcome) {
             case 'clean':
             case 'dirty':
+            case 'unmerged':
             case 'not-a-worktree':
             case 'error':
                 return result

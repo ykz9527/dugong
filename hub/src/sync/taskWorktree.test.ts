@@ -105,6 +105,23 @@ describe('TaskWorktreeService', () => {
         expect(calls[0]).toEqual({ worktreePath: '/repo-worktrees/fix', probe: true })
     })
 
+    it('forwards keepUnmerged and mergedHeadSha when probing merge safety', async () => {
+        response = async () => ({ outcome: 'clean', merged: true, branch: 'result-split', headSha: '33c4a6b1234' })
+        expect(await service.probe(makeTask(), { keepUnmerged: true, mergedHeadSha: '33c4a6b1234' })).toEqual({
+            outcome: 'clean',
+            merged: true,
+            branch: 'result-split',
+            headSha: '33c4a6b1234'
+        })
+        expect(calls[0]).toEqual({
+            worktreePath: '/repo-worktrees/fix',
+            probe: true,
+            keepUnmerged: true,
+            branch: 'hapi/fix',
+            mergedHeadSha: '33c4a6b1234'
+        })
+    })
+
     it('skips a probe the same way it skips a teardown', async () => {
         capabilities = null
         expect(await service.probe(makeTask())).toEqual({ outcome: 'skipped', reason: 'machine-offline' })

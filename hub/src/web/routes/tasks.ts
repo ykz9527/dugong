@@ -38,7 +38,7 @@ import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../ta
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
-import type { TaskReviewFailure, TaskReviewService } from '../../sync/taskReview'
+import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
 import { normalizeWorktreePath } from '../../sync/taskWorktreeReaper'
 import type { WebAppEnv } from '../middleware/auth'
@@ -296,6 +296,44 @@ function countColumns(
         counts[row.column] = (counts[row.column] ?? 0) + 1
     }
     return counts
+}
+
+/** Build a factual follow-up prompt naming the actual checked-out branch / state. */
+function buildFinishWorktreePrompt(options: {
+    reason: 'dirty' | 'unmerged'
+    branch: string | null
+    detached?: boolean
+    headSha?: string
+    mergedPull?: { number: number; headBranch: string } | null
+}): string {
+    if (options.reason === 'dirty') {
+        const branchNote = options.detached
+            ? `（当前处于游离 HEAD${options.headSha ? ` ${options.headSha.slice(0, 7)}` : ''}）`
+            : options.branch
+                ? `（当前分支 \`${options.branch}\`）`
+                : ''
+        return `该任务工作区${branchNote}仍有未提交改动。请检查 git status 与 git diff，清理临时垃圾文件后将有效改动整理提交，推送当前分支到远端并打开或更新 PR，完成后汇报结果。`
+    }
+
+    if (options.detached) {
+        const shaNote = options.headSha ? `（${options.headSha.slice(0, 7)}）` : ''
+        const mergedPrefix = options.mergedPull
+            ? `该任务关联的 PR #${options.mergedPull.number}（\`${options.mergedPull.headBranch}\`）已合并，但`
+            : ''
+        return `${mergedPrefix}工作区当前处于游离 HEAD${shaNote}，且存在尚未合入主线的本地提交。请检查 git status 与 git log，确认这些提交是否需要保留；如需保留请切到新分支推送并打开 PR，若已不需要请说明原因，完成后汇报结果。`
+    }
+
+    if (options.mergedPull) {
+        if (options.branch && options.branch !== options.mergedPull.headBranch) {
+            return `该任务关联的 PR #${options.mergedPull.number}（\`${options.mergedPull.headBranch}\`）已合并，但工作区当前检出在另一分支 \`${options.branch}\` 且仍有未合入主线的本地提交。请检查 git status 与 git log，确认这些提交是否需要保留；如需合入请推送并打开 PR，若为已废弃旧提交请直接说明，完成后汇报结果。`
+        }
+        if (options.branch) {
+            return `该任务关联的 PR #${options.mergedPull.number}（\`${options.mergedPull.headBranch}\`）已合并，但当前分支 \`${options.branch}\` 在合并后仍有新的未合入本地提交。请检查 git status 与 git log，确认无误后推送并打开新 PR，完成后汇报结果。`
+        }
+    }
+
+    const branchNote = options.branch ? ` \`${options.branch}\`` : ''
+    return `该任务当前分支${branchNote}仍有未合入主线的本地提交。请检查 git status 与近期提交记录，确认无误后推送当前分支到远端并打开或更新 PR，完成后汇报结果。`
 }
 
 export function createTasksRoutes(options: {
@@ -1112,7 +1150,35 @@ export function createTasksRoutes(options: {
             return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
         }
         if (!resolved.row.worktreePath) {
-            return c.json({ error: 'Task has no active worktree' }, 409)
+            return c.json({ error: 'Task has no active worktree', code: 'worktree_missing' }, 409)
+        }
+
+        const pull = readStoredPull(resolved.row)
+        const mergedPull = pull?.state === 'merged'
+            ? { number: pull.number, headBranch: pull.headBranch }
+            : null
+        const mergedHeadSha = pull?.state === 'merged' && pull.headSha ? pull.headSha : undefined
+
+        // Verify live worktree state before unarchiving or waking the session so
+        // we never send a misleading "unmerged" nudge for a worktree whose HEAD
+        // is already merged into the base branch or no longer exists.
+        const worktreeService = getTaskWorktree()
+        const probe = worktreeService
+            ? await worktreeService.probe(resolved.row, { keepUnmerged: true, mergedHeadSha })
+            : null
+        if (probe?.outcome === 'not-a-worktree') {
+            return c.json({
+                error: 'Worktree directory no longer exists on disk.',
+                code: 'worktree_missing'
+            }, 409)
+        }
+        if (probe?.outcome === 'clean' && probe.merged === true) {
+            return c.json({
+                error: 'Worktree is clean and its current HEAD is already merged; no push or PR is needed.',
+                code: 'worktree_already_merged',
+                ...(probe.branch ? { branch: probe.branch } : {}),
+                ...(probe.headSha ? { headSha: probe.headSha } : {})
+            }, 409)
         }
 
         const namespace = c.get('namespace')
@@ -1125,10 +1191,23 @@ export function createTasksRoutes(options: {
                 store.tasks.archive(resolved.row.id, namespace)
             }
         }
-        const reason = parsed.data.reason ?? 'dirty'
-        const prompt = reason === 'unmerged'
-            ? '该任务分支仍有未合入主线的本地提交。请检查 git status 与近期提交记录，确认无误后推送当前分支到远端并打开或更新 PR，完成后汇报结果。'
-            : '该任务工作区仍有未提交改动。请检查 git status 与 git diff，清理临时垃圾文件后将有效改动整理提交，推送当前分支到远端并打开或更新 PR，完成后汇报结果。'
+        const effectiveReason: 'dirty' | 'unmerged' = probe?.outcome === 'dirty'
+            ? 'dirty'
+            : probe?.outcome === 'unmerged'
+                ? 'unmerged'
+                : (parsed.data.reason ?? 'dirty')
+        const probedHead = probe && (probe.outcome === 'dirty' || probe.outcome === 'unmerged') ? probe : null
+        const detached = probedHead?.detached === true
+        const actualBranch = detached
+            ? null
+            : (probedHead?.branch ?? parsed.data.branch ?? resolved.row.branch)
+        const prompt = buildFinishWorktreePrompt({
+            reason: effectiveReason,
+            branch: actualBranch,
+            detached,
+            headSha: probedHead?.headSha,
+            mergedPull
+        })
 
         const engine = getSyncEngine()
         const orchestrator = getTaskOrchestrator()

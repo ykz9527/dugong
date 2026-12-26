@@ -1681,12 +1681,33 @@ export const RemoveWorktreeResponseSchema = z.discriminatedUnion('outcome', [
         branch: z.enum(['deleted', 'kept-unmerged', 'not-found', 'failed', 'skipped'])
     }),
     /** Uncommitted work is present and `force` was not set. Nothing was touched. */
-    z.object({ outcome: z.literal('dirty'), changedFiles: z.number() }),
-    /** Answer to a `probe`: no uncommitted work. Nothing was touched. */
-    z.object({ outcome: z.literal('clean') }),
+    z.object({
+        outcome: z.literal('dirty'),
+        changedFiles: z.number(),
+        /** Actual checked-out branch in the worktree (omitted on probe-only checks, detached HEAD, or older runners). */
+        branch: z.string().min(1).optional(),
+        headSha: z.string().min(7).max(40).optional(),
+        detached: z.boolean().optional()
+    }),
+    /** Answer to a `probe`: no uncommitted work (and when `merged: true`, HEAD was also verified safe to reclaim). Nothing was touched. */
+    z.object({
+        outcome: z.literal('clean'),
+        merged: z.boolean().optional(),
+        branch: z.string().min(1).optional(),
+        headSha: z.string().min(7).max(40).optional(),
+        detached: z.boolean().optional()
+    }),
     z.object({ outcome: z.literal('not-a-worktree') }),
-    /** `keepUnmerged` was set and the branch carries new commits. Nothing was touched. */
-    z.object({ outcome: z.literal('unmerged') }),
+    /** `keepUnmerged` was set and the worktree's current HEAD carries unmerged commits. Nothing was touched. */
+    z.object({
+        outcome: z.literal('unmerged'),
+        /** Actual checked-out branch in the worktree (omitted on detached HEAD or older runners). */
+        branch: z.string().min(1).optional(),
+        /** Commit SHA of the worktree's unmerged HEAD (omitted by older runners). */
+        headSha: z.string().min(7).max(40).optional(),
+        /** True when the worktree is in detached HEAD state. */
+        detached: z.boolean().optional()
+    }),
     z.object({ outcome: z.literal('error'), message: z.string() })
 ])
 
@@ -1723,7 +1744,17 @@ export type MachineWorktreeCleanupRequest = z.infer<typeof MachineWorktreeCleanu
 export const MachineWorktreeSkippedItemSchema = z.object({
     taskId: z.string(),
     title: z.string(),
+    /** Actual checked-out branch in the worktree (falls back to task branch on older runners; null when detached HEAD). */
     branch: z.string().nullable(),
+    /** Commit SHA of the worktree's HEAD when reported by the runner. */
+    headSha: z.string().min(7).max(40).optional(),
+    /** True when the worktree is currently in detached HEAD state. */
+    detached: z.boolean().optional(),
+    /** Summary of the task's merged PR when present, so UI can distinguish a merged PR from another unmerged local branch. */
+    mergedPull: z.object({
+        number: z.number().int().positive(),
+        headBranch: z.string().min(1)
+    }).optional(),
     worktreePath: z.string(),
     reason: z.enum(['dirty', 'unmerged', 'error']),
     changedFiles: z.number().int().nonnegative().optional(),
@@ -1738,7 +1769,8 @@ export const MachineWorktreeSkippedItemSchema = z.object({
 export type MachineWorktreeSkippedItem = z.infer<typeof MachineWorktreeSkippedItemSchema>
 
 export const FinishTaskWorktreeRequestSchema = z.object({
-    reason: z.enum(['dirty', 'unmerged']).optional()
+    reason: z.enum(['dirty', 'unmerged']).optional(),
+    branch: z.string().min(1).optional()
 })
 export type FinishTaskWorktreeRequest = z.infer<typeof FinishTaskWorktreeRequestSchema>
 

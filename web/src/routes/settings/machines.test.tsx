@@ -352,4 +352,62 @@ describe('SettingsMachinesPage', () => {
         await waitFor(() => expect(finishTaskWorktreeMock).toHaveBeenCalledWith('t-stale', { reason: 'dirty' }))
         expect(await screen.findByText('Agent started committing & pushing')).toBeTruthy()
     })
+
+    it('distinguishes a merged PR from another unmerged checked-out branch, shows detached HEAD, and handles already-merged finish-worktree responses', async () => {
+        finishTaskWorktreeMock.mockRejectedValueOnce(Object.assign(new Error('HTTP 409'), { code: 'worktree_already_merged' }))
+        getMachineWorktreesMock.mockResolvedValue({
+            summaries: [{ machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 2, autoReclaimableCount: 0 }],
+            retainDays: 7
+        })
+        cleanupMachineWorktreesMock.mockResolvedValueOnce({
+            result: {
+                scanned: 2,
+                removed: 0,
+                prunedMissing: 0,
+                skippedDirty: 0,
+                skippedUnmerged: 2,
+                skippedOther: 0,
+                errors: 0,
+                skippedItems: [
+                    {
+                        taskId: 't-other-branch',
+                        title: 'Switched branch card',
+                        branch: 'feat/wip-extra',
+                        headSha: 'abcdef1234567',
+                        mergedPull: { number: 17, headBranch: 'result-split' },
+                        worktreePath: '/srv/repo-worktrees/1222-b220',
+                        reason: 'unmerged'
+                    },
+                    {
+                        taskId: 't-detached',
+                        title: 'Detached card',
+                        branch: null,
+                        detached: true,
+                        headSha: '9876543210abc',
+                        worktreePath: '/srv/repo-worktrees/1222-det',
+                        reason: 'unmerged'
+                    }
+                ]
+            },
+            summary: { machineId: 'machine-1', totalWorktrees: 3, reclaimableCount: 2, autoReclaimableCount: 0 }
+        })
+
+        renderPage()
+        fireEvent.click(await screen.findByRole('button', { name: 'Clean up & archive' }))
+
+        expect(await screen.findByText('Switched branch card')).toBeTruthy()
+        expect(screen.getByText('Other branch unmerged')).toBeTruthy()
+        expect(screen.getByText('PR #17 (result-split) merged; checked-out branch feat/wip-extra has unmerged commits')).toBeTruthy()
+        expect(screen.getByText(/feat\/wip-extra · …\/repo-worktrees\/1222-b220/)).toBeTruthy()
+
+        expect(screen.getByText('Detached card')).toBeTruthy()
+        expect(screen.getByText('Detached HEAD unmerged')).toBeTruthy()
+        expect(screen.getByText(/Detached HEAD \(9876543\) · …\/repo-worktrees\/1222-det/)).toBeTruthy()
+
+        // Clicking Push & open PR when backend reports worktree_already_merged shows an informative notice instead of a generic failure.
+        const pushButtons = screen.getAllByRole('button', { name: 'Push & open PR' })
+        fireEvent.click(pushButtons[0])
+        expect(await screen.findByText('Worktree is clean and already merged; run cleanup again to remove it.')).toBeTruthy()
+        expect(screen.queryByText('Could not clean up worktrees.')).toBeNull()
+    })
 })

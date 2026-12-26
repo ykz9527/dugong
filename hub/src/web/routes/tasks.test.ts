@@ -767,6 +767,69 @@ describe('archive teardown', () => {
         expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
     })
 
+    it('refuses POST /tasks/:id/finish-worktree without waking the session when probe confirms worktree HEAD is already merged', async () => {
+        const task = settledCard()
+        store.tasks.setPullRequest(task.id, 'default', {
+            url: 'https://github.com/acme/widget/pull/17',
+            number: 17,
+            state: 'merged',
+            title: 'result split',
+            headBranch: 'result-split',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: Date.now(),
+            headSha: '33c4a6b1234567'
+        })
+        store.tasks.archive(task.id, 'default')
+        removeWorktreeImpl = async (request) => request.probe
+            ? { outcome: 'clean', merged: true, branch: 'result-split', headSha: '33c4a6b1234567' }
+            : { outcome: 'removed', branch: 'deleted' }
+
+        const res = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'unmerged' })
+        expect(res.status).toBe(409)
+        expect(await res.json()).toMatchObject({ code: 'worktree_already_merged', branch: 'result-split' })
+        expect(probeCalls[0]).toMatchObject({ keepUnmerged: true, mergedHeadSha: '33c4a6b1234567' })
+        expect(sentMessages).toHaveLength(0)
+        expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
+    })
+
+    it('refuses POST /tasks/:id/finish-worktree when probe reports worktree is already gone', async () => {
+        const task = settledCard()
+        removeWorktreeImpl = async () => ({ outcome: 'not-a-worktree' })
+
+        const res = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'unmerged' })
+        expect(res.status).toBe(409)
+        expect(await res.json()).toMatchObject({ code: 'worktree_missing' })
+        expect(sentMessages).toHaveLength(0)
+    })
+
+    it('names the actual unmerged branch and merged PR context in POST /tasks/:id/finish-worktree prompt', async () => {
+        const task = settledCard()
+        store.tasks.setPullRequest(task.id, 'default', {
+            url: 'https://github.com/acme/widget/pull/17',
+            number: 17,
+            state: 'merged',
+            title: 'result split',
+            headBranch: 'result-split',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: Date.now(),
+            headSha: '33c4a6b1234567'
+        })
+        removeWorktreeImpl = async () => ({ outcome: 'unmerged', branch: 'feat/extra-wip', headSha: 'abcdef1234567' })
+
+        const res = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'unmerged' })
+        expect(res.status).toBe(200)
+        expect(sentMessages).toHaveLength(1)
+        expect(sentMessages[0].text).toContain('PR #17')
+        expect(sentMessages[0].text).toContain('result-split')
+        expect(sentMessages[0].text).toContain('feat/extra-wip')
+    })
+
     it('refuses over uncommitted work before stopping a live run', async () => {
         const task = reviewableTask()
         store.tasks.move(task.id, 'default', 'done')

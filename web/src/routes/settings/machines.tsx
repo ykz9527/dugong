@@ -7,7 +7,7 @@ import type {
     MachineWorktreeSkippedItem,
     MachineWorktreeSummary
 } from '@hapi/protocol/apiTypes'
-import type { ApiClient } from '@/api/client'
+import { ApiError, type ApiClient } from '@/api/client'
 import type { Machine } from '@/types/api'
 import { Button } from '@/components/ui/button'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
@@ -234,6 +234,8 @@ function MachineRow(props: {
         const ids = items.map((item) => item.taskId)
         setBusyCommitIds((prev) => new Set([...prev, ...ids]))
         let succeeded = 0
+        let alreadyMerged = false
+        let missing = false
         let failed = false
         try {
             for (const item of items) {
@@ -251,14 +253,40 @@ function MachineRow(props: {
                         next.delete(item.taskId)
                         return next
                     })
-                } catch {
-                    failed = true
+                } catch (err) {
+                    const code = err instanceof ApiError
+                        ? err.code
+                        : (err && typeof err === 'object' && 'code' in err && typeof (err as { code?: unknown }).code === 'string'
+                            ? (err as { code: string }).code
+                            : undefined)
+                    if (code === 'worktree_already_merged') {
+                        alreadyMerged = true
+                        setSelectedTaskIds((prev) => {
+                            const next = new Set(prev)
+                            next.delete(item.taskId)
+                            return next
+                        })
+                    } else if (code === 'worktree_missing') {
+                        missing = true
+                        setSelectedTaskIds((prev) => {
+                            const next = new Set(prev)
+                            next.delete(item.taskId)
+                            return next
+                        })
+                    } else {
+                        failed = true
+                    }
                 }
+            }
+            if (alreadyMerged) {
+                setCleanupNotice(t('settings.machines.alreadyMergedNotice'))
+            } else if (missing) {
+                setCleanupNotice(t('settings.machines.worktreeMissingNotice'))
             }
             if (failed) {
                 setError(t('settings.machines.cleanupError'))
             }
-            if (succeeded > 0) {
+            if (succeeded > 0 || alreadyMerged || missing) {
                 refreshAfterCleanup()
             }
         } finally {
@@ -582,6 +610,40 @@ function MachineRow(props: {
                                 || (!item.archived && props.api?.archiveTask)
                                 || item.sessionId
                             )
+                            const branchLabel = item.detached
+                                ? (item.headSha
+                                    ? t('settings.machines.detachedHeadSha', { sha: item.headSha.slice(0, 7) })
+                                    : t('settings.machines.detachedHead'))
+                                : item.branch
+                            const unmergedDetail = item.reason === 'unmerged' && item.mergedPull
+                                ? item.detached
+                                    ? t('settings.machines.unmergedAfterMergedPrDetached', {
+                                        number: item.mergedPull.number,
+                                        mergedBranch: item.mergedPull.headBranch
+                                    })
+                                    : item.branch && item.branch !== item.mergedPull.headBranch
+                                        ? t('settings.machines.unmergedAfterMergedPrOtherBranch', {
+                                            number: item.mergedPull.number,
+                                            mergedBranch: item.mergedPull.headBranch,
+                                            branch: item.branch
+                                        })
+                                        : item.branch
+                                            ? t('settings.machines.unmergedAfterMergedPrSameBranch', {
+                                                number: item.mergedPull.number,
+                                                mergedBranch: item.mergedPull.headBranch,
+                                                branch: item.branch
+                                            })
+                                            : null
+                                : null
+                            const reasonBadgeLabel = item.reason === 'dirty'
+                                ? t('settings.machines.reasonDirty', { count: item.changedFiles ?? 1 })
+                                : item.reason === 'unmerged'
+                                    ? item.detached
+                                        ? t('settings.machines.reasonDetachedUnmerged')
+                                        : item.mergedPull && item.branch && item.branch !== item.mergedPull.headBranch
+                                            ? t('settings.machines.reasonOtherBranchUnmerged')
+                                            : t('settings.machines.reasonUnmerged')
+                                    : t('settings.machines.reasonError')
 
                             return (
                                 <div
@@ -629,9 +691,14 @@ function MachineRow(props: {
                                                     className="mt-0.5 block truncate font-mono text-[11.5px] text-[var(--app-hint)]"
                                                     title={item.worktreePath}
                                                 >
-                                                    {item.branch ? `${item.branch} · ` : ''}
+                                                    {branchLabel ? `${branchLabel} · ` : ''}
                                                     {shortWorktreePath(item.worktreePath)}
                                                 </span>
+                                                {unmergedDetail ? (
+                                                    <span className="mt-0.5 block text-[11.5px] text-[var(--app-hint)]">
+                                                        {unmergedDetail}
+                                                    </span>
+                                                ) : null}
                                                 {item.reason === 'error' && item.message ? (
                                                     <span className="mt-0.5 block text-[11.5px] text-[var(--app-accent)]">
                                                         {item.message}
@@ -688,11 +755,7 @@ function MachineRow(props: {
                                                                 : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
                                                         }`}
                                                     >
-                                                        {item.reason === 'dirty'
-                                                            ? t('settings.machines.reasonDirty', { count: item.changedFiles ?? 1 })
-                                                            : item.reason === 'unmerged'
-                                                                ? t('settings.machines.reasonUnmerged')
-                                                                : t('settings.machines.reasonError')}
+                                                        {reasonBadgeLabel}
                                                     </span>
                                                     {canCommit ? (
                                                         <button
@@ -774,7 +837,7 @@ function MachineRow(props: {
                                             ) : filesState.status === 'error' ? (
                                                 <span>{t('settings.machines.changesUnavailable')}</span>
                                             ) : filesState.lines.length === 0 ? (
-                                                <span>{t('settings.machines.reasonUnmerged')}</span>
+                                                <span>{unmergedDetail ?? reasonBadgeLabel}</span>
                                             ) : (
                                                 <ul className="flex flex-col gap-0.5">
                                                     {filesState.lines.slice(0, 20).map((line, index) => (
