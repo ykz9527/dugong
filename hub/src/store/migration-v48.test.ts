@@ -29,7 +29,7 @@ describe('schema migration v47 to v48', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(54)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(55)
 
         const cfg = store.gardener.create({
             namespace: 'default',

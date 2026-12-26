@@ -6,6 +6,7 @@ import {
     TASK_GOAL_CARD_BUDGET,
     TASK_GOAL_DAILY_WAKES,
     TASK_GOAL_GRANT_LEVELS,
+    getFlavorLabel,
     type TaskGoalAsk,
     type TaskGoalBrief,
     type TaskGoalGrantLevel
@@ -77,6 +78,9 @@ export default function GoalPage() {
 
     const leadSessionId = view.lead?.currentSessionId ?? null
     const repo = goal.workdir.split('/').filter(Boolean).pop() ?? goal.workdir
+    const leadAgent = view.lead?.spawn.flavor
+        ? `${getFlavorLabel(view.lead.spawn.flavor)}${view.lead.spawn.model ? ` · ${view.lead.spawn.model}` : ''}`
+        : null
 
     return (
         <div className="flex h-full min-h-0 flex-col">
@@ -86,10 +90,16 @@ export default function GoalPage() {
                 </Link>
                 <div className="min-w-0 flex-1">
                     <h1 className="truncate text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{goal.title}</h1>
-                    <p className={`flex items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
-                        <GoalIcon className="h-3 w-3" />
+                    <p className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
+                        <GoalIcon className="h-3 w-3 shrink-0" />
                         <span>{t(view.note.key, view.note.params)}</span>
                         <span className="text-[var(--app-hint)]">· {repo}</span>
+                        {goal.isolation === 'simple' ? (
+                            <span className="text-[var(--app-hint)]">· {t('goals.isolation.simple')}</span>
+                        ) : null}
+                        {leadAgent ? (
+                            <span className="text-[var(--app-hint)]">· {leadAgent}</span>
+                        ) : null}
                     </p>
                 </div>
             </header>
@@ -123,7 +133,7 @@ function GoalStrip(props: {
     const { t } = useTranslation()
     const { view, busy } = props
     const { goal } = view
-    const [grant, setGrant] = useState<TaskGoalGrantLevel>(DEFAULT_TASK_GOAL_GRANT)
+    const [grant, setGrant] = useState<TaskGoalGrantLevel>(() => goal.isolation === 'simple' ? 1 : DEFAULT_TASK_GOAL_GRANT)
     const [briefOpen, setBriefOpen] = useState(false)
     const [finishing, setFinishing] = useState(false)
     const [stopOpen, setStopOpen] = useState(true)

@@ -58,7 +58,7 @@ import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relay
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
 import { WeixinService } from './weixin/service'
-import { GoalLead, readGoalWakeDebounceMs } from './sync/goalLead'
+import { GoalLead, detectMachineGitRepo, readGoalWakeDebounceMs } from './sync/goalLead'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
 import QRCode from 'qrcode'
@@ -975,6 +975,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isPilotUser: (namespace, workspaceUserId) => {
             const user = store.workspaceUsers.get(workspaceUserId, namespace)
             return user !== null && pilot.includesUser(user)
+        },
+        isGitRepo: async (machineId, workdir) => {
+            if (!syncEngine) return null
+            const machine = syncEngine.getMachine(machineId)
+            const roots = machine?.metadata?.workspaceRoots ?? []
+            return await detectMachineGitRepo(
+                (path, includeHidden) => syncEngine!.listMachineDirectory(machineId, path, includeHidden),
+                (paths) => syncEngine!.checkPathsExist(machineId, paths),
+                workdir,
+                roots
+            )
         },
         startTask: (taskId, namespace, prompt) => orchestrator.startTask(taskId, namespace, { origin: 'user', ...(prompt ? { prompt } : {}) }),
         continueTask: (taskId, namespace, prompt) => orchestrator.continueTask(taskId, namespace, { origin: 'followup', prompt }),

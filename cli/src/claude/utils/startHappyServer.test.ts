@@ -322,6 +322,52 @@ describe('startHappyServer skill_lookup', () => {
         expect(server.toolNames).toEqual(['change_title', 'await_background_task', 'bug_report_progress'])
         expect(tools.tools.map((tool) => tool.name).sort()).toEqual(['await_background_task', 'bug_report_progress', 'change_title'])
     })
+
+    it('exposes goal-lead MCP tools (with optional isolation) for agy/non-Claude goal leads when DUGONG_GOAL_LEAD is set', async () => {
+        const previous = process.env.DUGONG_GOAL_LEAD
+        process.env.DUGONG_GOAL_LEAD = 'goal-agy-1:marker'
+        try {
+            const sessionClient = {
+                sessionId: 'agy-lead-session',
+                updateMetadata: vi.fn(),
+                sendAgentMessage: vi.fn(),
+                sendClaudeSessionMessage: vi.fn()
+            } as unknown as ApiSessionClient
+            const server = await startHappyServer(sessionClient, {
+                enableChangeTitle: false,
+                skillLookup: { workingDirectory, flavor: 'agy' }
+            })
+            stopServer = server.stop
+            const mcp = new Client({ name: 'hapi-agy-goal-lead-test', version: '1.0.0' })
+            client = mcp
+
+            await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+            const tools = await mcp.listTools()
+            const names = tools.tools.map((tool) => tool.name)
+
+            expect(names).toEqual(expect.arrayContaining([
+                'goal_get',
+                'goal_brief_write',
+                'goal_task_create',
+                'goal_task_message',
+                'goal_task_answer',
+                'goal_pr_merge',
+                'goal_deploy',
+                'goal_ask_owner',
+                'goal_ready',
+                'inspect_peer'
+            ]))
+            expect(names).not.toContain('submit_handoff')
+            expect(names).not.toContain('memory_read')
+            expect(names).not.toContain('report_progress')
+            expect(names).not.toContain('change_title')
+            const createTool = tools.tools.find((tool) => tool.name === 'goal_task_create')
+            expect(createTool?.inputSchema.properties).toHaveProperty('isolation')
+        } finally {
+            if (previous === undefined) delete process.env.DUGONG_GOAL_LEAD
+            else process.env.DUGONG_GOAL_LEAD = previous
+        }
+    })
 })
 
 describe('toClaudeAllowedHapiMcpTools', () => {

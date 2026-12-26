@@ -12,6 +12,7 @@ import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv';
 import { ASSISTANT_CONFIRM_TOOLS, HUB_MCP_SERVER_NAME } from '@hapi/protocol';
 import { ASSISTANT_TOOL_NAMES } from '@/claude/utils/assistantTools';
 import { BUGFIX_TOOL_NAMES } from '@/claude/utils/bugfixTools';
+import { GOAL_LEAD_TOOL_NAMES, isGoalLead } from '@/claude/utils/goalLeadTools';
 import { HANDOFF_TOOL_NAMES } from '@/claude/utils/handoffTools';
 import { TASK_MEMORY_TOOL_NAMES } from '@/claude/utils/taskMemoryTools';
 import { TASK_PROGRESS_TOOL_NAMES } from '@/claude/utils/taskProgressTools';
@@ -150,7 +151,11 @@ export async function buildHapiMcpBridge(
             tools[name] = { approval_mode: confirm.has(name) ? 'prompt' : 'approve' };
         }
     }
-    if (!options.bugfix && !options.assistant) {
+    if (!options.bugfix && !options.assistant && isGoalLead()) {
+        for (const name of [...GOAL_LEAD_TOOL_NAMES, 'inspect_peer']) {
+            tools[name] = { approval_mode: 'approve' };
+        }
+    } else if (!options.bugfix && !options.assistant) {
         for (const name of [...HANDOFF_TOOL_NAMES, ...TASK_MEMORY_TOOL_NAMES, ...TASK_PROGRESS_TOOL_NAMES]) {
             tools[name] = { approval_mode: 'approve' };
         }

@@ -102,7 +102,7 @@ export {
     type StoredWeixinPendingAlert
 } from './weixinStore'
 
-export const SCHEMA_VERSION: number = 54
+export const SCHEMA_VERSION: number = 55
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -720,6 +720,7 @@ export class Store {
             51: () => this.migrateFromV51ToV52(),
             52: () => this.migrateFromV52ToV53(),
             53: () => this.migrateFromV53ToV54(),
+            54: () => this.migrateFromV54ToV55(),
         })
 
         if (currentVersion === 0) {
@@ -1610,6 +1611,15 @@ export class Store {
     /** v53->v54: persist in-flight Weixin personal-assistant turns across hub restarts. */
     private migrateFromV53ToV54(): void {
         this.db.exec(WEIXIN_ACTIVE_TURNS_SCHEMA_SQL)
+    }
+
+    /** v54->v55: per-goal card isolation mode (`worktree` default for Git repos, `simple` for plain directories). */
+    private migrateFromV54ToV55(): void {
+        const columns = this.db.prepare('PRAGMA table_info(task_goals)').all() as Array<{ name: string }>
+        if (columns.length === 0) return
+        if (!columns.some((entry) => entry.name === 'isolation')) {
+            this.db.exec("ALTER TABLE task_goals ADD COLUMN isolation TEXT NOT NULL DEFAULT 'worktree'")
+        }
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

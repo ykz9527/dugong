@@ -11,7 +11,8 @@ import {
     type TaskGoalAskKind,
     type TaskGoalBrief,
     type TaskGoalGrantLevel,
-    type TaskGoalStatus
+    type TaskGoalStatus,
+    type TaskIsolation
 } from '@hapi/protocol'
 
 /**
@@ -29,6 +30,7 @@ export const TASK_GOAL_SCHEMA_SQL = `
         pause_reason TEXT,
         machine_id TEXT,
         workdir TEXT NOT NULL,
+        isolation TEXT NOT NULL DEFAULT 'worktree',
         spawn_config TEXT NOT NULL DEFAULT '{}',
         brief TEXT,
         brief_confirmed_at INTEGER,
@@ -84,6 +86,7 @@ type GoalRow = {
     pause_reason: string | null
     machine_id: string | null
     workdir: string
+    isolation: string
     spawn_config: string
     brief: string | null
     brief_confirmed_at: number | null
@@ -161,6 +164,7 @@ export class TaskGoalStore {
             pauseReason: row.pause_reason,
             machineId: row.machine_id,
             workdir: row.workdir,
+            isolation: row.isolation === 'simple' ? 'simple' : 'worktree',
             spawn,
             brief: parseBrief(row.brief),
             briefConfirmedAt: row.brief_confirmed_at,
@@ -183,15 +187,17 @@ export class TaskGoalStore {
         title: string
         machineId: string | null
         workdir: string
+        isolation?: TaskIsolation
         spawn: unknown
         leadTaskId: string
     }): StoredTaskGoal {
         const id = randomUUID()
         const now = Date.now()
+        const isolation: TaskIsolation = input.isolation === 'simple' ? 'simple' : 'worktree'
         this.db.prepare(`
-            INSERT INTO task_goals (id, namespace, workspace_user_id, title, status, machine_id, workdir, spawn_config, lead_task_id, lead_key, created_at, updated_at)
-            VALUES (?, ?, ?, ?, 'aligning', ?, ?, ?, ?, ?, ?, ?)
-        `).run(id, input.namespace, input.workspaceUserId, input.title, input.machineId, input.workdir, JSON.stringify(input.spawn ?? {}), input.leadTaskId, randomBytes(24).toString('hex'), now, now)
+            INSERT INTO task_goals (id, namespace, workspace_user_id, title, status, machine_id, workdir, isolation, spawn_config, lead_task_id, lead_key, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'aligning', ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(id, input.namespace, input.workspaceUserId, input.title, input.machineId, input.workdir, isolation, JSON.stringify(input.spawn ?? {}), input.leadTaskId, randomBytes(24).toString('hex'), now, now)
         const created = this.get(id)
         if (!created) throw new Error(`Failed to read back goal ${id}`)
         return created

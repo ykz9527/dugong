@@ -1,11 +1,18 @@
 import { z } from 'zod'
-import { TaskSpawnConfigSchema } from './task'
+import { TaskIsolationSchema, TaskSpawnConfigSchema } from './task'
 
 /**
  * Goals (`docs/dugong-2.0/goals-design.md`): one lead conversation that
  * agrees the goal with its owner, then opens task cards and drives them to
  * merged and deployed. Only the owner says the goal is done.
  */
+
+export const GOAL_LEAD_FLAVORS = ['claude', 'agy'] as const
+export type GoalLeadFlavor = typeof GOAL_LEAD_FLAVORS[number]
+
+export function isGoalLeadFlavor(flavor: string | null | undefined): flavor is GoalLeadFlavor {
+    return flavor === 'claude' || flavor === 'agy'
+}
 
 export const TASK_GOAL_STATUSES = ['aligning', 'active', 'paused', 'review', 'done'] as const
 export type TaskGoalStatus = typeof TASK_GOAL_STATUSES[number]
@@ -65,8 +72,10 @@ export const TaskGoalSchema = z.object({
     /** Why the goal stopped by itself (wake limit); null when paused by hand. */
     pauseReason: z.string().nullable(),
     machineId: z.string().nullable(),
-    /** Source repository the cards work in. */
+    /** Source repository or working directory the cards work in. */
     workdir: z.string(),
+    /** Default card isolation mode (`worktree` for Git repos, `simple` for plain directories). */
+    isolation: TaskIsolationSchema,
     brief: TaskGoalBriefSchema.nullable(),
     briefConfirmedAt: z.number().nullable(),
     /** The lead's rewrite of a confirmed brief, waiting for the owner. */
@@ -95,7 +104,9 @@ export const CreateTaskGoalRequestSchema = z.object({
     title: z.string().trim().min(1).max(200).optional(),
     machineId: z.string().min(1),
     workdir: z.string().trim().min(1),
-    /** Agent settings for the lead and its cards (Claude only for now). */
+    /** Default isolation for child cards; omitted auto-detects (`worktree` for Git repos, `simple` otherwise). */
+    isolation: TaskIsolationSchema.optional(),
+    /** Agent settings for the lead and its cards (Claude or agy). */
     spawn: TaskSpawnConfigSchema.default({ flavor: 'claude' })
 })
 export type CreateTaskGoalRequest = z.input<typeof CreateTaskGoalRequestSchema>

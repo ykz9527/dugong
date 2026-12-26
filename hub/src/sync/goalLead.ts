@@ -5,15 +5,20 @@ import {
     GOAL_KICKOFF_MARKER,
     TASK_GOAL_DAILY_WAKES,
     TASK_GOAL_MAX_RUNNING,
+    TaskIsolationSchema,
     TaskSpawnConfigSchema,
     deriveTaskTitle,
+    isGoalLeadFlavor,
     isOwnedByWorkspaceUser,
     type AgentStateRequest,
     type DeployPull,
     type DeployRun,
+    type PermissionMode,
     type TaskGoalBrief,
     type TaskGoalGrantLevel,
-    type TaskPullRequest
+    type TaskIsolation,
+    type TaskPullRequest,
+    type TaskSpawnConfig
 } from '@hapi/protocol'
 import { z } from 'zod'
 import type { CreateTaskGoalRequestSchema } from '@hapi/protocol'
@@ -63,6 +68,8 @@ export type GoalDeployer = {
 export type GoalLeadDeps = {
     store: Store
     isPilotUser: (namespace: string, workspaceUserId: string) => boolean
+    /** Probes whether a goal's workdir on a machine is inside a Git repo; null when unknown. */
+    isGitRepo?: (machineId: string, workdir: string) => Promise<boolean | null>
     startTask: (taskId: string, namespace: string, prompt?: string) => Promise<StartTaskResult>
     continueTask: (taskId: string, namespace: string, prompt: string) => Promise<ContinueTaskResult>
     cancelTask: (taskId: string, namespace: string) => Promise<CancelTaskResult>
@@ -85,7 +92,8 @@ const fail = (status: 400 | 403 | 404 | 409 | 503, error: string): GoalResult<ne
 
 export const GoalTaskCreateSchema = z.object({
     title: z.string().trim().min(1).max(200),
-    prompt: z.string().trim().min(1).max(20_000)
+    prompt: z.string().trim().min(1).max(20_000),
+    isolation: TaskIsolationSchema.optional()
 })
 
 export const GoalTaskAnswerSchema = z.object({
@@ -110,10 +118,86 @@ function inside(path: unknown, root: string | null): boolean {
     return resolved === trimmedRoot || resolved.startsWith(`${trimmedRoot}/`)
 }
 
+/**
+ * Effective permission mode for a goal lead session.
+ * `agy` rejects Claude-specific modes like `default`/`auto`/`acceptEdits` at startup
+ * or stalls on every tool call, so map agy goal leads to `always-proceed` unless
+ * `request-review` was explicitly chosen.
+ */
+export function resolveGoalLeadPermissionMode(spawn: Pick<TaskSpawnConfig, 'flavor' | 'permissionMode'>): PermissionMode {
+    if (spawn.flavor === 'agy') {
+        return spawn.permissionMode === 'request-review' ? 'request-review' : 'always-proceed'
+    }
+    return spawn.permissionMode ?? 'default'
+}
+
+/**
+ * Effective permission mode for a goal's child cards.
+ * Claude cards run with `acceptEdits`; agy cards run with `always-proceed`.
+ */
+export function resolveGoalCardPermissionMode(flavor: TaskSpawnConfig['flavor']): PermissionMode {
+    return flavor === 'agy' ? 'always-proceed' : 'acceptEdits'
+}
+
+/**
+ * The root directory a goal card is allowed to work inside.
+ * Worktree cards must have an attached `worktreePath` (fail closed before attach);
+ * `simple` cards work directly in `task.workdir` (their `worktreePath` stays null).
+ */
+export function cardWorkingDir(task: Pick<StoredTask, 'isolation' | 'workdir' | 'worktreePath'>): string | null {
+    if (task.worktreePath) return task.worktreePath
+    return task.isolation === 'simple' ? task.workdir : null
+}
+
+/**
+ * Detects whether `workdir` on a machine is inside a Git repository by walking
+ * upward within `workspaceRoots` using `listMachineDirectory(..., includeHidden=true)`,
+ * with a fallback to checking `<workdir>/.git` via `checkPathsExist`.
+ * Returns `null` if the machine could not answer.
+ */
+export async function detectMachineGitRepo(
+    listDirectory: (path: string, includeHidden?: boolean) => Promise<{ success: boolean; entries?: Array<{ name: string; type: string }> }>,
+    checkPathsExist: (paths: string[]) => Promise<Record<string, boolean>>,
+    workdir: string,
+    workspaceRoots: readonly string[] = []
+): Promise<boolean | null> {
+    const normalized = posix.normalize(workdir).replace(/\/+$/, '') || '/'
+    const roots = workspaceRoots.map((root) => posix.normalize(root).replace(/\/+$/, '') || '/')
+    const inRoots = (candidate: string) =>
+        roots.length === 0 || roots.some((root) => candidate === root || candidate.startsWith(root === '/' ? '/' : `${root}/`))
+
+    let current = normalized
+    let sawValidListing = false
+    for (let depth = 0; depth < 16; depth += 1) {
+        const res = await listDirectory(current, true).catch(() => null)
+        if (!res?.success || !Array.isArray(res.entries)) {
+            break
+        }
+        sawValidListing = true
+        if (res.entries.some((entry) => entry.name === '.git' && (entry.type === 'directory' || entry.type === 'file'))) {
+            return true
+        }
+        const parent = posix.dirname(current)
+        if (parent === current || !inRoots(parent)) {
+            break
+        }
+        current = parent
+    }
+    if (sawValidListing) {
+        return false
+    }
+    const gitPath = posix.join(normalized, '.git')
+    const exists = await checkPathsExist([gitPath]).catch(() => null)
+    if (exists && typeof exists[gitPath] === 'boolean') {
+        return exists[gitPath]
+    }
+    return null
+}
+
 function requestPath(request: AgentStateRequest): unknown {
     const args = request.arguments as Record<string, unknown> | null
     if (!args || typeof args !== 'object') return undefined
-    return args.file_path ?? args.notebook_path ?? args.path
+    return args.file_path ?? args.filePath ?? args.notebook_path ?? args.path
 }
 
 /**
@@ -208,7 +292,16 @@ export class GoalLead {
         if (!isOwnedByWorkspaceUser([body.workdir], user.paths)) {
             return fail(400, 'workdir is outside this person\'s directories')
         }
-        if (body.spawn.flavor !== 'claude') return fail(400, 'Only Claude can lead a goal for now')
+        if (!isGoalLeadFlavor(body.spawn.flavor)) return fail(400, 'Only Claude or agy can lead a goal for now')
+        let isolation: TaskIsolation = body.isolation ?? 'worktree'
+        if (!body.isolation && this.deps.isGitRepo) {
+            const gitRepo = await this.deps.isGitRepo(body.machineId, body.workdir).catch(() => null)
+            if (gitRepo === false) isolation = 'simple'
+        }
+        const leadSpawn: TaskSpawnConfig = {
+            ...body.spawn,
+            permissionMode: resolveGoalLeadPermissionMode(body.spawn)
+        }
         const title = body.title ?? deriveTaskTitle(body.text)
         const lead = store.tasks.create({
             namespace,
@@ -218,7 +311,7 @@ export class GoalLead {
             machineId: body.machineId,
             isolation: 'simple',
             column: 'ready',
-            spawn: { ...body.spawn, permissionMode: body.spawn.permissionMode ?? 'default' }
+            spawn: leadSpawn
         })
         const goal = store.taskGoals.create({
             namespace,
@@ -226,7 +319,8 @@ export class GoalLead {
             title,
             machineId: body.machineId,
             workdir: body.workdir,
-            spawn: body.spawn,
+            isolation,
+            spawn: leadSpawn,
             leadTaskId: lead.id
         })
         this.deps.publishTask(lead)
@@ -256,7 +350,12 @@ export class GoalLead {
         const lines = [
             '<goal-context>',
             `goal id: ${fresh.id} · status: ${fresh.status} · grant: ${grantName(fresh.grantLevel)}`,
-            `repo: ${fresh.workdir}`,
+            fresh.isolation === 'simple'
+                ? `workdir: ${fresh.workdir} · isolation: simple`
+                : `repo: ${fresh.workdir} · isolation: worktree`,
+            fresh.isolation === 'simple'
+                ? 'mode note: simple directory (non-Git or shared workdir; no worktree/PR). When opening parallel cards, assign each card an exclusive, non-overlapping subdirectory or file boundary in its prompt.'
+                : null,
             brief
                 ? [
                     `brief (${fresh.briefConfirmedAt ? 'confirmed by the owner' : 'NOT confirmed yet'}):`,
@@ -325,8 +424,9 @@ export class GoalLead {
         // Only prompts the lead may approve wake it. Commands and the like are
         // the owner's: the card's own notification already reaches them, and
         // waking the lead for them only spends a wake.
+        const cardRoot = cardWorkingDir(task)
         const requests = session?.active
-            ? Object.entries(session.requests).filter(([, request]) => leadMayAnswer(request, 'approve', task.worktreePath))
+            ? Object.entries(session.requests).filter(([, request]) => leadMayAnswer(request, 'approve', cardRoot))
             : []
         const ownerPrompts = session?.active ? Object.keys(session.requests).length - requests.length : 0
         const working = Boolean(session?.active && session.thinking) && requests.length === 0
@@ -497,6 +597,8 @@ export class GoalLead {
             grant: grantName(goal.grantLevel),
             grantLevel: goal.grantLevel,
             repo: goal.workdir,
+            workdir: goal.workdir,
+            isolation: goal.isolation,
             cardBudget: goal.cardBudget,
             wakesToday: goal.wakesToday,
             deployPipeline: deployer ? 'configured' : 'none on this hub',
@@ -515,6 +617,8 @@ export class GoalLead {
                     lastRunStatus: task.lastRunStatus,
                     lastError: task.lastError,
                     sessionId: task.currentSessionId,
+                    isolation: task.isolation,
+                    workdir: cardWorkingDir(task) ?? task.workdir,
                     branch: task.branch,
                     worktree: task.worktreePath,
                     pullRequest: pull ? {
@@ -562,15 +666,21 @@ export class GoalLead {
         }
         const spawn = TaskSpawnConfigSchema.safeParse(goal.spawn)
         const base = spawn.success ? spawn.data : { flavor: 'claude' as const }
+        const isolation: TaskIsolation = input.isolation ?? goal.isolation
         const task = store.tasks.create({
             namespace: goal.namespace,
             title: input.title,
             prompt: input.prompt,
             workdir: goal.workdir,
             machineId: goal.machineId,
-            isolation: 'worktree',
+            isolation,
             column: 'ready',
-            spawn: { flavor: base.flavor, ...(base.model ? { model: base.model } : {}), permissionMode: 'acceptEdits' }
+            spawn: {
+                flavor: base.flavor,
+                ...(base.model ? { model: base.model } : {}),
+                ...(base.effort ? { effort: base.effort } : {}),
+                permissionMode: resolveGoalCardPermissionMode(base.flavor)
+            }
         })
         store.taskGoals.addCard(goal.id, task.id)
         this.deps.publishTask(task)
@@ -607,7 +717,7 @@ export class GoalLead {
         const session = this.deps.getSession(task.currentSessionId)
         const request = session?.active ? session.requests[input.requestId] : undefined
         if (!request) return fail(404, 'No such pending request on that card')
-        if (!leadMayAnswer(request, input.decision, task.worktreePath)) {
+        if (!leadMayAnswer(request, input.decision, cardWorkingDir(task))) {
             return fail(403, `Approving ${summariseRequest(request)} is the owner's call. Ask them with goal_ask_owner, or deny it and tell the card another way.`)
         }
         await this.deps.answerRequest(task.currentSessionId, input.requestId, input.decision, input.answers)

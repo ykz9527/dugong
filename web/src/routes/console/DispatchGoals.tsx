@@ -44,7 +44,7 @@ export function DispatchGoals(props: {
                             <span className="min-w-0 flex-1">
                                 <span className="block truncate text-[14px] font-medium text-[var(--app-fg)]">{view.goal.title}</span>
                                 <span className="mt-0.5 block truncate text-[12px] text-[var(--app-hint)]">
-                                    {repoName(view.goal.workdir)} · {t(`goals.grant.${view.goal.grantLevel}`)}
+                                    {repoName(view.goal.workdir)} · {t(`goals.grant.${view.goal.grantLevel}`)}{view.goal.isolation === 'simple' ? ` · ${t('goals.isolation.simple')}` : ''}
                                 </span>
                             </span>
                             <span className={`shrink-0 whitespace-nowrap text-[12px] font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>

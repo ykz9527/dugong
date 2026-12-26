@@ -4,7 +4,7 @@ import { buildGoalView, goalTaskIds, openCards } from './goalView'
 
 const goal = (patch: Partial<TaskGoal> = {}): TaskGoal => ({
     id: 'g', namespace: 'default', workspaceUserId: 'u', title: 'Usage', status: 'active', pauseReason: null,
-    machineId: 'm', workdir: '/repo', brief: { goal: 'g', accept: 'a', dont: 'd' }, briefConfirmedAt: 1, pendingBrief: null,
+    machineId: 'm', workdir: '/repo', isolation: 'worktree', brief: { goal: 'g', accept: 'a', dont: 'd' }, briefConfirmedAt: 1, pendingBrief: null,
     grantLevel: 2, leadTaskId: 'lead', taskIds: ['a', 'b', 'c'], cardBudget: 12, wakesToday: 0, asks: [],
     createdAt: 1, updatedAt: 1, doneAt: null, ...patch
 })
