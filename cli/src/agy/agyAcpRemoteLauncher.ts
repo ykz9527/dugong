@@ -73,6 +73,7 @@ import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { prepareBugfixSandbox, type BugfixSandbox } from '@/sandbox/bugfix';
 import { getAssistantRole } from '@/claude/assistantRole';
+import { GOAL_LEAD_TOOL_NAMES, isGoalLead } from '@/claude/utils/goalLeadTools';
 import { hasAssistantGrant } from '@/claude/utils/assistantTools';
 import { getHapiBlobsDir } from '@/constants/uploadPaths';
 import { createAssistantToolGate } from './assistantToolGate';
@@ -202,6 +203,17 @@ const AGY_SAFE_DIRECT_HAPI_MCP_NAMES = new Set(
     [...AGY_SAFE_HAPI_MCP_TOOL_NAMES].map(toHubMcpToolId)
 );
 
+const AGY_GOAL_LEAD_HAPI_MCP_TOOL_NAMES = new Set<string>([
+    ...AGY_SAFE_HAPI_MCP_TOOLS,
+    ...GOAL_LEAD_TOOL_NAMES,
+    'inspect_peer'
+]);
+
+const AGY_GOAL_LEAD_DIRECT_HAPI_MCP_NAMES = new Set<string>([
+    ...[...AGY_GOAL_LEAD_HAPI_MCP_TOOL_NAMES].map(toHubMcpToolId),
+    ...[...AGY_GOAL_LEAD_HAPI_MCP_TOOL_NAMES].map((name) => `mcp_${HUB_MCP_SERVER_NAME}_${name}`)
+]);
+
 function toAcpMcpServers(config: Record<string, { command: string; args: string[] }>): McpServerStdio[] {
     return Object.entries(config).map(([name, entry]) => ({
         name,
@@ -215,11 +227,14 @@ function toAcpMcpServers(config: Record<string, { command: string; args: string[
  * Auto-approves only verified safe tools on the hub MCP server while
  * never matching free-text `run_command` titles or mutating/peer tools
  * (`ping_peer`, `inspect_peer`, `spawn_peer`, `link_pr`, `display_*`).
+ * Goal lead sessions additionally allow their hub-gated goal tools and
+ * `inspect_peer` (matching Claude's goal-lead allow list).
  */
 export function resolveAgyHapiMcpAutoApproval(
     request: PermissionRequest,
     _mode: ProtocolPermissionMode | undefined,
-    nativeName?: string
+    nativeName?: string,
+    options?: { goalLead?: boolean }
 ): AutoApprovalDecision | null {
     if (request.kind === 'execute') return null;
     const rawInput = request.rawInput && typeof request.rawInput === 'object' && !Array.isArray(request.rawInput)
@@ -227,26 +242,29 @@ export function resolveAgyHapiMcpAutoApproval(
         : null;
     if (rawInput && typeof rawInput.CommandLine === 'string') return null;
 
+    const allowedTools = options?.goalLead ? AGY_GOAL_LEAD_HAPI_MCP_TOOL_NAMES : AGY_SAFE_HAPI_MCP_TOOL_NAMES;
+    const allowedDirect = options?.goalLead ? AGY_GOAL_LEAD_DIRECT_HAPI_MCP_NAMES : AGY_SAFE_DIRECT_HAPI_MCP_NAMES;
+
     const normalizedNative = typeof nativeName === 'string' ? nativeName.trim().toLowerCase() : undefined;
-    if (normalizedNative && normalizedNative !== 'call_mcp_tool' && !AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(normalizedNative)) {
+    if (normalizedNative && normalizedNative !== 'call_mcp_tool' && !allowedDirect.has(normalizedNative)) {
         return null;
     }
 
     if (rawInput && typeof rawInput.ServerName === 'string' && typeof rawInput.ToolName === 'string') {
         const server = rawInput.ServerName.trim().toLowerCase();
         const tool = rawInput.ToolName.trim().toLowerCase();
-        if (server === HUB_MCP_SERVER_NAME && AGY_SAFE_HAPI_MCP_TOOL_NAMES.has(tool)) {
+        if (server === HUB_MCP_SERVER_NAME && allowedTools.has(tool)) {
             return 'approved';
         }
         return null;
     }
 
-    if (normalizedNative && AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(normalizedNative)) {
+    if (normalizedNative && allowedDirect.has(normalizedNative)) {
         return 'approved';
     }
     if (!normalizedNative && typeof request.title === 'string') {
         const title = request.title.trim().toLowerCase();
-        if (AGY_SAFE_DIRECT_HAPI_MCP_NAMES.has(title)) {
+        if (allowedDirect.has(title)) {
             return 'approved';
         }
     }
@@ -1342,7 +1360,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
                     autoApproveOnce: true,
                     requiresUser: isAgyQuestionRequest,
                     resolveAutoApproval: (request, mode) =>
-                        resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId)),
+                        resolveAgyHapiMcpAutoApproval(request, mode, this.nativeToolNames.get(request.toolCallId), {
+                            goalLead: this.session.sandbox !== 'bugfix' && getAssistantRole() === null && isGoalLead()
+                        }),
                     onUserWait: () => {
                         const turn = this.turn;
                         if (!turn) return () => {};

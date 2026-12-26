@@ -140,4 +140,33 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             bug_report_progress: { approval_mode: 'approve' }
         })
     })
+
+    it('approves goal-lead tools and inspect_peer instead of pilot card tools when DUGONG_GOAL_LEAD is set', async () => {
+        const previous = process.env.DUGONG_GOAL_LEAD
+        process.env.DUGONG_GOAL_LEAD = 'goal-1:secret'
+        try {
+            const bridge = await buildHapiMcpBridge(createClient(), {
+                enableChangeTitle: false,
+                skillLookup: { workingDirectory: '/repo', flavor: 'agy' }
+            })
+            expect(bridge.mcpServers.dugong.tools).toMatchObject({
+                goal_get: { approval_mode: 'approve' },
+                goal_brief_write: { approval_mode: 'approve' },
+                goal_task_create: { approval_mode: 'approve' },
+                goal_task_message: { approval_mode: 'approve' },
+                goal_task_answer: { approval_mode: 'approve' },
+                goal_pr_merge: { approval_mode: 'approve' },
+                goal_deploy: { approval_mode: 'approve' },
+                goal_ask_owner: { approval_mode: 'approve' },
+                goal_ready: { approval_mode: 'approve' },
+                inspect_peer: { approval_mode: 'approve' }
+            })
+            expect(bridge.mcpServers.dugong.tools).not.toHaveProperty('submit_handoff')
+            expect(bridge.mcpServers.dugong.tools).not.toHaveProperty('memory_read')
+            expect(bridge.mcpServers.dugong.tools).not.toHaveProperty('report_progress')
+        } finally {
+            if (previous === undefined) delete process.env.DUGONG_GOAL_LEAD
+            else process.env.DUGONG_GOAL_LEAD = previous
+        }
+    })
 })

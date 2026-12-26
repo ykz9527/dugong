@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { GOAL_EVENT_MARKER, TASK_GOAL_DAILY_WAKES, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { goalWakeDay } from '../store/taskGoalStore'
-import { GoalLead, leadMayAnswer, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
+import { GoalLead, cardWorkingDir, detectMachineGitRepo, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
 
 const dirs: string[] = []
 const db = (store: Store) => (store as unknown as { db: Database }).db
@@ -333,5 +333,187 @@ describe('GoalLead', () => {
         expect(back.status).toBe('active')
         expect(back.grantLevel).toBe(1)
         ctx.lead.stop()
+    })
+
+    it('supports agy goal leads with gemini-4-neon-xhigh and spawns concurrent agy cards with always-proceed', async () => {
+        const ctx = setup()
+        const created = await ctx.lead.create('default', ctx.user, {
+            workspaceUserId: ctx.user.id,
+            text: '制作产品发布 PPT',
+            machineId: 'm1',
+            workdir: '/repo',
+            spawn: { flavor: 'agy', model: 'gemini-4-neon-xhigh', permissionMode: 'auto' }
+        })
+        expect(created.ok).toBe(true)
+        if (!created.ok) return
+
+        const leadTask = ctx.store.tasks.get(created.value.leadTaskId)!
+        expect(leadTask.spawn).toEqual({
+            flavor: 'agy',
+            model: 'gemini-4-neon-xhigh',
+            permissionMode: 'always-proceed'
+        })
+
+        // Unsupported flavors remain rejected.
+        const rejected = await ctx.lead.create('default', ctx.user, {
+            workspaceUserId: ctx.user.id,
+            text: 'Try codex',
+            machineId: 'm1',
+            workdir: '/repo',
+            spawn: { flavor: 'codex' }
+        })
+        expect(rejected.ok).toBe(false)
+        if (!rejected.ok) expect(rejected.status).toBe(400)
+
+        ctx.lead.writeBrief(created.value, { goal: '完成 15 页 PPT', accept: '1. 结构清晰 2. 导出成品', dont: '不要删原素材' })
+        expect(ctx.lead.confirmBrief(ctx.store.taskGoals.get(created.value.id)!, 1).ok).toBe(true)
+
+        let goal = ctx.store.taskGoals.get(created.value.id)!
+        for (let i = 1; i <= 3; i += 1) {
+            const card = await ctx.lead.createCard(goal, { title: `轨道 ${i}`, prompt: `在 track-${i}/ 下产出内容` })
+            expect(card.ok).toBe(true)
+            if (!card.ok) return
+            const task = ctx.store.tasks.get(card.value.taskId)!
+            expect(task.spawn).toEqual({
+                flavor: 'agy',
+                model: 'gemini-4-neon-xhigh',
+                permissionMode: 'always-proceed'
+            })
+            expect(task.isolation).toBe('worktree')
+            goal = ctx.store.taskGoals.get(goal.id)!
+        }
+
+        // Concurrency cap of 3 running cards still holds for agy goals.
+        const fourth = await ctx.lead.createCard(goal, { title: '轨道 4', prompt: '超限' })
+        expect(fourth.ok).toBe(false)
+        if (!fourth.ok) expect(fourth.error).toContain('running')
+
+        expect(resolveGoalLeadPermissionMode({ flavor: 'agy', permissionMode: 'acceptEdits' })).toBe('always-proceed')
+        expect(resolveGoalLeadPermissionMode({ flavor: 'agy', permissionMode: 'request-review' })).toBe('request-review')
+        expect(resolveGoalLeadPermissionMode({ flavor: 'claude' })).toBe('default')
+        expect(resolveGoalCardPermissionMode('agy')).toBe('always-proceed')
+        expect(resolveGoalCardPermissionMode('claude')).toBe('acceptEdits')
+        ctx.lead.stop()
+    })
+
+    it('auto-selects simple isolation for non-Git directories, preserves worktree default for Git repos, and allows simple-card approvals within workdir', async () => {
+        const answers: Array<{ sessionId: string; requestId: string; decision: 'approve' | 'deny' }> = []
+        const ctx = setup({
+            isGitRepo: async (_machineId, workdir) => workdir === '/repo/git-app',
+            answerRequest: async (sessionId, requestId, decision) => {
+                answers.push({ sessionId, requestId, decision })
+            }
+        })
+
+        // 1. Non-Git directory auto-resolves to simple isolation.
+        const plainCreated = await ctx.lead.create('default', ctx.user, {
+            workspaceUserId: ctx.user.id,
+            text: '并行制作 PPT 方案',
+            machineId: 'm1',
+            workdir: '/repo/slides',
+            spawn: { flavor: 'agy', model: 'gemini-4-neon-xhigh' }
+        })
+        expect(plainCreated.ok).toBe(true)
+        if (!plainCreated.ok) return
+        expect(plainCreated.value.isolation).toBe('simple')
+        expect(ctx.started[0].prompt).toContain('isolation: simple')
+        expect(ctx.started[0].prompt).toContain('non-overlapping subdirectory')
+
+        ctx.lead.writeBrief(plainCreated.value, { goal: '输出终版 PPT', accept: '1. 视觉统一', dont: '不要改动 raw/' })
+        expect(ctx.lead.confirmBrief(ctx.store.taskGoals.get(plainCreated.value.id)!, 1).ok).toBe(true)
+        await ctx.lead.flush(plainCreated.value.id)
+        ctx.sent.length = 0
+
+        const simpleCard = await ctx.lead.createCard(ctx.store.taskGoals.get(plainCreated.value.id)!, {
+            title: '轨道 A',
+            prompt: '只在 track-a/ 写入大纲和页面'
+        })
+        expect(simpleCard.ok).toBe(true)
+        if (!simpleCard.ok) return
+        const simpleTask = ctx.store.tasks.get(simpleCard.value.taskId)!
+        expect(simpleTask.isolation).toBe('simple')
+        expect(simpleTask.worktreePath).toBeNull()
+        expect(cardWorkingDir(simpleTask)).toBe('/repo/slides')
+
+        // Lead may approve file edits inside task.workdir for simple cards, but not outside or control files.
+        const session = ctx.sessions.get(simpleTask.currentSessionId!)!
+        session.requests = {
+            reqIn: { tool: 'Write', arguments: { file_path: '/repo/slides/track-a/deck.md' } },
+            reqOut: { tool: 'Write', arguments: { file_path: '/repo/other/secret.md' } },
+            reqCtrl: { tool: 'Write', arguments: { file_path: '/repo/slides/.dugong/settings.json' } }
+        }
+        ctx.lead.onTaskChanged(simpleTask)
+        expect(ctx.store.taskGoals.listEvents(plainCreated.value.id)).toHaveLength(1)
+        expect(ctx.store.taskGoals.listEvents(plainCreated.value.id)[0].text).toContain('reqIn')
+        expect(ctx.store.taskGoals.listEvents(plainCreated.value.id)[0].text).not.toContain('reqOut')
+
+        expect((await ctx.lead.answerCard(ctx.store.taskGoals.get(plainCreated.value.id)!, {
+            taskId: simpleTask.id, requestId: 'reqIn', decision: 'approve'
+        })).ok).toBe(true)
+        expect((await ctx.lead.answerCard(ctx.store.taskGoals.get(plainCreated.value.id)!, {
+            taskId: simpleTask.id, requestId: 'reqOut', decision: 'approve'
+        })).ok).toBe(false)
+        expect((await ctx.lead.answerCard(ctx.store.taskGoals.get(plainCreated.value.id)!, {
+            taskId: simpleTask.id, requestId: 'reqCtrl', decision: 'approve'
+        })).ok).toBe(false)
+        expect(answers).toEqual([{ sessionId: simpleTask.currentSessionId!, requestId: 'reqIn', decision: 'approve' }])
+
+        // 2. Git repo still defaults to worktree, while allowing per-card simple override.
+        const gitCreated = await ctx.lead.create('default', ctx.user, {
+            workspaceUserId: ctx.user.id,
+            text: '重构检索模块',
+            machineId: 'm1',
+            workdir: '/repo/git-app',
+            spawn: { flavor: 'claude' }
+        })
+        expect(gitCreated.ok).toBe(true)
+        if (!gitCreated.ok) return
+        expect(gitCreated.value.isolation).toBe('worktree')
+        ctx.lead.writeBrief(gitCreated.value, { goal: 'g', accept: 'a', dont: 'd' })
+        expect(ctx.lead.confirmBrief(ctx.store.taskGoals.get(gitCreated.value.id)!, 2).ok).toBe(true)
+
+        const wtCard = await ctx.lead.createCard(ctx.store.taskGoals.get(gitCreated.value.id)!, { title: 'Default WT', prompt: 'p' })
+        const overrideSimple = await ctx.lead.createCard(ctx.store.taskGoals.get(gitCreated.value.id)!, {
+            title: 'Explicit simple', prompt: 'p', isolation: 'simple'
+        })
+        expect(wtCard.ok && overrideSimple.ok).toBe(true)
+        if (!wtCard.ok || !overrideSimple.ok) return
+        const wtTask = ctx.store.tasks.get(wtCard.value.taskId)!
+        expect(wtTask.isolation).toBe('worktree')
+        // Worktree card without an attached worktreePath must still fail closed (never approve writes to source repo).
+        expect(cardWorkingDir(wtTask)).toBeNull()
+        expect(ctx.store.tasks.get(overrideSimple.value.taskId)!.isolation).toBe('simple')
+        ctx.lead.stop()
+    })
+
+    it('detectMachineGitRepo detects repos, nested dirs, linked worktrees, non-Git dirs, and fallback checks', async () => {
+        const tree: Record<string, Array<{ name: string; type: string }>> = {
+            '/work': [
+                { name: 'repo', type: 'directory' },
+                { name: 'plain', type: 'directory' },
+                { name: 'wt', type: 'directory' }
+            ],
+            '/work/repo': [
+                { name: '.git', type: 'directory' },
+                { name: 'sub', type: 'directory' }
+            ],
+            '/work/repo/sub': [{ name: 'index.ts', type: 'file' }],
+            '/work/wt': [{ name: '.git', type: 'file' }],
+            '/work/plain': [{ name: 'deck.pptx', type: 'file' }]
+        }
+        const listDir = async (path: string) =>
+            tree[path] ? { success: true, entries: tree[path] } : { success: false }
+        const noPaths = async () => ({})
+
+        expect(await detectMachineGitRepo(listDir, noPaths, '/work/repo', ['/work'])).toBe(true)
+        expect(await detectMachineGitRepo(listDir, noPaths, '/work/repo/sub', ['/work'])).toBe(true)
+        expect(await detectMachineGitRepo(listDir, noPaths, '/work/wt', ['/work'])).toBe(true)
+        expect(await detectMachineGitRepo(listDir, noPaths, '/work/plain', ['/work'])).toBe(false)
+
+        // When directory browsing is disabled, falls back to checkPathsExist on `<workdir>/.git`.
+        const disabledList = async () => ({ success: false })
+        expect(await detectMachineGitRepo(disabledList, async (paths) => ({ [paths[0]]: false }), '/work/plain')).toBe(false)
+        expect(await detectMachineGitRepo(disabledList, async (paths) => ({ [paths[0]]: true }), '/work/repo')).toBe(true)
+        expect(await detectMachineGitRepo(disabledList, async () => { throw new Error('offline') }, '/work/plain')).toBeNull()
     })
 })

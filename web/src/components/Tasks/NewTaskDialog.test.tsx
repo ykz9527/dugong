@@ -328,7 +328,66 @@ describe('New task composer', () => {
             workspaceUserId: 'u1',
             text: 'Ship the tokenizer',
             machineId: 'box-1',
-            workdir: '/srv/repo'
+            workdir: '/srv/repo',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude' }
+        })))
+        expect(api.createTask).not.toHaveBeenCalled()
+    })
+
+    it('lets pilot users create an agy goal with gemini-4-neon-xhigh and auto-selects simple isolation for non-Git directories', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([], {
+            getWorkspaceUsers: vi.fn(async () => ({
+                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot: true, createdAt: 0, updatedAt: 0 }]
+            })),
+            getMachineAgyModels: vi.fn(async () => ({
+                success: true,
+                availableModels: [
+                    { modelId: 'gemini-4-neon-xhigh', name: 'Gemini 4 Neon (XHigh)' },
+                    { modelId: 'gemini-4-carbon-high', name: 'Gemini 4 Carbon (High)' }
+                ],
+                currentModelId: 'gemini-4-neon-xhigh'
+            })),
+            getMachineClaudeModels: vi.fn(async () => ({ success: true, models: [] })),
+            createTaskGoal: vi.fn(async () => ({ goal: { id: 'g-agy' } }))
+        })
+        renderComposer(api)
+
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Goal' }))
+        fireEvent.change(
+            screen.getByPlaceholderText('In your own words: how far it should go and what not to touch. The lead conversation agrees it with you first.'),
+            { target: { value: 'Build launch PPT in parallel tracks' } }
+        )
+
+        // Pick non-Git directory `/srv/notes` -> goal isolation auto-switches to `simple`.
+        await waitFor(() =>
+            expect((screen.getByRole('button', { name: 'Browse…' }) as HTMLButtonElement).disabled).toBe(false))
+        fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
+        fireEvent.click(await screen.findByRole('button', { name: /^notes/ }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Use this directory' }))
+
+        await waitFor(() =>
+            expect((screen.getByLabelText('Card isolation') as HTMLSelectElement).value).toBe('simple')
+        )
+        expect(screen.getByText('Not a Git repo — cards run directly here with separate subdirs per parallel card.')).toBeTruthy()
+
+        // Switch agent to agy and select `gemini-4-neon-xhigh` from the machine's live list.
+        fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'agy' } })
+        await waitFor(() =>
+            expect(screen.getByRole('option', { name: 'Gemini 4 Neon (XHigh)' })).toBeTruthy()
+        )
+        fireEvent.change(screen.getByLabelText('Model'), { target: { value: 'gemini-4-neon-xhigh' } })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+        await waitFor(() => expect(api.createTaskGoal).toHaveBeenCalledWith(expect.objectContaining({
+            workspaceUserId: 'u1',
+            text: 'Build launch PPT in parallel tracks',
+            machineId: 'box-1',
+            workdir: '/srv/notes',
+            isolation: 'simple',
+            spawn: { flavor: 'agy', model: 'gemini-4-neon-xhigh' }
         })))
         expect(api.createTask).not.toHaveBeenCalled()
     })

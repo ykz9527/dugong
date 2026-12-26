@@ -3301,6 +3301,19 @@ describe('AgyAcpRemoteLauncher HAPI MCP bridge, systemPrompt.append, safe auto-a
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('8', 'dugong', 'link_pr'), 'request-review')).toBeNull();
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('9', 'dugong', 'display_image'), 'request-review')).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('10', 'other', 'skill_lookup'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('11', 'dugong', 'goal_task_create'), 'request-review')).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('12', 'dugong', 'goal_task_create'), 'request-review', 'call_mcp_tool', { goalLead: true })).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('13', 'dugong', 'inspect_peer'), 'request-review', 'call_mcp_tool', { goalLead: true })).toBe('approved');
+        expect(resolveAgyHapiMcpAutoApproval(mkMcpReq('14', 'dugong', 'ping_peer'), 'request-review', 'call_mcp_tool', { goalLead: true })).toBeNull();
+        expect(resolveAgyHapiMcpAutoApproval({
+            id: 'direct-goal',
+            sessionId: 'agy-conv-new',
+            toolCallId: 'call_direct_goal',
+            title: 'mcp_dugong_goal_task_create',
+            kind: 'other',
+            rawInput: { title: 'Track A', prompt: 'Work in track-a/' },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }]
+        }, 'request-review', 'mcp_dugong_goal_task_create', { goalLead: true })).toBe('approved');
         expect(resolveAgyHapiMcpAutoApproval({
             id: 'cmd',
             sessionId: 'agy-conv-new',

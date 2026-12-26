@@ -1,11 +1,12 @@
 import { buildSessionCitationSteerInstruction } from '@hapi/protocol/sessionCitation';
 import { getAssistantRole } from '@/claude/assistantRole';
+import { isGoalLead } from '@/claude/utils/goalLeadTools';
 import { withPilotHandoffInstruction } from '@/modules/common/handoffInstruction';
 import { withTaskMemoryInstruction } from '@/modules/common/taskMemoryInstruction';
 import { SKILL_LOOKUP_INSTRUCTION } from '@/modules/common/skillLookupInstruction';
 import { withSessionSummaryInstruction } from '@/modules/common/sessionSummaryInstruction';
 import { trimIdent } from '@/utils/trimIdent';
-import { AGY_ASSISTANT_SYSTEM_PROMPT } from '../assistantPrompt';
+import { AGY_ASSISTANT_SYSTEM_PROMPT, AGY_GOAL_LEAD_SYSTEM_PROMPT } from '../assistantPrompt';
 
 /**
  * Hub tools agy may call without asking, in any permission mode: they only
@@ -54,6 +55,8 @@ export function getAgySystemPromptAppend(
     }
     const base = getAssistantRole()
         ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_ASSISTANT_SYSTEM_PROMPT}`
+        : isGoalLead(env)
+        ? `${AGY_HAPI_TOOLS_INSTRUCTION}\n\n${AGY_GOAL_LEAD_SYSTEM_PROMPT}`
         : withTaskMemoryInstruction(
             withPilotHandoffInstruction(AGY_HAPI_TOOLS_INSTRUCTION, 'mcp_dugong_submit_handoff', env),
             'mcp_dugong_memory_read',

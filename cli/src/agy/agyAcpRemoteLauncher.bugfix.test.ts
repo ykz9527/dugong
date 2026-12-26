@@ -123,4 +123,52 @@ describe('AgyAcpRemoteLauncher bugfix sandbox', () => {
         expect(closeSandbox).toHaveBeenCalledOnce()
         expect(stopServer).toHaveBeenCalledOnce()
     })
+
+    it('injects the agy goal-lead system prompt when DUGONG_GOAL_LEAD is set', async () => {
+        const previous = process.env.DUGONG_GOAL_LEAD
+        process.env.DUGONG_GOAL_LEAD = 'goal-99:secret'
+        try {
+            const session = makeSession(null)
+            const stopServer = vi.fn()
+            const newSession = vi.fn(async (_config: { meta?: { antigravity?: { systemPrompt?: { append?: string } } } }) => {
+                session.queue.close()
+                return 'agy-conv-goal'
+            })
+            const backend = {
+                initialize: vi.fn(async () => {}),
+                supportsAntigravitySystemPromptAppend: vi.fn(() => true),
+                supportsSessionResume: vi.fn(() => false),
+                newSession,
+                getAvailableCommands: vi.fn(() => []),
+                getSessionModelsMetadata: vi.fn(() => ({ availableModels: [], currentModelId: 'gemini-4-neon-xhigh' })),
+                setAvailableCommandsUpdateListener: vi.fn(),
+                setUserMessageChunkListener: vi.fn(),
+                setSessionInfoUpdateListener: vi.fn(),
+                onStderrError: vi.fn(),
+                onPermissionRequest: vi.fn(),
+                onFormElicitation: vi.fn(),
+                refreshSessionInfo: vi.fn(async () => {}),
+                isTransportAlive: vi.fn(() => true),
+                disconnect: vi.fn(async () => {})
+            } as unknown as AcpSdkBackend
+
+            const launcher = new AgyAcpRemoteLauncher(session, {
+                buildMcpBridge: vi.fn(async () => ({
+                    server: { url: 'http://127.0.0.1:43125/', stop: stopServer },
+                    mcpServers: { dugong: { command: 'dugong', args: ['mcp', '--url', 'http://127.0.0.1:43125/', '--tools', 'goal_get,goal_task_create'] } }
+                })),
+                createBackend: vi.fn(() => backend)
+            })
+
+            const reason = await launcher.launch()
+            expect(reason).toBe('exit')
+            const meta = newSession.mock.calls[0]?.[0]?.meta
+            expect(meta?.antigravity?.systemPrompt?.append).toContain('# Running on agy (goal lead)')
+            expect(meta?.antigravity?.systemPrompt?.append).toContain('mcp_dugong_goal_task_create')
+            expect(stopServer).toHaveBeenCalledOnce()
+        } finally {
+            if (previous === undefined) delete process.env.DUGONG_GOAL_LEAD
+            else process.env.DUGONG_GOAL_LEAD = previous
+        }
+    })
 })

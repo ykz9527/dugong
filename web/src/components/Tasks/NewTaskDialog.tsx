@@ -3,22 +3,31 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useQuery } from '@tanstack/react-query'
 import {
     CREATABLE_AGENT_FLAVORS,
+    GOAL_LEAD_FLAVORS,
     TASK_KINDS,
     deriveTaskTitle,
     getDefaultPermissionModeForFlavor,
+    getFlavorLabel,
     getPermissionModeOptionsForFlavor,
+    isGoalLeadFlavor,
     isPathOwnedBy,
     isPermissionModeAllowedForFlavor,
     type AgentFlavor,
+    type GoalLeadFlavor,
     type PermissionMode,
+    type TaskIsolation,
     type TaskKind,
+    type TaskSpawnConfig,
     type TaskSummary
 } from '@hapi/protocol'
 import type { CreateTaskRequest } from '@hapi/protocol/apiTypes'
 import type { Machine } from '@/types/api'
 import { AgentFlavorIcon } from '@/components/AgentFlavorIcon'
-import { getFlavorLabel } from '@hapi/protocol'
+import { getClaudeNewSessionModelOptions } from '@/components/AssistantChat/claudeModelOptions'
+import { MODEL_OPTIONS } from '@/components/NewSession/types'
 import type { AdoptTaskInput } from '@/hooks/mutations/useTaskActions'
+import { useAgyModels } from '@/hooks/queries/useAgyModels'
+import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
 import { useAppContext } from '@/lib/app-context'
 import { useTranslation } from '@/lib/use-translation'
 import { Button } from '@/components/ui/button'
@@ -40,7 +49,14 @@ import {
  * without a machine. `start` is offered only once a machine is chosen, since
  * the hub rejects that combination anyway.
  */
-export type NewGoalInput = { text: string; title?: string; machineId: string; workdir: string }
+export type NewGoalInput = {
+    text: string
+    title?: string
+    machineId: string
+    workdir: string
+    isolation?: TaskIsolation
+    spawn?: TaskSpawnConfig
+}
 
 export function NewTaskDialog(props: {
     machines: Machine[]
@@ -80,6 +96,9 @@ export function NewTaskDialog(props: {
     )
     const [isolation, setIsolation] = useState<TaskIsolationMode>('simple')
     const [manualIsolation, setManualIsolation] = useState(false)
+    const [goalIsolation, setGoalIsolation] = useState<TaskIsolation>('worktree')
+    const [manualGoalIsolation, setManualGoalIsolation] = useState(false)
+    const [goalModel, setGoalModel] = useState<string>('auto')
     const [baseRef, setBaseRef] = useState('')
     const [start, setStart] = useState(false)
     // Two ways to make a task: describe work that has not happened, or take
@@ -110,11 +129,47 @@ export function NewTaskDialog(props: {
     }, [machineId, props.machines])
 
     // Each tab has its own agent: the adopt tab's is whoever ran the session
-    // being taken over, whatever the prompt tab was last left on.
+    // being taken over; goals support Claude and agy.
+    const goalFlavor: GoalLeadFlavor = isGoalLeadFlavor(flavor) ? flavor : 'claude'
+    const selectedAgentFlavor: AgentFlavor = isAdopting ? adoptFlavor : isGoal ? goalFlavor : flavor
     const permissionFlavor: AgentFlavor = isAdopting ? adoptFlavor : flavor
     const permissionOptions = getPermissionModeOptionsForFlavor(permissionFlavor)
     const permissionModeTone = permissionOptions.find((option) => option.mode === permissionMode)?.tone ?? 'neutral'
     const selectedMachine = props.machines.find((machine) => machine.id === machineId)
+    const goalClaudeModels = useClaudeModels({
+        api,
+        machineId: machineId || null,
+        enabled: isGoal && goalFlavor === 'claude' && Boolean(machineId) && typeof api?.getMachineClaudeModels === 'function'
+    })
+    const goalAgyModels = useAgyModels({
+        api,
+        machineId: machineId || null,
+        enabled: isGoal && goalFlavor === 'agy' && Boolean(machineId) && typeof api?.getMachineAgyModels === 'function'
+    })
+    const goalModelOptions = useMemo<Array<{ value: string; label: string; group?: string }>>(() => {
+        if (goalFlavor === 'claude') {
+            const dynamic = getClaudeNewSessionModelOptions(goalClaudeModels, t('misc.modelOtherVersions'))
+            if (dynamic && dynamic.length > 0) return dynamic
+            return MODEL_OPTIONS.claude
+        }
+        if (goalAgyModels.availableModels.length > 0) {
+            return [
+                { value: 'auto', label: t('goals.new.modelDefault') },
+                ...goalAgyModels.availableModels.map((item) => ({
+                    value: item.modelId,
+                    label: item.name || item.modelId
+                }))
+            ]
+        }
+        return MODEL_OPTIONS.agy
+    }, [goalFlavor, goalClaudeModels, goalAgyModels.availableModels, t])
+    const groupedGoalModelOptions = useMemo(() => {
+        return goalModelOptions.reduce<Record<string, typeof goalModelOptions>>((groups, option) => {
+            const group = option.group ?? ''
+            ;(groups[group] ??= []).push(option)
+            return groups
+        }, {})
+    }, [goalModelOptions])
     const allUserPaths = props.activeUser?.paths ?? []
     // A user's directories are stored without a machine, and two machines with
     // the same home layout would both claim them — so only the machine can say
@@ -153,14 +208,33 @@ export function NewTaskDialog(props: {
         }
     }, [autoIsolation.mode, manualIsolation])
 
+    const goalAutoIsolation: TaskIsolation = workdirIsGitRepo === false ? 'simple' : 'worktree'
+    useEffect(() => {
+        if (!manualGoalIsolation) {
+            setGoalIsolation(goalAutoIsolation)
+        }
+    }, [goalAutoIsolation, manualGoalIsolation])
+
     const submit = () => {
         if (!canSubmit) return
         if (isGoal) {
+            const resolvedIsolation: TaskIsolation | undefined = manualGoalIsolation
+                ? goalIsolation
+                : workdirIsGitRepo === false
+                    ? 'simple'
+                    : workdirIsGitRepo === true
+                        ? 'worktree'
+                        : undefined
             props.onCreateGoal?.({
                 text: prompt.trim(),
                 title: title.trim() || undefined,
                 machineId,
-                workdir: workdir.trim()
+                workdir: workdir.trim(),
+                spawn: {
+                    flavor: goalFlavor,
+                    ...(goalModel && goalModel !== 'auto' ? { model: goalModel } : {})
+                },
+                ...(resolvedIsolation ? { isolation: resolvedIsolation } : {})
             })
             return
         }
@@ -327,6 +401,8 @@ export function NewTaskDialog(props: {
                                         setWorkdir('')
                                         setWorkdirIsGitRepo(undefined)
                                         setManualIsolation(false)
+                                        setManualGoalIsolation(false)
+                                        setGoalModel('auto')
                                     }}
                                     className={selectClass}
                                 >
@@ -343,15 +419,15 @@ export function NewTaskDialog(props: {
                                 </SelectControl>
                             </label>
 
-                            <label className={`flex min-w-0 flex-col gap-1.5 ${isGoal ? 'hidden' : ''}`}>
+                            <label className="flex min-w-0 flex-col gap-1.5">
                                 <span className={labelClass}>{t('board.new.agent')}</span>
                                 <div className="flex min-w-0 items-center gap-2">
-                                    <AgentFlavorIcon flavor={permissionFlavor} className="h-4 w-4 shrink-0" />
+                                    <AgentFlavorIcon flavor={selectedAgentFlavor} className="h-4 w-4 shrink-0" />
                                     <SelectControl
                                         containerClassName="flex-1"
                                         chevronClassName="right-0"
                                         aria-label={t('board.new.agent')}
-                                        value={permissionFlavor}
+                                        value={selectedAgentFlavor}
                                         onChange={(event) => {
                                             const next = event.target.value as AgentFlavor
                                             if (isAdopting) {
@@ -362,6 +438,7 @@ export function NewTaskDialog(props: {
                                                 setWorkdir('')
                                             } else {
                                                 setFlavor(next)
+                                                setGoalModel('auto')
                                             }
                                             // Agents do not share a permission vocabulary —
                                             // carrying `acceptEdits` over to Codex would send
@@ -372,13 +449,71 @@ export function NewTaskDialog(props: {
                                         }}
                                         className={selectClass}
                                     >
-                                        {(isAdopting ? ADOPTABLE_FLAVORS : CREATABLE_AGENT_FLAVORS).map((value) => (
+                                        {(isAdopting ? ADOPTABLE_FLAVORS : isGoal ? GOAL_LEAD_FLAVORS : CREATABLE_AGENT_FLAVORS).map((value) => (
                                             <option key={value} value={value}>{getFlavorLabel(value)}</option>
                                         ))}
                                     </SelectControl>
                                 </div>
                             </label>
                         </div>
+
+                        {isGoal ? (
+                            <div className="flex flex-col gap-1.5">
+                                <div className="grid grid-cols-2 gap-x-5">
+                                    <label className="flex min-w-0 flex-col gap-1.5">
+                                        <span className={labelClass}>{t('goals.new.model')}</span>
+                                        <SelectControl
+                                            chevronClassName="right-0"
+                                            aria-label={t('goals.new.model')}
+                                            value={goalModel}
+                                            onChange={(event) => setGoalModel(event.target.value)}
+                                            className={selectClass}
+                                        >
+                                            {Object.entries(groupedGoalModelOptions).map(([group, options]) => (
+                                                group ? (
+                                                    <optgroup key={group} label={group}>
+                                                        {options.map((option) => (
+                                                            <option key={option.value} value={option.value}>
+                                                                {option.label}
+                                                            </option>
+                                                        ))}
+                                                    </optgroup>
+                                                ) : options.map((option) => (
+                                                    <option key={option.value} value={option.value}>
+                                                        {option.label}
+                                                    </option>
+                                                ))
+                                            ))}
+                                        </SelectControl>
+                                    </label>
+
+                                    <label className="flex min-w-0 flex-col gap-1.5">
+                                        <span className={labelClass}>{t('goals.new.isolation')}</span>
+                                        <SelectControl
+                                            chevronClassName="right-0"
+                                            aria-label={t('goals.new.isolation')}
+                                            value={goalIsolation}
+                                            onChange={(event) => {
+                                                setManualGoalIsolation(true)
+                                                setGoalIsolation(event.target.value as TaskIsolation)
+                                            }}
+                                            className={selectClass}
+                                        >
+                                            <option value="worktree">{t('board.new.isolation.worktree')}</option>
+                                            <option value="simple">{t('board.new.isolation.simple')}</option>
+                                        </SelectControl>
+                                    </label>
+                                </div>
+                                {goalFlavor === 'agy' && goalAgyModels.isLoading ? (
+                                    <span className="text-[13px] text-[var(--app-hint)]">{t('goals.new.modelsLoading')}</span>
+                                ) : null}
+                                {goalIsolation === 'simple' ? (
+                                    <span className="text-[13px] text-[var(--app-hint)]">
+                                        {t(workdirIsGitRepo === false ? 'goals.new.isolation.hint.notGitRepo' : 'goals.new.isolation.hint.simple')}
+                                    </span>
+                                ) : null}
+                            </div>
+                        ) : null}
 
                         <div className="flex flex-col gap-1.5">
                             <span className={labelClass}>{t('board.new.workdir')}</span>
@@ -429,7 +564,9 @@ export function NewTaskDialog(props: {
                         </label>
 
                         {isGoal ? (
-                            <p className="text-[13px] text-[var(--app-hint)]">{t('goals.new.hint')}</p>
+                            <p className="text-[13px] text-[var(--app-hint)]">
+                                {t(goalIsolation === 'simple' ? 'goals.new.hint.simple' : 'goals.new.hint')}
+                            </p>
                         ) : null}
 
                         {permissionOptions.length > 0 && !isGoal ? (
@@ -540,6 +677,7 @@ export function NewTaskDialog(props: {
                                 setWorkdir(picked)
                                 setWorkdirIsGitRepo(meta?.isGitRepo)
                                 setManualIsolation(false)
+                                setManualGoalIsolation(false)
                                 setIsPicking(false)
                             }}
                             onClose={() => setIsPicking(false)}

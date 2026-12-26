@@ -121,7 +121,7 @@ describe('schema migration v48 to v49', () => {
 
         const store = new Store(dbPath)
         const db = (store as unknown as { db: Database }).db
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(54)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(55)
 
         expect(store.tasks.get(legacyConv.id)?.column).toBe('review')
         expect(store.tasks.get(draftConv.id)?.column).toBe('ready')
