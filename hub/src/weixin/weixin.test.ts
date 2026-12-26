@@ -1163,4 +1163,82 @@ describe('WeixinService end-to-end flows', () => {
         expect(h.sentMessages.length).toBe(2)
         expect(h.sentMessages[1].text).toContain('已超过微信等待时长')
     })
+
+    it('ignores superseded handoffs in review alerts and prunes stale offline alerts once superseded', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0)
+        const h = setupHarness({ now: () => fixedNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-sup@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-sup-test',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.updateConfig('default', h.alice.id, {
+            alertTypes: ['blocked', 'permission', 'question', 'review', 'quota']
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-sup', fixedNow)
+
+        // 1. Live review alert after v1 is superseded must NOT show stale v1 checks/changes.
+        const task = h.store.tasks.create({
+            namespace: 'default',
+            title: 'PPT 制作任务',
+            prompt: '制作母库',
+            workdir: '/work/alice/ppt',
+            column: 'running',
+            spawn: { flavor: 'claude', kind: 'conversation' }
+        })
+        h.service.onTaskChanged(task)
+        const v1 = h.store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['旧版 V1 母库'],
+            checks: [{ text: '旧版比选 A 还是 B？', status: 'question' }],
+            evidence: []
+        })
+        h.store.taskHandoffs.supersedePending(task.id)
+        h.service.onTaskChanged(h.store.tasks.move(task.id, 'default', 'review')!)
+        await new Promise((r) => setTimeout(r, 35))
+
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('[待审阅] PPT 制作任务')
+        expect(h.sentMessages[0].text).toContain('任务已完成，进入待审阅')
+        expect(h.sentMessages[0].text).not.toContain('旧版比选 A 还是 B')
+        expect(h.sentMessages[0].text).not.toContain('旧版 V1 母库')
+        expect(h.store.taskHandoffs.get(v1.id)?.decision).toBe('superseded')
+
+        // 2. Offline pending alert queued for a specific handoff is pruned once that handoff is superseded.
+        const task2 = h.store.tasks.create({
+            namespace: 'default',
+            title: '离线待审任务',
+            prompt: 'p2',
+            workdir: '/work/alice/ppt2',
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' }
+        })
+        const v1Offline = h.store.taskHandoffs.create({
+            taskId: task2.id,
+            changes: ['离线旧版'],
+            checks: [{ text: '离线旧问项？', status: 'question' }],
+            evidence: []
+        })
+        h.store.weixin.enqueuePendingAlert(binding.id, {
+            dedupeKey: `task:${task2.id}:review:${v1Offline.id}`,
+            title: `[待审阅] ${task2.title}`,
+            body: '待决：离线旧问项？'
+        }, fixedNow)
+
+        h.store.taskHandoffs.supersedePending(task2.id)
+
+        // Inbound message flushes offline pending alerts; the superseded handoff alert must be discarded.
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-sup-2',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/status' } }]
+        })
+        expect(h.store.weixin.listPendingAlerts(binding.id)).toEqual([])
+        expect(h.sentMessages.some((m) => m.text.includes('离线旧问项'))).toBe(false)
+    })
 })

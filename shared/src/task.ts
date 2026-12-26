@@ -328,7 +328,7 @@ export const TaskHandoffEvidenceSchema = z.object({
 })
 export type TaskHandoffEvidence = z.infer<typeof TaskHandoffEvidenceSchema>
 
-export const TASK_HANDOFF_DECISIONS = ['accepted', 'rejected', 'merged'] as const
+export const TASK_HANDOFF_DECISIONS = ['accepted', 'rejected', 'merged', 'superseded'] as const
 export type TaskHandoffDecision = typeof TASK_HANDOFF_DECISIONS[number]
 export const TaskHandoffDecisionSchema = z.enum(TASK_HANDOFF_DECISIONS)
 

@@ -568,4 +568,158 @@ describe('TaskHandoffBanner', () => {
 
         await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
     })
+
+    it('hides a superseded handoff when returning to review without v2, and reappears once v2 is submitted', async () => {
+        const supersededV1: TaskHandoff = {
+            ...HANDOFF_V1,
+            id: 'h-sup-1',
+            version: 1,
+            changes: ['V1 12-slide deck'],
+            checks: [{ text: 'Pick layout A or B?', status: 'question' }],
+            decision: 'superseded',
+            decisionNote: null,
+            decidedAt: 250
+        }
+        const pendingV2: TaskHandoff = {
+            ...HANDOFF_V2,
+            id: 'h-sup-2',
+            version: 2,
+            changes: ['V1 12-slide deck', 'V2 two-tone sample slides'],
+            checks: [{ text: 'Sample layout aligned', status: 'pass' }],
+            decision: null,
+            decisionNote: null,
+            decidedAt: null,
+            createdAt: 400
+        }
+        let currentTask = makeTask({
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' },
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 1, evidenceCount: 1, questionCount: 1, decision: 'superseded' }
+        })
+        let currentHandoffs: TaskHandoff[] = [supersededV1]
+
+        const { client } = renderBanner({
+            task: currentTask,
+            reviews: [],
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } })) as unknown as ApiClient['getTasks'],
+                getTaskHandoffs: vi.fn(async () => ({ handoffs: currentHandoffs, deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+
+        // Superseded v1 stays hidden when returning to review without v2.
+        await new Promise((r) => setTimeout(r, 30))
+        expect(screen.queryByTestId('task-handoff-banner')).toBeNull()
+        expect(screen.queryByText('Pick layout A or B?')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+
+        // Once v2 is submitted, the banner reappears with v2 and can diff against superseded v1.
+        currentTask = makeTask({
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' },
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 2, evidenceCount: 1, questionCount: 0, decision: null }
+        })
+        currentHandoffs = [pendingV2, supersededV1]
+        await client.invalidateQueries({ queryKey: ['tasks'] })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByText(/v2/)).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        fireEvent.click(screen.getByTestId('handoff-details-toggle'))
+        fireEvent.click(screen.getByRole('button', { name: 'Diff v1' }))
+        expect(screen.queryByText('V1 12-slide deck')).toBeNull()
+        expect(screen.getByText('V2 two-tone sample slides')).toBeTruthy()
+    })
+
+    it('keeps open PR merge and pending auto-review visible when the latest handoff is superseded, without stale v1 details or accept/reject buttons', async () => {
+        const supersededV2: TaskHandoff = {
+            ...HANDOFF_V2,
+            decision: 'superseded',
+            decidedAt: 260
+        }
+
+        // Open PR case
+        const withPr = renderBanner({
+            deployAvailable: false,
+            task: makeTask({
+                column: 'review',
+                pullRequest: PULL,
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: 'superseded' }
+            }),
+            handoffs: [supersededV2]
+        })
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByRole('link', { name: /PR #42/ })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy()
+        expect(screen.queryByText('Fallback for legacy CLI?')).toBeNull()
+        expect(screen.queryByText('dugong-verify assertions (4/4)')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept & merge' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+        withPr.unmount()
+
+        // Pending auto-review without open PR
+        renderBanner({
+            deployAvailable: false,
+            task: makeTask({
+                column: 'review',
+                pullRequest: null,
+                autoReviewSummary: { headSha: 'aaaaaaa1111', outcome: null, majors: 0, minors: 0, pending: true },
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: 'superseded' }
+            }),
+            handoffs: [supersededV2],
+            reviews: []
+        })
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.queryByText('Fallback for legacy CLI?')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+    })
+
+    it('refreshes and collapses a stale banner when Accept returns 409 handoff_already_decided (superseded)', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 1, evidenceCount: 1, questionCount: 1, decision: null }
+        })
+        const acceptTaskHandoff = vi.fn(async () => {
+            currentTask = makeTask({
+                column: 'review',
+                pullRequest: null,
+                autoReviewSummary: null,
+                handoffSummary: { version: 1, evidenceCount: 1, questionCount: 1, decision: 'superseded' }
+            })
+            throw new ApiError(
+                'HTTP 409 Conflict',
+                409,
+                'handoff_already_decided',
+                JSON.stringify({
+                    error: 'Handoff v1 has been superseded by newer conversation',
+                    code: 'handoff_already_decided',
+                    decision: 'superseded',
+                    version: 1
+                })
+            )
+        })
+
+        renderBanner({
+            task: currentTask,
+            handoffs: [{ ...HANDOFF_V1, decision: null }],
+            reviews: [],
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } })) as unknown as ApiClient['getTasks'],
+                acceptTaskHandoff: acceptTaskHandoff as unknown as ApiClient['acceptTaskHandoff']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+    })
 })

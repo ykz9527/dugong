@@ -146,13 +146,14 @@ type QueuedAlert = {
     urgent: boolean
     cooldownMs?: number
     taskId?: string
+    handoffId?: string
     pendingPermission?: { sessionId: string; requestId: string }
     pendingQuestionId?: string
 }
 
 type ResolvedAlertTarget =
     | { type: 'blocked'; taskId: string }
-    | { type: 'review'; taskId: string }
+    | { type: 'review'; taskId: string; handoffId?: string }
     | { type: 'permission'; sessionId: string; requestId: string }
     | { type: 'question'; questionId: string }
     | { type: 'quota' }
@@ -162,8 +163,16 @@ function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget
     const blockedMatch = dedupeKey.match(/^task:([^:]+):blocked$/)
     if (blockedMatch) return { type: 'blocked', taskId: blockedMatch[1] }
 
-    const reviewMatch = dedupeKey.match(/^task:([^:]+):review(?::.*)?$/)
-    if (reviewMatch) return { type: 'review', taskId: reviewMatch[1] }
+    const reviewMatch = dedupeKey.match(/^task:([^:]+):review(?::(.*))?$/)
+    if (reviewMatch) {
+        const suffix = reviewMatch[2]
+        const firstSegment = suffix ? suffix.split(':')[0] : undefined
+        return {
+            type: 'review',
+            taskId: reviewMatch[1],
+            ...(firstSegment && firstSegment !== 'review' ? { handoffId: firstSegment } : {})
+        }
+    }
 
     const permMatch = dedupeKey.match(/^perm:([^:]+):(.+)$/)
     if (permMatch) return { type: 'permission', sessionId: permMatch[1], requestId: permMatch[2] }
@@ -874,7 +883,8 @@ export class WeixinService {
                     title: `[待审阅] ${task.title}`,
                     body: detail,
                     urgent: false,
-                    taskId: task.id
+                    taskId: task.id,
+                    ...(activeHandoff ? { handoffId: activeHandoff.id } : {})
                 })
             }
         }
@@ -1420,7 +1430,7 @@ export class WeixinService {
             const typeAllowed = binding.config.alertsEnabled
                 && (target.type === 'unknown' || binding.config.alertTypes.includes(target.type))
             if (typeAllowed && this.isAlertTargetStillActive(binding, user, target)) {
-                stillValid.push(item)
+                stillValid.push(this.refreshPendingAlertText(binding, target, item))
             } else {
                 staleIds.push(item.id)
             }
@@ -2757,7 +2767,13 @@ export class WeixinService {
 
     private resolveQueuedAlertTarget(alert: QueuedAlert): ResolvedAlertTarget {
         if (alert.type === 'blocked' && alert.taskId) return { type: 'blocked', taskId: alert.taskId }
-        if (alert.type === 'review' && alert.taskId) return { type: 'review', taskId: alert.taskId }
+        if (alert.type === 'review' && alert.taskId) {
+            return {
+                type: 'review',
+                taskId: alert.taskId,
+                ...(alert.handoffId ? { handoffId: alert.handoffId } : {})
+            }
+        }
         if (alert.type === 'permission' && alert.pendingPermission) {
             return {
                 type: 'permission',
@@ -2789,12 +2805,21 @@ export class WeixinService {
             }
             case 'review': {
                 const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
-                return Boolean(
-                    task
-                    && task.archivedAt === null
-                    && task.column === 'review'
-                    && isOwnedByWorkspaceUser([task.workdir, task.worktreePath], user.paths)
-                )
+                if (
+                    !task
+                    || task.archivedAt !== null
+                    || task.column !== 'review'
+                    || !isOwnedByWorkspaceUser([task.workdir, task.worktreePath], user.paths)
+                ) {
+                    return false
+                }
+                if (target.handoffId) {
+                    const handoff = this.deps.store.taskHandoffs.get(target.handoffId)
+                    if (handoff && handoff.taskId === task.id && handoff.decision !== null) {
+                        return false
+                    }
+                }
+                return true
             }
             case 'permission': {
                 const engine = this.deps.getSyncEngine()
@@ -2816,8 +2841,11 @@ export class WeixinService {
         }
     }
 
-    private refreshQueuedAlert(binding: StoredWeixinBinding, item: QueuedAlert): QueuedAlert {
-        const target = this.resolveQueuedAlertTarget(item)
+    private refreshPendingAlertText<T extends { title: string; body: string }>(
+        binding: StoredWeixinBinding,
+        target: ResolvedAlertTarget,
+        item: T
+    ): T {
         if (target.type === 'blocked') {
             const task = this.deps.store.tasks.getByNamespace(target.taskId, binding.namespace)
             if (task) {
@@ -2840,6 +2868,10 @@ export class WeixinService {
             }
         }
         return item
+    }
+
+    private refreshQueuedAlert(binding: StoredWeixinBinding, item: QueuedAlert): QueuedAlert {
+        return this.refreshPendingAlertText(binding, this.resolveQueuedAlertTarget(item), item)
     }
 
     private async flushAlertBuffer(bindingId: string, items: QueuedAlert[]): Promise<void> {

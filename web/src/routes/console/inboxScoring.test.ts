@@ -215,5 +215,37 @@ describe('inboxScoring', () => {
         expect(plainNoHandoff.batchAction).toBeNull()
         expect(convNoHandoff.canQuickAccept).toBe(false)
         expect(convNoHandoff.batchAction).toBeNull()
+
+        // Superseded handoffs also suppress stale questions, evidence badges, and quick-accept while preserving PR merge.
+        const supersededItems = buildReviewInbox([
+            makeTask({
+                id: 'conv-superseded',
+                spawn: conversation,
+                handoffSummary: { version: 1, evidenceCount: 6, questionCount: 2, decision: 'superseded' }
+            }),
+            makeTask({
+                id: 'task-superseded',
+                handoffSummary: { version: 1, evidenceCount: 3, questionCount: 1, decision: 'superseded' }
+            }),
+            makeTask({
+                id: 'pr-superseded',
+                pullRequest: makePull(),
+                handoffSummary: { version: 1, evidenceCount: 2, questionCount: 1, decision: 'superseded' }
+            })
+        ], () => 0)
+        const convSup = supersededItems.find((i) => i.task.id === 'conv-superseded')!
+        expect(convSup.tags.map((tag) => tag.key)).toEqual(['console.inbox.tag.awaitingReply'])
+        expect(convSup.canQuickAccept).toBe(false)
+        expect(convSup.batchAction).toBeNull()
+
+        const taskSup = supersededItems.find((i) => i.task.id === 'task-superseded')!
+        expect(taskSup.tags.map((tag) => tag.key)).toEqual(['lanes.badge.noEvidence'])
+        expect(taskSup.canQuickAccept).toBe(false)
+        expect(taskSup.batchAction).toBeNull()
+
+        const prSup = supersededItems.find((i) => i.task.id === 'pr-superseded')!
+        expect(prSup.tags.map((tag) => tag.key)).toEqual(['lanes.note.mergeable'])
+        expect(prSup.canQuickMerge).toBe(true)
+        expect(prSup.batchAction).toBe('merge')
     })
 })

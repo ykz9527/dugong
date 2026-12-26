@@ -15,7 +15,7 @@ import {
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
-import { shouldRecordSessionActivity } from './sessionActivity'
+import { shouldRecordSessionActivity, shouldSupersedePendingHandoff } from './sessionActivity'
 
 /**
  * Task orchestration: turns session signals into column moves.
@@ -103,7 +103,11 @@ export type TaskOrchestratorDeps = {
      * this the agent comes up in the worktree and sits idle forever, which is
      * exactly what a task looks like when it silently does nothing.
      */
-    sendMessage: (sessionId: string, text: string) => Promise<void>
+    sendMessage: (
+        sessionId: string,
+        text: string,
+        options?: { handoffAction?: 'reject' }
+    ) => Promise<void>
     /**
      * Bring an ended session back up where it ran (same row, same worktree,
      * the agent's own conversation resumed). Optional: without it a task
@@ -723,6 +727,7 @@ export class TaskOrchestrator {
                 }
                 return { outcome: 'prompt-failed', task, message }
             }
+            this.supersedePendingHandoffForTask(task.id)
         }
 
         // The runner records the worktree it created on the session; copy it
@@ -765,6 +770,8 @@ export class TaskOrchestrator {
             origin: 'user' | 'followup' | 'reconcile' | 'scheduled'
             prompt?: string
             sessionId?: string
+            /** True when the caller is explicitly deciding the pending handoff (e.g. `handoff/reject`). */
+            preservePendingHandoff?: boolean
         }
     ): Promise<ContinueTaskResult> {
         const store = this.deps.store
@@ -814,7 +821,11 @@ export class TaskOrchestrator {
         await this.nameSession(reopened.sessionId, store.tasks.get(task.id)?.title ?? task.title)
         if (options.prompt !== undefined) {
             try {
-                await this.deps.sendMessage(reopened.sessionId, options.prompt)
+                await this.deps.sendMessage(
+                    reopened.sessionId,
+                    options.prompt,
+                    options.preservePendingHandoff ? { handoffAction: 'reject' } : undefined
+                )
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
                 const settled = store.tasks.finishRun(started.run.id, {
@@ -824,6 +835,9 @@ export class TaskOrchestrator {
                 })
                 if (settled.outcome === 'finished') this.publishTask(settled.task)
                 return { outcome: 'prompt-failed', task, message }
+            }
+            if (!options.preservePendingHandoff) {
+                this.supersedePendingHandoffForTask(task.id)
             }
         }
 
@@ -993,18 +1007,29 @@ export class TaskOrchestrator {
                 this.syncWorktreeFromSession(event.sessionId)
                 this.syncColumnFromSession(event.sessionId)
                 return
-            case 'message-received':
-                // Only a person's message can reopen a card in `done`; the
-                // agent's own output and injected notices never do.
+            case 'message-received': {
+                // Only a person's message can reopen a card in `done` or supersede
+                // a pending handoff; agent output, automation feedback, transcript
+                // echoes, and injected notices never do.
                 if (!shouldRecordSessionActivity(event.message.content)) return
+                const isFutureScheduled = event.message.scheduledAt != null && event.message.scheduledAt > Date.now()
+                if (isFutureScheduled) return
                 this.lastHumanMessageAt.set(
                     event.sessionId,
                     Math.max(this.lastHumanMessageAt.get(event.sessionId) ?? 0, event.message.createdAt)
                 )
+                if (shouldSupersedePendingHandoff(event.message.content)) {
+                    this.supersedePendingHandoffForSession(event.sessionId, event.message.createdAt)
+                }
                 // The terminal's message can arrive after the keep-alive that
                 // already reported `thinking`, so check again here.
                 this.syncColumnFromSession(event.sessionId)
                 return
+            }
+            case 'messages-consumed': {
+                this.handleMessagesConsumed(event.sessionId, event.localIds, event.invokedAt)
+                return
+            }
             case 'session-ended':
                 this.settleRunForSession(event.sessionId, event.reason)
                 return
@@ -1021,6 +1046,51 @@ export class TaskOrchestrator {
                 return
             default:
                 return
+        }
+    }
+
+    private handleMessagesConsumed(sessionId: string, localIds: readonly string[], invokedAt: number): void {
+        let sawMatureHumanMessage = false
+        let shouldSupersede = false
+        for (const localId of localIds) {
+            const lookup = this.deps.store.messages.lookupQueuedMessage(sessionId, localId)
+            // Only mature scheduled rows need post-consume handling: immediate
+            // messages already triggered on `message-received`, and session-end
+            // sweeps intentionally skip scheduled rows so unconsumed immediate
+            // rows never falsely supersede a newer handoff.
+            if (lookup.status !== 'invoked' || lookup.message.scheduledAt === null) continue
+            if (!shouldRecordSessionActivity(lookup.message.content)) continue
+            sawMatureHumanMessage = true
+            if (shouldSupersedePendingHandoff(lookup.message.content)) {
+                shouldSupersede = true
+            }
+        }
+        if (!sawMatureHumanMessage) return
+        this.lastHumanMessageAt.set(
+            sessionId,
+            Math.max(this.lastHumanMessageAt.get(sessionId) ?? 0, invokedAt)
+        )
+        if (shouldSupersede) {
+            this.supersedePendingHandoffForSession(sessionId, invokedAt)
+        }
+        this.syncColumnFromSession(sessionId)
+    }
+
+    private supersedePendingHandoffForSession(sessionId: string, messageAt: number): void {
+        const resolved = this.resolveTaskForSession(sessionId)
+        if (!resolved || resolved.task.archivedAt !== null) return
+        this.supersedePendingHandoffForTask(resolved.task.id, messageAt)
+    }
+
+    private supersedePendingHandoffForTask(taskId: string, messageAt?: number): void {
+        const store = this.deps.store
+        const task = store.tasks.get(taskId)
+        if (!task || task.archivedAt !== null) return
+        const superseded = store.taskHandoffs.supersedePending(task.id, {
+            ...(messageAt !== undefined ? { messageAt } : {})
+        })
+        if (superseded) {
+            this.publishTask(store.tasks.get(task.id) ?? task)
         }
     }
 

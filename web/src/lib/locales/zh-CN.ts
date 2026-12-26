@@ -789,6 +789,7 @@ export default {
   'handoff.decision.accepted': '已接受',
   'handoff.decision.rejected': '已打回',
   'handoff.decision.merged': '已合并',
+  'handoff.decision.superseded': '已过时',
   'queuedMessages.steeredBadgeTitle': '已介入当前进行中的回合',
 
   // Scratchlist (per-session workbench, issue #11)

@@ -450,4 +450,48 @@ describe('computeTrustSummary', () => {
         const s3 = await computeTrustSummary(store, user, 'all', { now: now + 50, cache, yieldToEventLoop: false })
         expect(s3.interventions.totalHumanFollowups).toBe(3)
     })
+
+    it('does not count superseded handoffs as pending or rejected in trust metrics', async () => {
+        const store = new Store(':memory:')
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
+        const now = Date.now()
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'Iterative deck',
+            prompt: 'Make slides',
+            workdir: '/home/kzz/dugong',
+            spawn: { flavor: 'claude', kind: 'conversation' },
+            column: 'review',
+            createdAt: now - 10_000
+        })
+        const v1 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['v1'],
+            checks: [],
+            evidence: [],
+            createdAt: now - 5_000
+        })
+        store.taskHandoffs.supersedePending(task.id, { decidedAt: now - 4_000 })
+        const v2 = store.taskHandoffs.create({
+            taskId: task.id,
+            changes: ['v2'],
+            checks: [],
+            evidence: [{ kind: 'test', label: 'ok', passed: true }],
+            createdAt: now - 3_000
+        })
+        store.taskHandoffs.decide(v2.id, 'accepted', null, now - 2_000)
+
+        const summary = await computeTrustSummary(store, user, '7d', { now, yieldToEventLoop: false })
+        expect(store.taskHandoffs.get(v1.id)?.decision).toBe('superseded')
+        expect(summary.handoffs).toEqual({
+            total: 2,
+            withEvidence: 1,
+            accepted: 1,
+            merged: 0,
+            rejected: 0,
+            pending: 0,
+            acceptanceRate: 1,
+            evidenceRate: 0.5
+        })
+    })
 })

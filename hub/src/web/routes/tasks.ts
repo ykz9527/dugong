@@ -142,8 +142,11 @@ function handoffAlreadyDecidedResponse(
     c: Context<WebAppEnv>,
     handoff: Pick<TaskHandoff, 'version' | 'decision'>
 ): Response {
+    const error = handoff.decision === 'superseded'
+        ? `Handoff v${handoff.version} has been superseded by newer conversation`
+        : `Handoff v${handoff.version} has already been ${handoff.decision}`
     return c.json({
-        error: `Handoff v${handoff.version} has already been ${handoff.decision}`,
+        error,
         code: 'handoff_already_decided',
         decision: handoff.decision,
         version: handoff.version
@@ -1099,7 +1102,7 @@ export function createTasksRoutes(options: {
             const live = resolved.row.currentSessionId ? engine?.getSession(resolved.row.currentSessionId) : undefined
             if (live?.active && engine) {
                 try {
-                    await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp' })
+                    await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp', handoffAction: 'reject' })
                 } catch (error) {
                     return c.json({
                         error: `Failed to deliver rejection to session: ${error instanceof Error ? error.message : String(error)}`
@@ -1108,7 +1111,8 @@ export function createTasksRoutes(options: {
             } else if (orchestrator) {
                 const resumed = await orchestrator.continueTask(resolved.row.id, namespace, {
                     origin: 'followup',
-                    prompt: message
+                    prompt: message,
+                    preservePendingHandoff: true
                 })
                 if (resumed.outcome !== 'started') {
                     return c.json({

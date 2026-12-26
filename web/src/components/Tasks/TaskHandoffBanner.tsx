@@ -100,10 +100,11 @@ export function TaskHandoffBanner(props: {
     const isAutoReviewing = task.autoReviewSummary?.pending === true
     const handoffDecision = task.handoffSummary?.decision ?? null
     // Conversation cards return to `review` after merge/accept, and any card
-    // may return to `review` after a rejection if the agent pauses without
-    // submitting a new handoff. Once this round's deliverable is decided and
-    // no open PR or automatic review is active, collapse the full handoff card
-    // into the slim notice bar until fresh work arrives.
+    // may return to `review` after a rejection or a direct follow-up message
+    // (`superseded`) if the agent pauses without submitting a new handoff. Once
+    // this round's deliverable is decided or superseded and no open PR or
+    // automatic review is active, collapse the full handoff card into the slim
+    // notice bar until fresh work arrives.
     const deliverableSettled = !hasOpenPull
         && !isAutoReviewing
         && (
@@ -272,11 +273,11 @@ export function TaskHandoffBannerInner(props: {
     const latestReview: TaskAutoReview | null = reviews[0] ?? null
     const isAutoReviewing = task.autoReviewSummary?.pending === true
     const hasOpenPull = task.pullRequest?.state === 'open'
-    // A rejected handoff (or a merged handoff from an earlier round) is no
-    // longer an active deliverable. Keep an accepted handoff visible only while
-    // its open PR is still waiting to merge. Prefer a newer non-null summary
-    // decision on the same version so SSE updates take effect before the
-    // detail handoff query finishes refetching.
+    // A rejected, superseded, or earlier merged handoff is no longer an active
+    // deliverable. Keep an accepted handoff visible only while its open PR is
+    // still waiting to merge. Prefer a newer non-null summary decision on the
+    // same version so SSE updates take effect before the detail handoff query
+    // finishes refetching.
     const latestDecision = latest
         ? (task.handoffSummary?.version === latest.version && task.handoffSummary.decision !== null
             ? task.handoffSummary.decision
