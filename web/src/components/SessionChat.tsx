@@ -1,9 +1,8 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { flushSync } from 'react-dom'
 import { useNavigate } from '@tanstack/react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import { AssistantRuntimeProvider, useAui, useAuiState } from '@assistant-ui/react'
+import { AssistantRuntimeProvider, useAuiState } from '@assistant-ui/react'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
 import { ApiError, type ApiClient } from '@/api/client'
 import type {
@@ -38,7 +37,12 @@ import type { PendingSchedule } from '@/components/AssistantChat/ScheduleTimePic
 import { resolvePendingSchedule } from '@/components/AssistantChat/ScheduleTimePicker'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
 import { QueuedMessagesBar } from '@/components/AssistantChat/QueuedMessagesBar'
-import { ScratchlistDrawer } from '@/components/AssistantChat/ScratchlistPanel'
+import {
+    ScratchlistDrawerHost,
+    isScratchlistHotkeyBlockedTarget,
+    isScratchlistToggleHotkey,
+    shouldRouteToScratchlist,
+} from '@/components/AssistantChat/ScratchlistDrawerHost'
 import { useHubScratchlist } from '@/lib/use-hub-scratchlist'
 import { useSessionsReader } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
@@ -70,12 +74,10 @@ import {
     attachmentsNeedScratchlistMigration,
     finalizeMigratedScratchlistParkCleanup,
     prepareScratchlistParkAttachments,
-    rehydrateScratchlistAttachmentsToComposer,
     stageScratchlistAttachmentsForComposeSend,
     type PendingParkAttachment,
     type ScratchlistParkResult,
 } from '@/lib/scratchlistAttachmentFlow'
-import type { ScratchlistEntry } from '@/lib/scratchlist'
 import { isHubScratchlistAttachmentPath } from '@hapi/protocol'
 import {
     type AttachmentDraftInput,
@@ -184,59 +186,12 @@ export function shouldAutoClearPendingSchedule(pending: PendingSchedule | null):
     return pending !== null && pending.type === 'absolute'
 }
 
-/**
- * True if the keystroke matches the scratchlist-mode toggle shortcut
- * (Ctrl/Cmd + Shift + S, no Alt). Pure / exported for unit tests.
- *
- * Convention: matches the v1 always-visible panel's shortcut so muscle
- * memory carries over. Sibling globals follow the same modifier shape
- * (Ctrl/Cmd-m cycles agent model in HappyComposer).
- */
-export function isScratchlistToggleHotkey(e: {
-    metaKey: boolean
-    ctrlKey: boolean
-    shiftKey: boolean
-    altKey: boolean
-    key: string
-}): boolean {
-    if (!(e.metaKey || e.ctrlKey)) return false
-    if (!e.shiftKey) return false
-    if (e.altKey) return false
-    return e.key === 'S' || e.key === 's'
-}
-
-/**
- * True when the global scratchlist hotkey should be SKIPPED for the
- * given event target. Window-level shortcuts that fire regardless of
- * focus can quietly toggle modes "behind" modal dialogs (rename,
- * schedule picker, FUE callout) and that's the kind of UX bug the bot
- * caught on PR #798.
- *
- * Block targets:
- *   - any descendant of an open dialog (Radix UI's DialogContent renders
- *     role="dialog", as do FueCallout / ScheduleTimePicker / ImagePreview)
- *   - HTMLInputElement (single-line inputs)
- *   - HTMLSelectElement
- *   - any contentEditable host
- *
- * NOT blocked:
- *   - HTMLTextAreaElement (the composer textarea is the normal focus
- *     target when the operator presses the hotkey - blocking it would
- *     defeat the shortcut)
- *   - the document body / unfocused targets
- *
- * Pure / exported for unit tests.
- */
-export function isScratchlistHotkeyBlockedTarget(target: EventTarget | null): boolean {
-    if (!(target instanceof HTMLElement)) return false
-    if (target.closest('[role="dialog"]') !== null) return true
-    if (target instanceof HTMLInputElement) return true
-    if (target instanceof HTMLSelectElement) return true
-    // isContentEditable is the authoritative check in real browsers but
-    // jsdom doesn't implement it; the attribute fallback covers both.
-    if (target.isContentEditable === true) return true
-    return target.getAttribute('contenteditable') === 'true'
-}
+export {
+    ScratchlistDrawerHost,
+    isScratchlistHotkeyBlockedTarget,
+    isScratchlistToggleHotkey,
+    shouldRouteToScratchlist,
+} from '@/components/AssistantChat/ScratchlistDrawerHost'
 
 /**
  * True when a global select-all shortcut (Ctrl/Cmd+A) should be left to
@@ -304,31 +259,6 @@ export function applyGlobalSelectAll(e: KeyboardEvent): boolean {
     return true
 }
 
-/**
- * Decide whether a submit should be routed to the per-session scratchlist
- * or to the regular chat send. Scratchlist entries support text and hub-
- * stored attachments; scheduled sends still fall through to chat.
- *
- * Chat-path chips attached before scratchlist mode are migrated in the
- * park-before-clear path (`prepareScratchlistParkAttachments`, #1226).
- * This predicate still rejects non-hub paths as a fail-closed backstop
- * for any leftover composer.send() route.
- *
- * Pure / exported so it can be unit tested without mounting SessionChat.
- */
-export function shouldRouteToScratchlist(
-    scratchlistMode: boolean,
-    attachments: AttachmentMetadata[] | undefined,
-    scheduledAt: number | null | undefined,
-): boolean {
-    if (!scratchlistMode) return false
-    if (scheduledAt != null) return false
-    // Only park when every attachment is already hub-resident. Composer
-    // uploads made before scratchlist mode was enabled still have normal
-    // CLI paths; the hub rejects those as scratchlist metadata.
-    return (attachments ?? []).every((att) => isHubScratchlistAttachmentPath(att.path))
-}
-
 function isUninvokedScheduledMessage(message: DecryptedMessage): boolean {
     return message.invokedAt == null && message.scheduledAt != null
 }
@@ -376,83 +306,6 @@ function AbortRestoreConsumer(props: {
     }, [props.messages, props.onAbortRestore])
 
     return null
-}
-
-/**
- * Mounts the per-session scratchlist DRAWER (composer-controlled).
- *
- * The drawer renders only when the operator toggles into "scratchlist
- * mode" via the notepad icon in the composer toolbar. While in that mode:
- * - drawer (this component) is visible above the composer
- * - composer's send button repaints amber (handled in ComposerButtons)
- * - SessionChat's wrapped onSend routes adds into the scratchlist
- *
- * Entries state is owned by SessionChat's useScratchlist() so the
- * composer-toolbar counter and the drawer share one source of truth.
- */
-export function ScratchlistDrawerHost(props: {
-    sessionId: string
-    api: ApiClient
-    entries: ReturnType<typeof useHubScratchlist>['entries']
-    onMove: ReturnType<typeof useHubScratchlist>['move']
-    onDelete: ReturnType<typeof useHubScratchlist>['remove']
-    onSend: (
-        text: string,
-        attachments?: AttachmentMetadata[],
-        scheduledAt?: number | null,
-        deliveryMode?: MessageDeliveryMode,
-    ) => Promise<boolean | SendMessageAcceptance>
-    onExitScratchlistMode: () => void
-    disabled?: boolean
-}) {
-    const assistantApi = useAui()
-    const handlePromoteToComposer = useCallback(async (entry: ScratchlistEntry) => {
-        if (props.disabled) return
-        assistantApi.composer().setText(entry.text)
-        // Exit scratchlist mode before rehydrating attachments so addAttachment
-        // uses the normal chat upload adapter (not the scratchlist hub adapter).
-        flushSync(() => {
-            props.onExitScratchlistMode()
-        })
-        if (entry.attachments && entry.attachments.length > 0) {
-            await rehydrateScratchlistAttachmentsToComposer(
-                props.api,
-                props.sessionId,
-                entry.attachments,
-                assistantApi.composer()
-            )
-        }
-    }, [assistantApi, props.api, props.disabled, props.onExitScratchlistMode, props.sessionId])
-    const handlePromoteToQueue = useCallback(async (entry: ScratchlistEntry) => {
-        if (props.disabled) return false
-        let attachments: AttachmentMetadata[] | undefined
-        if (entry.attachments && entry.attachments.length > 0) {
-            attachments = await stageScratchlistAttachmentsForComposeSend(
-                props.api,
-                props.sessionId,
-                entry.attachments
-            )
-        }
-        // This action is explicitly labelled “Send to queue”. It must retain
-        // that contract even when the Pi session is actively thinking.
-        const accepted = await props.onSend(entry.text, attachments, undefined, 'queue')
-        if (accepted) {
-            props.onExitScratchlistMode()
-        }
-        return Boolean(accepted)
-    }, [props.api, props.disabled, props.onSend, props.onExitScratchlistMode, props.sessionId])
-    return (
-        <ScratchlistDrawer
-            entries={props.entries}
-            sessionId={props.sessionId}
-            api={props.api}
-            onMove={props.onMove}
-            onDelete={props.onDelete}
-            onPromoteToComposer={handlePromoteToComposer}
-            onPromoteToQueue={handlePromoteToQueue}
-            disabled={props.disabled}
-        />
-    )
 }
 
 export function buildGoalStateMessages(
@@ -827,7 +680,7 @@ function SessionChatInner(props: SessionChatProps) {
      */
     useEffect(() => {
         const onKeyDown = (e: globalThis.KeyboardEvent) => {
-            if (isScratchlistParking) return
+            if (e.defaultPrevented || isScratchlistParking) return
             if (!isScratchlistToggleHotkey(e)) return
             if (isScratchlistHotkeyBlockedTarget(e.target)) return
             e.preventDefault()
