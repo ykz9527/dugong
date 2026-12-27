@@ -17,9 +17,14 @@ export type GoalView = {
     note: GoalNote
 }
 
-/** Goals still in play. Done ones live on in the dispatch history, not the sidebar. */
+/** Goals still in play; shown in the top Goals section and Dispatch. */
 export function isLiveGoal(goal: TaskGoal): boolean {
     return goal.status !== 'done'
+}
+
+/** Finished goals; shown as grouped goal rows inside the sidebar Done lane. */
+export function isDoneGoal(goal: TaskGoal): boolean {
+    return goal.status === 'done'
 }
 
 function cardState(task: TaskSummary): GoalCardState {
@@ -55,9 +60,9 @@ function noteFor(goal: TaskGoal, phase: TaskGoalPhase, running: number): GoalNot
     return { key: `goals.phase.${phase}`, red }
 }
 
-/** Task ids held by live goals (lead and cards): the sidebar shows them under their goal. */
+/** Task ids held by goals (lead and cards): live goals show them under Goals, done goals keep them grouped under their Done goal row instead of scattering into plain tasks. */
 export function goalTaskIds(goals: readonly TaskGoal[]): Set<string> {
-    return new Set(goals.filter(isLiveGoal).flatMap((goal) => [goal.leadTaskId, ...goal.taskIds]))
+    return new Set(goals.flatMap((goal) => [goal.leadTaskId, ...goal.taskIds]))
 }
 
 /** Cards that would be cut off by finishing now: still running, or a PR not merged. */

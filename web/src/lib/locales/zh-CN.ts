@@ -2666,6 +2666,7 @@ export default {
   'goals.finish.cancel': '先不',
   'goals.finish.confirm': '完成目标',
   'goals.done.banner': '目标已完成，主对话的权限已失效。',
+  'goals.done.cardsCount': '{n} 张卡',
   'goals.lead.missing': '主对话还没起来。',
   'goals.lead.events': '卡片动态',
   'settings.weixin.title': '微信通道',

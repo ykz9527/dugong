@@ -33,7 +33,7 @@ describe('buildGoalView', () => {
         expect(buildGoalView(goal({ status: 'aligning', brief: null, briefConfirmedAt: null }), tasks).note).toEqual({ key: 'goals.phase.aligning', red: false })
     })
 
-    it('holds the lead and the cards of live goals only', () => {
-        expect([...goalTaskIds([goal(), goal({ id: 'h', status: 'done', leadTaskId: 'l2', taskIds: ['z'] })])]).toEqual(['lead', 'a', 'b', 'c'])
+    it('holds the lead and cards of both live and done goals so done goals stay grouped', () => {
+        expect([...goalTaskIds([goal(), goal({ id: 'h', status: 'done', leadTaskId: 'l2', taskIds: ['z'] })])]).toEqual(['lead', 'a', 'b', 'c', 'l2', 'z'])
     })
 })
