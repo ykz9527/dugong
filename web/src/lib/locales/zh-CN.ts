@@ -2588,6 +2588,8 @@ export default {
   'goals.title': '目标',
   'goals.count': '{count} 个',
   'goals.dispatch.running': '{count} 个在推进',
+  'goals.dispatch.doneToggle': '已完成目标 {count}',
+  'goals.cards.toggle': '展开或收起关联子任务',
   'goals.notFound': '没有这个目标。',
   'goals.new.title': '新建目标',
   'goals.new.mode': '新建什么',

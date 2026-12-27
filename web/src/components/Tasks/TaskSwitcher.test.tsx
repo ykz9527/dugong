@@ -142,15 +142,24 @@ describe('dugong 2.0 lanes', () => {
         expect(screen.queryByText('Goal card one')).toBeNull()
         expect(screen.queryByText('Goal lead')).toBeNull()
         expect(headings()).toEqual(['Goals1', 'Needs you1', 'In review1'])
+
+        // Folding a live goal hides its open child cards; unfolding brings them back.
+        const liveToggle = screen.getByTestId('goal-toggle-goal-1')
+        expect(liveToggle).toHaveAttribute('aria-expanded', 'true')
+        fireEvent.click(liveToggle)
+        expect(liveToggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('Goal card two')).toBeNull()
+        fireEvent.click(liveToggle)
+        expect(screen.getByText('Goal card two')).toBeTruthy()
     })
 
-    it('keeps a finished goal visible as a goal row inside Done instead of scattering its cards', async () => {
+    it('keeps a finished goal visible as a foldable goal row inside Done instead of scattering its cards', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([
             makeTask({ id: 'plain-done', column: 'done', title: 'Plain finished card' }),
             makeTask({ id: 'g-lead', column: 'done', title: 'Finished goal lead' }),
-            makeTask({ id: 'g-card-1', column: 'done', title: 'Finished child 1' }),
-            makeTask({ id: 'g-card-2', column: 'done', title: 'Finished child 2' })
+            makeTask({ id: 'g-card-1', column: 'done', title: 'Finished child 1', currentSessionId: 's-child-1' }),
+            makeTask({ id: 'g-card-2', column: 'done', title: 'Finished child 2', currentSessionId: 's-child-2' })
         ])
         vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
         ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
@@ -172,6 +181,19 @@ describe('dugong 2.0 lanes', () => {
         expect(screen.queryByText('Finished child 1')).toBeNull()
         expect(screen.queryByText('Finished child 2')).toBeNull()
         expect(headings()).toEqual(['Done2'])
+
+        // Clicking the card-count toggle expands the associated child cards in place.
+        const doneToggle = screen.getByTestId('done-goal-toggle-goal-done-1')
+        expect(doneToggle).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(doneToggle)
+        expect(doneToggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByTestId('done-goal-cards-goal-done-1')).toBeTruthy()
+        expect(screen.getByText('Finished child 1')).toBeTruthy()
+        expect(screen.getByText('Finished child 2')).toBeTruthy()
+
+        // Clicking again folds them back up.
+        fireEvent.click(doneToggle)
+        expect(screen.queryByText('Finished child 1')).toBeNull()
     })
 
     it('leaves everyone else on the column groups', async () => {

@@ -25,7 +25,7 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
-import { buildGoalView, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
+import { buildGoalView, isDoneGoal, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
@@ -259,15 +259,28 @@ export default function ConsoleDispatchPage() {
 
     const inboxByTaskId = useMemo(() => new Map(allInboxItems.map((item) => [item.task.id, item])), [allInboxItems])
     const { goals } = useTaskGoals(api)
-    const goalViews = useMemo(() => {
+    const allGoalViews = useMemo(() => {
         const byId = new Map(tasks.map((task) => [task.id, task]))
-        return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, byId))
+        return goals.map((goal) => buildGoalView(goal, byId))
     }, [goals, tasks])
+    const goalViews = useMemo(
+        () => allGoalViews.filter((view) => isLiveGoal(view.goal)),
+        [allGoalViews]
+    )
+    const doneGoalViews = useMemo(
+        () => allGoalViews
+            .filter((view) => isDoneGoal(view.goal))
+            .sort((a, b) => (b.goal.doneAt ?? b.goal.updatedAt) - (a.goal.doneAt ?? a.goal.updatedAt)),
+        [allGoalViews]
+    )
     const goalByTask = useMemo(() => {
         const map = new Map<string, GoalView>()
-        for (const view of goalViews) for (const card of view.cards) map.set(card.task.id, view)
+        for (const view of allGoalViews) {
+            map.set(view.goal.leadTaskId, view)
+            for (const card of view.cards) map.set(card.task.id, view)
+        }
         return map
-    }, [goalViews])
+    }, [allGoalViews])
     const [goalBusy, setGoalBusy] = useState(false)
     const [goalError, setGoalError] = useState<string | null>(null)
     const runGoalAction = async (goalId: string, action: GoalOwnerAction) => {
@@ -607,10 +620,12 @@ export default function ConsoleDispatchPage() {
 
             <DispatchGoals
                 views={goalViews}
+                doneViews={doneGoalViews}
                 busy={goalBusy}
                 error={goalError}
                 onAction={(goalId, action) => void runGoalAction(goalId, action)}
                 onOpenGoal={(goalId) => void navigate({ to: '/sessions/goals/$goalId', params: { goalId } })}
+                onOpenTask={openTaskTarget}
             />
 
             <section className="pw-section" data-testid="dispatch-waiting-section">

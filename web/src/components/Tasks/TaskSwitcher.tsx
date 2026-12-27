@@ -327,6 +327,7 @@ export function TaskSwitcher(props: {
                     <GoalSidebarSection
                         views={goalViews}
                         selectedGoalId={selectedGoalId}
+                        selectedSessionId={selectedSessionId}
                         onNavigate={props.onNavigate}
                         renderTask={(task, index) => renderRow(
                             task,
@@ -385,7 +386,13 @@ export function TaskSwitcher(props: {
                                         key={view.goal.id}
                                         view={view}
                                         selected={selectedGoalId === view.goal.id}
+                                        selectedSessionId={selectedSessionId}
                                         onNavigate={props.onNavigate}
+                                        renderTask={(task, index) => renderRow(
+                                            task,
+                                            index,
+                                            laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)
+                                        )}
                                     />
                                 )) : null}
                                 {expanded ? group.tasks.map((task, index) => renderRow(task, index, group.lane)) : null}

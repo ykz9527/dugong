@@ -2584,6 +2584,8 @@ export default {
   'goals.title': 'Goals',
   'goals.count': '{count}',
   'goals.dispatch.running': '{count} active',
+  'goals.dispatch.doneToggle': 'Finished goals {count}',
+  'goals.cards.toggle': 'Toggle associated cards',
   'goals.notFound': 'No such goal.',
   'goals.new.title': 'New goal',
   'goals.new.mode': 'Create',
