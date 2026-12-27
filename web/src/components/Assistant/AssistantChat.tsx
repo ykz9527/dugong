@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import { AssistantRuntimeProvider } from '@assistant-ui/react'
+import { isHubScratchlistAttachmentPath, type MessageDeliveryMode } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import type { ChatBlock, NormalizedMessage } from '@/chat/types'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
@@ -10,6 +11,13 @@ import { AttachmentIcon } from '@/components/AssistantChat/ComposerButtons'
 import { DragDropZone } from '@/components/AssistantChat/DragDropZone'
 import { HappyComposer } from '@/components/AssistantChat/HappyComposer'
 import { HappyThread } from '@/components/AssistantChat/HappyThread'
+import {
+    ScratchlistDrawerHost,
+    isScratchlistHotkeyBlockedTarget,
+    isScratchlistToggleHotkey,
+    shouldRouteToScratchlist,
+} from '@/components/AssistantChat/ScratchlistDrawerHost'
+import { ScratchlistMigrationBanner } from '@/components/AssistantChat/ScratchlistMigrationBanner'
 import { useSendMessage } from '@/hooks/mutations/useSendMessage'
 import { useSessionActions } from '@/hooks/mutations/useSessionActions'
 import { useCodexModels } from '@/hooks/queries/useCodexModels'
@@ -26,6 +34,19 @@ import { saveDraft } from '@/lib/composer-drafts'
 import { randomId } from '@/lib/randomId'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
 import { isQueuedForInvocation } from '@/lib/messages'
+import {
+    createScratchlistAttachmentAdapter,
+    type ScratchlistAttachmentAdapter,
+} from '@/lib/scratchlistAttachmentAdapter'
+import {
+    attachmentsNeedScratchlistMigration,
+    finalizeMigratedScratchlistParkCleanup,
+    prepareScratchlistParkAttachments,
+    stageScratchlistAttachmentsForComposeSend,
+    type PendingParkAttachment,
+    type ScratchlistParkResult,
+} from '@/lib/scratchlistAttachmentFlow'
+import { useHubScratchlist } from '@/lib/use-hub-scratchlist'
 import { useTranslation } from '@/lib/use-translation'
 import type { AttachmentMetadata, Session } from '@/types/api'
 import { getClaudeResolvedModel } from '@/components/AssistantChat/claudeModelOptions'
@@ -378,11 +399,149 @@ function LoadedThread(props: {
         send: props.send
     })
 
-    // A stopped assistant is woken before the upload, so the file lands on
-    // the machine that will read it. One wake per adapter, shared by every
-    // file of a multi-pick. A wake that lands in a new session row hands the
-    // draft over to it, and that composer uploads the files.
+    const containerRef = useRef<HTMLDivElement>(null)
+    const scratchlist = useHubScratchlist(session.id, props.api)
+    const [scratchlistMode, setScratchlistMode] = useState(false)
+    const [isScratchlistParking, setIsScratchlistParking] = useState(false)
+    const [sendAcceptance, setSendAcceptance] = useState<{ attemptId: string | null } | null>(null)
+    const scratchlistAdapterRef = useRef<ScratchlistAttachmentAdapter | null>(null)
+
+    const handleScratchlistToggle = useCallback(() => {
+        if (isScratchlistParking) return
+        setScratchlistMode((mode) => !mode)
+    }, [isScratchlistParking])
+
+    // Scope Ctrl/Cmd+Shift+S to focus inside the assistant thread so it never
+    // collides with the main SessionChat mounted beside it on desktop.
+    useEffect(() => {
+        const container = containerRef.current
+        if (!container) return
+        const onKeyDown = (event: globalThis.KeyboardEvent) => {
+            if (isScratchlistParking) return
+            if (!isScratchlistToggleHotkey(event)) return
+            if (isScratchlistHotkeyBlockedTarget(event.target, container)) return
+            event.preventDefault()
+            event.stopPropagation()
+            setScratchlistMode((mode) => !mode)
+        }
+        container.addEventListener('keydown', onKeyDown)
+        return () => container.removeEventListener('keydown', onKeyDown)
+    }, [isScratchlistParking])
+
+    const onParkScratchlist = useCallback(
+        async (
+            text: string,
+            pending: readonly PendingParkAttachment[],
+        ): Promise<ScratchlistParkResult> => {
+            let prepared
+            try {
+                prepared = await prepareScratchlistParkAttachments(
+                    props.api,
+                    session.id,
+                    pending,
+                )
+            } catch {
+                return false
+            }
+            let aborted = false
+            const abort = async () => {
+                if (aborted) return
+                aborted = true
+                await finalizeMigratedScratchlistParkCleanup(
+                    props.api,
+                    session.id,
+                    prepared,
+                    false,
+                )
+            }
+            return {
+                abort,
+                commit: async () => {
+                    const accepted = await scratchlist.add(text, prepared)
+                    if (!accepted) {
+                        await abort()
+                        return false
+                    }
+                    return true
+                },
+                beforeClear: async () => {
+                    await finalizeMigratedScratchlistParkCleanup(
+                        props.api,
+                        session.id,
+                        prepared,
+                        true,
+                    )
+                    scratchlistAdapterRef.current?.releaseWithoutDelete(
+                        pending.map((chip) => chip.id),
+                    )
+                },
+            }
+        },
+        [props.api, session.id, scratchlist],
+    )
+
+    const onSendForComposer = useCallback(
+        async (
+            text: string,
+            attachments?: AttachmentMetadata[],
+            scheduledAt?: number | null,
+            deliveryMode: MessageDeliveryMode = 'queue',
+        ): Promise<{ attemptId: string | null } | false> => {
+            if (
+                scratchlistMode
+                && scheduledAt == null
+                && attachmentsNeedScratchlistMigration(attachments)
+            ) {
+                return false
+            }
+            if (shouldRouteToScratchlist(scratchlistMode, attachments, scheduledAt)) {
+                const accepted = await scratchlist.add(text, attachments)
+                await finalizeMigratedScratchlistParkCleanup(
+                    props.api,
+                    session.id,
+                    attachments,
+                    accepted,
+                )
+                return accepted ? { attemptId: null } : false
+            }
+            const list = attachments ?? []
+            const hubItems = list.filter((att) => isHubScratchlistAttachmentPath(att.path))
+            if (hubItems.length > 0) {
+                const normalItems = list.filter((att) => !isHubScratchlistAttachmentPath(att.path))
+                const uploadSessionId = session.active ? session.id : await props.openSession()
+                const staged = await stageScratchlistAttachmentsForComposeSend(
+                    props.api,
+                    uploadSessionId,
+                    hubItems,
+                )
+                const accepted = await sendMessage(
+                    text,
+                    [...normalItems, ...staged],
+                    scheduledAt,
+                    deliveryMode,
+                )
+                if (accepted) {
+                    await Promise.allSettled(
+                        hubItems.map((att) => props.api.deleteScratchlistAttachment(uploadSessionId, att.id))
+                    )
+                }
+                return accepted
+            }
+            return sendMessage(text, attachments, scheduledAt, deliveryMode)
+        },
+        [props.api, props.openSession, scratchlist, scratchlistMode, sendMessage, session.active, session.id],
+    )
+
+    // A stopped assistant is woken before a chat upload, so the file lands on
+    // the machine that will read it. Scratchlist uploads live on the hub and
+    // work even while the assistant is stopped.
     const attachmentAdapter = useMemo(() => {
+        if (scratchlistMode) {
+            const adapter = createScratchlistAttachmentAdapter(props.api, session.id)
+            scratchlistAdapterRef.current = adapter
+            return adapter
+        }
+        scratchlistAdapterRef.current = null
         if (session.active) return createAttachmentAdapter(props.api, session.id)
         let opening: Promise<string> | undefined
         return createAttachmentAdapter(
@@ -397,7 +556,7 @@ function LoadedThread(props: {
             },
             (targetSessionId, pending) => handoffComposerDraft(session.id, targetSessionId, pending, props.switchTo)
         )
-    }, [props.api, session.id, session.active, props.openSession, props.switchTo])
+    }, [props.api, session.id, session.active, props.openSession, props.switchTo, scratchlistMode])
 
     const normalized = useMemo(() => {
         const result: NormalizedMessage[] = []
@@ -424,7 +583,12 @@ function LoadedThread(props: {
         isSyncingTail: props.isSyncingTail,
         isLoadingMore: props.isLoadingMore,
         isSending,
-        onSendMessage: (text, attachments) => { void sendMessage(text, attachments) },
+        onSendMessage: async (text, attachments) => {
+            const accepted = await onSendForComposer(text, attachments)
+            if (accepted) {
+                setSendAcceptance({ attemptId: accepted.attemptId })
+            }
+        },
         onAbort: async () => {
             await abortSession()
             props.onRefresh()
@@ -434,73 +598,100 @@ function LoadedThread(props: {
     })
 
     return (
-        <AssistantRuntimeProvider runtime={runtime}>
-            <DragDropZone disabled={isSending}>
-                <HappyThread
-                    api={props.api}
-                    session={session}
-                    sessionId={session.id}
-                    metadata={session.metadata}
-                    disabled={false}
-                    onRefresh={props.onRefresh}
-                    onViewModeChange={props.setViewMode}
-                    isSyncingTail={props.isSyncingTail}
-                    messagesWarning={props.warning}
-                    hasMoreMessages={props.hasMore}
-                    isLoadingMoreMessages={props.isLoadingMore}
-                    onLoadMore={props.loadMore}
-                    onCancelLoadMore={props.cancelLoadMore}
-                    unseenCount={0}
-                    rawMessagesCount={props.messages.length}
-                    normalizedMessagesCount={normalized.length}
-                    messagesVersion={props.messagesVersion}
-                    historyVersion={props.historyVersion}
-                    forceScrollToken={0}
-                    outlineOpen={false}
-                    outlineItems={[]}
-                    onOutlineOpenChange={() => {}}
-                />
-                <HappyComposer
-                    key={`assistant-composer-${session.id}`}
-                    sessionId={session.id}
-                    placeholder={props.placeholder}
-                    globalShortcuts={false}
-                    disabled={isSending}
-                    sendSettlement={sendSettlement}
-                    permissionMode={session.permissionMode}
-                    activePermissionMode={session.activePermissionMode}
-                    model={session.model}
-                    resolvedModel={getClaudeResolvedModel(session.metadata, session.model)}
-                    claudeModels={claudeModels}
-                    effort={session.effort}
-                    modelReasoningEffort={isCodex ? session.modelReasoningEffort : undefined}
-                    availableModelOptions={codexModelOptions}
-                    availableModelReasoningEffortOptions={codexEffortOptions}
-                    agentFlavor={agentFlavor}
-                    active={session.active}
-                    allowSendWhenInactive
-                    thinking={session.thinking}
-                    agentState={session.agentState}
-                    backgroundTaskCount={session.backgroundTaskCount}
-                    backgroundAgentCount={session.backgroundAgentCount}
-                    contextSize={reduced.latestUsage?.contextSize}
-                    contextCacheRead={reduced.latestUsage?.cacheRead}
-                    contextWindow={reduced.latestUsage?.contextWindow}
-                    contextModel={reduced.latestUsage?.model ?? session.model}
-                    onPermissionModeChange={async (mode) => {
-                        await setPermissionMode(mode)
-                        props.onRefresh()
-                    }}
-                    onModelChange={async (model) => {
-                        await setModel(model)
-                        props.onRefresh()
-                    }}
-                    onModelReasoningEffortChange={isCodex ? async (effort) => {
-                        await setModelReasoningEffort(effort)
-                        props.onRefresh()
-                    } : undefined}
-                />
-            </DragDropZone>
-        </AssistantRuntimeProvider>
+        <div ref={containerRef} className="flex min-h-0 flex-1 flex-col">
+            <AssistantRuntimeProvider runtime={runtime}>
+                <DragDropZone disabled={isSending || isScratchlistParking}>
+                    <HappyThread
+                        api={props.api}
+                        session={session}
+                        sessionId={session.id}
+                        metadata={session.metadata}
+                        disabled={false}
+                        onRefresh={props.onRefresh}
+                        onViewModeChange={props.setViewMode}
+                        isSyncingTail={props.isSyncingTail}
+                        messagesWarning={props.warning}
+                        hasMoreMessages={props.hasMore}
+                        isLoadingMoreMessages={props.isLoadingMore}
+                        onLoadMore={props.loadMore}
+                        onCancelLoadMore={props.cancelLoadMore}
+                        unseenCount={0}
+                        rawMessagesCount={props.messages.length}
+                        normalizedMessagesCount={normalized.length}
+                        messagesVersion={props.messagesVersion}
+                        historyVersion={props.historyVersion}
+                        forceScrollToken={0}
+                        outlineOpen={false}
+                        outlineItems={[]}
+                        onOutlineOpenChange={() => {}}
+                    />
+                    <ScratchlistMigrationBanner
+                        migrationStatus={scratchlist.migrationStatus}
+                        onDismiss={scratchlist.dismissMigrationBanner}
+                    />
+                    {scratchlistMode ? (
+                        <div className="px-3">
+                            <ScratchlistDrawerHost
+                                sessionId={session.id}
+                                api={props.api}
+                                entries={scratchlist.entries}
+                                onMove={scratchlist.move}
+                                onDelete={scratchlist.remove}
+                                onSend={sendMessage}
+                                onExitScratchlistMode={() => setScratchlistMode(false)}
+                                resolveUploadSessionId={session.active ? undefined : props.openSession}
+                                disabled={isSending || isScratchlistParking}
+                            />
+                        </div>
+                    ) : null}
+                    <HappyComposer
+                        key={`assistant-composer-${session.id}`}
+                        sessionId={session.id}
+                        placeholder={props.placeholder}
+                        globalShortcuts={false}
+                        disabled={isSending}
+                        sendAcceptance={sendAcceptance}
+                        sendSettlement={sendSettlement}
+                        permissionMode={session.permissionMode}
+                        activePermissionMode={session.activePermissionMode}
+                        model={session.model}
+                        resolvedModel={getClaudeResolvedModel(session.metadata, session.model)}
+                        claudeModels={claudeModels}
+                        effort={session.effort}
+                        modelReasoningEffort={isCodex ? session.modelReasoningEffort : undefined}
+                        availableModelOptions={codexModelOptions}
+                        availableModelReasoningEffortOptions={codexEffortOptions}
+                        agentFlavor={agentFlavor}
+                        active={session.active}
+                        allowSendWhenInactive
+                        thinking={session.thinking}
+                        agentState={session.agentState}
+                        backgroundTaskCount={session.backgroundTaskCount}
+                        backgroundAgentCount={session.backgroundAgentCount}
+                        contextSize={reduced.latestUsage?.contextSize}
+                        contextCacheRead={reduced.latestUsage?.cacheRead}
+                        contextWindow={reduced.latestUsage?.contextWindow}
+                        contextModel={reduced.latestUsage?.model ?? session.model}
+                        scratchlistMode={scratchlistMode}
+                        scratchlistCount={scratchlist.entries.length}
+                        onScratchlistToggle={handleScratchlistToggle}
+                        onParkScratchlist={onParkScratchlist}
+                        onScratchlistParkingChange={setIsScratchlistParking}
+                        onPermissionModeChange={async (mode) => {
+                            await setPermissionMode(mode)
+                            props.onRefresh()
+                        }}
+                        onModelChange={async (model) => {
+                            await setModel(model)
+                            props.onRefresh()
+                        }}
+                        onModelReasoningEffortChange={isCodex ? async (effort) => {
+                            await setModelReasoningEffort(effort)
+                            props.onRefresh()
+                        } : undefined}
+                    />
+                </DragDropZone>
+            </AssistantRuntimeProvider>
+        </div>
     )
 }
