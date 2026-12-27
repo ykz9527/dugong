@@ -13,8 +13,8 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
-import { GoalSidebarSection } from '@/components/Goals/GoalSidebarSection'
-import { buildGoalView, goalTaskIds, isLiveGoal } from '@/components/Goals/goalView'
+import { GoalDoneRow, GoalSidebarSection } from '@/components/Goals/GoalSidebarSection'
+import { buildGoalView, goalTaskIds, isDoneGoal, isLiveGoal } from '@/components/Goals/goalView'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
@@ -144,13 +144,22 @@ export function TaskSwitcher(props: {
         [mineBugReports]
     )
     const lanes = activeUser?.pilot === true
-    // Goals (pilot): their cards sit under the goal, not in the lanes.
+    // Goals (pilot): live goals sit in their own top section; finished goals sit
+    // in the Done lane so they remain discoverable and reopenable without
+    // scattering their lead/child cards into plain tasks.
     const { goals } = useTaskGoals(props.api)
+    const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
     const goalViews = useMemo(() => {
         if (!lanes) return []
-        const byId = new Map(tasks.map((task) => [task.id, task]))
-        return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, byId))
-    }, [lanes, goals, tasks])
+        return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, tasksById))
+    }, [lanes, goals, tasksById])
+    const doneGoalViews = useMemo(() => {
+        if (!lanes) return []
+        return goals
+            .filter(isDoneGoal)
+            .sort((a, b) => (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt))
+            .map((goal) => buildGoalView(goal, tasksById))
+    }, [lanes, goals, tasksById])
     const heldByGoals = useMemo(() => lanes ? goalTaskIds(goals) : new Set<string>(), [lanes, goals])
     const pathname = useRouterState({ select: (state) => state.location.pathname })
     const selectedGoalId = pathname.startsWith('/sessions/goals/')
@@ -191,10 +200,22 @@ export function TaskSwitcher(props: {
         () => groups.filter((group) => group.key !== 'done' && group.key !== 'parked'),
         [groups]
     )
-    const quietTaskGroups = useMemo(
-        () => groups.filter((group) => group.key === 'done' || group.key === 'parked'),
-        [groups]
-    )
+    const quietTaskGroups = useMemo(() => {
+        const base = groups.filter((group) => group.key === 'done' || group.key === 'parked')
+        if (doneGoalViews.length > 0 && !base.some((group) => group.key === 'done')) {
+            return [
+                ...base,
+                {
+                    key: 'done',
+                    label: t('lanes.done'),
+                    textClass: 'text-[var(--app-hint)]',
+                    tasks: [] as TaskSummary[],
+                    lane: 'done' as TaskLane
+                }
+            ]
+        }
+        return base
+    }, [groups, doneGoalViews.length, t])
 
     const listError = error ?? actions.error
     const listRef = useRef<HTMLDivElement>(null)
@@ -296,7 +317,7 @@ export function TaskSwitcher(props: {
                         <p className="px-2 py-3 text-xs text-[var(--app-hint)]">{t('board.loading')}</p>
                     ) : null}
 
-                    {!error && !isLoading && groups.length === 0 && goalViews.length === 0 && mineBugReports.length === 0 ? (
+                    {!error && !isLoading && groups.length === 0 && goalViews.length === 0 && doneGoalViews.length === 0 && mineBugReports.length === 0 ? (
                         <div className="px-2 py-6 text-center text-xs text-[var(--app-hint)]">
                             <p>{t('sidebar.tasks.empty')}</p>
                             <p className="mt-1">{t('sidebar.tasks.emptyHint')}</p>
@@ -336,6 +357,8 @@ export function TaskSwitcher(props: {
                     {quietTaskGroups.map((group) => {
                         const collapsible = group.lane === 'parked'
                         const expanded = !collapsible || showParked
+                        const isDoneSection = group.key === 'done'
+                        const sectionCount = group.tasks.length + (isDoneSection ? doneGoalViews.length : 0)
                         return (
                             <section key={group.key} className="flex flex-col">
                                 {collapsible ? (
@@ -347,16 +370,24 @@ export function TaskSwitcher(props: {
                                             className="flex w-full items-baseline gap-2 text-left transition-colors duration-300 hover:text-[var(--app-fg)] focus:outline-none focus-visible:text-[var(--app-fg)]"
                                         >
                                             <span>{group.label}</span>
-                                            <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
+                                            <span className="tabular-nums text-[var(--app-hint)]">{sectionCount}</span>
                                             <span aria-hidden="true" className="text-[10px] text-[var(--app-hint)]">{showParked ? '▾' : '▸'}</span>
                                         </button>
                                     </h3>
                                 ) : (
                                     <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
                                         <span>{group.label}</span>
-                                        <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
+                                        <span className="tabular-nums text-[var(--app-hint)]">{sectionCount}</span>
                                     </h3>
                                 )}
+                                {expanded && isDoneSection ? doneGoalViews.map((view) => (
+                                    <GoalDoneRow
+                                        key={view.goal.id}
+                                        view={view}
+                                        selected={selectedGoalId === view.goal.id}
+                                        onNavigate={props.onNavigate}
+                                    />
+                                )) : null}
                                 {expanded ? group.tasks.map((task, index) => renderRow(task, index, group.lane)) : null}
                             </section>
                         )

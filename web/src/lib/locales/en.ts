@@ -2662,6 +2662,7 @@ export default {
   'goals.finish.cancel': 'Not yet',
   'goals.finish.confirm': 'Finish goal',
   'goals.done.banner': 'Goal finished; the lead\'s grant is revoked.',
+  'goals.done.cardsCount': '{n} cards',
   'goals.lead.missing': 'The lead conversation has not started yet.',
   'goals.lead.events': 'Card updates',
   'settings.weixin.title': 'Weixin channel',

@@ -144,6 +144,36 @@ describe('dugong 2.0 lanes', () => {
         expect(headings()).toEqual(['Goals1', 'Needs you1', 'In review1'])
     })
 
+    it('keeps a finished goal visible as a goal row inside Done instead of scattering its cards', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([
+            makeTask({ id: 'plain-done', column: 'done', title: 'Plain finished card' }),
+            makeTask({ id: 'g-lead', column: 'done', title: 'Finished goal lead' }),
+            makeTask({ id: 'g-card-1', column: 'done', title: 'Finished child 1' }),
+            makeTask({ id: 'g-card-2', column: 'done', title: 'Finished child 2' })
+        ])
+        vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(true) })
+        ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
+            goals: [{
+                id: 'goal-done-1', namespace: 'default', workspaceUserId: 'u1', title: 'Deck milestone', status: 'done',
+                pauseReason: null, machineId: 'box-1', workdir: '/srv/pppt', isolation: 'simple',
+                brief: { goal: 'g', accept: 'a', dont: '' }, briefConfirmedAt: 1, pendingBrief: null, grantLevel: 2,
+                leadTaskId: 'g-lead', taskIds: ['g-card-1', 'g-card-2'], cardBudget: 12, wakesToday: 1, asks: [],
+                createdAt: 1, updatedAt: 10, doneAt: 10
+            }]
+        }))
+        renderSwitcher(api)
+
+        await screen.findByText('Deck milestone')
+        expect(screen.getByTestId('done-goal-row-goal-done-1')).toBeTruthy()
+        expect(screen.getByText('2 cards')).toBeTruthy()
+        expect(screen.getByText('Plain finished card')).toBeTruthy()
+        expect(screen.queryByText('Finished goal lead')).toBeNull()
+        expect(screen.queryByText('Finished child 1')).toBeNull()
+        expect(screen.queryByText('Finished child 2')).toBeNull()
+        expect(headings()).toEqual(['Done2'])
+    })
+
     it('leaves everyone else on the column groups', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi(tasks)
