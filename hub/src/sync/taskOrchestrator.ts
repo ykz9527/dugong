@@ -467,6 +467,10 @@ export class TaskOrchestrator {
      *  process. In memory on purpose: after a restart nothing has been sent
      *  yet, so a reconnecting session cannot pass for a new turn. */
     private readonly lastHumanMessageAt = new Map<string, number>()
+    /** Runs opened directly on an already-live, already-thinking session
+     *  (a follow-up turn reopening a `done` card), where the spawn-to-first-token
+     *  startup grace window does not apply. */
+    private readonly skipStartupGraceRunIds = new Set<string>()
 
     constructor(deps: TaskOrchestratorDeps) {
         this.deps = deps
@@ -543,6 +547,7 @@ export class TaskOrchestrator {
             this.reattachTimer = null
         }
         this.reattachWindowUntil = undefined
+        this.skipStartupGraceRunIds.clear()
     }
 
     /** Whether a run that has not reported in yet still deserves the benefit of
@@ -934,6 +939,7 @@ export class TaskOrchestrator {
             }
         }
 
+        this.skipStartupGraceRunIds.delete(active.id)
         const settled = store.tasks.finishRun(active.id, {
             status: 'canceled',
             column: columnForFinishedRun('canceled')
@@ -1129,6 +1135,22 @@ export class TaskOrchestrator {
         const { task } = resolved
         if (task.column === 'done') {
             if (!this.startsNewTurnFromDone(task, sessionId)) return null
+            if (!store.tasks.getActiveRun(task.id)) {
+                const started = store.tasks.startRun({
+                    taskId: task.id,
+                    namespace: task.namespace,
+                    origin: 'followup',
+                    sessionId,
+                    branch: task.branch,
+                    worktreePath: task.worktreePath,
+                    column: 'running'
+                })
+                if (started.outcome === 'started') {
+                    this.skipStartupGraceRunIds.add(started.run.id)
+                    this.publishTask(started.task)
+                    return started.task
+                }
+            }
             const moved = store.tasks.move(task.id, task.namespace, 'running')
             this.publishTask(moved)
             return moved
@@ -1145,7 +1167,9 @@ export class TaskOrchestrator {
 
         const now = Date.now()
         const activeRun = store.tasks.getActiveRunBySession(sessionId)
-        const startupGraceUntil = activeRun ? activeRun.startedAt + STARTUP_GRACE_MS : undefined
+        const startupGraceUntil = activeRun && !this.skipStartupGraceRunIds.has(activeRun.id)
+            ? activeRun.startedAt + STARTUP_GRACE_MS
+            : undefined
         const withinStartup = startupGraceUntil !== undefined && now < startupGraceUntil
 
         // The session went quiet without a `session-ended` (the hub expires an
@@ -1164,6 +1188,7 @@ export class TaskOrchestrator {
         //    wrong.
         if (!session.active && !withinStartup && !this.withinReattachWindow(now)) {
             if (activeRun) {
+                this.skipStartupGraceRunIds.delete(activeRun.id)
                 // The session pointer deliberately survives. The agent went
                 // quiet, but its row — and its whole transcript — is still
                 // there, so an orphaned run stays openable: there is something
@@ -1206,6 +1231,7 @@ export class TaskOrchestrator {
      * all (see `lastHumanMessageAt`).
      */
     private startsNewTurnFromDone(task: StoredTask, sessionId: string): boolean {
+        if (task.archivedAt !== null) return false
         const session = this.deps.getSession(sessionId)
         if (!session?.active || !session.thinking) return false
         const sentAt = this.lastHumanMessageAt.get(sessionId)
@@ -1219,11 +1245,19 @@ export class TaskOrchestrator {
 
         const active = store.tasks.getActiveRunBySession(sessionId)
         if (!active) return
+        this.skipStartupGraceRunIds.delete(active.id)
+
+        const task = store.tasks.get(active.taskId)
+        const isFinished = task !== null && (task.column === 'done' || task.archivedAt !== null)
+        const nextStatus = isFinished ? 'succeeded' : status
+        const nextError = isFinished
+            ? null
+            : nextStatus === 'failed' ? encodeTaskError('run.sessionError', reason ?? 'error') : null
 
         const settled = store.tasks.finishRun(active.id, {
-            status,
-            error: status === 'failed' ? encodeTaskError('run.sessionError', reason ?? 'error') : null,
-            column: columnForFinishedRun(status)
+            status: nextStatus,
+            error: nextError,
+            ...(isFinished ? {} : { column: columnForFinishedRun(nextStatus) })
         })
         if (settled.outcome === 'finished') {
             this.publishTask(settled.task)
@@ -1239,11 +1273,14 @@ export class TaskOrchestrator {
         const store = this.deps.store
         const active = store.tasks.getActiveRunBySession(sessionId)
         if (!active) return
+        this.skipStartupGraceRunIds.delete(active.id)
 
+        const task = store.tasks.get(active.taskId)
+        const isFinished = task !== null && (task.column === 'done' || task.archivedAt !== null)
         const settled = store.tasks.finishRun(active.id, {
-            status: 'orphaned',
-            error: encodeTaskError('run.sessionDeleted'),
-            column: columnForFinishedRun('orphaned'),
+            status: isFinished ? 'succeeded' : 'orphaned',
+            error: isFinished ? null : encodeTaskError('run.sessionDeleted'),
+            ...(isFinished ? {} : { column: columnForFinishedRun('orphaned') }),
             clearSession: true
         })
         if (settled.outcome === 'finished') {

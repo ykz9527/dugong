@@ -448,6 +448,7 @@ function CardChip(props: { card: GoalCardView }) {
     const label = state === 'merged'
         ? t('goals.card.merged', { n: task.pullRequest?.number ?? '' })
         : state === 'pr' ? t('goals.card.pr', { n: task.pullRequest?.number ?? '' })
+        : task.column === 'done' ? t('lanes.done')
         : t(`goals.card.${state}`)
     const body = (
         <>

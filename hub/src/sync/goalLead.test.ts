@@ -539,14 +539,15 @@ describe('GoalLead', () => {
         expect(ctx.lead.context(goal)).toContain('3 running')
         expect(ctx.lead.describe(goal).cards.filter((c) => 'running' in c && c.running)).toHaveLength(3)
 
-        // Move 2 cards to `done` and archive the 3rd WITHOUT closing their active runs
-        // (simulating idle interactive CLI sessions that stay connected after PR merge).
+        // Card 0: normal move to `done` (now settles its active run automatically).
         ctx.store.tasks.move(openedIds[0], 'default', 'done')
-        ctx.store.tasks.move(openedIds[1], 'default', 'done')
+        // Card 1: simulate a legacy DB row stuck in `done` with an unsettled running run.
+        db(ctx.store).prepare("UPDATE tasks SET column_id = 'done' WHERE id = ?").run(openedIds[1])
+        // Card 2: archive a card while its run row is still marked running.
         ctx.store.tasks.archive(openedIds[2], 'default')
-        for (const id of openedIds) {
-            expect(ctx.store.tasks.getActiveRun(id)).not.toBeNull()
-        }
+        expect(ctx.store.tasks.getActiveRun(openedIds[0])).toBeNull()
+        expect(ctx.store.tasks.getActiveRun(openedIds[1])).not.toBeNull()
+        expect(ctx.store.tasks.getActiveRun(openedIds[2])).not.toBeNull()
 
         goal = ctx.store.taskGoals.get(goal.id)!
         expect(ctx.lead.context(goal)).toContain('0 running')

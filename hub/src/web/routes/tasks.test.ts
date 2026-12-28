@@ -701,23 +701,73 @@ describe('archive lifecycle', () => {
         expect(await response.json()).toMatchObject({ code: 'task_running' })
     })
 
-    it('stops the run and archives when asked to', async () => {
-        const task = makeTask({ column: 'done' })
-        await post(`/api/tasks/${task.id}/start`)
-        // Starting moves the card to `running`; put it back, because the case
-        // under test is the one that actually happens on this board -- a card
-        // marked Done whose Claude Code session never exited.
-        store.tasks.move(task.id, 'default', 'done')
+    it('settles active runs to succeeded when manually moved to Done via POST /move or PATCH', async () => {
+        const movedTask = makeTask()
+        await post(`/api/tasks/${movedTask.id}/start`)
+        const moveRunId = store.tasks.getActiveRun(movedTask.id)!.id
 
-        const response = await post(`/api/tasks/${task.id}/archive`, { stopRun: true })
+        const moveRes = await post(`/api/tasks/${movedTask.id}/move`, { column: 'done' })
+        expect(moveRes.status).toBe(200)
+        const moveBody = await moveRes.json() as { task: { column: string; lastRunStatus: string; currentSessionId: string | null } }
+        expect(moveBody.task).toMatchObject({
+            column: 'done',
+            lastRunStatus: 'succeeded',
+            currentSessionId: 'sess-1'
+        })
+        expect(store.tasks.getActiveRun(movedTask.id)).toBeNull()
+        expect(store.tasks.getRun(moveRunId)).toMatchObject({ status: 'succeeded', error: null })
+        expect(store.tasks.getRun(moveRunId)?.endedAt).not.toBeNull()
+
+        const patchedTask = makeTask({ title: 'Patch done' })
+        await post(`/api/tasks/${patchedTask.id}/start`)
+        const patchRunId = store.tasks.getActiveRun(patchedTask.id)!.id
+
+        const patchRes = await app.request(`/api/tasks/${patchedTask.id}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ column: 'done' })
+        })
+        expect(patchRes.status).toBe(200)
+        const patchBody = await patchRes.json() as { task: { column: string; lastRunStatus: string; currentSessionId: string | null } }
+        expect(patchBody.task).toMatchObject({
+            column: 'done',
+            lastRunStatus: 'succeeded',
+            currentSessionId: 'sess-1'
+        })
+        expect(store.tasks.getActiveRun(patchedTask.id)).toBeNull()
+        expect(store.tasks.getRun(patchRunId)).toMatchObject({ status: 'succeeded', error: null })
+        expect(store.tasks.getRun(patchRunId)?.endedAt).not.toBeNull()
+    })
+
+    it('stops the run and archives when asked to', async () => {
+        const task = makeTask()
+        await post(`/api/tasks/${task.id}/start`)
+        // Put the card in `review` where an active Claude Code session still
+        // keeps its run open, then archive with `force` + `stopRun`.
+        store.tasks.move(task.id, 'default', 'review')
+
+        const response = await post(`/api/tasks/${task.id}/archive`, { force: true, stopRun: true })
         expect(response.status).toBe(200)
 
         const archived = store.tasks.get(task.id)
         expect(archived?.archivedAt).not.toBeNull()
-        // The run is settled, and the cancel did not quietly un-finish the card
-        // by leaving it in the `ready` column cancellation normally implies.
+        // The run is settled, and the cancel did not quietly rewrite the column
+        // into `ready` before archiving.
         expect(store.tasks.getActiveRun(task.id)).toBeNull()
-        expect(archived?.column).toBe('done')
+        expect(archived?.column).toBe('review')
+    })
+
+    it('archives a card moved to Done without needing stopRun because entering Done already settled its run', async () => {
+        const task = makeTask()
+        await post(`/api/tasks/${task.id}/start`)
+        store.tasks.move(task.id, 'default', 'done')
+
+        expect(store.tasks.getActiveRun(task.id)).toBeNull()
+        const response = await post(`/api/tasks/${task.id}/archive`)
+        expect(response.status).toBe(200)
+        expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
+        expect(store.tasks.get(task.id)?.column).toBe('done')
+        expect(store.tasks.get(task.id)?.lastRunStatus).toBe('succeeded')
     })
 })
 
@@ -880,13 +930,13 @@ describe('archive teardown', () => {
 
     it('refuses over uncommitted work before stopping a live run', async () => {
         const task = reviewableTask()
-        store.tasks.move(task.id, 'default', 'done')
+        store.tasks.move(task.id, 'default', 'review')
         removeWorktreeImpl = async () => ({ outcome: 'dirty', changedFiles: 2 })
 
-        const response = await post(`/api/tasks/${task.id}/archive`, { stopRun: true })
+        const response = await post(`/api/tasks/${task.id}/archive`, { force: true, stopRun: true })
         expect(response.status).toBe(409)
         expect(store.tasks.getActiveRun(task.id)).not.toBeNull()
-        expect(store.tasks.get(task.id)?.column).toBe('done')
+        expect(store.tasks.get(task.id)?.column).toBe('review')
         expect(abortCalls).toHaveLength(0)
         expect(stopSessionCalls).toHaveLength(0)
     })

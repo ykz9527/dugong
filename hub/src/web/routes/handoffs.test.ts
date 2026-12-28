@@ -322,6 +322,8 @@ describe('task handoffs end-to-end routes', () => {
         expect(h.deployChecks).toHaveLength(1)
         expect(h.store.taskHandoffs.latest(task.id)?.decision).toBe('merged')
         expect(h.store.tasks.get(task.id)?.column).toBe('done')
+        expect(h.store.tasks.get(task.id)?.lastRunStatus).toBe('succeeded')
+        expect(h.store.tasks.getActiveRun(task.id)).toBeNull()
 
         // Accept moves a second task to done without touching PR.
         const { task: docTask } = h.createTaskWithSession('/home/kzz/notes', 'sess-2')
@@ -330,6 +332,8 @@ describe('task handoffs end-to-end routes', () => {
         expect(acceptRes.status).toBe(200)
         expect(h.store.taskHandoffs.latest(docTask.id)?.decision).toBe('accepted')
         expect(h.store.tasks.get(docTask.id)?.column).toBe('done')
+        expect(h.store.tasks.get(docTask.id)?.lastRunStatus).toBe('succeeded')
+        expect(h.store.tasks.getActiveRun(docTask.id)).toBeNull()
     })
 
     it('returns conversation cards to review (not done) after merge or accept, and allows switching kind while live', async () => {

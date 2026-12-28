@@ -388,11 +388,13 @@ export class TaskReviewService {
                 }
             }
             // Conversation cards stay in review for the next round; ordinary cards finish into done.
-            if (!isConversationTask(updated) && updated.column !== 'running' && updated.archivedAt === null && updated.column !== 'done') {
-                const moved = this.deps.store.tasks.move(updated.id, namespace, 'done')
-                if (moved) {
-                    updated = moved
-                    settledOnMerge = true
+            if (!isConversationTask(updated) && updated.column !== 'running' && updated.archivedAt === null) {
+                if (updated.column !== 'done' || this.deps.store.tasks.getActiveRun(updated.id) !== null) {
+                    const moved = this.deps.store.tasks.move(updated.id, namespace, 'done')
+                    if (moved) {
+                        updated = moved
+                        settledOnMerge = true
+                    }
                 }
             }
         }

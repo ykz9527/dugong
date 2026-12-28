@@ -323,40 +323,62 @@ export function updateTask(
     namespace: string,
     patch: TaskPatch
 ): StoredTask | null {
-    const setClauses: string[] = []
-    const params: Record<string, string | number | null> = { id, namespace, updated_at: Date.now() }
+    return db.transaction((): StoredTask | null => {
+        const now = Date.now()
+        const setClauses: string[] = []
+        const params: Record<string, string | number | null> = { id, namespace, updated_at: now }
 
-    for (const [key, column] of Object.entries(PATCHABLE_COLUMNS)) {
-        // Every patchable field is `string | null` (see PATCHABLE_COLUMNS);
-        // `spawn` is the one non-string field and is handled separately below.
-        const value = patch[key as keyof typeof PATCHABLE_COLUMNS] as string | null | undefined
-        if (value === undefined) continue
-        setClauses.push(`${column} = @${column}`)
-        params[column] = value
-    }
+        for (const [key, column] of Object.entries(PATCHABLE_COLUMNS)) {
+            // Every patchable field is `string | null` (see PATCHABLE_COLUMNS);
+            // `spawn` is the one non-string field and is handled separately below.
+            const value = patch[key as keyof typeof PATCHABLE_COLUMNS] as string | null | undefined
+            if (value === undefined) continue
+            setClauses.push(`${column} = @${column}`)
+            params[column] = value
+        }
 
-    if (patch.spawn !== undefined) {
-        setClauses.push('spawn_config = @spawn_config')
-        params.spawn_config = JSON.stringify(patch.spawn)
-    }
+        if (patch.spawn !== undefined) {
+            setClauses.push('spawn_config = @spawn_config')
+            params.spawn_config = JSON.stringify(patch.spawn)
+        }
 
-    if (patch.column === 'done') {
-        setClauses.push('progress = NULL')
-    }
+        if (patch.column === 'done') {
+            setClauses.push('progress = NULL')
+            // Moving a card into Done settles any in-flight run so it never
+            // lingers as `running`, blocks goal concurrency slots, or gets
+            // swept into `orphaned` / `run.interrupted` on hub restart.
+            // `current_session_id` stays intact so history remains readable
+            // and a follow-up human message can still reopen the card.
+            setClauses.push("last_error = CASE WHEN last_run_status = 'running' THEN NULL ELSE last_error END")
+            setClauses.push("last_run_status = CASE WHEN last_run_status = 'running' THEN 'succeeded' ELSE last_run_status END")
+        }
 
-    if (setClauses.length === 0) {
+        if (setClauses.length === 0) {
+            return getTaskByNamespace(db, id, namespace)
+        }
+
+        const result = db.prepare(`
+            UPDATE tasks
+            SET ${setClauses.join(', ')},
+                updated_at = @updated_at,
+                seq = seq + 1
+            WHERE id = @id AND namespace = @namespace
+        `).run(params)
+
+        if (result.changes !== 1) return null
+
+        if (patch.column === 'done') {
+            db.prepare(`
+                UPDATE task_runs
+                SET status = 'succeeded',
+                    ended_at = COALESCE(ended_at, @ended_at),
+                    error = NULL
+                WHERE task_id = @id AND status = 'running'
+            `).run({ id, ended_at: now })
+        }
+
         return getTaskByNamespace(db, id, namespace)
-    }
-
-    const result = db.prepare(`
-        UPDATE tasks
-        SET ${setClauses.join(', ')},
-            updated_at = @updated_at,
-            seq = seq + 1
-        WHERE id = @id AND namespace = @namespace
-    `).run(params)
-
-    return result.changes === 1 ? getTaskByNamespace(db, id, namespace) : null
+    })()
 }
 
 /** Column moves are frequent enough (operator, orchestrator) to deserve
@@ -843,7 +865,7 @@ export function listTaskRunsByTaskIds(db: Database, taskIds: readonly string[]):
 }
 
 export type ReconcileOrphanedRunsResult = {
-    /** Run ids flipped to `orphaned`. */
+    /** Run ids settled (to `orphaned`, or `succeeded` for done/archived tasks). */
     runIds: string[]
     /** Tasks whose denormalised state changed - the orchestrator broadcasts these. */
     taskIds: string[]
@@ -927,17 +949,30 @@ export function reconcileOrphanedTaskRuns(
         // ever come back, so both are swept even under `sessionGoneOnly`. The
         // third case — a session row that is merely inactive — is the one a
         // reconnecting CLI can still claim, so it is held back when asked.
+        //
+        // Cards already in `done` or archived are finished regardless of whether
+        // their lingering session row is still around: settle them immediately as
+        // `succeeded` with `error = NULL` instead of marking them `orphaned` /
+        // `run.interrupted`.
         clauses.push(options?.sessionGoneOnly
-            ? '(r.session_id IS NULL OR s.active IS NULL)'
-            : '(r.session_id IS NULL OR s.active IS NULL OR s.active = 0)')
+            ? "(t.column_id = 'done' OR t.archived_at IS NOT NULL OR r.session_id IS NULL OR s.active IS NULL)"
+            : "(t.column_id = 'done' OR t.archived_at IS NOT NULL OR r.session_id IS NULL OR s.active IS NULL OR s.active = 0)")
 
         const stale = db.prepare(
-            `SELECT r.id AS run_id, r.task_id AS task_id
+            `SELECT r.id AS run_id,
+                    r.task_id AS task_id,
+                    t.column_id AS column_id,
+                    t.archived_at AS archived_at
              FROM task_runs r
              JOIN tasks t ON t.id = r.task_id
              LEFT JOIN sessions s ON s.id = r.session_id
              WHERE ${clauses.join(' AND ')}`
-        ).all(params) as Array<{ run_id: string; task_id: string }>
+        ).all(params) as Array<{
+            run_id: string
+            task_id: string
+            column_id: string
+            archived_at: number | null
+        }>
 
         if (stale.length === 0) {
             return { runIds: [], taskIds: [] }
@@ -949,10 +984,10 @@ export function reconcileOrphanedTaskRuns(
         const taskIds = new Set<string>()
 
         const settleRun = db.prepare(
-            "UPDATE task_runs SET status = 'orphaned', ended_at = @ended_at, error = @error WHERE id = @id"
+            'UPDATE task_runs SET status = @status, ended_at = @ended_at, error = @error WHERE id = @id'
         )
-        // The column only moves for a task still sitting in `running`. A run
-        // row can stay `running` long after the task left that column — a
+        // The column only moves for a live task still sitting in `running`. A
+        // run row can stay `running` long after the task left that column — a
         // Claude Code session does not exit when its turn ends, so a task in
         // review routinely has a `running` run behind it. Without the guard,
         // every hub restart dragged every task in review back to `ready` and
@@ -969,20 +1004,24 @@ export function reconcileOrphanedTaskRuns(
         // pointer cannot produce two live sessions on one task.
         const settleTask = db.prepare(`
             UPDATE tasks
-            SET last_run_status = 'orphaned',
+            SET last_run_status = @status,
                 last_error = @error,
-                column_id = CASE WHEN column_id = 'running' THEN @column_id ELSE column_id END,
+                column_id = CASE WHEN column_id = 'running' AND archived_at IS NULL THEN @column_id ELSE column_id END,
                 updated_at = @updated_at,
                 seq = seq + 1
             WHERE id = @task_id AND last_run_id = @run_id
         `)
 
         for (const row of stale) {
-            settleRun.run({ id: row.run_id, ended_at: now, error })
+            const isFinished = row.column_id === 'done' || row.archived_at !== null
+            const nextStatus = isFinished ? 'succeeded' : 'orphaned'
+            const nextError = isFinished ? null : error
+            settleRun.run({ id: row.run_id, status: nextStatus, ended_at: now, error: nextError })
             const changed = settleTask.run({
                 task_id: row.task_id,
                 run_id: row.run_id,
-                error,
+                status: nextStatus,
+                error: nextError,
                 column_id: column,
                 updated_at: now
             })

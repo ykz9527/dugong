@@ -223,16 +223,21 @@ export function TaskDetail(props: {
     const queryClient = useQueryClient()
     const { task } = props
 
+    const isDone = task.column === 'done'
     const requests = Object.entries(props.session?.agentState?.requests ?? {})
     // Live: `running`, or parked in `review` on a prompt. HAPI's `blocked` is a
     // fault state with no agent behind it, so the panel offers Start, not Stop.
-    const isLive = task.column === 'running' || requests.length > 0
+    const isLive = task.column === 'running' || (!isDone && requests.length > 0)
     // Reviewed tasks still own a live run, so the archive that ends one is the
-    // common case and has to ask first.
-    const archiveStopsRun = task.lastRunStatus === 'running'
+    // common case and has to ask first. Done cards settle their run on entry,
+    // so historical `running` rows must never display as running.
+    const displayRunStatus = isDone && task.lastRunStatus === 'running'
+        ? null
+        : task.lastRunStatus
+    const archiveStopsRun = !isDone && task.lastRunStatus === 'running'
     // A running task's live run would read "Running · running"; say it once.
     const columnLabel = t(`board.column.${task.column}`)
-    const runLabel = task.lastRunStatus ? t(`board.detail.run.${task.lastRunStatus}`) : ''
+    const runLabel = displayRunStatus ? t(`board.detail.run.${displayRunStatus}`) : ''
     // And the delete that ends one: outside `running` there is no Cancel.
     const deleteStopsRun = archiveStopsRun
     // Two-stage progressive disclosure: clicking ⓘ opens a compact quick card
@@ -845,23 +850,26 @@ export function TaskDetail(props: {
                                         <section className="mb-8">
                                             <SectionHeading>{t('board.detail.runs')}</SectionHeading>
                                             <div className="border-b border-[var(--app-border)]">
-                                                {props.runs.slice(0, 5).map((run, index) => (
-                                                    <LedgerRow
-                                                        key={run.id}
-                                                        index={index}
-                                                        label={t(`board.detail.run.${run.status}`)}
-                                                        labelClassName={runStatusTone(run.status)}
-                                                    >
-                                                        <span className="tabular-nums text-[var(--app-hint)]">
-                                                            {new Date(run.startedAt).toLocaleString()}
-                                                        </span>
-                                                        {run.error ? (
-                                                            <span className="mt-0.5 line-clamp-2 block break-words text-xs text-[var(--app-fg)]" title={run.error}>
-                                                                {run.error}
+                                                {props.runs.slice(0, 5).map((run, index) => {
+                                                    const displayStatus = isDone && run.status === 'running' ? 'succeeded' : run.status
+                                                    return (
+                                                        <LedgerRow
+                                                            key={run.id}
+                                                            index={index}
+                                                            label={t(`board.detail.run.${displayStatus}`)}
+                                                            labelClassName={runStatusTone(displayStatus)}
+                                                        >
+                                                            <span className="tabular-nums text-[var(--app-hint)]">
+                                                                {new Date(run.startedAt).toLocaleString()}
                                                             </span>
-                                                        ) : null}
-                                                    </LedgerRow>
-                                                ))}
+                                                            {run.error ? (
+                                                                <span className="mt-0.5 line-clamp-2 block break-words text-xs text-[var(--app-fg)]" title={run.error}>
+                                                                    {run.error}
+                                                                </span>
+                                                            ) : null}
+                                                        </LedgerRow>
+                                                    )
+                                                })}
                                             </div>
                                         </section>
                                     ) : null}

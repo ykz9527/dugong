@@ -164,4 +164,28 @@ describe('GoalPage collapsible header strip', () => {
         fireEvent.click(toggle)
         expect(screen.queryByTestId('goal-strip')).toBeNull()
     })
+
+    it('renders done goal child cards as Done rather than Running even with stale lastRunStatus', () => {
+        state.goals = [makeGoal({ status: 'active', taskIds: ['task-done'] })]
+        state.tasks = [
+            makeLeadTask(),
+            {
+                id: 'task-done',
+                title: '已合入子卡',
+                column: 'done',
+                lastRunStatus: 'running',
+                archivedAt: null,
+                pullRequest: null,
+                spawn: { flavor: 'claude' },
+                currentSessionId: 'session-done'
+            } as unknown as TaskSummary
+        ]
+        renderGoalPage()
+
+        fireEvent.click(screen.getByTestId('goal-strip-toggle'))
+        const strip = screen.getByTestId('goal-strip')
+        expect(strip.textContent).toContain('已合入子卡')
+        expect(strip.textContent).toMatch(/Done|已完成/)
+        expect(strip.textContent).not.toMatch(/· Running|· 运行中/)
+    })
 })

@@ -1029,15 +1029,35 @@ describe('session events', () => {
 
         it('goes back to running when a new message starts a turn, then to review when it ends', async () => {
             const task = await doneTask()
+            expect(store.tasks.getActiveRun(task.id)).toBeNull()
+            expect(store.tasks.get(task.id)?.lastRunStatus).toBe('succeeded')
+            expect(store.tasks.get(task.id)?.currentSessionId).toBe('sess-1')
 
             emit(humanMessage(task.id, 1000))
             sessions.set('sess-1', { id: 'sess-1', namespace: 'default', active: true, thinking: true })
             emit({ type: 'session-updated', sessionId: 'sess-1' })
             expect(store.tasks.get(task.id)?.column).toBe('running')
+            expect(store.tasks.get(task.id)?.lastRunStatus).toBe('running')
+            expect(store.tasks.getActiveRun(task.id)?.origin).toBe('followup')
 
             sessions.set('sess-1', { id: 'sess-1', namespace: 'default', active: true, thinking: false })
             emit({ type: 'session-updated', sessionId: 'sess-1' })
             expect(store.tasks.get(task.id)?.column).toBe('review')
+        })
+
+        it('stays done without error when its lingering idle session later disconnects or exits with error', async () => {
+            const task = await doneTask()
+
+            sessions.set('sess-1', { id: 'sess-1', namespace: 'default', active: false, thinking: false })
+            emit({ type: 'session-updated', sessionId: 'sess-1' })
+            emit({ type: 'session-ended', sessionId: 'sess-1', reason: 'error' })
+
+            const stored = store.tasks.get(task.id)
+            expect(stored?.column).toBe('done')
+            expect(stored?.lastRunStatus).toBe('succeeded')
+            expect(stored?.lastError).toBeNull()
+            expect(stored?.currentSessionId).toBe('sess-1')
+            expect(store.tasks.getActiveRun(task.id)).toBeNull()
         })
 
         it('goes back to running when the message lands after the agent already reports thinking', async () => {
@@ -1498,6 +1518,30 @@ describe('boot reconciliation', () => {
 
         expect(store.tasks.get(task.id)?.column).toBe('ready')
         expect(store.tasks.get(task.id)?.lastRunStatus).toBe('orphaned')
+        rebooted.stop()
+    })
+
+    it('settles legacy running runs on done and archived cards as succeeded on hub restart without run.interrupted', async () => {
+        const doneCard = makeTask({ title: 'Legacy done card' })
+        await orchestrator.startTask(doneCard.id, 'default')
+        const db = (store as unknown as { db: Database }).db
+        // Simulate pre-fix DB state where a done card kept an unsettled running run.
+        db.prepare("UPDATE tasks SET column_id = 'done' WHERE id = ?").run(doneCard.id)
+        sessions.set('sess-1', { id: 'sess-1', namespace: 'default', active: false })
+
+        const rebooted = reboot({ reattachWindowMs: 20 })
+        published.length = 0
+        rebooted.start()
+        await new Promise((resolve) => setTimeout(resolve, 60))
+
+        const settled = store.tasks.get(doneCard.id)
+        expect(settled?.column).toBe('done')
+        expect(settled?.lastRunStatus).toBe('succeeded')
+        expect(settled?.lastError).toBeNull()
+        expect(settled?.currentSessionId).toBe('sess-1')
+        expect(store.tasks.getActiveRun(doneCard.id)).toBeNull()
+        expect(store.tasks.listRuns(doneCard.id)[0]).toMatchObject({ status: 'succeeded', error: null })
+        expect(store.tasks.listRuns(doneCard.id)[0]?.endedAt).not.toBeNull()
         rebooted.stop()
     })
 
