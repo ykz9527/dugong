@@ -68,7 +68,7 @@ import {
 import type { AgyMode, PermissionMode } from './types';
 import { AGY_SIGN_IN_REQUIRED_MESSAGE } from './agySignIn';
 import { probeAgySignIn } from '@/modules/common/agyModels';
-import { createAgyAcpBackend } from './utils/agyAcpBackend';
+import { createAgyAcpBackend, type AgyTokenStorageMode } from './utils/agyAcpBackend';
 import { buildAgyPromptContent } from './utils/agyPromptContent';
 import { AGY_SAFE_HAPI_MCP_TOOLS, getAgySystemPromptAppend } from './utils/systemPrompt';
 import { prepareBugfixSandbox, type BugfixSandbox } from '@/sandbox/bugfix';
@@ -288,7 +288,14 @@ export class AgyAcpStartError extends Error {}
 class AgyAcpSignInError extends Error {}
 
 /** agy reports a signed-in account after a failed start, so one fresh start is due. */
-class AgyAcpSignedInAfterStartError extends Error {}
+class AgyAcpSignedInAfterStartError extends Error {
+    readonly tokenStorage?: AgyTokenStorageMode;
+
+    constructor(message: string, options?: ErrorOptions & { tokenStorage?: AgyTokenStorageMode }) {
+        super(message, options);
+        this.tokenStorage = options?.tokenStorage;
+    }
+}
 
 /** Hashes turn settings used for steer compatibility, ignoring per-message attachments. */
 function agyTurnConfigKey(mode: AgyMode): string {
@@ -378,7 +385,8 @@ type AgyTurn = {
  */
 export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly session: AgySession;
-    private readonly createBackend: () => AcpSdkBackend;
+    private readonly createBackend: (opts?: { tokenStorage?: AgyTokenStorageMode }) => AcpSdkBackend;
+    private tokenStorage: AgyTokenStorageMode = 'default';
     private readonly buildMcpBridge: typeof buildHapiMcpBridge;
     private readonly prepareSandbox: typeof prepareBugfixSandbox;
     private readonly hasGrant: (sessionId: string, toolId: string) => Promise<boolean>;
@@ -465,7 +473,7 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private readonly availableCommandsWaiters: Array<() => void> = [];
 
     constructor(session: AgySession, opts: {
-        createBackend?: () => AcpSdkBackend;
+        createBackend?: (opts?: { tokenStorage?: AgyTokenStorageMode }) => AcpSdkBackend;
         buildMcpBridge?: typeof buildHapiMcpBridge;
         prepareSandbox?: typeof prepareBugfixSandbox;
         hasGrant?: (sessionId: string, toolId: string) => Promise<boolean>;
@@ -483,14 +491,17 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
         this.session = session;
         // The task assistant may reach the person's directories and the upload folder.
         const role = getAssistantRole();
-        this.createBackend = opts.createBackend ?? (() => {
+        this.createBackend = opts.createBackend ?? ((backendOpts) => {
             if (this.session.sandbox === 'bugfix') {
                 if (!this.sandbox) {
                     throw new Error('Bugfix sandbox is not prepared');
                 }
-                return createAgyAcpBackend({ wrapSpawn: this.sandbox.wrap, disableTelemetry: true });
+                return createAgyAcpBackend({ wrapSpawn: this.sandbox.wrap, disableTelemetry: true, tokenStorage: 'file' });
             }
-            return createAgyAcpBackend(role ? { addDirs: [...role.addDirs, getHapiBlobsDir()] } : {});
+            return createAgyAcpBackend({
+                ...(role ? { addDirs: [...role.addDirs, getHapiBlobsDir()] } : {}),
+                ...(backendOpts?.tokenStorage ? { tokenStorage: backendOpts.tokenStorage } : {})
+            });
         });
         this.buildMcpBridge = opts.buildMcpBridge ?? buildHapiMcpBridge;
         this.prepareSandbox = opts.prepareSandbox ?? prepareBugfixSandbox;
@@ -1228,8 +1239,12 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             await this.startBackendOnce(resumeSessionId, false);
         } catch (error) {
             if (!(error instanceof AgyAcpSignedInAfterStartError)) throw error;
+            if (error.tokenStorage) {
+                this.tokenStorage = error.tokenStorage;
+            }
             // The user may have signed in while the failed start was still
-            // running, so a fresh agy process gets one try before any fallback.
+            // running, or credentials live in the alternate token storage, so a
+            // fresh agy process gets one try before any fallback.
             logger.debug('[agy-acp] agy reports a sign-in after a failed start; starting agy acp again', error.cause);
             await this.startBackendOnce(resumeSessionId, true);
         }
@@ -1257,7 +1272,9 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
             throw new Error('ACP start aborted');
         }
         const session = this.session;
-        const backend = this.createBackend();
+        const backend = this.createBackend(
+            this.tokenStorage === 'default' ? undefined : { tokenStorage: this.tokenStorage }
+        );
         this.backend = backend;
         this.backendLost = false;
         try {
@@ -1397,13 +1414,22 @@ export class AgyAcpRemoteLauncher extends RemoteLauncherBase {
     private async checkStartSignIn(error: unknown, signal: AbortSignal, freshRetry: boolean): Promise<void> {
         if (this.session.sandbox === 'bugfix') return;
         if (this.shouldExit || signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
-        const status = await probeAgySignIn(signal);
+        const status = this.tokenStorage === 'default'
+            ? await probeAgySignIn(signal)
+            : await probeAgySignIn(signal, this.tokenStorage);
         if (this.shouldExit || signal.aborted) return;
         if (status === 'signed-out') {
             throw new AgyAcpSignInError(AGY_SIGN_IN_REQUIRED_MESSAGE, { cause: error });
         }
-        if (status === 'signed-in' && !freshRetry) {
-            throw new AgyAcpSignedInAfterStartError('agy reports a sign-in after a failed start', { cause: error });
+        const nextStorage: AgyTokenStorageMode | undefined =
+            status === 'signed-in-file' ? 'file'
+                : status === 'signed-in-keyring' ? 'keyring'
+                    : undefined;
+        if ((status === 'signed-in' || nextStorage !== undefined) && !freshRetry) {
+            throw new AgyAcpSignedInAfterStartError('agy reports a sign-in after a failed start', {
+                cause: error,
+                ...(nextStorage ? { tokenStorage: nextStorage } : {})
+            });
         }
     }
 

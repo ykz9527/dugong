@@ -1,6 +1,9 @@
 import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const spawnMock = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ spawn: spawnMock }))
@@ -46,10 +49,43 @@ function fakeChild() {
     })
 }
 
+const ISOLATED_ENV_KEYS = [
+    'HOME',
+    'USERPROFILE',
+    'SSH_CLIENT',
+    'SSH_CONNECTION',
+    'SSH_TTY',
+    'DBUS_SESSION_BUS_ADDRESS',
+    'GEMINI_FORCE_FILE_STORAGE',
+    'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'
+] as const
+
+let savedEnv: Partial<Record<(typeof ISOLATED_ENV_KEYS)[number], string | undefined>> = {}
+let isolatedHome: string | null = null
+
 beforeEach(() => {
     vi.useRealTimers()
     spawnMock.mockReset()
     _resetAgyModelsCacheForTests()
+    savedEnv = {}
+    for (const key of ISOLATED_ENV_KEYS) {
+        savedEnv[key] = process.env[key]
+        delete process.env[key]
+    }
+    isolatedHome = mkdtempSync(join(tmpdir(), 'agy-models-isolated-'))
+    process.env.HOME = isolatedHome
+})
+
+afterEach(() => {
+    for (const key of ISOLATED_ENV_KEYS) {
+        const value = savedEnv[key]
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+    }
+    if (isolatedHome) {
+        rmSync(isolatedHome, { recursive: true, force: true })
+        isolatedHome = null
+    }
 })
 
 describe('parseAgyModelsJson', () => {
@@ -151,7 +187,8 @@ describe('parseAgyModelsOutput', () => {
 
 
 describe('listAgyModels live probe', () => {
-    it('launches the same agy executable resolved from PATH without a shell wrapper', async () => {
+    it('launches the same agy executable resolved from PATH without a shell wrapper and preserves SSH markers', async () => {
+        process.env.SSH_CONNECTION = '10.0.0.1 12345 10.0.0.2 22'
         const child = fakeChild()
         spawnMock.mockReturnValue(child)
         const resultPromise = listAgyModels()
@@ -160,12 +197,12 @@ describe('listAgyModels live probe', () => {
         // its space-separated form, agy rejects it.
         expect(spawnMock).toHaveBeenCalledWith('agy', ['--output-format=json', 'models'], expect.objectContaining({
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: expect.objectContaining({ GEMINI_FORCE_FILE_STORAGE: 'true' }),
             windowsHide: process.platform === 'win32',
         }))
         const options = spawnMock.mock.calls[0][2]
         expect(options.env.PATH).toBe(process.env.PATH)
-        expect(Object.keys(options.env).some((key) => key.startsWith('SSH_'))).toBe(false)
+        expect(options.env.SSH_CONNECTION).toBe('10.0.0.1 12345 10.0.0.2 22')
+        expect(options.env.GEMINI_FORCE_FILE_STORAGE).toBeUndefined()
 
         child.stdout.emit('data', Buffer.from(`${JSON_LISTING}\n`))
         child.stderr.emit('data', Buffer.from('Fetching available models...\n'))
@@ -835,5 +872,95 @@ describe('listAgyModels catalog cache', () => {
         const result = await pending
         expect(result.success).toBe(false)
         expect(result.error).toContain('Authentication required')
+    })
+
+    it('retries with AGY_CLI_FORCE_FILE_TOKEN_STORAGE when default keyring probe fails auth and a saved file token exists', async () => {
+        const fakeHome = mkdtempSync(join(tmpdir(), 'agy-models-file-token-'))
+        const origHome = process.env.HOME
+        const origSshClient = process.env.SSH_CLIENT
+        const origSshConn = process.env.SSH_CONNECTION
+        const origSshTty = process.env.SSH_TTY
+        const origForce = process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+        try {
+            mkdirSync(join(fakeHome, '.gemini', 'antigravity-cli'), { recursive: true })
+            writeFileSync(join(fakeHome, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy-token')
+            process.env.HOME = fakeHome
+            delete process.env.SSH_CLIENT
+            delete process.env.SSH_CONNECTION
+            delete process.env.SSH_TTY
+            delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+
+            const keyringProbe = queueProbe()
+            const fileProbe = queueProbe()
+            const pending = listAgyModels()
+            await Promise.resolve()
+
+            expect(spawnMock).toHaveBeenCalledTimes(1)
+            expect(spawnMock.mock.calls[0][2].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+            finish(keyringProbe, AUTH_FAILURE)
+
+            await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
+            expect(spawnMock.mock.calls[1][2].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('true')
+            finish(fileProbe, LIVE_A)
+
+            const result = await pending
+            expect(result.success).toBe(true)
+            expect(result.error).toBeUndefined()
+            expect(result.availableModels).toEqual(CATALOG_A)
+        } finally {
+            if (origHome === undefined) delete process.env.HOME
+            else process.env.HOME = origHome
+            if (origSshClient === undefined) delete process.env.SSH_CLIENT
+            else process.env.SSH_CLIENT = origSshClient
+            if (origSshConn === undefined) delete process.env.SSH_CONNECTION
+            else process.env.SSH_CONNECTION = origSshConn
+            if (origSshTty === undefined) delete process.env.SSH_TTY
+            else process.env.SSH_TTY = origSshTty
+            if (origForce === undefined) delete process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE
+            else process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = origForce
+            rmSync(fakeHome, { recursive: true, force: true })
+        }
+    })
+
+    it('reports signed-in-file from probeAgySignIn when keyring auth fails but saved file token succeeds', async () => {
+        mkdirSync(join(isolatedHome!, '.gemini', 'antigravity-cli'), { recursive: true })
+        writeFileSync(join(isolatedHome!, '.gemini', 'antigravity-cli', 'antigravity-oauth-token'), 'dummy-token')
+
+        const keyringProbe = queueProbe()
+        const fileProbe = queueProbe()
+        const abort = new AbortController()
+        const pending = probeAgySignIn(abort.signal)
+        await Promise.resolve()
+
+        expect(spawnMock).toHaveBeenCalledTimes(1)
+        expect(spawnMock.mock.calls[0][2].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBeUndefined()
+        finish(keyringProbe, AUTH_FAILURE)
+
+        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
+        expect(spawnMock.mock.calls[1][2].env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('true')
+        finish(fileProbe, LIVE_A)
+
+        await expect(pending).resolves.toBe('signed-in-file')
+    })
+
+    it('retries without SSH markers from probeAgySignIn when SSH file storage fails auth but OS keyring succeeds', async () => {
+        process.env.SSH_CONNECTION = '10.0.0.1 12345 10.0.0.2 22'
+        process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/tmp/bus'
+
+        const sshFileProbe = queueProbe()
+        const keyringProbe = queueProbe()
+        const abort = new AbortController()
+        const pending = probeAgySignIn(abort.signal)
+        await Promise.resolve()
+
+        expect(spawnMock).toHaveBeenCalledTimes(1)
+        expect(spawnMock.mock.calls[0][2].env.SSH_CONNECTION).toBe('10.0.0.1 12345 10.0.0.2 22')
+        finish(sshFileProbe, AUTH_FAILURE)
+
+        await vi.waitFor(() => expect(spawnMock).toHaveBeenCalledTimes(2))
+        expect(spawnMock.mock.calls[1][2].env.SSH_CONNECTION).toBeUndefined()
+        finish(keyringProbe, LIVE_A)
+
+        await expect(pending).resolves.toBe('signed-in-keyring')
     })
 })

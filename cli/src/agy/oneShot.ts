@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
-import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import { AGY_FORCE_FILE_TOKEN_STORAGE_ENV, buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
 import { killProcessByChildProcess } from '@/utils/process'
 
 // Under the hub's RPC timeout, so the hub gets our error rather than a bare timeout.
@@ -56,7 +56,7 @@ export function buildAgyOneShotEnv(
     tmpDir: string,
     source: NodeJS.ProcessEnv = process.env
 ): Record<string, string> {
-    const base = buildAgyAcpEnv(source)
+    const base = buildAgyAcpEnv(source, { tokenStorage: 'file' })
     const env: Record<string, string> = {}
     for (const [key, value] of Object.entries(base)) {
         if (key.startsWith('SSH_') || key.startsWith('DUGONG_BUG') || SECRET_ENV.test(key) || DROPPED_ENV.has(key)) {
@@ -66,7 +66,7 @@ export function buildAgyOneShotEnv(
     }
     env.HOME = home
     env.TMPDIR = tmpDir
-    env.GEMINI_FORCE_FILE_STORAGE = 'true'
+    env[AGY_FORCE_FILE_TOKEN_STORAGE_ENV] = 'true'
     return env
 }
 
@@ -115,7 +115,7 @@ export function parseAgyOneShotOutput(stdout: string, stderr: string, exitCode: 
 /**
  * One prompt, one answer: agy in an isolated temp HOME + empty working dir,
  * with a custom `tools: []` agent carrying `opts.system`, every tool category
- * denied in `--settings`, `GEMINI_FORCE_FILE_STORAGE=true`, and the untrusted
+ * denied in `--settings`, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, and the untrusted
  * prompt fed via stdin so leading dashes and long payloads never touch argv.
  */
 export async function runAgyOneShot(opts: {

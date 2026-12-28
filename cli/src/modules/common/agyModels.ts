@@ -1,5 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand'
+import {
+    alternateAgyTokenStorage,
+    buildAgyAcpEnv,
+    type AgyTokenStorageMode
+} from '@/agy/utils/agyAcpBackend'
 import { windowsSystemTool } from '@/utils/windowsSystemTools'
 import { AGY_MODEL_LABELS, AGY_MODEL_PRESETS } from '@hapi/protocol'
 import type { AgyModelsResponse } from '@hapi/protocol/apiTypes'
@@ -67,11 +72,15 @@ let hasServedAnswer = false
 // per machine — hence no keying.
 let inflight: Promise<AgyCatalogFetch> | null = null
 
+// Remember whichever token storage last succeeded for catalog probes so
+// subsequent refreshes don't pay an extra failed auth attempt.
+let preferredTokenStorage: AgyTokenStorageMode = 'default'
+
 // What one round of asking agy produced. `unavailable` covers every way the
 // listing failed to arrive (spawn failure, timeout, output neither parser
 // could read) — none of them say anything about the catalog itself.
 type AgyCatalogFetch =
-    | { kind: 'live'; models: AgyCatalog }
+    | { kind: 'live'; models: AgyCatalog; tokenStorage: AgyTokenStorageMode }
     | { kind: 'auth-error'; error: string }
     | { kind: 'unavailable' }
 
@@ -191,20 +200,10 @@ function checkOutputForAuthError(output: string): string | null {
     return null
 }
 
-// Build the env for the one-shot `agy models` probe. Auth must be as robust as
-// the headless transport's, or the probe fails on hosts where the OS keyring is
-// flaky or locked (headless runners):
-//  - GEMINI_FORCE_FILE_STORAGE makes agy read the saved OAuth file token directly
-//    instead of the keyring — the same hardening the headless spawn applies.
-//    Without it the probe spins for ~12 s and exits with "Please sign in to view available
-//    models" even when the user IS signed in, which surfaces as a failed fetch.
-//  - SSH_* is stripped so agy doesn't fall into a degraded SSH-session auth path.
-function buildAgyProbeEnv(): NodeJS.ProcessEnv {
-    const env: NodeJS.ProcessEnv = { ...process.env, GEMINI_FORCE_FILE_STORAGE: 'true' }
-    for (const key of Object.keys(env)) {
-        if (key.startsWith('SSH_')) delete env[key]
-    }
-    return env
+// Build the env for the one-shot `agy models` probe using the same credential
+// storage logic as `agy acp`.
+function buildAgyProbeEnv(tokenStorage: AgyTokenStorageMode = 'default'): NodeJS.ProcessEnv {
+    return buildAgyAcpEnv(process.env, { tokenStorage })
 }
 
 type AgyModelsProbe = { output: string; timedOut?: true } | { unreachable: true }
@@ -275,7 +274,11 @@ function stopStartupProbe(child: ChildProcess): void {
 // Run one `agy` invocation and hand back everything it wrote. Both streams are
 // joined because agy splits the listing (stdout) from its progress line
 // (stderr), and the auth failure can surface on either.
-function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModelsProbe> {
+function probeAgyModels(
+    args: string[],
+    tokenStorage: AgyTokenStorageMode,
+    signal?: AbortSignal
+): Promise<AgyModelsProbe> {
     return new Promise((resolve) => {
         if (signal?.aborted) {
             resolve({ unreachable: true })
@@ -283,7 +286,7 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
         }
         const child = spawn(getAgentLaunchCommand('agy'), args, {
             stdio: ['ignore', 'pipe', 'pipe'],
-            env: buildAgyProbeEnv(),
+            env: buildAgyProbeEnv(tokenStorage),
             windowsHide: process.platform === 'win32',
             ...(signal && process.platform !== 'win32' ? { detached: true } : {}),
         })
@@ -341,15 +344,14 @@ function probeAgyModels(args: string[], signal?: AbortSignal): Promise<AgyModels
     })
 }
 
-// Fetch the live model list from `agy models` (the agy CLI's own listing) so the
-// picker always matches what agy currently offers — no redeploy when agy changes
-// models. The hardcoded mirror is only a fallback (timeout / spawn error /
-// unparseable output). An auth failure is surfaced so the UI can prompt sign-in.
-async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
+async function fetchAgyCatalogOnce(
+    tokenStorage: AgyTokenStorageMode,
+    signal?: AbortSignal
+): Promise<AgyCatalogFetch> {
     // `--output-format` is a global flag: it has to come before the subcommand,
     // and agy only accepts the `=` form here. Releases that predate it ignore
     // the flag and print the table, which the text parser still understands.
-    const probe = await probeAgyModels(['--output-format=json', 'models'], signal)
+    const probe = await probeAgyModels(['--output-format=json', 'models'], tokenStorage, signal)
     if ('unreachable' in probe) {
         return { kind: 'unavailable' }
     }
@@ -365,7 +367,7 @@ async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
     // (format change, partial fetch, etc.).
     const parsed = parseAgyModelsJson(probe.output) ?? parseAgyModelsOutput(probe.output)
     if (parsed) {
-        return { kind: 'live', models: parsed }
+        return { kind: 'live', models: parsed, tokenStorage }
     }
 
     // Nothing readable came back. Every agy release checked ignores an unknown
@@ -373,7 +375,7 @@ async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
     // it would emit no models at all and leave the picker on the mirror, so ask
     // once more without the flag before giving up on the live list. This only
     // costs a second invocation on builds that produced nothing usable.
-    const retry = await probeAgyModels(['models'], signal)
+    const retry = await probeAgyModels(['models'], tokenStorage, signal)
     if ('unreachable' in retry) {
         return { kind: 'unavailable' }
     }
@@ -383,15 +385,54 @@ async function fetchAgyCatalog(signal?: AbortSignal): Promise<AgyCatalogFetch> {
     }
     if (retry.timedOut) return { kind: 'unavailable' }
     const retryParsed = parseAgyModelsOutput(retry.output)
-    return retryParsed ? { kind: 'live', models: retryParsed } : { kind: 'unavailable' }
+    return retryParsed ? { kind: 'live', models: retryParsed, tokenStorage } : { kind: 'unavailable' }
 }
 
-export async function probeAgySignIn(signal: AbortSignal): Promise<'signed-in' | 'signed-out' | 'inconclusive'> {
+// Fetch the live model list from `agy models` (the agy CLI's own listing) so the
+// picker always matches what agy currently offers — no redeploy when agy changes
+// models. The hardcoded mirror is only a fallback (timeout / spawn error /
+// unparseable output). An auth failure retries the alternate token storage
+// (file vs OS keyring) before surfacing the error so the UI can prompt sign-in.
+async function fetchAgyCatalog(
+    signal?: AbortSignal,
+    initialStorage: AgyTokenStorageMode = preferredTokenStorage
+): Promise<AgyCatalogFetch> {
+    const first = await fetchAgyCatalogOnce(initialStorage, signal)
+    if (first.kind !== 'auth-error' || signal?.aborted) {
+        return first
+    }
+
+    const fallback = alternateAgyTokenStorage(initialStorage)
+    if (!fallback) {
+        return first
+    }
+
+    const second = await fetchAgyCatalogOnce(fallback, signal)
+    return second.kind === 'live' ? second : first
+}
+
+export type AgySignInProbeResult =
+    | 'signed-in'
+    | 'signed-in-file'
+    | 'signed-in-keyring'
+    | 'signed-out'
+    | 'inconclusive'
+
+export async function probeAgySignIn(
+    signal: AbortSignal,
+    currentStorage: AgyTokenStorageMode = 'default'
+): Promise<AgySignInProbeResult> {
     // Startup recovery needs a live answer from this invocation, not the picker cache.
     try {
-        const result = await fetchAgyCatalog(signal)
+        const result = await fetchAgyCatalog(signal, currentStorage)
         if (result.kind === 'auth-error') return 'signed-out'
-        if (result.kind === 'live') return 'signed-in'
+        if (result.kind === 'live') {
+            if (result.tokenStorage !== currentStorage) {
+                if (result.tokenStorage === 'file') return 'signed-in-file'
+                if (result.tokenStorage === 'keyring') return 'signed-in-keyring'
+            }
+            return 'signed-in'
+        }
     } catch {
         // Spawn failures do not establish the account state.
     }
@@ -404,10 +445,14 @@ function startProbe(): Promise<AgyCatalogFetch> {
         try {
             const fetched = await fetchAgyCatalog()
             if (fetched.kind === 'live') {
+                preferredTokenStorage = fetched.tokenStorage
                 cachedCatalog = { models: fetched.models, fetchedAt: Date.now() }
                 // agy answered, so whatever went wrong before is over.
                 lastFailedProbe = null
             } else {
+                if (fetched.kind === 'auth-error') {
+                    preferredTokenStorage = 'default'
+                }
                 lastFailedProbe = { at: Date.now(), result: fetched }
             }
             return fetched
@@ -533,4 +578,5 @@ export function _resetAgyModelsCacheForTests(): void {
     inflight = null
     hasServedAnswer = false
     catalogChangeListener = null
+    preferredTokenStorage = 'default'
 }

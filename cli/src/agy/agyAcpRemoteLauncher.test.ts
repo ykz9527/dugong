@@ -491,6 +491,11 @@ describe('AgyAcpRemoteLauncher', () => {
     it.each(['signed-out', 'signed-in', 'signed-in-during-recovery', 'timeout', 'kill', 'auth-timeout'] as const)(
         'uses the live agy models probe after SDK startup failure (%s)',
         async (scenario) => {
+            const isolatedHome = mkdtempSync(join(tmpdir(), 'agy-launcher-probe-'));
+            const envKeys = ['HOME', 'USERPROFILE', 'SSH_CLIENT', 'SSH_CONNECTION', 'SSH_TTY', 'AGY_CLI_FORCE_FILE_TOKEN_STORAGE'] as const;
+            const savedEnv = Object.fromEntries(envKeys.map((key) => [key, process.env[key]]));
+            for (const key of envKeys) delete process.env[key];
+            process.env.HOME = isolatedHome;
             const { session, queue, client } = makeSession();
             const signedIn = new FakeAgyBackend();
             if (scenario === 'signed-in') signedIn.newSessionError = new Error('Internal error');
@@ -652,10 +657,41 @@ describe('AgyAcpRemoteLauncher', () => {
                 realModelChild?.kill('SIGKILL');
                 queue.close();
                 vi.mocked(spawn).mockImplementation(realSpawn);
+                for (const key of envKeys) {
+                    const value = savedEnv[key];
+                    if (value === undefined) delete process.env[key];
+                    else process.env[key] = value;
+                }
+                rmSync(isolatedHome, { recursive: true, force: true });
             }
         },
         12_000
     );
+
+    it('retries agy acp with file token storage when keyring start fails auth but saved file token is signed in', async () => {
+        const { session, queue, client } = makeSession();
+        const keyringFailed = new FakeAgyBackend();
+        keyringFailed.newSessionError = new Error('Authentication required');
+        const fileSignedIn = new FakeAgyBackend();
+        vi.mocked(probeAgySignIn).mockResolvedValueOnce('signed-in-file');
+        const createBackend = vi.fn()
+            .mockReturnValueOnce(keyringFailed)
+            .mockReturnValueOnce(fileSignedIn);
+        queue.push('hello', REVIEW, 'local-1');
+
+        const launcher = new AgyAcpRemoteLauncher(session, {
+            createBackend: createBackend as unknown as (opts?: { tokenStorage?: 'default' | 'file' | 'keyring' }) => AcpSdkBackend
+        });
+        const run = launcher.launch();
+
+        await vi.waitFor(() => expect(fileSignedIn.prompts).toEqual([[{ type: 'text', text: 'hello' }]]));
+        await vi.waitFor(() => expect(client.emitMessagesConsumed).toHaveBeenCalledWith(['local-1']));
+        expect(createBackend).toHaveBeenNthCalledWith(1, undefined);
+        expect(createBackend).toHaveBeenNthCalledWith(2, { tokenStorage: 'file' });
+        expect(sessionEvents(client).filter((event) => (event as { type: string }).type === 'error')).toEqual([]);
+        queue.close();
+        await expect(run).resolves.toBe('exit');
+    });
 
     it('retries agy acp when a message arrives while the failed sign-in backend is still disconnecting', async () => {
         const { session, queue, client } = makeSession();
