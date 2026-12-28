@@ -1,6 +1,7 @@
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
+import { RpcTargetMissingError } from './sync/rpcGateway'
 import { extractMessageEventType } from './notifications/eventParsing'
 import { TaskOrchestrator } from './sync/taskOrchestrator'
 import { TaskScheduler } from './sync/taskScheduler'
@@ -143,7 +144,11 @@ export interface StartHubOptions {
     args?: string[]
 }
 
-function logUnhandledRejection(reason: unknown): void {
+export function logUnhandledRejection(reason: unknown): void {
+    if (reason instanceof RpcTargetMissingError) {
+        console.warn(`[hub] Unhandled offline RPC (${reason.code}): ${reason.method}`)
+        return
+    }
     console.error('[hub] Unhandled promise rejection:', reason)
 }
 
@@ -151,6 +156,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // Before the first line, so bug reports can carry the hub's own log.
     installConsoleCapture()
     console.log('dugong hub starting...')
+    const dryRunMode = process.env.DUGONG_DRY_RUN === '1'
+    if (dryRunMode) {
+        console.log('[Hub] Dry-run mode enabled: skipping external pollers and outbound wake timers')
+    }
 
     // Bun exits on an unhandled rejection. One stray promise in a timer or a
     // background service must not drop every session and terminal with it.
@@ -404,7 +413,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-            weixinService?.onTaskChanged(task)
+            if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
 
@@ -480,7 +489,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const broadcastTaskChanged = (task: StoredTask): void => {
         sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
         goalLead?.onTaskChanged(task)
-        weixinService?.onTaskChanged(task)
+        if (!dryRunMode) weixinService?.onTaskChanged(task)
     }
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
@@ -498,9 +507,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         retireSession: retireTaskSession,
         onTaskChanged: broadcastTaskChanged
     })
-    taskWorktreeReaper.start()
+    if (!dryRunMode) taskWorktreeReaper.start()
     skillRepoService = new SkillRepoService(store, config.dataDir)
-    skillRepoService.start()
+    if (!dryRunMode) skillRepoService.start()
     taskOrchestrator.start()
 
     // Recurring runs: fires task schedules on their cron. Holds its first
@@ -529,17 +538,25 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isMachineOnline: (machineId) => syncEngine?.getMachine(machineId)?.active === true,
         retireSession: (task) => orchestrator.retireSession(task),
         abortSession: async (sessionId) => {
-            await syncEngine?.abortSession(sessionId)
+            try {
+                await syncEngine?.abortSession(sessionId)
+            } catch (error) {
+                if (error instanceof RpcTargetMissingError) {
+                    console.warn(`[TaskScheduler] abort session ${sessionId} skipped (target offline: ${error.code}, ${error.method})`)
+                    return
+                }
+                throw error
+            }
         },
         removeRunWorktree: (task, worktree) =>
             worktreeService.teardown({ ...task, ...worktree }, { keepUnmerged: true }),
         notify: (sessionId, summary) => notificationHub?.notifyTaskSummary(sessionId, { summary, status: 'timed_out' }),
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-            weixinService?.onTaskChanged(task)
+            if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
-    taskScheduler.start()
+    if (!dryRunMode) taskScheduler.start()
 
     // Review loop: pushes a task branch through the machine's session and opens
     // the pull request against its forge. Tokens are read per call so adding
@@ -591,6 +608,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const resumed = await taskOrchestrator?.continueTask(task.id, task.namespace, { origin: 'followup' })
             return resumed?.outcome === 'started' ? await send(resumed.sessionId) : false
         } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                console.warn(`[TaskPrSync] deliver to ${task.id} skipped (target offline: ${error.code}, ${error.method})`)
+                return false
+            }
             console.error(`[TaskPrSync] deliver to ${task.id} failed:`, error)
             return false
         }
@@ -646,7 +667,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         autoReview: taskAutoReview
     })
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
-    taskPrSync.start()
+    if (!dryRunMode) taskPrSync.start()
 
     // dugong 2.0 F10: intranet-safe GitHub polling triggers (pilot only).
     taskTriggers = new TaskTriggerService({
@@ -664,10 +685,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-            weixinService?.onTaskChanged(task)
+            if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
-    taskTriggers.start()
+    if (!dryRunMode) taskTriggers.start()
 
 
     // dugong 2.0 F11: periodic repository hygiene gardener (pilot only).
@@ -681,10 +702,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-            weixinService?.onTaskChanged(task)
+            if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
-    gardenerService.start()
+    if (!dryRunMode) gardenerService.start()
 
     const fcmConfig = resolveFcmConfig(config)
 
@@ -1046,7 +1067,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         publishTask: broadcastTaskChanged,
         wakeDebounceMs: readGoalWakeDebounceMs()
     })
-    goalLead.start()
+    if (!dryRunMode) goalLead.start()
     // A card waiting on a permission prompt is news even when its column stays put.
     syncEngine.subscribe((event) => {
         if (event.type !== 'session-updated') return
@@ -1099,10 +1120,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
         skillRepoService
     })
-    bugForwarder?.start()
-    bugTriage?.start()
-    bugFixer?.start()
-    deployer?.start()
+    if (!dryRunMode) {
+        bugForwarder?.start()
+        bugTriage?.start()
+        bugFixer?.start()
+        deployer?.start()
+    }
     const configuredBugAdmins = readBugAdmins()
     if (!bugCenter) {
         if (configuredBugAdmins) {
@@ -1117,10 +1140,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (bugIntakeToken) console.log('[Hub] Bug reports: accepting forwarded reports')
 
     // Start the bot if configured
-    if (happyBot) {
+    if (happyBot && !dryRunMode) {
         await happyBot.start()
     }
-    weixinService.start()
+    if (!dryRunMode) weixinService.start()
 
     console.log('')
     console.log('[Web] Hub listening on :' + config.listenPort)

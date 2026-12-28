@@ -387,6 +387,20 @@ export class TaskGoalStore {
         return result.changes
     }
 
+    /** Close open deploy asks whose deploy runs have finished or no longer exist. */
+    resolveDeployAsks(goalId: string, runIds: readonly string[]): number {
+        const unique = [...new Set(runIds.filter((id) => id.length > 0))]
+        if (unique.length === 0) return 0
+        const placeholders = unique.map(() => '?').join(', ')
+        const result = this.db.prepare(`
+            UPDATE task_goal_asks
+            SET resolved_at = ?
+            WHERE goal_id = ? AND kind = 'deploy' AND resolved_at IS NULL AND run_id IN (${placeholders})
+        `).run(Date.now(), goalId, ...unique)
+        if (result.changes > 0) this.touch(goalId)
+        return result.changes
+    }
+
     resolveAllAsks(goalId: string): void {
         this.db.prepare('UPDATE task_goal_asks SET resolved_at = ? WHERE goal_id = ? AND resolved_at IS NULL').run(Date.now(), goalId)
     }
