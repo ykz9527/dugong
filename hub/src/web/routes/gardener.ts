@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { extname, join, sep } from 'node:path'
 import { Hono, type Context } from 'hono'
 import {
     CREATABLE_AGENT_FLAVORS,
@@ -12,6 +14,7 @@ import {
     type GardenerListResponse,
     type TaskSpawnConfig
 } from '@hapi/protocol'
+import { ALLOWED_SCREENSHOT_EXTENSIONS, GARDENER_GUI_REPORTS_DIRNAME } from '../../gardener/guiRegression'
 import { hydrateGardenerReport, type GardenerService } from '../../gardener/service'
 import type { Pilot } from '../../pilot'
 import { GardenerConfigExistsError, type Store, type StoredWorkspaceUser } from '../../store'
@@ -35,13 +38,23 @@ function sanitizeSpawn(spawn: TaskSpawnConfig | undefined): TaskSpawnConfig {
     return clean
 }
 
+function screenshotMimeType(filePath: string): string | null {
+    const ext = extname(filePath).toLowerCase()
+    if (!ALLOWED_SCREENSHOT_EXTENSIONS.has(ext)) return null
+    if (ext === '.png') return 'image/png'
+    if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
+    if (ext === '.webp') return 'image/webp'
+    return null
+}
+
 export function createGardenerRoutes(options: {
     store: Store
     pilot: Pilot
+    dataDir?: string
     getService: () => GardenerService | null
     getSyncEngine?: () => SyncEngine | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getService, getSyncEngine } = options
+    const { store, pilot, dataDir, getService, getSyncEngine } = options
     const app = new Hono<WebAppEnv>()
 
     const requirePilotUser = (
@@ -227,6 +240,75 @@ export function createGardenerRoutes(options: {
         if (result.outcome === 'not-found') return c.json({ error: 'Gardener report not found' }, 404)
         if (result.outcome === 'empty') return c.json({ error: result.message }, 400)
         return c.json(result.value, 201)
+    })
+
+    app.get('/gardener/reports/:reportId/screenshots/:findingIndex/:shotIndex', (c) => {
+        const namespace = c.get('namespace')
+        const report = store.gardener.getReport(c.req.param('reportId'), namespace)
+        if (!report) return c.json({ error: 'Gardener report not found' }, 404)
+        const config = store.gardener.get(report.configId, namespace)
+        if (!config) return c.json({ error: 'Gardener config not found' }, 404)
+        const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
+        if (ownerDenied) return ownerDenied
+        const pilotCtx = requirePilotUser(c, config.workspaceUserId)
+        if (pilotCtx instanceof Response) return pilotCtx
+
+        const rawFindingIdx = c.req.param('findingIndex')
+        const rawShotIdx = c.req.param('shotIndex')
+        if (!/^\d+$/.test(rawFindingIdx) || !/^\d+$/.test(rawShotIdx)) {
+            return c.json({ error: 'Invalid screenshot index' }, 400)
+        }
+        const finding = report.findings[Number.parseInt(rawFindingIdx, 10)]
+        const shot = finding?.screenshots?.[Number.parseInt(rawShotIdx, 10)]
+        if (!shot) return c.json({ error: 'Screenshot not found' }, 404)
+
+        if (!dataDir) {
+            return c.json({ error: 'Gardener screenshots unavailable' }, 503)
+        }
+
+        const reportsBaseDir = join(dataDir, GARDENER_GUI_REPORTS_DIRNAME)
+        if (!existsSync(shot.path)) {
+            return c.json({ error: 'Screenshot not found' }, 404)
+        }
+        if (!existsSync(reportsBaseDir)) {
+            return c.json({ error: 'Screenshot path is outside allowed report directory' }, 403)
+        }
+
+        let realRoot: string
+        let realPath: string
+        try {
+            realRoot = realpathSync(reportsBaseDir)
+            realPath = realpathSync(shot.path)
+        } catch {
+            return c.json({ error: 'Screenshot not found' }, 404)
+        }
+
+        const allowedPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
+        if (!realPath.startsWith(allowedPrefix)) {
+            return c.json({ error: 'Screenshot path is outside allowed report directory' }, 403)
+        }
+
+        const contentType = screenshotMimeType(realPath)
+        if (!contentType) {
+            return c.json({ error: 'Unsupported screenshot file type' }, 403)
+        }
+
+        try {
+            if (!statSync(realPath).isFile()) {
+                return c.json({ error: 'Screenshot not found' }, 404)
+            }
+            const bytes = readFileSync(realPath)
+            return new Response(new Uint8Array(bytes), {
+                status: 200,
+                headers: {
+                    'Content-Type': contentType,
+                    'Cache-Control': 'private, max-age=3600',
+                    'X-Content-Type-Options': 'nosniff'
+                }
+            })
+        } catch {
+            return c.json({ error: 'Screenshot not found' }, 404)
+        }
     })
 
     return app

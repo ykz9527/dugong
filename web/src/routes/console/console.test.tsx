@@ -432,7 +432,8 @@ function makeApi(options: { pilot?: boolean; isAdmin?: boolean; lowDisk?: boolea
         updateGardenerConfig: vi.fn(async () => ({ config: { id: 'gd-1' } })),
         deleteGardenerConfig: vi.fn(async () => ({ ok: true })),
         runGardenerScan: vi.fn(async () => ({ config: { id: 'gd-1' }, report: { id: 'rep-2' }, autoSpawnedTaskId: null })),
-        spawnGardenerCard: vi.fn(async () => ({ task: { id: 'task-clean-1' }, report: { id: 'rep-1' } }))
+        spawnGardenerCard: vi.fn(async () => ({ task: { id: 'task-clean-1' }, report: { id: 'rep-1' } })),
+        fetchGardenerScreenshot: vi.fn(async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }))
     } as unknown as ApiClient
 }
 
@@ -1007,6 +1008,131 @@ describe('console workspace', () => {
         expect(await screen.findByRole('button', { name: '一键开启巡检' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('button', { name: '手动添加目录' }))
         expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
+    })
+
+    it('hides skipped gui_regression pill and renders GUI failures with screenshots and repair card links in ConsoleGardenerPage', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        setActiveWorkspaceUserId('u-pilot')
+
+        const origCreateObjectUrl = URL.createObjectURL
+        const origRevokeObjectUrl = URL.revokeObjectURL
+        URL.createObjectURL = vi.fn(() => 'blob:mock-shot')
+        URL.revokeObjectURL = vi.fn()
+
+        try {
+            const api = makeApi()
+            vi.mocked(api.getGardener).mockResolvedValueOnce({
+                configs: [
+                    {
+                        id: 'gd-clean',
+                        namespace: 'default',
+                        workspaceUserId: 'u-pilot',
+                        name: 'sidecar',
+                        workdir: '/srv/sidecar',
+                        machineId: 'm1',
+                        spawn: { flavor: 'agy' },
+                        enabled: true,
+                        cadenceDays: 7,
+                        autoCreateCards: false,
+                        lastRunAt: Date.now() - 60_000,
+                        lastError: null,
+                        createdAt: 1,
+                        updatedAt: 1
+                    },
+                    {
+                        id: 'gd-gui',
+                        namespace: 'default',
+                        workspaceUserId: 'u-pilot',
+                        name: 'cokep-platform',
+                        workdir: '/srv/cokep-platform',
+                        machineId: 'm1',
+                        spawn: { flavor: 'agy' },
+                        enabled: true,
+                        cadenceDays: 7,
+                        autoCreateCards: false,
+                        lastRunAt: Date.now() - 30_000,
+                        lastError: null,
+                        createdAt: 2,
+                        updatedAt: 2
+                    }
+                ],
+                reports: [
+                    {
+                        id: 'rep-clean',
+                        configId: 'gd-clean',
+                        workdir: '/srv/sidecar',
+                        status: 'ok',
+                        summary: 'Clean',
+                        totalFindings: 0,
+                        newFindings: 0,
+                        resolvedFindings: 0,
+                        checks: [
+                            { check: 'docs', status: 'clean', count: 0, detail: null },
+                            { check: 'gui_regression', status: 'skipped', count: 0, detail: 'No matching target' }
+                        ],
+                        findings: [],
+                        createdAt: Date.now() - 60_000
+                    },
+                    {
+                        id: 'rep-gui',
+                        configId: 'gd-gui',
+                        workdir: '/srv/cokep-platform',
+                        status: 'ok',
+                        summary: '1 finding(s) (+1 new, -0 resolved)',
+                        totalFindings: 1,
+                        newFindings: 1,
+                        resolvedFindings: 0,
+                        checks: [
+                            { check: 'docs', status: 'clean', count: 0, detail: null },
+                            { check: 'gui_regression', status: 'issues', count: 1, detail: 'cokep: 1 failed' }
+                        ],
+                        findings: [
+                            {
+                                key: 'gui_regression:cokep:M01-01.spec.ts:home-counts',
+                                check: 'gui_regression',
+                                severity: 'error',
+                                trend: 'new',
+                                title: 'M01-01.spec.ts: 首页运行摘要计数',
+                                detail: 'Expected "131 个结点" but received "0 个结点"',
+                                count: 1,
+                                samples: ['M01-01.spec.ts:67'],
+                                screenshots: [{ label: 'screenshot', path: '/data/gardener-gui-reports/gd-gui/1/test-failed-1.png' }],
+                                spawnedTaskId: 't-fix-gui',
+                                spawnedSessionId: null
+                            }
+                        ],
+                        createdAt: Date.now() - 30_000
+                    }
+                ]
+            })
+
+            const { container } = renderWithProviders(<ConsoleGardenerPage />, { api })
+
+            expect(await screen.findByText('M01-01.spec.ts: 首页运行摘要计数')).toBeInTheDocument()
+            // Skipped gui_regression pill is omitted from DOM
+            expect(container.querySelector('[data-check="gui_regression"][data-status="skipped"]')).toBeNull()
+            // Failing gui_regression pill renders with issue count
+            const guiPill = container.querySelector('[data-check="gui_regression"][data-status="issues"]')
+            expect(guiPill).not.toBeNull()
+            expect(guiPill).toHaveTextContent('GUI 回归 1')
+
+            // Thumbnail loads from authenticated screenshot endpoint and opens in new tab
+            const thumb = await screen.findByTestId('gardener-screenshot-thumb')
+            expect(thumb).toHaveAttribute('href', 'blob:mock-shot')
+            expect(thumb).toHaveAttribute('target', '_blank')
+            expect(api.fetchGardenerScreenshot).toHaveBeenCalledWith('rep-gui', 0, 0)
+
+            // Clicking repair card button opens TaskDetailPanel
+            const repairBtn = screen.getByRole('button', { name: '查看修复卡' })
+            fireEvent.click(repairBtn)
+            expect(await screen.findByRole('dialog', undefined, { timeout: 4000 })).toBeInTheDocument()
+            await waitFor(() => {
+                expect(api.getTask).toHaveBeenCalledWith('t-fix-gui')
+            })
+        } finally {
+            URL.createObjectURL = origCreateObjectUrl
+            URL.revokeObjectURL = origRevokeObjectUrl
+        }
     })
 
     it('surfaces hub-wide admin reports via alert or compact link strip without duplicating full lists in ConsoleDispatchPage', async () => {

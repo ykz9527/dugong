@@ -2429,6 +2429,24 @@ export class ApiClient {
         })
     }
 
+    async fetchGardenerScreenshot(reportId: string, findingIndex: number, shotIndex: number): Promise<Blob> {
+        const headers = new Headers()
+        const authToken = (this.getToken ? this.getToken() : null) ?? this.token
+        if (authToken) {
+            headers.set('authorization', `Bearer ${authToken}`)
+        }
+        const response = await fetch(
+            this.buildUrl(
+                `/api/gardener/reports/${encodeURIComponent(reportId)}/screenshots/${findingIndex}/${shotIndex}`
+            ),
+            { headers }
+        )
+        if (!response.ok) {
+            throw new ApiError(`Failed to fetch gardener screenshot (${response.status})`, response.status)
+        }
+        return await response.blob()
+    }
+
     // --- Personal assistant Weixin channel -----------------------------
 
     async getWeixinBinding(workspaceUserId: string): Promise<WeixinBindingResponse> {

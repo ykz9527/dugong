@@ -4,23 +4,30 @@ import { dirname, join, resolve } from 'node:path'
 import {
     assistantRepoKey,
     type GardenerCheckSummary,
-    type GardenerFinding
+    type GardenerFinding,
+    type GardenerFindingScreenshot
 } from '@hapi/protocol'
 import type { Store } from '../store'
 import { parseAstGrepJson, type AstGrepMatch } from '../sync/taskAutoReviewRules'
 import { collectActiveWorktreeKeys, isFinishedReclaimCandidate, normalizeWorktreePath } from '../sync/taskWorktreeReaper'
+import {
+    runGuiRegressionCheck,
+    type GuiRegressionCheckMeta,
+    type GuiRegressionCheckRunner
+} from './guiRegression'
 
 /**
  * dugong 2.0 F11 deterministic repository hygiene scanner.
  *
- * Runs five zero-token, repeatable checks on a watched repo directory:
- *  1. `ast_grep`    — scans the repo against its `sgconfig.yml` rule set.
- *  2. `docs`        — detects broken relative markdown links in repo guides
- *                     and missing `components:` paths in `docs/verify/references/features/*.md`.
- *  3. `worktrees`   — counts finished tasks in this repo still holding reclaimable worktrees.
- *  4. `lessons`     — surfaces repo-scoped feedback memories ready to harden into rules/skills
- *                     and stale backlog learning cards untouched for >= 7 days.
- *  5. `stale_tasks` — flags active review/blocked cards in this repo idle for >= 7 days.
+ * Runs six zero-token, repeatable checks on a watched repo directory:
+ *  1. `ast_grep`       — scans the repo against its `sgconfig.yml` rule set.
+ *  2. `docs`           — detects broken relative markdown links in repo guides
+ *                        and missing `components:` paths in `docs/verify/references/features/*.md`.
+ *  3. `worktrees`      — counts finished tasks in this repo still holding reclaimable worktrees.
+ *  4. `lessons`        — surfaces repo-scoped feedback memories ready to harden into rules/skills
+ *                        and stale backlog learning cards untouched for >= 7 days.
+ *  5. `stale_tasks`    — flags active review/blocked cards in this repo idle for >= 7 days.
+ *  6. `gui_regression` — runs matching external Playwright regression suite (e.g. cokep-qa) in isolation.
  */
 
 const DAY_MS = 86_400_000
@@ -35,11 +42,17 @@ const GUIDE_CANDIDATES = [
     'docs/dugong-2.0/README.md'
 ] as const
 
-export type RawGardenerFinding = Omit<GardenerFinding, 'trend' | 'spawnedTaskId' | 'spawnedSessionId'>
+export type RawGardenerFinding = Omit<
+    GardenerFinding,
+    'trend' | 'spawnedTaskId' | 'spawnedSessionId' | 'screenshots'
+> & {
+    screenshots?: GardenerFindingScreenshot[]
+}
 
 export type GardenerScanResult = {
     checks: GardenerCheckSummary[]
     findings: RawGardenerFinding[]
+    guiRegressionMeta: GuiRegressionCheckMeta | null
 }
 
 export type AstGrepRunner = (input: {
@@ -242,8 +255,14 @@ export async function scanRepositoryHygiene(input: {
     namespace: string
     workspaceUserId: string
     workdir: string
+    configId?: string
+    dataDir?: string
+    dryRunMode?: boolean
     astGrepBin?: string
     runAstGrep?: AstGrepRunner
+    runGuiRegression?: GuiRegressionCheckRunner
+    guiQaDir?: string | null
+    guiQaEnv?: NodeJS.ProcessEnv
     now?: number
 }): Promise<GardenerScanResult> {
     const now = input.now ?? Date.now()
@@ -415,5 +434,33 @@ export async function scanRepositoryHygiene(input: {
         checks.push({ check: 'stale_tasks', status: 'clean', count: 0, detail: null })
     }
 
-    return { checks, findings }
+    // 6. External zero-LLM GUI regression suite (e.g. cokep-qa)
+    let guiRegressionMeta: GuiRegressionCheckMeta | null = null
+    if (input.runGuiRegression || input.dataDir) {
+        const user = input.store.workspaceUsers.get(input.workspaceUserId, input.namespace)
+        const guiRunner = input.runGuiRegression ?? runGuiRegressionCheck
+        const guiResult = await guiRunner({
+            configId: input.configId ?? 'default',
+            workdir: input.workdir,
+            dataDir: input.dataDir ?? input.workdir,
+            userPaths: user?.paths,
+            tasks: allTasks,
+            now,
+            dryRunMode: input.dryRunMode,
+            qaDir: input.guiQaDir,
+            env: input.guiQaEnv
+        })
+        checks.push(guiResult.summary)
+        findings.push(...guiResult.findings)
+        guiRegressionMeta = guiResult.meta
+    } else {
+        checks.push({
+            check: 'gui_regression',
+            status: 'skipped',
+            count: 0,
+            detail: 'GUI regression report directory not configured'
+        })
+    }
+
+    return { checks, findings, guiRegressionMeta }
 }
