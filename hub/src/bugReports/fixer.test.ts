@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import type { BugReportSeverity } from '@hapi/protocol'
+import { encodeTaskError, type BugReportSeverity } from '@hapi/protocol'
 import { Store, type StoredBugReport } from '../store'
 import { BugFixService, readBugfixConfig, type BugFixServiceDeps } from './fixer'
 import type { BugReportUpdate } from './notify'
@@ -439,7 +439,7 @@ describe('bug fix cards', () => {
 
         // Simulate hub restart orphaning the run + archiving the session, while report was reset to queued.
         const activeRun = store.tasks.getActiveRun(taskId)!
-        store.tasks.finishRun(activeRun.id, { status: 'orphaned', column: 'blocked', error: 'hapi:run.interrupted' })
+        store.tasks.finishRun(activeRun.id, { status: 'orphaned', column: 'blocked', error: encodeTaskError('run.interrupted') })
         const sessionRow = store.sessions.getSession(sessionId)!
         store.sessions.updateSessionMetadata(
             sessionId,

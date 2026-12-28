@@ -6,6 +6,7 @@ import {
     computeWeixinWindowState,
     DEFAULT_UPLOAD_CHUNK_BYTES,
     extractAssistantPlainText,
+    formatTaskErrorText,
     isAssistantAlwaysAskTool,
     isAssistantGrantableTool,
     isObject,
@@ -210,12 +211,26 @@ function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget
     return { type: 'unknown' }
 }
 
+const TASK_RUN_STATUS_ZH: Record<string, string> = {
+    running: '运行中',
+    succeeded: '成功',
+    failed: '失败',
+    canceled: '已取消',
+    orphaned: '被中断',
+    timed_out: '超时'
+}
+
+function formatTaskRunStatusZh(status: string): string {
+    return TASK_RUN_STATUS_ZH[status] ?? status
+}
+
 function buildBlockedAlertBody(task: StoredTask): string {
-    if (task.lastError?.trim()) {
-        return task.lastError.trim().slice(0, 160)
+    const formattedError = formatTaskErrorText(task.lastError, 'zh-CN')
+    if (formattedError) {
+        return formattedError.trim().slice(0, 160)
     }
     if (task.lastRunStatus) {
-        return `最近运行状态：${task.lastRunStatus}`
+        return `最近运行状态：${formatTaskRunStatusZh(task.lastRunStatus)}`
     }
     return '任务执行受阻，需要介入排查'
 }
@@ -1639,7 +1654,8 @@ export class WeixinService {
                 if (blocked.length > 0) {
                     lines.push('', '阻塞任务：')
                     for (const t of blocked.slice(0, 4)) {
-                        lines.push(`• ${t.title}${t.lastError ? `（${t.lastError.slice(0, 60)}）` : ''}`)
+                        const formattedError = formatTaskErrorText(t.lastError, 'zh-CN')
+                        lines.push(`• ${t.title}${formattedError ? `（${formattedError.trim().slice(0, 60)}）` : ''}`)
                     }
                 }
                 if (refs.length > 0) {

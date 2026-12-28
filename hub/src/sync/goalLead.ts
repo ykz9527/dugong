@@ -8,6 +8,7 @@ import {
     TaskIsolationSchema,
     TaskSpawnConfigSchema,
     deriveTaskTitle,
+    formatTaskErrorText,
     isGoalLeadFlavor,
     isOwnedByWorkspaceUser,
     type AgentStateRequest,
@@ -342,11 +343,22 @@ export class GoalLead {
         ].join('\n')
     }
 
+    /**
+     * Only live, non-archived, unfinished cards with an active run occupy
+     * the goal's concurrency slots. Finished (`done`) or archived cards may
+     * keep an idle interactive CLI session connected after their PR merges.
+     */
+    private isCardActivelyRunning(taskId: string, existingTask?: StoredTask | null): boolean {
+        const task = existingTask === undefined ? this.deps.store.tasks.get(taskId) : existingTask
+        if (!task || task.archivedAt !== null || task.column === 'done') return false
+        return this.deps.store.tasks.getActiveRun(task.id) !== null
+    }
+
     /** What the lead must not lose: sent with every message the hub writes to it. */
     context(goal: StoredTaskGoal): string {
         const fresh = this.deps.store.taskGoals.get(goal.id) ?? goal
         const brief = fresh.brief
-        const running = fresh.taskIds.filter((id) => this.deps.store.tasks.getActiveRun(id) !== null).length
+        const running = fresh.taskIds.filter((id) => this.isCardActivelyRunning(id)).length
         const lines = [
             '<goal-context>',
             `goal id: ${fresh.id} · status: ${fresh.status} · grant: ${grantName(fresh.grantLevel)}`,
@@ -442,11 +454,12 @@ export class GoalLead {
             review: review ? [review.outcome ?? null, review.majors ?? null] : null,
             deploy: run ? [run.id, run.status] : null
         })
+        const formattedError = formatTaskErrorText(task.lastError, 'zh-CN')
         const parts = [
             `卡「${task.title}」(${task.id})：${task.column}`,
             working ? '还在跑' : ownerPrompts > 0 ? `等负责人批 ${ownerPrompts} 个请求` : '这一轮停了',
             task.lastRunStatus ? `上一轮 ${task.lastRunStatus}` : null,
-            task.lastError ? `错误 ${task.lastError.slice(0, 200)}` : null,
+            formattedError ? `错误 ${formattedError.slice(0, 200)}` : null,
             pull ? `PR #${pull.number} ${pull.state}，CI ${pull.checks ?? 'none'}${pull.mergeState ? `，${pull.mergeState}` : ''}` : null,
             review ? `自审 ${review.outcome ?? '进行中'}${typeof review.majors === 'number' ? `（${review.majors} 个大问题）` : ''}` : null,
             run ? `部署 ${run.status}（${run.id}）` : null,
@@ -613,9 +626,9 @@ export class GoalLead {
                     taskId,
                     title: task.title,
                     column: task.column,
-                    running: store.tasks.getActiveRun(task.id) !== null,
+                    running: this.isCardActivelyRunning(task.id, task),
                     lastRunStatus: task.lastRunStatus,
-                    lastError: task.lastError,
+                    lastError: formatTaskErrorText(task.lastError, 'zh-CN'),
                     sessionId: task.currentSessionId,
                     isolation: task.isolation,
                     workdir: cardWorkingDir(task) ?? task.workdir,
@@ -660,7 +673,7 @@ export class GoalLead {
         if (goal.taskIds.length >= goal.cardBudget) {
             return fail(409, `All ${goal.cardBudget} cards of this goal are used. Ask the owner (goal_ask_owner) whether to allow more.`)
         }
-        const running = goal.taskIds.filter((id) => store.tasks.getActiveRun(id) !== null).length
+        const running = goal.taskIds.filter((id) => this.isCardActivelyRunning(id)).length
         if (running >= TASK_GOAL_MAX_RUNNING) {
             return fail(409, `${running} cards are running, the most at once. Wait for one to stop.`)
         }

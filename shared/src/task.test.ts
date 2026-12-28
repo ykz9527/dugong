@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    LEGACY_TASK_ERROR_PREFIX,
     TASK_COLUMNS,
+    TASK_ERROR_CODES,
+    TASK_ERROR_PREFIX,
     TASK_TITLE_MAX_LENGTH,
+    decodeTaskError,
     deriveTaskTitle,
+    encodeTaskError,
+    formatTaskErrorText,
     TaskSchema,
     TaskPullRequestSchema,
     TaskRunSchema,
@@ -167,5 +173,69 @@ describe('deriveTaskTitle', () => {
     it('hard-clips a single unbroken token rather than collapsing to nothing', () => {
         const title = deriveTaskTitle('x'.repeat(200))
         expect(title).toBe(`${'x'.repeat(TASK_TITLE_MAX_LENGTH)}...`)
+    })
+})
+
+describe('task error encoding, decoding, and formatting', () => {
+    it('encodes with dugong: prefix and decodes both dugong: and legacy hapi: prefixes', () => {
+        expect(TASK_ERROR_PREFIX).toBe('dugong:')
+        expect(LEGACY_TASK_ERROR_PREFIX).toBe('hapi:')
+
+        for (const code of TASK_ERROR_CODES) {
+            const encoded = encodeTaskError(code)
+            expect(encoded).toBe(`dugong:${code}`)
+            expect(decodeTaskError(encoded)).toEqual({ code })
+            expect(decodeTaskError(`${LEGACY_TASK_ERROR_PREFIX}${code}`)).toEqual({ code })
+
+            const withDetail = encodeTaskError(code, 'socket hung up')
+            expect(withDetail).toBe(`dugong:${code}|socket hung up`)
+            expect(decodeTaskError(withDetail)).toEqual({ code, detail: 'socket hung up' })
+            expect(decodeTaskError(`${LEGACY_TASK_ERROR_PREFIX}${code}|socket hung up`)).toEqual({
+                code,
+                detail: 'socket hung up'
+            })
+        }
+    })
+
+    it('returns null from decodeTaskError for unknown codes or non-coded errors', () => {
+        expect(decodeTaskError(null)).toBeNull()
+        expect(decodeTaskError(undefined)).toBeNull()
+        expect(decodeTaskError('')).toBeNull()
+        expect(decodeTaskError('runner offline')).toBeNull()
+        expect(decodeTaskError('dugong:unknown.code')).toBeNull()
+        expect(decodeTaskError('hapi:unknown.code')).toBeNull()
+    })
+
+    it('formats all built-in codes in zh-CN (default) and en without exposing raw prefixes', () => {
+        for (const code of TASK_ERROR_CODES) {
+            const zhFromNew = formatTaskErrorText(encodeTaskError(code))
+            const zhFromLegacy = formatTaskErrorText(`${LEGACY_TASK_ERROR_PREFIX}${code}`)
+            expect(zhFromNew).toBeTruthy()
+            expect(zhFromNew).toBe(zhFromLegacy)
+            expect(zhFromNew).not.toContain('dugong:')
+            expect(zhFromNew).not.toContain('hapi:')
+
+            const zhDetail = formatTaskErrorText(encodeTaskError(code, 'connection reset'), 'zh-CN')
+            expect(zhDetail).toBe(`${zhFromNew}（connection reset）`)
+
+            const enFromNew = formatTaskErrorText(encodeTaskError(code), 'en')
+            const enFromLegacy = formatTaskErrorText(`${LEGACY_TASK_ERROR_PREFIX}${code}`, 'en')
+            expect(enFromNew).toBeTruthy()
+            expect(enFromNew).toBe(enFromLegacy)
+            expect(enFromNew).not.toContain('dugong:')
+            expect(enFromNew).not.toContain('hapi:')
+
+            const enDetail = formatTaskErrorText(`${LEGACY_TASK_ERROR_PREFIX}${code}|connection reset`, 'en')
+            expect(enDetail).toBe(`${enFromNew} (connection reset)`)
+        }
+    })
+
+    it('preserves raw git/agent error output verbatim and returns null for blank inputs', () => {
+        expect(formatTaskErrorText('protected branch hook declined')).toBe('protected branch hook declined')
+        expect(formatTaskErrorText('runner offline', 'en')).toBe('runner offline')
+        expect(formatTaskErrorText(null)).toBeNull()
+        expect(formatTaskErrorText(undefined)).toBeNull()
+        expect(formatTaskErrorText('')).toBeNull()
+        expect(formatTaskErrorText('   ')).toBeNull()
     })
 })

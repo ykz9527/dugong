@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import type { Database } from 'bun:sqlite'
-import type { SyncEvent } from '@hapi/protocol'
+import { encodeTaskError, type SyncEvent } from '@hapi/protocol'
 import { Store } from '../store'
 import type { StoredTask } from '../store'
 import {
@@ -623,7 +623,7 @@ describe('startTask', () => {
         // `blocked` is the error column — this needs looking at, not re-running blindly.
         expect(stored?.column).toBe('blocked')
         expect(stored?.lastRunStatus).toBe('failed')
-        expect(stored?.lastError).toBe('hapi:run.promptUndelivered|session gone')
+        expect(stored?.lastError).toBe(encodeTaskError('run.promptUndelivered', 'session gone'))
         expect(store.tasks.getActiveRun(task.id)).toBeNull()
     })
 
@@ -1190,7 +1190,7 @@ describe('session events', () => {
         const stored = store.tasks.get(task.id)
         expect(stored?.column).toBe('ready')
         expect(stored?.lastRunStatus).toBe('failed')
-        expect(stored?.lastError).toBe('hapi:run.sessionError|error')
+        expect(stored?.lastError).toBe(encodeTaskError('run.sessionError', 'error'))
     })
 
     it('ignores handoff and clear — the session is replaced, the task is not over', async () => {
