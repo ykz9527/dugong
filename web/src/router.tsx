@@ -22,9 +22,7 @@ import { SessionView, loadSessionChat } from '@/components/SessionView'
 import { SidebarHeader } from '@/components/SidebarHeader'
 import { RouteErrorFallback } from '@/components/RouteErrorFallback'
 import { recordClientEvent } from '@/lib/errorRing'
-import { GitHubStarButton, GitHubStarIcon, STAR_INVITE_AFTER_MS, StarInvite, firstUseAt } from '@/components/GitHubStar'
-import { useFue } from '@/lib/use-fue'
-import { FueDot } from '@/components/Fue'
+import { GitHubStarButton, GitHubStarIcon } from '@/components/GitHubStar'
 import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
 import { countAttentionDeployRuns, summarizeAdminBugReports } from '@/components/BugReport/bugReportStatus'
 import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
@@ -234,7 +232,6 @@ function SessionsPage() {
         }
     }, [selectedSessionId])
     const isConsole = pathname === '/console' || pathname.startsWith('/console/')
-    const consoleFue = useFue('console-workspace')
     const focusedSession = useMemo(
         () => focusedSessionId ? sessions.find((session) => session.id === focusedSessionId) ?? null : null,
         [focusedSessionId, sessions]
@@ -284,15 +281,6 @@ function SessionsPage() {
         [sidebarTasks, activeUser?.pilot, pendingBySession]
     )
     const split = useIsSplitLayout()
-    // Clicking either the star button or the invite retires the invite.
-    const starInvite = useFue('github-star-invite')
-    const firstUse = firstUseAt(sidebarTasks)
-    const showStarInvite = starInvite.status !== 'acknowledged'
-        && firstUse !== null
-        && Date.now() - firstUse >= STAR_INVITE_AFTER_MS
-    // Always in the header, not only in the ⋯ menu: a problem is easiest to
-    // report the moment it shows. The dot goes once the form has been opened.
-    const bugReportFue = useFue('bug-report')
     const browseButton = canBrowse ? (
         <button
             type="button"
@@ -307,7 +295,6 @@ function SessionsPage() {
         <button
             type="button"
             onClick={() => {
-                bugReportFue.dismiss()
                 openBugReport({ sessionId: focusedSessionId })
             }}
             className="relative p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors"
@@ -315,7 +302,6 @@ function SessionsPage() {
             aria-label={t('bugReport.title')}
         >
             <BugReportIcon className="h-5 w-5" />
-            {bugReportFue.status !== 'acknowledged' ? <FueDot pulsing /> : null}
         </button>
     )
     // Every conversation starts as a task.
@@ -335,9 +321,8 @@ function SessionsPage() {
             {/* Full pill only with generous width; icon in the mid tier; hidden
                 below 380px (still reachable in Settings -> About) so the core
                 actions and `+` never cross the sidebar divider at 300-379px. */}
-            <GitHubStarButton api={api} onClick={starInvite.dismiss} className="hidden @[450px]/sidebar:flex" />
+            <GitHubStarButton api={api} className="hidden @[450px]/sidebar:flex" />
             <GitHubStarIcon
-                onClick={starInvite.dismiss}
                 className="p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors hidden @[380px]/sidebar:inline-flex @[450px]/sidebar:hidden"
             />
             {/* The phone's list has the floating button instead. */}
@@ -346,7 +331,6 @@ function SessionsPage() {
             <button
                 type="button"
                 onClick={() => {
-                    consoleFue.dismiss()
                     void navigate({ to: adminConsoleAlertCount > 0 ? '/console/reports' : '/console' })
                 }}
                 className="relative p-1 rounded-full text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]"
@@ -362,8 +346,6 @@ function SessionsPage() {
                     >
                         {adminConsoleAlertCount > 99 ? '99+' : adminConsoleAlertCount}
                     </span>
-                ) : consoleFue.status !== 'acknowledged' ? (
-                    <FueDot pulsing />
                 ) : null}
             </button>
             <button
@@ -415,7 +397,6 @@ function SessionsPage() {
                         attentionCount={attentionCount}
                         actions={sidebarActions}
                     />
-                    {showStarInvite ? <StarInvite onDismiss={starInvite.dismiss} /> : null}
                     <TaskSwitcher
                         api={api}
                         selectedSessionId={selectedSessionId}

@@ -28,7 +28,6 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 const POLL_INTERVAL_OPTIONS = [60, 120, 300, 600] as const
@@ -87,19 +86,11 @@ export default function ConsoleTriggersPage() {
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
     const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
-    const triggersFue = useFue('task-triggers')
 
     const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
     const canUseTriggers = isOwner && isPilot && Boolean(workspaceUserId)
-
-    const { status: fueStatus, dismiss: dismissFue } = triggersFue
-    useEffect(() => {
-        if (canUseTriggers && fueStatus !== 'acknowledged') {
-            dismissFue()
-        }
-    }, [canUseTriggers, fueStatus, dismissFue])
 
     const query = useQuery({
         queryKey: queryKeys.taskTriggers(workspaceUserId ?? ''),

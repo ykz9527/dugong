@@ -183,8 +183,8 @@ describe('SettingsTrustPage', () => {
             params: { sessionId: 's-rule-1' }
         }))
 
-        // Visiting directly dismisses the FUE discovery dot.
-        expect(localStorage.getItem('hapi.fue.v1.trust-dashboard')).toBe('1')
+        // Trust dashboard no longer emits a redundant FUE dot or storage entry.
+        expect(localStorage.getItem('hapi.fue.v1.trust-dashboard')).toBeNull()
 
         getTrustSummary.mockResolvedValueOnce(makeSummary({
             window: '7d',

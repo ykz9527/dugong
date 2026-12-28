@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { parseSkillRepoInput, type SkillRepo, type SkillRepoScope, type SyncedSkillEntry } from '@hapi/protocol'
 import { readableError } from '@/api/client'
@@ -12,7 +12,6 @@ import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 const SUPERPOWERS_PRESET_URL = 'obra/superpowers'
@@ -37,15 +36,7 @@ export default function SettingsSkillsPage() {
     const { t } = useTranslation()
     const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
-    const skillsFue = useFue('skill-repos')
     const workspaceUserId = activeUser?.id ?? null
-
-    const { status: fueStatus, dismiss: dismissFue } = skillsFue
-    useEffect(() => {
-        if (fueStatus !== 'acknowledged') {
-            dismissFue()
-        }
-    }, [fueStatus, dismissFue])
 
     const query = useQuery({
         queryKey: queryKeys.skillRepos(workspaceUserId),

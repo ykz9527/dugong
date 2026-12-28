@@ -5,6 +5,7 @@ import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { queryKeys } from '@/lib/query-keys'
 import ConsoleLayout from './layout'
 import ConsoleDispatchPage from './index'
 import ConsoleReportsPage from './reports'
@@ -85,6 +86,16 @@ function makeApi(options: { pilot?: boolean; isAdmin?: boolean; lowDisk?: boolea
             workspaceUsers: [
                 { id: 'u-pilot', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot, createdAt: 1, updatedAt: 1 }
             ]
+        })),
+        getWorkspaceUserPreferences: vi.fn(async (id: string) => ({
+            workspaceUserId: id,
+            preferences: {},
+            updatedAt: 1
+        })),
+        updateWorkspaceUserPreferences: vi.fn(async (id: string, patch: Record<string, unknown>) => ({
+            workspaceUserId: id,
+            preferences: patch,
+            updatedAt: 2
         })),
         getMachines: vi.fn(async () => ({
             machines: [
@@ -473,6 +484,8 @@ describe('console workspace', () => {
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /System/ })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
+        // Mature navigation tabs no longer render pulsing FUE red dots.
+        expect(document.querySelector('.animate-ping')).toBeNull()
 
         fireEvent.click(reportsTab)
         expect(navigate).toHaveBeenCalledWith({ to: '/console/reports' })
@@ -657,7 +670,7 @@ describe('console workspace', () => {
         expect(within(working).getByRole('button', { name: 'Fix failing CI' })).toBeInTheDocument()
     })
 
-    it('filters the waiting list from the charts and shows usage to admins only', async () => {
+    it('defaults charts to collapsed, syncs consoleChartsHidden across devices, and filters the waiting list once expanded', async () => {
         setActiveWorkspaceUserId('u-pilot')
         const api = makeApi()
         const zeros = new Array(28).fill(0)
@@ -674,12 +687,183 @@ describe('console workspace', () => {
         }))
         renderWithProviders(<ConsoleDispatchPage />, { api })
         const waiting = await screen.findByTestId('dispatch-waiting-section')
+        const chartsSection = await screen.findByTestId('dispatch-charts-section')
         expect(await screen.findByText('users: 2')).toBeInTheDocument()
+
+        // Default state is collapsed with a compact summary row and no mounted OverviewCharts.
+        const showBtn = within(chartsSection).getByRole('button', { name: 'Show charts' })
+        expect(showBtn).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByRole('button', { name: 'chart: Claude' })).toBeNull()
+
+        // Expanding updates localStorage and silently persists to workspace user preferences.
+        fireEvent.click(showBtn)
+        expect(localStorage.getItem('dugong.console.chartsHidden')).toBe('0')
+        await waitFor(() => {
+            expect(api.updateWorkspaceUserPreferences).toHaveBeenCalledWith('u-pilot', { consoleChartsHidden: false })
+        })
+
         fireEvent.click(await screen.findByRole('button', { name: 'chart: Claude' }))
         expect(within(waiting).getByText('Fix failing CI')).toBeInTheDocument()
         expect(within(waiting).queryByText('Clean polish PR')).toBeNull()
         fireEvent.click(within(waiting).getByRole('button', { name: 'Clear filter Claude' }))
         expect(within(waiting).getByText('Clean polish PR')).toBeInTheDocument()
+
+        // Collapsing persists `consoleChartsHidden: true`.
+        fireEvent.click(within(chartsSection).getByRole('button', { name: 'Hide charts' }))
+        expect(localStorage.getItem('dugong.console.chartsHidden')).toBe('1')
+        await waitFor(() => {
+            expect(api.updateWorkspaceUserPreferences).toHaveBeenLastCalledWith('u-pilot', { consoleChartsHidden: true })
+        })
+    })
+
+    it('follows server consoleChartsHidden preference on load and on SSE invalidation', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi()
+        const zeros = new Array(28).fill(0)
+        api.getDispatchInsights = vi.fn(async () => ({
+            days: zeros.map((_, index) => `2026-12-${String(index + 1).padStart(2, '0')}`),
+            sessions: [],
+            isAdmin: false,
+            updatedAt: 1
+        }))
+        vi.mocked(api.getWorkspaceUserPreferences).mockResolvedValue({
+            workspaceUserId: 'u-pilot',
+            preferences: { consoleChartsHidden: false },
+            updatedAt: 10
+        })
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <AppContextProvider value={{ api, token: makeToken('default'), baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider><ConsoleDispatchPage /></I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        // Explicit server `false` expands charts even on a clean browser.
+        expect(await screen.findByRole('button', { name: 'chart: Claude' })).toBeInTheDocument()
+
+        // Cross-device update flips `consoleChartsHidden` back to `true`.
+        vi.mocked(api.getWorkspaceUserPreferences).mockResolvedValueOnce({
+            workspaceUserId: 'u-pilot',
+            preferences: { consoleChartsHidden: true },
+            updatedAt: 20
+        })
+        await queryClient.invalidateQueries({ queryKey: queryKeys.workspaceUserPreferences('u-pilot') })
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: 'chart: Claude' })).toBeNull()
+        })
+    })
+
+    it('silently retries transient quota read errors and only surfaces quotaUnknown after 3 consecutive failures, clearing on recovery', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ lowDisk: false })
+        let poll = 0
+        api.getUsageQuotas = vi.fn(async () => {
+            poll += 1
+            if (poll <= 3) {
+                return {
+                    machines: [{
+                        machineId: 'm1',
+                        machineName: '37.1',
+                        supported: true,
+                        fetchedAt: Date.now(),
+                        accounts: [{
+                            agent: 'claude',
+                            available: true,
+                            status: 'error',
+                            buckets: [],
+                            updatedAt: Date.now()
+                        }]
+                    }],
+                    mutedSignIns: [],
+                    updatedAt: Date.now()
+                }
+            }
+            return {
+                machines: [{
+                    machineId: 'm1',
+                    machineName: '37.1',
+                    supported: true,
+                    fetchedAt: Date.now(),
+                    accounts: [{
+                        agent: 'claude',
+                        available: true,
+                        status: 'ok',
+                        buckets: [{ id: 'week', label: 'Weekly', usedPercent: 20, remainingPercent: 80 }],
+                        updatedAt: Date.now()
+                    }]
+                }],
+                mutedSignIns: [],
+                updatedAt: Date.now()
+            }
+        }) as unknown as ApiClient['getUsageQuotas']
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <AppContextProvider value={{ api, token: makeToken('default'), baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider><ConsoleDispatchPage /></I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        // 1st failure: suppressed.
+        await waitFor(() => expect(api.getUsageQuotas).toHaveBeenCalledTimes(1))
+        expect(screen.queryByTestId('dispatch-system-alert')).toBeNull()
+
+        // 2nd failure: still suppressed.
+        await queryClient.refetchQueries({ queryKey: queryKeys.usageQuotas })
+        await waitFor(() => expect(api.getUsageQuotas).toHaveBeenCalledTimes(2))
+        expect(screen.queryByTestId('dispatch-system-alert')).toBeNull()
+
+        // 3rd consecutive failure: gentle quotaUnknown notice surfaces.
+        await queryClient.refetchQueries({ queryKey: queryKeys.usageQuotas })
+        const alert = await screen.findByTestId('dispatch-system-alert')
+        expect(alert.querySelector('[data-alert="quotaUnknown"]')).not.toBeNull()
+
+        // 4th poll recovers: alert disappears and failure tracking resets.
+        await queryClient.refetchQueries({ queryKey: queryKeys.usageQuotas })
+        await waitFor(() => {
+            expect(screen.queryByTestId('dispatch-system-alert')).toBeNull()
+        })
+    })
+
+    it('keeps muted failing quota sign-ins quiet even after 3 consecutive failures in ConsoleDispatchPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ lowDisk: false })
+        api.getUsageQuotas = vi.fn(async () => ({
+            machines: [{
+                machineId: 'm1',
+                machineName: '37.1',
+                supported: true,
+                fetchedAt: Date.now(),
+                accounts: [{
+                    agent: 'claude',
+                    available: true,
+                    status: 'error',
+                    buckets: [],
+                    updatedAt: Date.now()
+                }]
+            }],
+            mutedSignIns: ['m1:claude'],
+            updatedAt: Date.now()
+        })) as unknown as ApiClient['getUsageQuotas']
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <AppContextProvider value={{ api, token: makeToken('default'), baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider><ConsoleDispatchPage /></I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        await waitFor(() => expect(api.getUsageQuotas).toHaveBeenCalledTimes(1))
+        await queryClient.refetchQueries({ queryKey: queryKeys.usageQuotas })
+        await queryClient.refetchQueries({ queryKey: queryKeys.usageQuotas })
+        await waitFor(() => expect(api.getUsageQuotas).toHaveBeenCalledTimes(3))
+        expect(screen.queryByTestId('dispatch-system-alert')).toBeNull()
     })
 
     it('opens TaskDetailPanel for sessionless blocked tasks in ConsoleDispatchPage', async () => {

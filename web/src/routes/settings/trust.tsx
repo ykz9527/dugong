@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { TRUST_WINDOWS, type TrustWindow } from '@hapi/protocol'
@@ -15,7 +15,6 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 function formatPercent(rate: number | null): string {
@@ -33,19 +32,10 @@ export default function SettingsTrustPage() {
     const { t } = useTranslation()
     const navigate = useNavigate()
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
-    const trustFue = useFue('trust-dashboard')
     const [windowRange, setWindowRange] = useState<TrustWindow>('30d')
 
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
-
-    // Dismiss the discovery dot if the user landed on /settings/trust directly.
-    const { status: trustFueStatus, dismiss: dismissTrustFue } = trustFue
-    useEffect(() => {
-        if (isPilot && trustFueStatus !== 'acknowledged') {
-            dismissTrustFue()
-        }
-    }, [isPilot, trustFueStatus, dismissTrustFue])
 
     const query = useQuery({
         queryKey: queryKeys.trustSummary(workspaceUserId ?? '', windowRange),

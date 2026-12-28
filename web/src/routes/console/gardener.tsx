@@ -26,7 +26,6 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 type GardenerFormState = {
@@ -88,17 +87,9 @@ export default function ConsoleGardenerPage() {
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
     const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
-    const gardenerFue = useFue('gardener')
 
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
-
-    const { status: fueStatus, dismiss: dismissFue } = gardenerFue
-    useEffect(() => {
-        if (isPilot && fueStatus !== 'acknowledged') {
-            dismissFue()
-        }
-    }, [isPilot, fueStatus, dismissFue])
 
     const query = useQuery({
         queryKey: queryKeys.gardener(workspaceUserId ?? ''),

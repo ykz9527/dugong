@@ -34,8 +34,24 @@ export type DispatchAlert = {
 
 /** A runner restart drops the connection for a moment. */
 export const OFFLINE_AFTER_MS = 3 * 60 * 1000
+/** Minimum consecutive quota read failures before surfacing a `quotaUnknown` notice. */
+export const QUOTA_UNKNOWN_MIN_FAILURES = 3
+/** Elapsed time (ms) since first read failure after which `quotaUnknown` surfaces. */
+export const QUOTA_UNKNOWN_AFTER_MS = 15 * 60 * 1000
+/** Faster silent retry interval while failing quota readings are still below alert threshold. */
+export const QUOTA_TRANSIENT_RETRY_MS = 60 * 1000
+/** Steady retry interval once failures have surfaced or an account is unauthenticated. */
+export const QUOTA_RETRY_MS = 3 * 60 * 1000
+
 const QUOTA_LOW_REMAINING_PCT = 5
 const BYTES_PER_GIB = 1024 * 1024 * 1024
+
+export type QuotaFailureEntry = {
+    firstFailedAt: number
+    consecutiveFailures: number
+}
+
+export type QuotaFailureMap = ReadonlyMap<string, QuotaFailureEntry>
 
 export type AlertInput = {
     now: number
@@ -43,6 +59,8 @@ export type AlertInput = {
     offline: readonly OfflineMachine[]
     worktrees: MachineWorktreesResponse['summaries']
     quotas: UsageQuotasResponse['machines']
+    /** Consecutive read failures tracked per `signInKey(machineId, agent)` or `machineId`. */
+    quotaFailures?: QuotaFailureMap
     mutedSignIns: ReadonlySet<string>
     schedules: readonly TaskSchedule[]
     tasks: readonly TaskSummary[]
@@ -54,17 +72,92 @@ export type AlertInput = {
     formatLastKnown: (agent: string, left: number, at: number) => string
 }
 
-const QUOTA_RETRY_MS = 3 * 60 * 1000
+/**
+ * Advance per-account / per-machine quota read failure tracking from a fresh
+ * `/api/usage/quotas` snapshot. Any reading that recovers (non-`error`) is
+ * cleared immediately.
+ */
+export function updateQuotaFailures(
+    previous: QuotaFailureMap,
+    machines: UsageQuotasResponse['machines'],
+    now: number
+): Map<string, QuotaFailureEntry> {
+    const next = new Map<string, QuotaFailureEntry>()
+    for (const machine of machines) {
+        for (const account of machine.accounts) {
+            if (account.status !== 'error') continue
+            const key = signInKey(machine.machineId, account.agent)
+            const prior = previous.get(key)
+            next.set(
+                key,
+                prior
+                    ? { firstFailedAt: prior.firstFailedAt, consecutiveFailures: prior.consecutiveFailures + 1 }
+                    : { firstFailedAt: now, consecutiveFailures: 1 }
+            )
+        }
+        if (machine.error && machine.accounts.length === 0) {
+            const prior = previous.get(machine.machineId)
+            next.set(
+                machine.machineId,
+                prior
+                    ? { firstFailedAt: prior.firstFailedAt, consecutiveFailures: prior.consecutiveFailures + 1 }
+                    : { firstFailedAt: now, consecutiveFailures: 1 }
+            )
+        }
+    }
+    return next
+}
 
 /**
- * When to read the quotas again. A failed reading, or a sign-in somebody may be
- * fixing, must not stay on an open page; anything else is not worth starting
- * every agent's CLI for.
+ * Whether a quota read failure has persisted long enough (or repeated enough
+ * times) to warrant surfacing a `quotaUnknown` notice.
  */
-export function quotaRetryInterval(machines: UsageQuotasResponse['machines'], muted: ReadonlySet<string>): number | false {
-    const failing = machines.some((machine) => machine.error || machine.accounts.some((account) =>
-        (account.status === 'error' || account.status === 'unauthenticated') && !muted.has(signInKey(machine.machineId, account.agent))))
-    return failing ? QUOTA_RETRY_MS : false
+export function isQuotaFailureSurfaced(entry: QuotaFailureEntry | undefined, now: number): boolean {
+    if (!entry) return false
+    return entry.consecutiveFailures >= QUOTA_UNKNOWN_MIN_FAILURES
+        || (now - entry.firstFailedAt) >= QUOTA_UNKNOWN_AFTER_MS
+}
+
+/**
+ * When to read the quotas again. Transient read failures retry silently on a
+ * shorter backoff (`QUOTA_TRANSIENT_RETRY_MS`); surfaced failures and
+ * unauthenticated sign-ins keep a steadier `QUOTA_RETRY_MS` cadence.
+ */
+export function quotaRetryInterval(
+    machines: UsageQuotasResponse['machines'],
+    muted: ReadonlySet<string>,
+    quotaFailures?: QuotaFailureMap,
+    now: number = Date.now()
+): number | false {
+    let hasTransientError = false
+    let hasSteadyRetry = false
+
+    for (const machine of machines) {
+        for (const account of machine.accounts) {
+            const key = signInKey(machine.machineId, account.agent)
+            if (muted.has(key)) continue
+            if (account.status === 'error') {
+                if (isQuotaFailureSurfaced(quotaFailures?.get(key), now)) {
+                    hasSteadyRetry = true
+                } else {
+                    hasTransientError = true
+                }
+            } else if (account.status === 'unauthenticated') {
+                hasSteadyRetry = true
+            }
+        }
+        if (machine.error && machine.accounts.length === 0) {
+            if (isQuotaFailureSurfaced(quotaFailures?.get(machine.machineId), now)) {
+                hasSteadyRetry = true
+            } else {
+                hasTransientError = true
+            }
+        }
+    }
+
+    if (hasTransientError) return QUOTA_TRANSIENT_RETRY_MS
+    if (hasSteadyRetry) return QUOTA_RETRY_MS
+    return false
 }
 
 function formatGiB(bytes: number): string {
@@ -104,6 +197,7 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
 
     const low: DispatchAlert[] = []
     const unknown: DispatchAlert[] = []
+    const quotaFailures = input.quotaFailures ?? new Map<string, QuotaFailureEntry>()
     // Machines signed in to one account share its quota: say it once.
     const reported = new Set<string>()
     for (const machine of input.quotas) {
@@ -119,7 +213,7 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
                 signedOut.push(agent)
                 signedOutKeys.push(muteKey)
             }
-            if (account.status === 'error' && !muted) {
+            if (account.status === 'error' && !muted && isQuotaFailureSurfaced(quotaFailures.get(muteKey), input.now)) {
                 const { buckets, updatedAt } = account.lastKnown ?? { buckets: [], updatedAt: 0 }
                 unread.push(buckets.length > 0
                     ? input.formatLastKnown(agent, Math.round(Math.min(...buckets.map((bucket) => bucket.remainingPercent))), updatedAt)
@@ -153,7 +247,12 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
                 action: usage, mutes: signedOutKeys
             })
         }
-        if (unread.length > 0 || (machine.error && machine.accounts.length === 0)) {
+        const machineErrorSurfaced = Boolean(
+            machine.error
+            && machine.accounts.length === 0
+            && isQuotaFailureSurfaced(quotaFailures.get(machine.machineId), input.now)
+        )
+        if (unread.length > 0 || machineErrorSurfaced) {
             unknown.push({
                 id: `quotaUnknown:${machine.machineId}`, kind: 'quotaUnknown', minor: true,
                 message: unread.length > 0

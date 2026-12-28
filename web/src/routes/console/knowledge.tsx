@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { SkillRepo } from '@hapi/protocol'
@@ -13,7 +13,6 @@ import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { formatTaskError } from '@/lib/taskError'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 function formatPercent(rate: number | null | undefined): string {
@@ -32,17 +31,9 @@ export default function ConsoleKnowledgePage() {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
-    const knowledgeFue = useFue('console-knowledge')
 
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
-
-    const { status: fueStatus, dismiss: dismissFue } = knowledgeFue
-    useEffect(() => {
-        if (fueStatus !== 'acknowledged') {
-            dismissFue()
-        }
-    }, [fueStatus, dismissFue])
 
     const [syncingId, setSyncingId] = useState<string | null>(null)
     const [syncError, setSyncError] = useState<string | null>(null)
