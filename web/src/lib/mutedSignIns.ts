@@ -99,17 +99,18 @@ export async function migrateLegacyMutedSignIns(options: {
         return false
     }
 
-    const okKeys = new Set<string>()
+    const healthyKeys = new Set<string>()
     for (const machine of options.quotas.machines) {
         if (!machine.supported || machine.error) continue
         for (const account of machine.accounts) {
-            if (account.status === 'ok') {
-                okKeys.add(signInKey(machine.machineId, account.agent))
+            const hasLowBucket = account.buckets.some((bucket) => bucket.remainingPercent <= 5)
+            if (account.status === 'ok' && !account.spendControlReached && !hasLowBucket) {
+                healthyKeys.add(signInKey(machine.machineId, account.agent))
             }
         }
     }
     const serverMuted = new Set(options.quotas.mutedSignIns ?? [])
-    const keysToSync = legacyKeys.filter((key) => !serverMuted.has(key) && !okKeys.has(key))
+    const keysToSync = legacyKeys.filter((key) => !serverMuted.has(key) && !healthyKeys.has(key))
     if (keysToSync.length === 0) {
         clearLegacyLocalMutedSignIns()
         return false

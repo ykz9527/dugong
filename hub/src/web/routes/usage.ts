@@ -188,19 +188,21 @@ export function createUsageRoutes(
 
         let mutedSignIns = await getMutedSignIns()
         const mutedBeforeRecovery = new Set(mutedSignIns)
-        const okSignInKeys: string[] = []
+        const healthySignInKeys: string[] = []
         for (const machine of machines) {
             if (!machine.supported || machine.error) continue
             for (const account of machine.accounts) {
-                if (account.status === 'ok') {
-                    const key = `${machine.machineId}:${account.agent}`
-                    okSignInKeys.push(key)
-                    options?.onAccountRecovered?.(key)
+                if (account.status !== 'ok') continue
+                const key = `${machine.machineId}:${account.agent}`
+                options?.onAccountRecovered?.(key)
+                const hasLowBucket = account.buckets.some((bucket) => bucket.remainingPercent <= 5)
+                if (!account.spendControlReached && !hasLowBucket) {
+                    healthySignInKeys.push(key)
                 }
             }
         }
 
-        const keysToAutoUnmute = okSignInKeys.filter((key) => mutedBeforeRecovery.has(key))
+        const keysToAutoUnmute = healthySignInKeys.filter((key) => mutedBeforeRecovery.has(key))
         if (keysToAutoUnmute.length > 0) {
             const updated = await mutateMutedSignIns(keysToAutoUnmute, false)
             mutedSignIns = updated.mutedSignIns

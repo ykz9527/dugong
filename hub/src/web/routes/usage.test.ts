@@ -306,39 +306,55 @@ describe('GET /api/usage/summary', () => {
             expect(muteRes.status).toBe(200)
             events.length = 0
 
-            // All three are muted before this poll -> zero alerts fired.
-            // agy is status === 'ok', so it auto-unmutes and notifies recovery.
+            // All three are muted -> zero alerts fired; agy still has low quota (3%) so it MUST stay muted.
             const firstPoll = await app.request('/api/usage/quotas')
             expect(firstPoll.status).toBe(200)
             const firstBody = await firstPoll.json() as UsageQuotasResponse
             expect(alerts).toEqual([])
             expect(recovered).toEqual(['m1:agy'])
-            expect(firstBody.mutedSignIns).toEqual(['m1:claude', 'm1:codex'])
-            expect(await readMutedSignIns(dataDir)).toEqual(['m1:claude', 'm1:codex'])
-            expect(events).toContainEqual({
-                type: 'usage-muted-sign-ins-updated',
-                namespace: 'default',
-                mutedSignIns: ['m1:claude', 'm1:codex']
-            })
+            expect(firstBody.mutedSignIns).toEqual(['m1:agy', 'm1:claude', 'm1:codex'])
+            expect(await readMutedSignIns(dataDir)).toEqual(['m1:agy', 'm1:claude', 'm1:codex'])
+            expect(events).toEqual([])
 
-            // Next poll: claude recovers to ok, codex remains muted, agy is now unmuted with low quota.
+            // Second poll: claude recovers to healthy ok -> auto-unmutes and broadcasts SSE;
+            // agy still has 3% remaining -> remains muted and does NOT trigger onQuotaAlert.
             events.length = 0
             recovered.length = 0
             accounts = [
                 { agent: 'claude', available: true, status: 'ok', buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 10, remainingPercent: 90, resetsAt: null }], updatedAt: 20 },
-                { agent: 'codex', available: true, status: 'error', spendControlReached: true, buckets: [], note: 'limit', updatedAt: 20 },
+                { agent: 'codex', available: true, status: 'ok', spendControlReached: true, buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 10, remainingPercent: 90, resetsAt: null }], updatedAt: 20 },
                 { agent: 'agy', available: true, status: 'ok', buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 97, remainingPercent: 3, resetsAt: null }], updatedAt: 20 }
             ]
 
             const secondPoll = await app.request('/api/usage/quotas')
             const secondBody = await secondPoll.json() as UsageQuotasResponse
-            expect(secondBody.mutedSignIns).toEqual(['m1:codex'])
-            expect(recovered).toEqual(['m1:claude', 'm1:agy'])
+            expect(secondBody.mutedSignIns).toEqual(['m1:agy', 'm1:codex'])
+            expect(await readMutedSignIns(dataDir)).toEqual(['m1:agy', 'm1:codex'])
+            expect(recovered).toEqual(['m1:claude', 'm1:codex', 'm1:agy'])
+            expect(alerts).toEqual([])
+            expect(events).toContainEqual({
+                type: 'usage-muted-sign-ins-updated',
+                namespace: 'default',
+                mutedSignIns: ['m1:agy', 'm1:codex']
+            })
+
+            // Third poll: agy quota resets to 80% -> now healthy, so it auto-unmutes;
+            // claude (already unmuted) now drops to 3% -> fires low-quota alert.
+            events.length = 0
+            accounts = [
+                { agent: 'claude', available: true, status: 'ok', buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 97, remainingPercent: 3, resetsAt: null }], updatedAt: 30 },
+                { agent: 'codex', available: true, status: 'ok', spendControlReached: true, buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 10, remainingPercent: 90, resetsAt: null }], updatedAt: 30 },
+                { agent: 'agy', available: true, status: 'ok', buckets: [{ id: 'weekly', label: 'Weekly', usedPercent: 20, remainingPercent: 80, resetsAt: null }], updatedAt: 30 }
+            ]
+
+            const thirdPoll = await app.request('/api/usage/quotas')
+            const thirdBody = await thirdPoll.json() as UsageQuotasResponse
+            expect(thirdBody.mutedSignIns).toEqual(['m1:codex'])
             expect(alerts).toEqual([{
-                accountKey: 'm1:agy:weekly',
-                title: 'Box-1 · agy 配额不足',
+                accountKey: 'm1:claude:weekly',
+                title: 'Box-1 · claude 配额不足',
                 detail: 'Weekly 剩余 3%',
-                signInKey: 'm1:agy'
+                signInKey: 'm1:claude'
             }])
             expect(events).toContainEqual({
                 type: 'usage-muted-sign-ins-updated',
