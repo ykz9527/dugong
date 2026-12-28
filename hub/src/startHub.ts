@@ -695,6 +695,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     gardenerService = new GardenerService({
         store,
         pilot,
+        dataDir: config.dataDir,
+        dryRunMode,
         pickDefaultMachineId: (namespace) => {
             const engine = syncEngine
             if (!engine) return null
@@ -703,7 +705,39 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
             if (!dryRunMode) weixinService?.onTaskChanged(task)
-        }
+        },
+        notifyGuiRegressionFailure: dryRunMode
+            ? undefined
+            : async (notice) => {
+                const count = notice.newFindings.length
+                const firstTitle = notice.newFindings[0]?.title ?? 'GUI regression failure'
+                const title = `[GUI 回归] ${notice.config.name} 新增 ${count} 项失败`
+                const body = count === 1
+                    ? firstTitle
+                    : `${firstTitle} 等 ${count} 个用例失败`
+                const recipientIds = new Set<string>([notice.config.workspaceUserId])
+                if (notice.maintainer) {
+                    const targetName = notice.maintainer.trim().toLowerCase()
+                    for (const user of store.workspaceUsers.list(notice.config.namespace)) {
+                        if (user.name.trim().toLowerCase() === targetName) {
+                            recipientIds.add(user.id)
+                        }
+                    }
+                }
+                await Promise.all(
+                    Array.from(recipientIds).map((userId) =>
+                        pushService.sendToWorkspaceUser(notice.config.namespace, userId, {
+                            title,
+                            body,
+                            tag: `gardener-gui-${notice.config.id}`,
+                            data: {
+                                type: 'gardener_gui_regression',
+                                url: '/console/gardener'
+                            }
+                        }).catch((error) => console.warn('[gardener] GUI regression push failed:', error))
+                    )
+                )
+            }
     })
     if (!dryRunMode) gardenerService.start()
 

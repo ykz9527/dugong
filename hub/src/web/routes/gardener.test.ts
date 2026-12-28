@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
@@ -179,6 +179,131 @@ describe('gardener routes', () => {
         const afterBody = GardenerDiscoverReposResponseSchema.parse(await afterRes.json())
         expect(afterBody.repos.find((r) => r.workdir === repoOne)?.configured).toBe(true)
         expect(afterBody.repos.find((r) => r.workdir === repoTwo)?.configured).toBe(false)
+        store.close()
+    })
+
+    it('serves authenticated GUI regression screenshots and blocks cross-user access, path traversal, symlinks, and non-images', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-gardener-shot-'))
+        tempDirs.push(root)
+        const dataDir = join(root, 'data')
+        const allowedShotDir = join(dataDir, 'gardener-gui-reports', 'cfg-1', '100', 'dugong', 'artifacts')
+        mkdirSync(allowedShotDir, { recursive: true })
+        const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+        const validShotPath = join(allowedShotDir, 'test-failed-1.png')
+        writeFileSync(validShotPath, pngBytes)
+
+        const nonImagePath = join(allowedShotDir, 'results.json')
+        writeFileSync(nonImagePath, '{}', 'utf8')
+
+        const secretPath = join(root, 'secret.png')
+        writeFileSync(secretPath, pngBytes)
+        const traversalSymlinkPath = join(allowedShotDir, 'escape.png')
+        symlinkSync(secretPath, traversalSymlinkPath)
+
+        const store = new Store(':memory:')
+        const ownerUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: [root] })
+        const otherPilot = store.workspaceUsers.create({ namespace: 'default', name: 'lee', paths: ['/home/lee'] })
+        const nonPilot = store.workspaceUsers.create({ namespace: 'default', name: 'guest', paths: ['/home/guest'] })
+        const pilot = createPilot(store.workspaceUsers, ['kzz', 'lee'])
+
+        const cfg = store.gardener.create({
+            namespace: 'default',
+            workspaceUserId: ownerUser.id,
+            name: 'dugong',
+            workdir: root,
+            spawn: { flavor: 'agy' }
+        })
+        const report = store.gardener.insertReport({
+            configId: cfg.id,
+            namespace: 'default',
+            workdir: root,
+            status: 'ok',
+            summary: '1 finding (+1 new, -0 resolved)',
+            totalFindings: 1,
+            newFindings: 1,
+            resolvedFindings: 0,
+            checks: [{ check: 'gui_regression', status: 'issues', count: 1, detail: 'dugong: 1 failed' }],
+            findings: [{
+                key: 'gui_regression:dugong:M02-01.spec.ts:create-task',
+                check: 'gui_regression',
+                severity: 'error',
+                trend: 'new',
+                title: 'M02-01.spec.ts: create task',
+                detail: 'Expected task row',
+                count: 1,
+                samples: ['M02-01.spec.ts:40'],
+                screenshots: [
+                    { label: 'valid', path: validShotPath },
+                    { label: 'outside-direct', path: secretPath },
+                    { label: 'outside-symlink', path: traversalSymlinkPath },
+                    { label: 'non-image', path: nonImagePath }
+                ],
+                spawnedTaskId: null,
+                spawnedSessionId: null
+            }]
+        })
+
+        let currentAuthUser: AuthUser | null = null
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            if (currentAuthUser) c.set('authUser', currentAuthUser)
+            await next()
+        })
+        app.route('/api', createGardenerRoutes({ store, pilot, dataDir, getService: () => null }))
+
+        // Cross-user member denied (403)
+        currentAuthUser = {
+            id: 'auth-lee',
+            username: 'lee',
+            name: 'lee',
+            role: 'member',
+            pilot: true,
+            namespace: 'default',
+            workspaceUserId: otherPilot.id,
+            mustChangePassword: false
+        }
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/0`)).status).toBe(403)
+
+        // Non-pilot member denied (403)
+        currentAuthUser = {
+            id: 'auth-guest',
+            username: 'guest',
+            name: 'guest',
+            role: 'member',
+            pilot: false,
+            namespace: 'default',
+            workspaceUserId: nonPilot.id,
+            mustChangePassword: false
+        }
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/0`)).status).toBe(403)
+
+        // Owner gets valid PNG (200)
+        currentAuthUser = {
+            id: 'auth-kzz',
+            username: 'kzz',
+            name: 'kzz',
+            role: 'member',
+            pilot: true,
+            namespace: 'default',
+            workspaceUserId: ownerUser.id,
+            mustChangePassword: false
+        }
+        const okRes = await app.request(`/api/gardener/reports/${report.id}/screenshots/0/0`)
+        expect(okRes.status).toBe(200)
+        expect(okRes.headers.get('content-type')).toBe('image/png')
+        expect(okRes.headers.get('x-content-type-options')).toBe('nosniff')
+        expect(Buffer.from(await okRes.arrayBuffer())).toEqual(pngBytes)
+
+        // Path outside allowed report dir blocked (403)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/1`)).status).toBe(403)
+        // Symlink escaping allowed report dir blocked (403)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/2`)).status).toBe(403)
+        // Non-image file blocked (403)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/3`)).status).toBe(403)
+        // Out of bounds index (404)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/9`)).status).toBe(404)
+
         store.close()
     })
 })

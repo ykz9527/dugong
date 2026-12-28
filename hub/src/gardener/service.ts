@@ -1,13 +1,15 @@
-import type {
-    GardenerConfig,
-    GardenerFinding,
-    GardenerReport,
-    GardenerRunResponse,
-    GardenerSpawnCardResponse
+import {
+    assistantRepoKey,
+    type GardenerConfig,
+    type GardenerFinding,
+    type GardenerReport,
+    type GardenerRunResponse,
+    type GardenerSpawnCardResponse
 } from '@hapi/protocol'
 import type { Pilot } from '../pilot'
 import type { Store, StoredTask } from '../store'
 import { toTask } from '../web/routes/tasks'
+import type { GuiRegressionCheckMeta, GuiRegressionCheckRunner } from './guiRegression'
 import { scanRepositoryHygiene, type AstGrepRunner, type RawGardenerFinding } from './scanner'
 
 /**
@@ -15,11 +17,23 @@ import { scanRepositoryHygiene, type AstGrepRunner, type RawGardenerFinding } fr
  *
  * Orchestrates scheduled and on-demand repository hygiene scans, computes
  * week-over-week new/resolved finding deltas against each repo's previous
- * report, and opens focused worktree cleanup cards in `backlog`.
+ * report, auto-links or opens focused GUI regression repair cards when new
+ * regressions appear, and opens focused worktree cleanup cards in `backlog`.
  */
 
 const DAY_MS = 86_400_000
 const DEFAULT_TICK_MS = 60_000
+const GUI_REGRESSION_CARD_PREFIX = '[GUI 回归]'
+
+export type GuiRegressionFailureNotice = {
+    config: GardenerConfig
+    report: GardenerReport
+    newFindings: GardenerFinding[]
+    taskId: string | null
+    reusedExistingTask: boolean
+    target: string | null
+    maintainer: string | null
+}
 
 export function hydrateGardenerReport(store: Store, namespace: string, report: GardenerReport): GardenerReport {
     return {
@@ -52,6 +66,7 @@ export function diffGardenerFindings(
         if (isNew) newFindings += 1
         return {
             ...item,
+            screenshots: item.screenshots ?? [],
             trend: isNew ? 'new' : 'persisting',
             spawnedTaskId: null,
             spawnedSessionId: null
@@ -92,6 +107,153 @@ export function buildGardenerCleanupPrompt(
     return lines.join('\n')
 }
 
+export function buildGuiRegressionFixPrompt(
+    config: GardenerConfig,
+    findings: readonly GardenerFinding[],
+    meta?: GuiRegressionCheckMeta | null
+): string {
+    const lines = [
+        `GUI 回归修复任务：${config.name}（${config.workdir}）。`
+    ]
+    if (meta) {
+        const parts = [`被测对象：${meta.targetName} (${meta.targetId})`]
+        if (meta.repoSlug) parts.push(`仓库：${meta.repoSlug}`)
+        if (meta.maintainer) parts.push(`维护人：${meta.maintainer}`)
+        lines.push(parts.join(' · '))
+    }
+
+    lines.push('', '失败用例与报错摘要：')
+    const screenshotPaths: string[] = []
+    const seenShots = new Set<string>()
+    let reproCommand = meta?.reproCommand ?? null
+
+    for (const finding of findings) {
+        lines.push(`- ${finding.title}`)
+        lines.push(`  - Key: ${finding.key}`)
+        lines.push(`  - 报错摘要：${finding.detail}`)
+        for (const sample of finding.samples.slice(0, 6)) {
+            if (!reproCommand && sample.startsWith('repro: ')) {
+                reproCommand = sample.slice('repro: '.length).trim()
+            }
+            lines.push(`  - ${sample}`)
+        }
+        for (const shot of finding.screenshots ?? []) {
+            if (!seenShots.has(shot.path)) {
+                seenShots.add(shot.path)
+                screenshotPaths.push(`${shot.label}: ${shot.path}`)
+            }
+        }
+    }
+
+    if (screenshotPaths.length > 0) {
+        lines.push('', '失败截图路径：')
+        for (const shotLine of screenshotPaths) {
+            lines.push(`- ${shotLine}`)
+        }
+    }
+
+    if (reproCommand) {
+        lines.push(
+            '',
+            '隔离复现命令（严禁触碰 3006/3008 线上 hub 或覆盖外部回归套件默认 tests/report/）：',
+            '```bash',
+            reproCommand,
+            '```'
+        )
+    }
+
+    lines.push(
+        '',
+        '修复流程：',
+        '1. 查看上方失败用例、报错摘要与失败截图，定位根因（确认是产品回归还是交互契约变化）。',
+        '2. 保持改动聚焦，在独立 worktree 中完成修复并补充必要测试。',
+        '3. 使用隔离的 QA_REPORT_ROOT 复跑回归验证通过，并提交 PR 与 `submit_handoff`。'
+    )
+    return lines.join('\n')
+}
+
+function buildGuiRegressionCardTitle(config: GardenerConfig, findings: readonly GardenerFinding[]): string {
+    if (findings.length === 1) {
+        return `${GUI_REGRESSION_CARD_PREFIX} ${config.name}: ${findings[0].title}`.slice(0, 120)
+    }
+    return `${GUI_REGRESSION_CARD_PREFIX} ${config.name}: ${findings.length} 个失败用例 (${findings[0]?.title ?? 'regression'})`.slice(0, 120)
+}
+
+function isOpenTask(task: StoredTask | null | undefined): task is StoredTask {
+    return Boolean(task && task.archivedAt === null && task.column !== 'done')
+}
+
+function findOpenGuiRegressionTask(
+    store: Store,
+    namespace: string,
+    config: GardenerConfig,
+    previousReport: GardenerReport | null,
+    newGuiFindings: readonly GardenerFinding[]
+): StoredTask | null {
+    const repoKey = assistantRepoKey(config.workdir) || config.workdir
+    const openRepoTasks = store.tasks
+        .list(namespace, { includeArchived: false })
+        .filter((task) => isOpenTask(task) && (assistantRepoKey(task.workdir) || task.workdir) === repoKey)
+    if (openRepoTasks.length === 0) return null
+
+    const openById = new Map(openRepoTasks.map((task) => [task.id, task]))
+    const newKeys = new Set(newGuiFindings.map((f) => f.key))
+
+    // 1. Prefer an open task already linked from the previous report for the same finding or GUI regression check.
+    if (previousReport) {
+        for (const prev of previousReport.findings) {
+            if (!prev.spawnedTaskId || !newKeys.has(prev.key)) continue
+            const candidate = openById.get(prev.spawnedTaskId)
+            if (candidate) return candidate
+        }
+        for (const prev of previousReport.findings) {
+            if (prev.check !== 'gui_regression' || !prev.spawnedTaskId) continue
+            const candidate = openById.get(prev.spawnedTaskId)
+            if (candidate) return candidate
+        }
+    }
+
+    // 2. Match an open task whose prompt explicitly references one of the failing finding keys.
+    for (const task of openRepoTasks) {
+        for (const key of newKeys) {
+            if (task.prompt.includes(key)) return task
+        }
+    }
+
+    // 3. Reuse any open `[GUI 回归]` task for the same repository so repeated scans do not spam cards.
+    const existingGuiCard = openRepoTasks.find((task) => task.title.startsWith(GUI_REGRESSION_CARD_PREFIX))
+    return existingGuiCard ?? null
+}
+
+function carryForwardOpenTaskLinks(
+    store: Store,
+    namespace: string,
+    findings: GardenerFinding[],
+    previousReport: GardenerReport | null
+): GardenerFinding[] {
+    if (!previousReport || findings.length === 0) return findings
+    const prevTaskByKey = new Map<string, string>()
+    for (const prev of previousReport.findings) {
+        if (prev.spawnedTaskId) {
+            prevTaskByKey.set(prev.key, prev.spawnedTaskId)
+        }
+    }
+    if (prevTaskByKey.size === 0) return findings
+
+    return findings.map((finding) => {
+        if (finding.trend !== 'persisting' || finding.spawnedTaskId) return finding
+        const prevTaskId = prevTaskByKey.get(finding.key)
+        if (!prevTaskId) return finding
+        const task = store.tasks.getByNamespace(prevTaskId, namespace)
+        if (!isOpenTask(task)) return finding
+        return {
+            ...finding,
+            spawnedTaskId: task.id,
+            spawnedSessionId: task.currentSessionId
+        }
+    })
+}
+
 function summarizeReport(total: number, added: number, resolved: number): string {
     if (total === 0) {
         return resolved > 0 ? `Clean (-${resolved} resolved)` : 'Clean'
@@ -104,8 +266,14 @@ export type GardenerServiceDeps = {
     pilot: Pilot
     pickDefaultMachineId: (namespace: string) => string | null
     onTaskChanged: (task: StoredTask) => void
+    dataDir?: string
+    dryRunMode?: boolean
     runAstGrep?: AstGrepRunner
     astGrepBin?: string
+    runGuiRegression?: GuiRegressionCheckRunner
+    guiQaDir?: string | null
+    guiQaEnv?: NodeJS.ProcessEnv
+    notifyGuiRegressionFailure?: (notice: GuiRegressionFailureNotice) => Promise<void> | void
     tickMs?: number
     now?: () => number
     log?: (message: string) => void
@@ -179,28 +347,42 @@ export class GardenerService {
 
             let report: GardenerReport
             let runError: string | null = null
+            let guiMeta: GuiRegressionCheckMeta | null = null
             try {
                 const scanned = await scanRepositoryHygiene({
                     store: this.deps.store,
                     namespace,
                     workspaceUserId: config.workspaceUserId,
                     workdir: config.workdir,
+                    configId: config.id,
+                    dataDir: this.deps.dataDir,
+                    dryRunMode: this.deps.dryRunMode,
                     astGrepBin: this.deps.astGrepBin,
                     runAstGrep: this.deps.runAstGrep,
+                    runGuiRegression: this.deps.runGuiRegression,
+                    guiQaDir: this.deps.guiQaDir,
+                    guiQaEnv: this.deps.guiQaEnv,
                     now
                 })
+                guiMeta = scanned.guiRegressionMeta
                 const diffed = diffGardenerFindings(scanned.findings, previous)
+                const linkedFindings = carryForwardOpenTaskLinks(
+                    this.deps.store,
+                    namespace,
+                    diffed.findings,
+                    previous
+                )
                 report = this.deps.store.gardener.insertReport({
                     configId: config.id,
                     namespace,
                     workdir: config.workdir,
                     status: 'ok',
-                    summary: summarizeReport(diffed.findings.length, diffed.newFindings, diffed.resolvedFindings),
-                    totalFindings: diffed.findings.length,
+                    summary: summarizeReport(linkedFindings.length, diffed.newFindings, diffed.resolvedFindings),
+                    totalFindings: linkedFindings.length,
                     newFindings: diffed.newFindings,
                     resolvedFindings: diffed.resolvedFindings,
                     checks: scanned.checks,
-                    findings: diffed.findings,
+                    findings: linkedFindings,
                     createdAt: now
                 })
             } catch (error) {
@@ -226,17 +408,71 @@ export class GardenerService {
             }) ?? config
 
             let autoSpawnedTaskId: string | null = null
+
+            // Quiet by default: only brand-new `gui_regression` failures auto-link/create a repair card and notify.
+            if (runError === null) {
+                const newGuiFindings = report.findings.filter(
+                    (item) => item.check === 'gui_regression' && item.trend === 'new'
+                )
+                if (newGuiFindings.length > 0) {
+                    const existingTask = findOpenGuiRegressionTask(
+                        this.deps.store,
+                        namespace,
+                        updatedConfig,
+                        previous,
+                        newGuiFindings
+                    )
+                    let linkedTaskId: string | null = null
+                    let reusedExistingTask = false
+
+                    if (existingTask) {
+                        reusedExistingTask = true
+                        linkedTaskId = existingTask.id
+                        report = this.linkFindingsToTask(updatedConfig, report, newGuiFindings, existingTask)
+                    } else {
+                        const spawned = this.createCardForFindings(updatedConfig, report, newGuiFindings, guiMeta)
+                        if (spawned) {
+                            autoSpawnedTaskId = spawned.task.id
+                            linkedTaskId = spawned.task.id
+                            report = spawned.report
+                        }
+                    }
+
+                    if (!this.deps.dryRunMode && this.deps.notifyGuiRegressionFailure) {
+                        const hydratedForNotice = hydrateGardenerReport(this.deps.store, namespace, report)
+                        const notifiedFindings = hydratedForNotice.findings.filter(
+                            (item) => item.check === 'gui_regression' && item.trend === 'new'
+                        )
+                        try {
+                            await this.deps.notifyGuiRegressionFailure({
+                                config: updatedConfig,
+                                report: hydratedForNotice,
+                                newFindings: notifiedFindings,
+                                taskId: linkedTaskId,
+                                reusedExistingTask,
+                                target: guiMeta?.targetId ?? null,
+                                maintainer: guiMeta?.maintainer ?? null
+                            })
+                        } catch (error) {
+                            this.deps.log?.(
+                                `[gardener] GUI regression notification failed: ${error instanceof Error ? error.message : String(error)}`
+                            )
+                        }
+                    }
+                }
+            }
+
             if (
                 runError === null
                 && config.autoCreateCards
                 && report.newFindings > 0
                 && (options?.scheduled === true || report.newFindings > 0)
             ) {
-                const newOnly = report.findings.filter((item) => item.trend === 'new')
+                const newOnly = report.findings.filter((item) => item.trend === 'new' && !item.spawnedTaskId)
                 if (newOnly.length > 0) {
-                    const spawned = this.createCardForFindings(updatedConfig, report, newOnly)
+                    const spawned = this.createCardForFindings(updatedConfig, report, newOnly, guiMeta)
                     if (spawned) {
-                        autoSpawnedTaskId = spawned.task.id
+                        autoSpawnedTaskId ??= spawned.task.id
                         report = spawned.report
                     }
                 }
@@ -281,15 +517,37 @@ export class GardenerService {
         return { outcome: 'ok', value: spawned }
     }
 
+    private linkFindingsToTask(
+        config: GardenerConfig,
+        report: GardenerReport,
+        targets: readonly GardenerFinding[],
+        task: StoredTask
+    ): GardenerReport {
+        const targetKeys = new Set(targets.map((item) => item.key))
+        const updatedFindings = report.findings.map((item) =>
+            targetKeys.has(item.key)
+                ? { ...item, spawnedTaskId: task.id, spawnedSessionId: task.currentSessionId }
+                : item
+        )
+        return this.deps.store.gardener.updateReportFindings(report.id, config.namespace, updatedFindings)
+            ?? { ...report, findings: updatedFindings }
+    }
+
     private createCardForFindings(
         config: GardenerConfig,
         report: GardenerReport,
-        targets: readonly GardenerFinding[]
+        targets: readonly GardenerFinding[],
+        guiMeta?: GuiRegressionCheckMeta | null
     ): GardenerSpawnCardResponse | null {
-        const title = targets.length === 1
-            ? `[Gardener] ${config.name}: ${targets[0].title}`.slice(0, 120)
-            : `[Gardener] ${config.name}: ${targets.length} hygiene item(s)`.slice(0, 120)
-        const prompt = buildGardenerCleanupPrompt(config, targets)
+        const isGuiOnly = targets.length > 0 && targets.every((item) => item.check === 'gui_regression')
+        const title = isGuiOnly
+            ? buildGuiRegressionCardTitle(config, targets)
+            : targets.length === 1
+                ? `[Gardener] ${config.name}: ${targets[0].title}`.slice(0, 120)
+                : `[Gardener] ${config.name}: ${targets.length} hygiene item(s)`.slice(0, 120)
+        const prompt = isGuiOnly
+            ? buildGuiRegressionFixPrompt(config, targets, guiMeta)
+            : buildGardenerCleanupPrompt(config, targets)
         const machineId = config.machineId ?? this.deps.pickDefaultMachineId(config.namespace)
 
         const created = this.deps.store.tasks.create({
@@ -305,14 +563,7 @@ export class GardenerService {
         const task = toTask(created)
         if (!task) return null
 
-        const targetKeys = new Set(targets.map((item) => item.key))
-        const updatedFindings = report.findings.map((item) =>
-            targetKeys.has(item.key)
-                ? { ...item, spawnedTaskId: created.id, spawnedSessionId: created.currentSessionId }
-                : item
-        )
-        const updatedReport = this.deps.store.gardener.updateReportFindings(report.id, config.namespace, updatedFindings)
-            ?? { ...report, findings: updatedFindings }
+        const updatedReport = this.linkFindingsToTask(config, report, targets, created)
 
         this.deps.onTaskChanged(created)
         return {

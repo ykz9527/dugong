@@ -607,6 +607,7 @@ export function createWebApp(options: {
     app.route('/api', createGardenerRoutes({
         store: options.store,
         pilot: activePilot,
+        dataDir: configuration.dataDir,
         getService: options.getGardenerService ?? (() => null),
         getSyncEngine: options.getSyncEngine
     }))

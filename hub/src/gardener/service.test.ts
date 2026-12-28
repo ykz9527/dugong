@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createPilot } from '../pilot'
 import { Store, type StoredTask } from '../store'
-import { GardenerService } from './service'
+import type { GuiRegressionCheckOutcome } from './guiRegression'
+import { GardenerService, type GuiRegressionFailureNotice } from './service'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -179,6 +180,165 @@ describe('GardenerService', () => {
         const second = await service.runScan(cfg.id, 'default', { scheduled: true })
         expect(second!.autoSpawnedTaskId).toBeNull()
         expect(changedTasks).toHaveLength(1)
+        store.close()
+    })
+
+    it('stays silent on clean gui_regression, auto-creates repair card + notifies only on new failures, reuses open cards, and respects dryRunMode', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-gardener-gui-svc-'))
+        tempDirs.push(root)
+        const repoDir = join(root, 'cokep-platform')
+        mkdirSync(repoDir, { recursive: true })
+        writeFileSync(join(repoDir, 'README.md'), '# cokep-platform\n', 'utf8')
+
+        const store = new Store(':memory:')
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: [root] })
+        const pilot = createPilot(store.workspaceUsers, ['kzz'])
+        const changedTasks: StoredTask[] = []
+        const notices: GuiRegressionFailureNotice[] = []
+
+        const shotPath = join(root, 'data', 'gardener-gui-reports', 'cfg', '1', 'cokep', 'artifacts', 'fail.png')
+        const reproCmd = 'cd /qa && QA_REPORT_ROOT=/tmp/isolated npm run regression -- cokep'
+        let currentOutcome: GuiRegressionCheckOutcome = {
+            summary: { check: 'gui_regression', status: 'clean', count: 0, detail: 'cokep: 49 passed' },
+            findings: [],
+            meta: {
+                targetId: 'cokep',
+                targetName: 'cokep 平台',
+                repoSlug: 'ykz9527-cokep/cokep-platform',
+                maintainer: '段思成',
+                qaDir: '/qa',
+                reportRoot: '/tmp/isolated',
+                reproCommand: reproCmd
+            }
+        }
+
+        const service = new GardenerService({
+            store,
+            pilot,
+            dataDir: join(root, 'data'),
+            pickDefaultMachineId: () => 'box-1',
+            onTaskChanged: (task) => changedTasks.push(task),
+            runGuiRegression: async () => currentOutcome,
+            notifyGuiRegressionFailure: (notice) => {
+                notices.push(notice)
+            }
+        })
+
+        const cfg = store.gardener.create({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            name: 'cokep-platform',
+            workdir: repoDir,
+            spawn: { flavor: 'agy' },
+            autoCreateCards: false
+        })
+
+        // 1. All-green scan: completely quiet (no task, no notification).
+        const cleanScan = await service.runScan(cfg.id, 'default')
+        expect(cleanScan!.report.totalFindings).toBe(0)
+        expect(cleanScan!.autoSpawnedTaskId).toBeNull()
+        expect(changedTasks).toHaveLength(0)
+        expect(notices).toHaveLength(0)
+
+        // 2. First regression failure (`trend === 'new'`): auto-creates one focused `[GUI 回归]` backlog card & notifies once.
+        currentOutcome = {
+            ...currentOutcome,
+            summary: { check: 'gui_regression', status: 'issues', count: 1, detail: 'cokep: 1 failed, 48 passed' },
+            findings: [{
+                key: 'gui_regression:cokep:M01-01.spec.ts:home-counts',
+                check: 'gui_regression',
+                severity: 'error',
+                title: 'M01-01.spec.ts: 首页运行摘要计数',
+                detail: 'Expected "131 个结点" but received "0 个结点"',
+                count: 1,
+                samples: ['M01-01.spec.ts:67', `repro: ${reproCmd}`],
+                screenshots: [{ label: 'screenshot', path: shotPath }]
+            }]
+        }
+        const failScan1 = await service.runScan(cfg.id, 'default')
+        expect(failScan1!.report.newFindings).toBe(1)
+        expect(failScan1!.autoSpawnedTaskId).toBeTruthy()
+        expect(changedTasks).toHaveLength(1)
+        const repairTask = changedTasks[0]!
+        expect(repairTask.column).toBe('backlog')
+        expect(repairTask.title).toContain('[GUI 回归]')
+        expect(repairTask.title).toContain('cokep-platform')
+        expect(repairTask.prompt).toContain('M01-01.spec.ts: 首页运行摘要计数')
+        expect(repairTask.prompt).toContain(shotPath)
+        expect(repairTask.prompt).toContain(reproCmd)
+        expect(failScan1!.report.findings[0]?.spawnedTaskId).toBe(repairTask.id)
+        expect(notices).toHaveLength(1)
+        expect(notices[0]?.taskId).toBe(repairTask.id)
+        expect(notices[0]?.reusedExistingTask).toBe(false)
+        expect(notices[0]?.maintainer).toBe('段思成')
+
+        // 3. Same failure persists (`trend === 'persisting'`): no new card, no repeat notification, keeps open task link.
+        const persistScan = await service.runScan(cfg.id, 'default')
+        expect(persistScan!.report.newFindings).toBe(0)
+        expect(persistScan!.autoSpawnedTaskId).toBeNull()
+        expect(persistScan!.report.findings[0]?.trend).toBe('persisting')
+        expect(persistScan!.report.findings[0]?.spawnedTaskId).toBe(repairTask.id)
+        expect(changedTasks).toHaveLength(1)
+        expect(notices).toHaveLength(1)
+
+        // 4. Another new GUI failure appears while the first `[GUI 回归]` card is still open: reuses existing card, notifies once.
+        currentOutcome = {
+            ...currentOutcome,
+            summary: { check: 'gui_regression', status: 'issues', count: 2, detail: 'cokep: 2 failed, 47 passed' },
+            findings: [
+                ...currentOutcome.findings,
+                {
+                    key: 'gui_regression:cokep:M02-01.spec.ts:glossary-search',
+                    check: 'gui_regression',
+                    severity: 'error',
+                    title: 'M02-01.spec.ts: 术语表搜索',
+                    detail: 'Locator timeout waiting for search result',
+                    count: 1,
+                    samples: ['M02-01.spec.ts:28', `repro: ${reproCmd}`],
+                    screenshots: []
+                }
+            ]
+        }
+        const failScan2 = await service.runScan(cfg.id, 'default')
+        expect(failScan2!.report.newFindings).toBe(1)
+        expect(failScan2!.autoSpawnedTaskId).toBeNull()
+        expect(changedTasks).toHaveLength(1)
+        expect(
+            failScan2!.report.findings.find((f) => f.key === 'gui_regression:cokep:M02-01.spec.ts:glossary-search')?.spawnedTaskId
+        ).toBe(repairTask.id)
+        expect(notices).toHaveLength(2)
+        expect(notices[1]?.reusedExistingTask).toBe(true)
+        expect(notices[1]?.taskId).toBe(repairTask.id)
+
+        // 5. All recovered: resolved count increments, stays completely silent.
+        currentOutcome = {
+            ...currentOutcome,
+            summary: { check: 'gui_regression', status: 'clean', count: 0, detail: 'cokep: 49 passed' },
+            findings: []
+        }
+        const recoveredScan = await service.runScan(cfg.id, 'default')
+        expect(recoveredScan!.report.totalFindings).toBe(0)
+        expect(recoveredScan!.report.resolvedFindings).toBe(2)
+        expect(notices).toHaveLength(2)
+        expect(changedTasks).toHaveLength(1)
+
+        // 6. Dry-run service does not send external notifications.
+        const dryNotices: GuiRegressionFailureNotice[] = []
+        const dryService = new GardenerService({
+            store,
+            pilot,
+            dataDir: join(root, 'data'),
+            dryRunMode: true,
+            pickDefaultMachineId: () => 'box-1',
+            onTaskChanged: () => {},
+            notifyGuiRegressionFailure: (notice) => {
+                dryNotices.push(notice)
+            }
+        })
+        const dryScan = await dryService.runScan(cfg.id, 'default')
+        expect(dryScan!.report.checks.find((c) => c.check === 'gui_regression')?.status).toBe('skipped')
+        expect(dryNotices).toHaveLength(0)
+
         store.close()
     })
 })

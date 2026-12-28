@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useLocation, useNavigate } from '@tanstack/react-router'
 import {
@@ -13,7 +13,7 @@ import {
     type GardenerFinding,
     type GardenerReport
 } from '@hapi/protocol'
-import { readableError } from '@/api/client'
+import { readableError, type ApiClient } from '@/api/client'
 import {
     ArrowRightIcon,
     SettingsPageContent,
@@ -22,6 +22,7 @@ import {
     settingsPillClass,
     settingsRowClass
 } from '@/components/settings/SettingsPrimitives'
+import { useTaskLifecycle } from '@/components/Tasks/useTaskLifecycle'
 import { Button } from '@/components/ui/button'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useTasks } from '@/hooks/queries/useTasks'
@@ -30,6 +31,82 @@ import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
+
+const TaskDetailPanel = lazy(() =>
+    import('@/components/Tasks/TaskDetailPanel').then((m) => ({ default: m.TaskDetailPanel }))
+)
+
+function GardenerScreenshotThumb(props: {
+    api: ApiClient | null
+    reportId: string
+    findingIndex: number
+    shotIndex: number
+    label: string
+    openTitle: string
+}) {
+    const [url, setUrl] = useState<string | null>(null)
+    const [failed, setFailed] = useState(false)
+
+    useEffect(() => {
+        if (!props.api || typeof props.api.fetchGardenerScreenshot !== 'function') {
+            setFailed(true)
+            return
+        }
+        let objectUrl: string | null = null
+        let cancelled = false
+        setFailed(false)
+        props.api.fetchGardenerScreenshot(props.reportId, props.findingIndex, props.shotIndex)
+            .then((blob) => {
+                if (cancelled) return
+                objectUrl = URL.createObjectURL(blob)
+                setUrl(objectUrl)
+            })
+            .catch(() => {
+                if (!cancelled) setFailed(true)
+            })
+        return () => {
+            cancelled = true
+            if (objectUrl) URL.revokeObjectURL(objectUrl)
+        }
+    }, [props.api, props.reportId, props.findingIndex, props.shotIndex])
+
+    if (failed) {
+        return (
+            <span className="inline-flex items-center border border-[var(--app-border)] px-2 py-0.5 font-mono text-[10px] text-[var(--app-hint)]">
+                {props.label}
+            </span>
+        )
+    }
+
+    if (!url) {
+        return (
+            <span
+                aria-hidden="true"
+                className="block h-16 w-28 border border-[var(--app-border)] bg-[var(--app-subtle-bg)]"
+            />
+        )
+    }
+
+    return (
+        <a
+            href={url}
+            target="_blank"
+            rel="noopener noreferrer"
+            title={props.openTitle}
+            data-testid="gardener-screenshot-thumb"
+            className="group relative block h-16 w-28 shrink-0 overflow-hidden border border-[var(--app-border)] bg-[var(--app-subtle-bg)] transition-colors hover:border-[var(--app-fg)]"
+        >
+            <img
+                src={url}
+                alt={props.label}
+                className="h-full w-full object-cover object-top transition-opacity group-hover:opacity-85"
+            />
+            <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-black/70 px-1.5 py-0.5 font-mono text-[10px] leading-tight text-white">
+                {props.label}
+            </span>
+        </a>
+    )
+}
 
 type GardenerFormState = {
     workdir: string
@@ -139,6 +216,8 @@ export default function ConsoleGardenerPage() {
     const [formError, setFormError] = useState<string | null>(null)
     const [busyKey, setBusyKey] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
+    const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
+    const lifecycle = useTaskLifecycle(api)
 
     const configs = query.data?.configs ?? []
     const reports = query.data?.reports ?? []
@@ -613,7 +692,16 @@ export default function ConsoleGardenerPage() {
                             const report = reportByConfigId.get(config.id) ?? null
                             const running = busyKey === `run:${config.id}`
                             const unspawnedCount = report ? report.findings.filter((f) => !f.spawnedTaskId).length : 0
-                            const hasErrors = Boolean(report?.findings.some((f) => f.severity === 'error'))
+                            const hasErrors = Boolean(
+                                report?.findings.some((f) => f.severity === 'error')
+                                || report?.checks.some((c) => c.status === 'error')
+                            )
+                            const visibleChecks = report
+                                ? report.checks.filter((chk) => !(chk.check === 'gui_regression' && chk.status === 'skipped'))
+                                : []
+                            const guiErrorCheck = report?.checks.find(
+                                (chk) => chk.check === 'gui_regression' && chk.status === 'error' && chk.detail
+                            ) ?? null
                             return (
                                 <div key={config.id} className={`flex flex-col gap-3 ${settingsRowClass}`}>
                                     <div className="flex flex-wrap items-start justify-between gap-2">
@@ -692,19 +780,43 @@ export default function ConsoleGardenerPage() {
                                                             resolved: report.resolvedFindings
                                                         })}
                                                     </span>
-                                                    {report.checks.map((chk) => (
-                                                        <span
-                                                            key={chk.check}
-                                                            className={`rounded-full border px-2 py-0 text-[10px] leading-4 ${
-                                                                chk.status === 'issues'
-                                                                    ? 'border-[var(--app-fg)] text-[var(--app-fg)]'
-                                                                    : 'border-[var(--app-border)] text-[var(--app-hint)]'
-                                                            }`}
-                                                        >
-                                                            {t(`console.gardener.check.${chk.check}`)}
-                                                            {chk.status === 'issues' ? ` ${chk.count}` : chk.status === 'clean' ? ' ✓' : ' —'}
-                                                        </span>
-                                                    ))}
+                                                    {visibleChecks.map((chk) => {
+                                                        const isGuiAttention = chk.check === 'gui_regression'
+                                                            && (chk.status === 'issues' || chk.status === 'error')
+                                                        const isError = chk.status === 'error'
+                                                        const pillStyle = isGuiAttention || isError
+                                                            ? 'border-[var(--app-accent)] font-semibold text-[var(--app-accent)]'
+                                                            : chk.status === 'issues'
+                                                                ? 'border-[var(--app-fg)] text-[var(--app-fg)]'
+                                                                : 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                                        const suffix = chk.status === 'issues'
+                                                            ? ` ${chk.count}`
+                                                            : chk.status === 'clean'
+                                                                ? ' ✓'
+                                                                : chk.status === 'error'
+                                                                    ? ` ${t('console.gardener.checkError')}`
+                                                                    : ' —'
+                                                        return (
+                                                            <span
+                                                                key={chk.check}
+                                                                data-check={chk.check}
+                                                                data-status={chk.status}
+                                                                title={chk.detail ?? undefined}
+                                                                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0 text-[10px] leading-4 ${pillStyle}`}
+                                                            >
+                                                                {isGuiAttention ? (
+                                                                    <span
+                                                                        aria-hidden="true"
+                                                                        className="h-1.5 w-1.5 rounded-full bg-[var(--app-accent)]"
+                                                                    />
+                                                                ) : null}
+                                                                <span>
+                                                                    {t(`console.gardener.check.${chk.check}`)}
+                                                                    {suffix}
+                                                                </span>
+                                                            </span>
+                                                        )
+                                                    })}
                                                 </div>
                                                 {unspawnedCount >= 2 ? (
                                                     <button
@@ -718,10 +830,18 @@ export default function ConsoleGardenerPage() {
                                                 ) : null}
                                             </div>
 
+                                            {guiErrorCheck?.detail ? (
+                                                <div role="alert" className="text-[12px] text-[var(--app-accent)]">
+                                                    {t('console.gardener.check.gui_regression')}: {guiErrorCheck.detail}
+                                                </div>
+                                            ) : null}
+
                                             {report.findings.length > 0 ? (
                                                 <div className="flex flex-col divide-y divide-[var(--app-rule)]">
-                                                    {report.findings.map((finding) => {
+                                                    {report.findings.map((finding, findingIndex) => {
                                                         const spawning = busyKey === `spawn:${report.id}:${finding.key}`
+                                                        const isGuiFinding = finding.check === 'gui_regression'
+                                                        const shots = finding.screenshots ?? []
                                                         return (
                                                             <div key={finding.key} className="flex flex-wrap items-start justify-between gap-2 py-2 first:pt-1 last:pb-0">
                                                                 <div className="min-w-0 flex-1">
@@ -733,19 +853,40 @@ export default function ConsoleGardenerPage() {
                                                                         }`}>
                                                                             {t(`console.gardener.trend.${finding.trend}`)}
                                                                         </span>
+                                                                        {isGuiFinding ? (
+                                                                            <span className="inline-flex items-center gap-1 rounded-full border border-[var(--app-fg)] px-1.5 py-0 text-[10px] font-semibold leading-4 text-[var(--app-fg)]">
+                                                                                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-[var(--app-accent)]" />
+                                                                                {t('console.gardener.check.gui_regression')}
+                                                                            </span>
+                                                                        ) : null}
                                                                         <span className="text-[14px] text-[var(--app-fg)]">
                                                                             {localizeFindingTitle(finding, t)}
                                                                         </span>
                                                                     </div>
-                                                                    <div className="mt-0.5 text-[12px] leading-snug text-[var(--app-hint)]">
+                                                                    <div className={`mt-0.5 text-[12px] leading-snug ${isGuiFinding ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
                                                                         {finding.detail}
                                                                     </div>
                                                                     {finding.samples.length > 0 ? (
                                                                         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--app-hint)]">
                                                                             {finding.samples.slice(0, 4).map((sample) => (
-                                                                                <span key={sample} className="max-w-full truncate">
+                                                                                <span key={sample} className="max-w-full truncate" title={sample}>
                                                                                     {sample}
                                                                                 </span>
+                                                                            ))}
+                                                                        </div>
+                                                                    ) : null}
+                                                                    {shots.length > 0 ? (
+                                                                        <div className="mt-2 flex flex-wrap gap-2">
+                                                                            {shots.map((shot, shotIndex) => (
+                                                                                <GardenerScreenshotThumb
+                                                                                    key={`${shot.path}-${shotIndex}`}
+                                                                                    api={api}
+                                                                                    reportId={report.id}
+                                                                                    findingIndex={findingIndex}
+                                                                                    shotIndex={shotIndex}
+                                                                                    label={shot.label}
+                                                                                    openTitle={t('console.gardener.openScreenshot')}
+                                                                                />
                                                                             ))}
                                                                         </div>
                                                                     ) : null}
@@ -759,15 +900,28 @@ export default function ConsoleGardenerPage() {
                                                                                 params: { sessionId: finding.spawnedSessionId as string },
                                                                                 ...PRESERVE_SESSION_SIDEBAR_SCROLL
                                                                             })}
-                                                                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--app-fg)] hover:border-[var(--app-fg)]"
+                                                                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--app-fg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-fg)] hover:bg-[var(--app-fg)] hover:text-[var(--app-bg)]"
                                                                         >
-                                                                            <span>{t('console.inbox.openSession')}</span>
+                                                                            <span>
+                                                                                {isGuiFinding
+                                                                                    ? t('console.gardener.openRepairCard')
+                                                                                    : t('console.inbox.openSession')}
+                                                                            </span>
                                                                             <ArrowRightIcon className="h-3 w-3" />
                                                                         </button>
                                                                     ) : finding.spawnedTaskId ? (
-                                                                        <span className="rounded-full border border-[var(--app-fg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-fg)]">
-                                                                            {t('console.gardener.cardCreated')}
-                                                                        </span>
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => setDetailTaskId(finding.spawnedTaskId)}
+                                                                            className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-[var(--app-fg)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--app-fg)] hover:bg-[var(--app-fg)] hover:text-[var(--app-bg)]"
+                                                                        >
+                                                                            <span>
+                                                                                {isGuiFinding
+                                                                                    ? t('console.gardener.openRepairCard')
+                                                                                    : t('console.gardener.viewCard')}
+                                                                            </span>
+                                                                            <ArrowRightIcon className="h-3 w-3" />
+                                                                        </button>
                                                                     ) : (
                                                                         <button
                                                                             type="button"
@@ -791,6 +945,18 @@ export default function ConsoleGardenerPage() {
                         })
                     )}
                 </SettingsSection>
+            ) : null}
+
+            {detailTaskId ? (
+                <Suspense fallback={null}>
+                    <TaskDetailPanel
+                        api={api}
+                        taskId={detailTaskId}
+                        lifecycle={lifecycle}
+                        onClose={() => setDetailTaskId(null)}
+                        onNavigate={() => setDetailTaskId(null)}
+                    />
+                </Suspense>
             ) : null}
         </SettingsPageContent>
     )

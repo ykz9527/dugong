@@ -14,7 +14,7 @@ import { TaskSchema, TaskSpawnConfigSchema } from './task'
 export const GARDENER_CADENCE_OPTIONS = [1, 7, 14] as const
 export const GARDENER_DEFAULT_CADENCE_DAYS = 7
 
-export const GARDENER_CHECK_KINDS = ['ast_grep', 'docs', 'worktrees', 'lessons', 'stale_tasks'] as const
+export const GARDENER_CHECK_KINDS = ['ast_grep', 'docs', 'worktrees', 'lessons', 'stale_tasks', 'gui_regression'] as const
 export type GardenerCheckKind = typeof GARDENER_CHECK_KINDS[number]
 export const GardenerCheckKindSchema = z.enum(GARDENER_CHECK_KINDS)
 
@@ -30,6 +30,12 @@ export const GARDENER_TRENDS = ['new', 'persisting'] as const
 export type GardenerTrend = typeof GARDENER_TRENDS[number]
 export const GardenerTrendSchema = z.enum(GARDENER_TRENDS)
 
+export const GardenerFindingScreenshotSchema = z.object({
+    label: z.string(),
+    path: z.string()
+})
+export type GardenerFindingScreenshot = z.infer<typeof GardenerFindingScreenshotSchema>
+
 export const GardenerFindingSchema = z.object({
     key: z.string().min(1),
     check: GardenerCheckKindSchema,
@@ -39,6 +45,7 @@ export const GardenerFindingSchema = z.object({
     detail: z.string(),
     count: z.number().int().nonnegative(),
     samples: z.array(z.string()).default([]),
+    screenshots: z.array(GardenerFindingScreenshotSchema).default([]),
     spawnedTaskId: z.string().nullable().default(null),
     spawnedSessionId: z.string().nullable().default(null)
 })
