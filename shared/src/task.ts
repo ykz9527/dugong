@@ -455,9 +455,13 @@ export function deriveTaskTitle(prompt: string): string {
  * the operator verbatim — translating it would destroy the evidence — so the
  * hub's own messages are tagged instead, and only tagged ones get localised.
  *
- * Wire shape: `hapi:<code>` or `hapi:<code>|<detail>`.
+ * Wire shape: `dugong:<code>` or `dugong:<code>|<detail>`.
+ * Legacy rows stored with the `'hapi:'` prefix are still decoded seamlessly.
  */
-export const TASK_ERROR_PREFIX = 'hapi:'
+export const TASK_ERROR_PREFIX = 'dugong:'
+export const LEGACY_TASK_ERROR_PREFIX = 'hapi:'
+
+const TASK_ERROR_PREFIXES = [TASK_ERROR_PREFIX, LEGACY_TASK_ERROR_PREFIX] as const
 
 export const TASK_ERROR_CODES = [
     /** The hub restarted while the run was in flight. */
@@ -473,6 +477,24 @@ export const TASK_ERROR_CODES = [
 ] as const
 
 export type TaskErrorCode = typeof TASK_ERROR_CODES[number]
+export type TaskErrorLocale = 'zh-CN' | 'en'
+
+const TASK_ERROR_MESSAGES: Record<TaskErrorLocale, Record<TaskErrorCode, string>> = {
+    'zh-CN': {
+        'run.interrupted': '运行被中断：运行期间 hub 重启',
+        'run.sessionDeleted': '运行会话已被删除',
+        'run.promptUndelivered': '智能体已启动，但未收到任务',
+        'run.sessionError': '会话以错误结束',
+        'run.timedOut': '定时运行超过时间上限，已自动停止'
+    },
+    en: {
+        'run.interrupted': 'Run interrupted: the hub restarted during the run',
+        'run.sessionDeleted': 'The session this run was using was deleted',
+        'run.promptUndelivered': 'The agent started but never received the task',
+        'run.sessionError': 'The session ended with an error',
+        'run.timedOut': 'Scheduled run exceeded its time limit and was stopped'
+    }
+}
 
 export function encodeTaskError(code: TaskErrorCode, detail?: string): string {
     return detail ? `${TASK_ERROR_PREFIX}${code}|${detail}` : `${TASK_ERROR_PREFIX}${code}`
@@ -480,13 +502,37 @@ export function encodeTaskError(code: TaskErrorCode, detail?: string): string {
 
 /** Null for anything the hub did not author — display those unchanged. */
 export function decodeTaskError(raw: string | null | undefined): { code: TaskErrorCode; detail?: string } | null {
-    if (!raw || !raw.startsWith(TASK_ERROR_PREFIX)) return null
-    const body = raw.slice(TASK_ERROR_PREFIX.length)
+    if (!raw) return null
+    const prefix = TASK_ERROR_PREFIXES.find((candidate) => raw.startsWith(candidate))
+    if (!prefix) return null
+    const body = raw.slice(prefix.length)
     const separator = body.indexOf('|')
     const code = (separator === -1 ? body : body.slice(0, separator)) as TaskErrorCode
     if (!(TASK_ERROR_CODES as readonly string[]).includes(code)) return null
     const detail = separator === -1 ? undefined : body.slice(separator + 1)
     return detail ? { code, detail } : { code }
+}
+
+/**
+ * Format a `Task.lastError` / `TaskRun.error` string into human-readable text.
+ *
+ * Built-in hub error codes (`dugong:` and legacy `'hapi:'`) are localised in
+ * the requested locale, preserving any attached detail. Non-coded raw output
+ * (e.g. git or agent errors) is returned verbatim so debugging evidence is not lost.
+ */
+export function formatTaskErrorText(
+    raw: string | null | undefined,
+    locale: TaskErrorLocale = 'zh-CN'
+): string | null {
+    if (!raw) return null
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    const decoded = decodeTaskError(trimmed)
+    if (!decoded) return raw
+    const messages = TASK_ERROR_MESSAGES[locale] ?? TASK_ERROR_MESSAGES['zh-CN']
+    const message = messages[decoded.code]
+    if (!decoded.detail) return message
+    return locale === 'en' ? `${message} (${decoded.detail})` : `${message}（${decoded.detail}）`
 }
 
 export function isTaskColumn(value: string | null | undefined): value is TaskColumn {

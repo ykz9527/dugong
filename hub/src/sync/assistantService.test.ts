@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test'
+import { encodeTaskError, formatTaskErrorText } from '@hapi/protocol'
 import { Store } from '../store'
 import { AssistantService, PINNED_MACHINE_OFFLINE, type AssistantServiceDeps } from './assistantService'
 import type { Session } from './syncEngine'
@@ -293,5 +294,27 @@ describe('AssistantService', () => {
 
         expect(service.findSessionId('default', kaiId)).toBe('s-folded')
         expect(store.assistant.getSessionId(kaiId, 'default')).toBe('s-folded')
+    })
+
+    it('formats coded task errors into human-readable text in taskContext', async () => {
+        const newCodeTask = makeTask('/home/kai/repo')
+        const run1 = store.tasks.startRun({ taskId: newCodeTask.id, namespace: 'default', origin: 'user' })
+        if (run1.outcome !== 'started') throw new Error('run1 not started')
+        store.tasks.finishRun(run1.run.id, { status: 'orphaned', column: 'blocked', error: encodeTaskError('run.interrupted') })
+
+        await service.send({ namespace: 'default', workspaceUserId: kaiId, text: 'why blocked?', contextTaskId: newCodeTask.id })
+        const ctx1 = sent[0]?.[1].taskContext ?? ''
+        expect(ctx1).toContain(`last error: ${formatTaskErrorText(encodeTaskError('run.interrupted'), 'zh-CN')}`)
+        expect(ctx1).not.toContain('dugong:')
+
+        const legacyCodeTask = makeTask('/home/kai/repo')
+        const run2 = store.tasks.startRun({ taskId: legacyCodeTask.id, namespace: 'default', origin: 'user' })
+        if (run2.outcome !== 'started') throw new Error('run2 not started')
+        store.tasks.finishRun(run2.run.id, { status: 'failed', column: 'blocked', error: 'hapi:run.sessionError|exit 1' })
+
+        await service.send({ namespace: 'default', workspaceUserId: kaiId, text: 'and this one?', contextTaskId: legacyCodeTask.id })
+        const ctx2 = sent[1]?.[1].taskContext ?? ''
+        expect(ctx2).toContain(`last error: ${formatTaskErrorText('hapi:run.sessionError|exit 1', 'zh-CN')}`)
+        expect(ctx2).not.toContain('hapi:')
     })
 })

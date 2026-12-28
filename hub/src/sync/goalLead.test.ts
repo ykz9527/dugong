@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GOAL_EVENT_MARKER, TASK_GOAL_DAILY_WAKES, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
+import { GOAL_EVENT_MARKER, TASK_GOAL_DAILY_WAKES, encodeTaskError, formatTaskErrorText, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { goalWakeDay } from '../store/taskGoalStore'
 import { GoalLead, cardWorkingDir, detectMachineGitRepo, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
@@ -515,5 +515,98 @@ describe('GoalLead', () => {
         expect(await detectMachineGitRepo(disabledList, async (paths) => ({ [paths[0]]: false }), '/work/plain')).toBe(false)
         expect(await detectMachineGitRepo(disabledList, async (paths) => ({ [paths[0]]: true }), '/work/repo')).toBe(true)
         expect(await detectMachineGitRepo(disabledList, async () => { throw new Error('offline') }, '/work/plain')).toBeNull()
+    })
+
+    it('does not count done or archived cards with lingering active runs against TASK_GOAL_MAX_RUNNING', async () => {
+        const ctx = setup()
+        let goal = await confirmedGoal(ctx)
+        const openedIds: string[] = []
+        for (let i = 0; i < 3; i += 1) {
+            const card = await ctx.lead.createCard(goal, { title: `Card ${i + 1}`, prompt: 'p' })
+            expect(card.ok).toBe(true)
+            if (!card.ok) return
+            openedIds.push(card.value.taskId)
+            goal = ctx.store.taskGoals.get(goal.id)!
+        }
+
+        // All 3 unfinished cards are actively running -> 4th card is strictly blocked.
+        const blocked = await ctx.lead.createCard(goal, { title: 'Card 4 blocked', prompt: 'p' })
+        expect(blocked.ok).toBe(false)
+        if (!blocked.ok) {
+            expect(blocked.status).toBe(409)
+            expect(blocked.error).toContain('3 cards are running')
+        }
+        expect(ctx.lead.context(goal)).toContain('3 running')
+        expect(ctx.lead.describe(goal).cards.filter((c) => 'running' in c && c.running)).toHaveLength(3)
+
+        // Move 2 cards to `done` and archive the 3rd WITHOUT closing their active runs
+        // (simulating idle interactive CLI sessions that stay connected after PR merge).
+        ctx.store.tasks.move(openedIds[0], 'default', 'done')
+        ctx.store.tasks.move(openedIds[1], 'default', 'done')
+        ctx.store.tasks.archive(openedIds[2], 'default')
+        for (const id of openedIds) {
+            expect(ctx.store.tasks.getActiveRun(id)).not.toBeNull()
+        }
+
+        goal = ctx.store.taskGoals.get(goal.id)!
+        expect(ctx.lead.context(goal)).toContain('0 running')
+        const described = ctx.lead.describe(goal)
+        expect(described.cards.every((c) => 'running' in c && c.running === false)).toBe(true)
+
+        // Opening new cards succeeds again until 3 unfinished active cards are running.
+        for (let i = 4; i <= 6; i += 1) {
+            const next = await ctx.lead.createCard(goal, { title: `Card ${i}`, prompt: 'p' })
+            expect(next.ok).toBe(true)
+            goal = ctx.store.taskGoals.get(goal.id)!
+        }
+        expect(ctx.lead.context(goal)).toContain('3 running')
+        const seventh = await ctx.lead.createCard(goal, { title: 'Card 7 blocked', prompt: 'p' })
+        expect(seventh.ok).toBe(false)
+        if (!seventh.ok) {
+            expect(seventh.status).toBe(409)
+            expect(seventh.error).toContain('3 cards are running')
+        }
+        ctx.lead.stop()
+    })
+
+    it('formats coded task errors in card events and goal descriptions without leaking internal prefixes', async () => {
+        const ctx = setup()
+        let goal = await confirmedGoal(ctx)
+        const cardA = await ctx.lead.createCard(goal, { title: 'New prefix card', prompt: 'p' })
+        const cardB = await ctx.lead.createCard(ctx.store.taskGoals.get(goal.id)!, { title: 'Legacy prefix card', prompt: 'p' })
+        const cardC = await ctx.lead.createCard(ctx.store.taskGoals.get(goal.id)!, { title: 'Raw error card', prompt: 'p' })
+        if (!cardA.ok || !cardB.ok || !cardC.ok) throw new Error('failed to open cards')
+
+        const settle = (taskId: string, error: string) => {
+            const task = ctx.store.tasks.get(taskId)!
+            const session = ctx.sessions.get(task.currentSessionId!)!
+            session.thinking = false
+            const run = ctx.store.tasks.getActiveRun(taskId)!
+            ctx.store.tasks.finishRun(run.id, { status: 'failed', column: 'blocked', error })
+            ctx.lead.onTaskChanged(ctx.store.tasks.get(taskId)!)
+        }
+
+        settle(cardA.value.taskId, encodeTaskError('run.interrupted'))
+        settle(cardB.value.taskId, 'hapi:run.promptUndelivered|socket hung up')
+        settle(cardC.value.taskId, 'protected branch hook declined')
+
+        const events = ctx.store.taskGoals.listEvents(goal.id).map((e) => e.text)
+        expect(events).toHaveLength(3)
+        expect(events[0]).toContain(formatTaskErrorText(encodeTaskError('run.interrupted'), 'zh-CN')!)
+        expect(events[0]).not.toContain('dugong:')
+        expect(events[1]).toContain(formatTaskErrorText('hapi:run.promptUndelivered|socket hung up', 'zh-CN')!)
+        expect(events[1]).not.toContain('hapi:')
+        expect(events[2]).toContain('protected branch hook declined')
+
+        goal = ctx.store.taskGoals.get(goal.id)!
+        const described = ctx.lead.describe(goal)
+        const byId = new Map(described.cards.map((c) => [c.taskId, c]))
+        const descA = byId.get(cardA.value.taskId)
+        const descB = byId.get(cardB.value.taskId)
+        const descC = byId.get(cardC.value.taskId)
+        expect(descA && 'lastError' in descA ? descA.lastError : null).toBe(formatTaskErrorText(encodeTaskError('run.interrupted'), 'zh-CN'))
+        expect(descB && 'lastError' in descB ? descB.lastError : null).toBe(formatTaskErrorText('hapi:run.promptUndelivered|socket hung up', 'zh-CN'))
+        expect(descC && 'lastError' in descC ? descC.lastError : null).toBe('protected branch hook declined')
+        ctx.lead.stop()
     })
 })

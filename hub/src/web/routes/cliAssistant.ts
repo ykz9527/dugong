@@ -5,6 +5,7 @@ import {
     AssistantToolQuestionAddSchema,
     MoveTaskRequestSchema,
     assistantRepoKey,
+    formatTaskErrorText,
     isAssistantMemoryInContext,
     isOwnedByWorkspaceUser,
     toAssistantToolId,
@@ -291,7 +292,16 @@ export function createCliAssistantRoutes(options: {
         if (caller instanceof Response) return caller
         const task = requireOwnTask(c, caller, c.req.param('id') ?? '')
         if (task instanceof Response) return task
-        return c.json({ task, runs: store.tasks.listRuns(task.id, RUN_LIMIT) })
+        return c.json({
+            task: {
+                ...task,
+                lastError: formatTaskErrorText(task.lastError, 'zh-CN')
+            },
+            runs: store.tasks.listRuns(task.id, RUN_LIMIT).map((run) => ({
+                ...run,
+                error: formatTaskErrorText(run.error, 'zh-CN')
+            }))
+        })
     })
 
     app.post('/assistant/tools/tasks/:id/move', async (c) => {
@@ -305,7 +315,12 @@ export function createCliAssistantRoutes(options: {
         const moved = store.tasks.move(task.id, caller.session.namespace, parsed.data.column)
         if (!moved) return c.json({ error: 'Task not found' }, 404)
         publish(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
-        return c.json({ task: moved })
+        return c.json({
+            task: {
+                ...moved,
+                lastError: formatTaskErrorText(moved.lastError, 'zh-CN')
+            }
+        })
     })
 
     app.post('/assistant/tools/tasks/:id/start', async (c) => {

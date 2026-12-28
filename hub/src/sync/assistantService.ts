@@ -4,6 +4,7 @@ import {
     ASSISTANT_ANSWER_MARKER,
     assistantRepoKey,
     DEFAULT_ASSISTANT_AGENT,
+    formatTaskErrorText,
     isAssistantMemoryInContext,
     isOwnedByWorkspaceUser,
     neutraliseTaskContextTags,
@@ -377,6 +378,7 @@ function formatTask(task: StoredTask, index: string): string {
 }
 
 function formatTaskText(task: StoredTask, prompt: string, index: string): string {
+    const formattedError = formatTaskErrorText(task.lastError, 'zh-CN')
     const facts = [
         `task id: ${task.id}`,
         task.currentSessionId ? `session: ${task.currentSessionId}` : 'session: none (never started)',
@@ -384,7 +386,7 @@ function formatTaskText(task: StoredTask, prompt: string, index: string): string
         `repo: ${task.workdir}`,
         task.worktreePath ? `worktree: ${task.worktreePath}` : null,
         task.lastRunStatus ? `last run: ${task.lastRunStatus}` : null,
-        task.lastError ? `last error: ${task.lastError}` : null
+        formattedError ? `last error: ${formattedError}` : null
     ].filter(Boolean).join(' · ')
     return [
         `The person is looking at task "${task.title}" (column: ${task.column}).`,

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from 'bun:test'
+import { encodeTaskError } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { TaskOrchestrator, type OrchestratorSession } from './taskOrchestrator'
 import { SCHEDULE_IDLE_SETTLE_MS, TaskScheduler } from './taskScheduler'
@@ -310,7 +311,7 @@ describe('run supervision', () => {
         clock += HOUR + 1000
         await scheduler.tick()
 
-        expect(store.tasks.getRun(run.id)).toMatchObject({ status: 'timed_out', error: 'hapi:run.timedOut' })
+        expect(store.tasks.getRun(run.id)).toMatchObject({ status: 'timed_out', error: encodeTaskError('run.timedOut') })
         expect(removed).toEqual([])
     })
 

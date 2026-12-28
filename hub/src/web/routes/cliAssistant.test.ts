@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test'
+import { encodeTaskError, formatTaskErrorText } from '@hapi/protocol'
 import { Hono } from 'hono'
 import { createConfiguration } from '../../configuration'
 import { Store } from '../../store'
@@ -179,6 +180,32 @@ describe('task assistant tool routes', () => {
         store.assistant.addGrant(kaiId, 'mcp__dugong__ping_peer')
         expect(await check('mcp__dugong__ping_peer')).toBe(true)
         expect(await check('ping_peer')).toBe(true)
+    })
+
+    it('formats coded task and run errors returned by assistant task tool routes', async () => {
+        const task = makeTask('/home/kai/repo')
+        const r1 = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user' })
+        if (r1.outcome !== 'started') throw new Error('r1 not started')
+        store.tasks.finishRun(r1.run.id, { status: 'orphaned', column: 'blocked', error: 'hapi:run.interrupted' })
+        const r2 = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user' })
+        if (r2.outcome !== 'started') throw new Error('r2 not started')
+        store.tasks.finishRun(r2.run.id, { status: 'failed', column: 'blocked', error: encodeTaskError('run.promptUndelivered', 'timeout') })
+
+        const res = await app.request(`/cli/assistant/tools/tasks/${task.id}?sessionId=assistant`, { headers })
+        expect(res.status).toBe(200)
+        const body = await res.json() as {
+            task: { lastError: string | null }
+            runs: Array<{ id: string; error: string | null }>
+        }
+        expect(body.task.lastError).toBe(formatTaskErrorText(encodeTaskError('run.promptUndelivered', 'timeout'), 'zh-CN'))
+        expect(body.task.lastError).not.toContain('dugong:')
+        const errors = body.runs.map((run) => run.error)
+        expect(errors).toContain(formatTaskErrorText('hapi:run.interrupted', 'zh-CN'))
+        expect(errors).toContain(formatTaskErrorText(encodeTaskError('run.promptUndelivered', 'timeout'), 'zh-CN'))
+        for (const err of errors) {
+            expect(err ?? '').not.toContain('hapi:')
+            expect(err ?? '').not.toContain('dugong:')
+        }
     })
 })
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import type { SyncEvent, TaskPullRequest } from '@hapi/protocol'
+import { encodeTaskError, formatTaskErrorText, type SyncEvent, type TaskPullRequest } from '@hapi/protocol'
 import { formatWeixinDayKey, Store } from '../store'
 import type { AssistantService } from '../sync/assistantService'
 import type { Session, SyncEngine } from '../sync/syncEngine'
@@ -1386,5 +1386,67 @@ describe('WeixinService end-to-end flows', () => {
         })
         expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
         expect(h.sentMessages.some((m) => m.text.includes('登录失效'))).toBe(false)
+    })
+
+    it('formats coded task errors in blocked alerts and /status without leaking hapi:/dugong: prefixes', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai
+        const h = setupHarness({ now: () => fixedNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-err-fmt@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-err-fmt',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-err-fmt', fixedNow)
+
+        const makeBlockedTask = (title: string, error: string | null, status: 'orphaned' | 'failed' = 'failed') => {
+            const task = h.store.tasks.create({
+                namespace: 'default',
+                title,
+                prompt: 'fix',
+                workdir: '/work/alice/app',
+                column: 'ready',
+                spawn: {}
+            })
+            const run = h.store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user' })
+            if (run.outcome !== 'started') throw new Error('run not started')
+            h.service.onTaskChanged(h.store.tasks.get(task.id)!)
+            const settled = h.store.tasks.finishRun(run.run.id, { status, column: 'blocked', error })
+            if (settled.outcome !== 'finished' || !settled.task) throw new Error('run not finished')
+            h.service.onTaskChanged(settled.task)
+            return settled.task
+        }
+
+        makeBlockedTask('服务重启中断卡', encodeTaskError('run.interrupted'), 'orphaned')
+        makeBlockedTask('旧前缀指令未达卡', 'hapi:run.promptUndelivered|socket hung up', 'failed')
+        makeBlockedTask('原始报错卡', 'protected branch hook declined', 'failed')
+        makeBlockedTask('无详情状态卡', null, 'orphaned')
+
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+        const alertText = h.sentMessages[0].text
+        expect(alertText).toContain(formatTaskErrorText(encodeTaskError('run.interrupted'), 'zh-CN')!)
+        expect(alertText).toContain(formatTaskErrorText('hapi:run.promptUndelivered|socket hung up', 'zh-CN')!)
+        expect(alertText).toContain('protected branch hook declined')
+        expect(alertText).toContain('最近运行状态：被中断')
+        expect(alertText).not.toContain('hapi:')
+        expect(alertText).not.toContain('dugong:')
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-err-status',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/status' } }]
+        })
+        const statusText = h.sentMessages.at(-1)?.text ?? ''
+        expect(statusText).toContain('阻塞任务：')
+        expect(statusText).toContain(formatTaskErrorText(encodeTaskError('run.interrupted'), 'zh-CN')!)
+        expect(statusText).toContain(formatTaskErrorText('hapi:run.promptUndelivered|socket hung up', 'zh-CN')!)
+        expect(statusText).toContain('protected branch hook declined')
+        expect(statusText).not.toContain('hapi:')
+        expect(statusText).not.toContain('dugong:')
     })
 })

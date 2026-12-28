@@ -12,6 +12,7 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
+import { formatTaskError } from '@/lib/taskError'
 import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -280,7 +281,7 @@ export default function ConsoleKnowledgePage() {
                                             ) : null}
                                             {entry.status === 'failed' && entry.lastError ? (
                                                 <div className="mt-1 truncate text-[12px] text-[var(--app-accent)]">
-                                                    {entry.lastError}
+                                                    {formatTaskError(entry.lastError, t)}
                                                 </div>
                                             ) : null}
                                         </div>
