@@ -141,33 +141,45 @@ describe('TaskDetail', () => {
         const panel = await openDetail()
 
         expect(panel.getAttribute('data-view')).toBe('quick')
-        expect(within(panel).getByTestId('task-kind-task')).toBeTruthy()
-        expect(within(panel).getByTestId('task-kind-conversation')).toBeTruthy()
-        expect(within(panel).getByLabelText('Status')).toBeTruthy()
+        // Quick card shows lifecycle ruler, branch summary, and live permissions.
+        const quickStep = within(panel).getByRole('listitem', { current: 'step' })
+        expect(within(quickStep).getByText('Running')).toBeTruthy()
+        expect(within(quickStep).getByText('Blocked')).toBeTruthy()
+        expect(within(panel).getByText('hapi-0821-abcd')).toBeTruthy()
         expect(within(panel).getByLabelText('Permissions')).toBeTruthy()
-        // Technical details stay folded until expanded.
+        // Low-frequency controls (kind switch, 6-column move) and technical details stay folded until expanded.
+        expect(within(panel).queryByTestId('task-kind-task')).toBeNull()
+        expect(within(panel).queryByTestId('task-kind-conversation')).toBeNull()
+        expect(within(panel).queryByLabelText('Status')).toBeNull()
         expect(within(panel).queryByText('Fix the parser, carefully.')).toBeNull()
         expect(within(panel).queryByText('/srv/repo-worktrees/0821-abcd')).toBeNull()
         expect(within(panel).queryByText('Run history')).toBeNull()
 
         fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
         expect(panel.getAttribute('data-view')).toBe('full')
+        expect(within(panel).getByTestId('task-kind-task')).toBeTruthy()
+        expect(within(panel).getByTestId('task-kind-conversation')).toBeTruthy()
+        expect(within(panel).getByLabelText('Status')).toBeTruthy()
         expect(within(panel).getByText('Fix the parser, carefully.')).toBeTruthy()
         expect(within(panel).getByText('/srv/repo-worktrees/0821-abcd')).toBeTruthy()
 
         fireEvent.click(within(panel).getByTestId('task-detail-back-quick'))
         expect(panel.getAttribute('data-view')).toBe('quick')
+        expect(within(panel).queryByTestId('task-kind-task')).toBeNull()
+        expect(within(panel).queryByLabelText('Status')).toBeNull()
         expect(within(panel).queryByText('/srv/repo-worktrees/0821-abcd')).toBeNull()
     })
 
-    it('switches task kind directly from the quick card', async () => {
+    it('switches task kind inside the expanded technical drawer', async () => {
         const updated = makeTask({ spawn: { flavor: 'claude', kind: 'conversation' } })
         const api = makeApi(makeTask(), {
             updateTask: vi.fn(async () => ({ task: updated }))
         })
         renderPanel(api)
         const panel = await openDetail()
+        expect(within(panel).queryByTestId('task-kind-conversation')).toBeNull()
 
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
         fireEvent.click(within(panel).getByTestId('task-kind-conversation'))
         await waitFor(() => expect(api.updateTask).toHaveBeenCalledWith('task-1', { kind: 'conversation' }))
     })
@@ -332,11 +344,13 @@ describe('TaskDetail', () => {
         await waitFor(() => expect(api.startTask).toHaveBeenCalledWith('task-1'))
     })
 
-    it('moves the task from the panel', async () => {
+    it('moves the task across columns inside the expanded technical drawer', async () => {
         const api = makeApi(makeTask())
         renderPanel(api)
         const panel = await openDetail()
+        expect(within(panel).queryByLabelText('Status')).toBeNull()
 
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
         fireEvent.change(within(panel).getByLabelText('Status'), { target: { value: 'review' } })
         await waitFor(() => expect(api.moveTask).toHaveBeenCalledWith('task-1', 'review'))
     })
