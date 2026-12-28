@@ -9,13 +9,16 @@ import {
     defaultTriggerName,
     isOwnedByWorkspaceUser,
     normalizeTriggerRepoUrl,
+    type DiscoverWorkspaceReposResponse,
     type TaskSpawnConfig,
     type TaskTriggerListResponse
 } from '@hapi/protocol'
 import { isGitHostOwner } from '../../gitHost'
 import type { Pilot } from '../../pilot'
 import type { Store, StoredWorkspaceUser } from '../../store'
+import type { SyncEngine } from '../../sync/syncEngine'
 import { hydrateTriggerEvent, type TaskTriggerService } from '../../sync/taskTriggerService'
+import { discoverWorkspaceRepos, resolveRepoFromWorkdir } from '../../sync/workspaceRepoDiscovery'
 import type { WebAppEnv } from '../middleware/auth'
 import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
@@ -41,8 +44,9 @@ export function createTaskTriggerRoutes(options: {
     pilot: Pilot
     readTokens: () => Promise<Record<string, string> | undefined>
     getService: () => TaskTriggerService | null
+    getSyncEngine?: () => SyncEngine | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, readTokens, getService } = options
+    const { store, pilot, readTokens, getService, getSyncEngine } = options
     const app = new Hono<WebAppEnv>()
 
     const requirePilotUser = (
@@ -93,7 +97,26 @@ export function createTaskTriggerRoutes(options: {
         return c.json(response)
     })
 
-    app.post('/triggers', async (c) => {
+    const handleDiscoverRepos = async (c: Context<WebAppEnv>) => {
+        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        if (ctx instanceof Response) return ctx
+
+        const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
+        const repos = await discoverWorkspaceRepos({
+            userPaths: ctx.user.paths,
+            tasks,
+            namespace: ctx.namespace,
+            syncEngine: getSyncEngine?.() ?? null
+        })
+
+        const response: DiscoverWorkspaceReposResponse = { repos }
+        return c.json(response)
+    }
+
+    app.get('/task-triggers/discover-repos', handleDiscoverRepos)
+    app.get('/triggers/discover-repos', handleDiscoverRepos)
+
+    const handleCreateTrigger = async (c: Context<WebAppEnv>) => {
         const body = await c.req.json().catch(() => null)
         const parsed = TaskTriggerCreateRequestSchema.safeParse(body)
         if (!parsed.success) {
@@ -103,12 +126,29 @@ export function createTaskTriggerRoutes(options: {
         const ctx = requirePilotUser(c, input.workspaceUserId)
         if (ctx instanceof Response) return ctx
 
-        const normalizedRepo = normalizeTriggerRepoUrl(input.repoUrl)
-        if (!normalizedRepo) {
-            return c.json({ error: 'Enter a valid GitHub repository (for example owner/repo or https://github.com/owner/repo)' }, 400)
-        }
         if (!isOwnedByWorkspaceUser([input.workdir], ctx.user.paths)) {
             return c.json({ error: 'Working directory must be inside this workspace user\'s paths' }, 400)
+        }
+
+        const rawRepoUrl = input.repoUrl?.trim() ?? ''
+        let resolvedRepo: { repoUrl: string; displaySlug: string } | null = null
+        if (rawRepoUrl) {
+            const normalizedRepo = normalizeTriggerRepoUrl(rawRepoUrl)
+            if (!normalizedRepo) {
+                return c.json({ error: 'Enter a valid GitHub repository (for example owner/repo or https://github.com/owner/repo)' }, 400)
+            }
+            resolvedRepo = { repoUrl: normalizedRepo.repoUrl, displaySlug: normalizedRepo.displaySlug }
+        } else {
+            const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
+            const discovered = resolveRepoFromWorkdir({
+                workdir: input.workdir,
+                userPaths: ctx.user.paths,
+                tasks
+            })
+            if (!discovered) {
+                return c.json({ error: '无法从该目录自动识别远程仓库地址，请手动填写仓库地址（例如 owner/repo 或 https://github.com/owner/repo）' }, 400)
+            }
+            resolvedRepo = { repoUrl: discovered.repoUrl, displaySlug: discovered.displaySlug }
         }
 
         const label = input.kind === 'github_issue_label'
@@ -118,7 +158,7 @@ export function createTaskTriggerRoutes(options: {
             ? (input.branch?.trim() || TASK_TRIGGER_DEFAULT_BRANCH)
             : null
         const name = input.name?.trim() || defaultTriggerName({
-            repoSlug: normalizedRepo.displaySlug,
+            repoSlug: resolvedRepo.displaySlug,
             kind: input.kind,
             label,
             branch
@@ -129,8 +169,8 @@ export function createTaskTriggerRoutes(options: {
             workspaceUserId: ctx.user.id,
             name,
             kind: input.kind,
-            repoUrl: normalizedRepo.repoUrl,
-            repoSlug: normalizedRepo.displaySlug,
+            repoUrl: resolvedRepo.repoUrl,
+            repoSlug: resolvedRepo.displaySlug,
             label,
             branch,
             workdir: input.workdir,
@@ -144,7 +184,10 @@ export function createTaskTriggerRoutes(options: {
         })
 
         return c.json({ trigger }, 201)
-    })
+    }
+
+    app.post('/triggers', handleCreateTrigger)
+    app.post('/task-triggers', handleCreateTrigger)
 
     app.patch('/triggers/:id', async (c) => {
         const namespace = c.get('namespace')

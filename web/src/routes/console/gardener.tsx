@@ -5,8 +5,11 @@ import {
     CREATABLE_AGENT_FLAVORS,
     GARDENER_CADENCE_OPTIONS,
     GARDENER_DEFAULT_CADENCE_DAYS,
+    defaultGardenerName,
+    normalizeWorkspacePath,
     type AgentFlavor,
     type GardenerConfig,
+    type GardenerDiscoveredRepo,
     type GardenerFinding,
     type GardenerReport
 } from '@hapi/protocol'
@@ -103,6 +106,21 @@ export default function ConsoleGardenerPage() {
         retry: false
     })
 
+    const discoveredQuery = useQuery({
+        queryKey: queryKeys.gardenerDiscoveredRepos(workspaceUserId ?? ''),
+        queryFn: async () => {
+            if (!api || !workspaceUserId) throw new Error('API unavailable')
+            if (typeof api.discoverGardenerRepos !== 'function') {
+                return { repos: [] }
+            }
+            return await api.discoverGardenerRepos(workspaceUserId)
+        },
+        enabled: Boolean(api && isPilot && workspaceUserId),
+        staleTime: 30_000,
+        refetchOnWindowFocus: false,
+        retry: false
+    })
+
     const searchStr = useLocation({ select: (loc) => (loc as { searchStr?: string }).searchStr ?? '' })
     const shouldAutoOpenForm = useMemo(() => {
         const raw = new URLSearchParams(searchStr).get('create')
@@ -110,7 +128,6 @@ export default function ConsoleGardenerPage() {
     }, [searchStr])
 
     const [showForm, setShowForm] = useState(() => shouldAutoOpenForm)
-    const [showAdvanced, setShowAdvanced] = useState(false)
     const [form, setForm] = useState<GardenerFormState>(DEFAULT_FORM)
 
     useEffect(() => {
@@ -118,35 +135,50 @@ export default function ConsoleGardenerPage() {
             setShowForm(true)
         }
     }, [shouldAutoOpenForm])
+
     const [formError, setFormError] = useState<string | null>(null)
     const [busyKey, setBusyKey] = useState<string | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
 
     const configs = query.data?.configs ?? []
     const reports = query.data?.reports ?? []
-    const watchedDirs = useMemo(() => new Set(configs.map((c) => c.workdir)), [configs])
+    const watchedDirs = useMemo(
+        () => new Set(configs.map((c) => normalizeWorkspacePath(c.workdir))),
+        [configs]
+    )
+
+    const unconfiguredRepos = useMemo(
+        () => (discoveredQuery.data?.repos ?? []).filter(
+            (repo) => !repo.configured && !watchedDirs.has(normalizeWorkspacePath(repo.workdir))
+        ),
+        [discoveredQuery.data?.repos, watchedDirs]
+    )
 
     const candidateWorkdirs = useMemo(() => {
         const seen = new Set<string>()
         const list: string[] = []
+        const pushDir = (raw: string | undefined) => {
+            const dir = raw?.trim()
+            if (!dir) return
+            const normalized = normalizeWorkspacePath(dir)
+            if (seen.has(normalized) || watchedDirs.has(normalized)) return
+            seen.add(normalized)
+            list.push(dir)
+        }
+        for (const repo of unconfiguredRepos) {
+            pushDir(repo.workdir)
+            if (list.length >= 6) return list
+        }
         for (const task of tasks) {
-            const dir = task.workdir?.trim()
-            if (dir && !seen.has(dir) && !watchedDirs.has(dir)) {
-                seen.add(dir)
-                list.push(dir)
-            }
+            pushDir(task.workdir)
             if (list.length >= 6) break
         }
         for (const root of activeUser?.paths ?? []) {
-            const dir = root.trim()
-            if (dir && !seen.has(dir) && !watchedDirs.has(dir)) {
-                seen.add(dir)
-                list.push(dir)
-            }
+            pushDir(root)
             if (list.length >= 8) break
         }
         return list
-    }, [tasks, activeUser?.paths, watchedDirs])
+    }, [unconfiguredRepos, tasks, activeUser?.paths, watchedDirs])
 
     const invalidateGardener = async () => {
         if (workspaceUserId) {
@@ -170,7 +202,6 @@ export default function ConsoleGardenerPage() {
         onSuccess: async () => {
             setForm(DEFAULT_FORM)
             setShowForm(false)
-            setShowAdvanced(false)
             setFormError(null)
             await invalidateGardener()
         },
@@ -178,6 +209,28 @@ export default function ConsoleGardenerPage() {
             setFormError(readableError(error))
         }
     })
+
+    const handleQuickEnable = async (repo: GardenerDiscoveredRepo) => {
+        if (!api || !workspaceUserId || busyKey) return
+        setBusyKey(`enable:${repo.workdir}`)
+        setActionError(null)
+        try {
+            await api.createGardenerConfig({
+                workspaceUserId,
+                workdir: repo.workdir,
+                name: defaultGardenerName(repo.workdir),
+                cadenceDays: GARDENER_DEFAULT_CADENCE_DAYS,
+                autoCreateCards: false,
+                spawn: { flavor: 'agy' },
+                machineId: null
+            })
+            await invalidateGardener()
+        } catch (error) {
+            setActionError(readableError(error))
+        } finally {
+            setBusyKey(null)
+        }
+    }
 
     const handleRun = async (config: GardenerConfig) => {
         if (!api || busyKey) return
@@ -257,6 +310,18 @@ export default function ConsoleGardenerPage() {
 
     const reportByConfigId = new Map(reports.map((r) => [r.configId, r]))
     const onlineMachines = machines.filter((m) => m.active)
+    const selectedMachine = onlineMachines.find((m) => m.id === form.machineId)
+    const machineSummary = selectedMachine
+        ? (selectedMachine.metadata?.displayName || selectedMachine.metadata?.host || selectedMachine.id)
+        : t('console.triggers.form.machineAutoShort')
+    const advancedSummary = [
+        t(`console.gardener.cadenceShort.${form.cadenceDays}`),
+        form.autoCreateCards
+            ? t('console.gardener.modeShort.autoBacklog')
+            : t('console.gardener.modeShort.reportOnly'),
+        machineSummary,
+        form.flavor
+    ].join(' · ')
 
     const openCreateForm = () => {
         setForm((prev) => ({
@@ -274,16 +339,63 @@ export default function ConsoleGardenerPage() {
                     {t('console.gardener.intro')}
                 </p>
                 {!showForm ? (
-                    <Button type="button" size="sm" onClick={openCreateForm}>
-                        {t('console.gardener.add')}
+                    <Button
+                        type="button"
+                        size="sm"
+                        variant={unconfiguredRepos.length > 0 ? 'outline' : 'default'}
+                        onClick={openCreateForm}
+                    >
+                        {t('console.gardener.addManual')}
                     </Button>
                 ) : null}
             </div>
+
+            {unconfiguredRepos.length > 0 ? (
+                <div data-testid="gardener-discovered-section">
+                    <SettingsSection title={t('console.gardener.section.discovered', { count: unconfiguredRepos.length })}>
+                        {unconfiguredRepos.map((repo) => {
+                            const enabling = busyKey === `enable:${repo.workdir}`
+                            return (
+                                <div
+                                    key={repo.workdir}
+                                    data-testid="gardener-discovered-row"
+                                    className={`flex flex-wrap items-center justify-between gap-3 ${settingsRowClass}`}
+                                >
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="truncate text-[15px] font-medium text-[var(--app-fg)]">
+                                                {repo.name}
+                                            </span>
+                                            {repo.displaySlug ? (
+                                                <span className="rounded-full border border-[var(--app-border)] px-2 py-0 font-mono text-[10px] leading-4 text-[var(--app-hint)]">
+                                                    {repo.displaySlug}
+                                                </span>
+                                            ) : null}
+                                        </div>
+                                        <div className="mt-0.5 truncate font-mono text-[12px] text-[var(--app-hint)]" title={repo.workdir}>
+                                            {shortPathLabel(repo.workdir)}
+                                        </div>
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        disabled={busyKey !== null}
+                                        onClick={() => void handleQuickEnable(repo)}
+                                    >
+                                        {enabling ? t('console.gardener.enabling') : t('console.gardener.enableNow')}
+                                    </Button>
+                                </div>
+                            )
+                        })}
+                    </SettingsSection>
+                </div>
+            ) : null}
 
             {showForm ? (
                 <SettingsSection title={t('console.gardener.form.title')}>
                     <form
                         className="flex flex-col gap-4 py-4"
+                        data-testid="gardener-manual-form"
                         onSubmit={(e) => {
                             e.preventDefault()
                             if (createMutation.isPending) return
@@ -325,111 +437,116 @@ export default function ConsoleGardenerPage() {
                             ) : null}
                         </div>
 
-                        <div className="flex flex-col gap-1.5">
-                            <span className="text-[12px] font-medium text-[var(--app-hint)]">
-                                {t('console.gardener.form.cadence')}
-                            </span>
-                            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('console.gardener.form.cadence')}>
-                                {GARDENER_CADENCE_OPTIONS.map((days) => (
-                                    <button
-                                        key={days}
-                                        type="button"
-                                        role="radio"
-                                        aria-checked={form.cadenceDays === days}
-                                        onClick={() => setForm((prev) => ({ ...prev, cadenceDays: days }))}
-                                        className={settingsPillClass(form.cadenceDays === days)}
-                                    >
-                                        {t(`console.gardener.cadence.${days}`)}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
+                        <details
+                            className="group border-t border-[var(--app-border)] pt-3"
+                            data-testid="gardener-form-advanced"
+                        >
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 py-1 [&::-webkit-details-marker]:hidden">
+                                <span className="text-[13px] font-medium text-[var(--app-fg)]">
+                                    {t('console.gardener.form.advanced')}
+                                </span>
+                                <span className="flex min-w-0 items-center gap-3 text-[12px] text-[var(--app-hint)]">
+                                    <span className="truncate">{advancedSummary}</span>
+                                    <span className="pw-plus shrink-0 text-[var(--app-fg)]" aria-hidden="true" />
+                                </span>
+                            </summary>
 
-                        <div className="flex flex-col gap-1.5">
-                            <span className="text-[12px] font-medium text-[var(--app-hint)]">
-                                {t('console.gardener.form.mode')}
-                            </span>
-                            <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('console.gardener.form.mode')}>
-                                <button
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={!form.autoCreateCards}
-                                    onClick={() => setForm((prev) => ({ ...prev, autoCreateCards: false }))}
-                                    className={settingsPillClass(!form.autoCreateCards)}
-                                >
-                                    {t('console.gardener.mode.reportOnly')}
-                                </button>
-                                <button
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={form.autoCreateCards}
-                                    onClick={() => setForm((prev) => ({ ...prev, autoCreateCards: true }))}
-                                    className={settingsPillClass(form.autoCreateCards)}
-                                >
-                                    {t('console.gardener.mode.autoBacklog')}
-                                </button>
-                            </div>
-                        </div>
-
-                        <div>
-                            <button
-                                type="button"
-                                onClick={() => setShowAdvanced((v) => !v)}
-                                className="cursor-pointer text-[12px] font-medium text-[var(--app-hint)] hover:text-[var(--app-fg)]"
-                            >
-                                {showAdvanced ? t('settings.skills.form.advancedHide') : t('settings.skills.form.advancedShow')}
-                            </button>
-                        </div>
-
-                        {showAdvanced ? (
-                            <div className="grid grid-cols-1 gap-4 border-t border-[var(--app-rule)] pt-4 sm:grid-cols-3">
-                                <label className="flex flex-col gap-1">
+                            <div className="mt-3 flex flex-col gap-4 border-t border-[var(--app-rule)] pt-4">
+                                <div className="flex flex-col gap-1.5">
                                     <span className="text-[12px] font-medium text-[var(--app-hint)]">
-                                        {t('console.triggers.form.name')}
+                                        {t('console.gardener.form.cadence')}
                                     </span>
-                                    <input
-                                        type="text"
-                                        value={form.name}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
-                                        placeholder={t('console.gardener.form.namePlaceholder')}
-                                        className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
-                                    />
-                                </label>
-                                <label className="flex flex-col gap-1">
-                                    <span className="text-[12px] font-medium text-[var(--app-hint)]">
-                                        {t('console.triggers.form.agent')}
-                                    </span>
-                                    <select
-                                        value={form.flavor}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, flavor: e.target.value as AgentFlavor }))}
-                                        className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
-                                    >
-                                        {CREATABLE_AGENT_FLAVORS.map((flavor) => (
-                                            <option key={flavor} value={flavor}>
-                                                {flavor}
-                                            </option>
+                                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('console.gardener.form.cadence')}>
+                                        {GARDENER_CADENCE_OPTIONS.map((days) => (
+                                            <button
+                                                key={days}
+                                                type="button"
+                                                role="radio"
+                                                aria-checked={form.cadenceDays === days}
+                                                onClick={() => setForm((prev) => ({ ...prev, cadenceDays: days }))}
+                                                className={settingsPillClass(form.cadenceDays === days)}
+                                            >
+                                                {t(`console.gardener.cadence.${days}`)}
+                                            </button>
                                         ))}
-                                    </select>
-                                </label>
-                                <label className="flex flex-col gap-1">
+                                    </div>
+                                </div>
+
+                                <div className="flex flex-col gap-1.5">
                                     <span className="text-[12px] font-medium text-[var(--app-hint)]">
-                                        {t('console.triggers.form.machine')}
+                                        {t('console.gardener.form.mode')}
                                     </span>
-                                    <select
-                                        value={form.machineId}
-                                        onChange={(e) => setForm((prev) => ({ ...prev, machineId: e.target.value }))}
-                                        className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
-                                    >
-                                        <option value="">{t('console.triggers.form.machineAuto')}</option>
-                                        {onlineMachines.map((machine) => (
-                                            <option key={machine.id} value={machine.id}>
-                                                {machine.metadata?.displayName || machine.metadata?.host || machine.id}
-                                            </option>
-                                        ))}
-                                    </select>
-                                </label>
+                                    <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={t('console.gardener.form.mode')}>
+                                        <button
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={!form.autoCreateCards}
+                                            onClick={() => setForm((prev) => ({ ...prev, autoCreateCards: false }))}
+                                            className={settingsPillClass(!form.autoCreateCards)}
+                                        >
+                                            {t('console.gardener.mode.reportOnly')}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={form.autoCreateCards}
+                                            onClick={() => setForm((prev) => ({ ...prev, autoCreateCards: true }))}
+                                            className={settingsPillClass(form.autoCreateCards)}
+                                        >
+                                            {t('console.gardener.mode.autoBacklog')}
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                    <label className="flex flex-col gap-1">
+                                        <span className="text-[12px] font-medium text-[var(--app-hint)]">
+                                            {t('console.triggers.form.name')}
+                                        </span>
+                                        <input
+                                            type="text"
+                                            value={form.name}
+                                            onChange={(e) => setForm((prev) => ({ ...prev, name: e.target.value }))}
+                                            placeholder={t('console.gardener.form.namePlaceholder')}
+                                            className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
+                                        />
+                                    </label>
+                                    <label className="flex flex-col gap-1">
+                                        <span className="text-[12px] font-medium text-[var(--app-hint)]">
+                                            {t('console.triggers.form.agent')}
+                                        </span>
+                                        <select
+                                            value={form.flavor}
+                                            onChange={(e) => setForm((prev) => ({ ...prev, flavor: e.target.value as AgentFlavor }))}
+                                            className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
+                                        >
+                                            {CREATABLE_AGENT_FLAVORS.map((flavor) => (
+                                                <option key={flavor} value={flavor}>
+                                                    {flavor}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                    <label className="flex flex-col gap-1">
+                                        <span className="text-[12px] font-medium text-[var(--app-hint)]">
+                                            {t('console.triggers.form.machine')}
+                                        </span>
+                                        <select
+                                            value={form.machineId}
+                                            onChange={(e) => setForm((prev) => ({ ...prev, machineId: e.target.value }))}
+                                            className="border-b border-[var(--app-border)] bg-transparent py-1.5 text-[14px] text-[var(--app-fg)] outline-none focus:border-[var(--app-fg)]"
+                                        >
+                                            <option value="">{t('console.triggers.form.machineAuto')}</option>
+                                            {onlineMachines.map((machine) => (
+                                                <option key={machine.id} value={machine.id}>
+                                                    {machine.metadata?.displayName || machine.metadata?.host || machine.id}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    </label>
+                                </div>
                             </div>
-                        ) : null}
+                        </details>
 
                         {formError ? (
                             <div role="alert" className="text-[13px] text-[var(--app-accent)]">
@@ -487,7 +604,9 @@ export default function ConsoleGardenerPage() {
                 <SettingsSection title={t('console.gardener.section.repos', { count: configs.length })}>
                     {configs.length === 0 ? (
                         <div className={`text-[14px] text-[var(--app-hint)] ${settingsRowClass}`}>
-                            {t('console.gardener.empty')}
+                            {unconfiguredRepos.length > 0
+                                ? t('console.gardener.emptyWithDiscovered')
+                                : t('console.gardener.empty')}
                         </div>
                     ) : (
                         configs.map((config) => {
@@ -624,7 +743,7 @@ export default function ConsoleGardenerPage() {
                                                                     {finding.samples.length > 0 ? (
                                                                         <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono text-[11px] text-[var(--app-hint)]">
                                                                             {finding.samples.slice(0, 4).map((sample) => (
-                                                                                <span key={sample} className="truncate max-w-full">
+                                                                                <span key={sample} className="max-w-full truncate">
                                                                                     {sample}
                                                                                 </span>
                                                                             ))}

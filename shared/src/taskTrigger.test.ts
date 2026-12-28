@@ -65,6 +65,13 @@ describe('defaultTriggerName and schemas', () => {
         })
         expect(ok.success).toBe(true)
 
+        const withoutRepo = TaskTriggerCreateRequestSchema.safeParse({
+            workspaceUserId: 'u-1',
+            kind: 'github_ci_failure',
+            workdir: '/home/kzz/dugong'
+        })
+        expect(withoutRepo.success).toBe(true)
+
         const tooFast = TaskTriggerCreateRequestSchema.safeParse({
             workspaceUserId: 'u-1',
             kind: 'github_issue_label',

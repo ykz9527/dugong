@@ -141,7 +141,7 @@ export const TaskTriggerCreateRequestSchema = z.object({
     workspaceUserId: z.string().min(1),
     name: z.string().trim().max(120).optional(),
     kind: TaskTriggerKindSchema,
-    repoUrl: z.string().trim().min(1).max(300),
+    repoUrl: z.string().trim().max(300).nullable().optional(),
     label: z.string().trim().max(100).nullable().optional(),
     branch: z.string().trim().max(120).nullable().optional(),
     workdir: z.string().trim().min(1).max(1000),
