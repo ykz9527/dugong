@@ -14,6 +14,11 @@ import { TaskStore } from './taskStore'
 import { TaskScheduleStore } from './taskSchedules'
 import { UserStore } from './userStore'
 import { WorkspaceUserStore } from './workspaceUserStore'
+import {
+    WORKSPACE_USER_PREFERENCES_SCHEMA_SQL,
+    WorkspaceUserPreferencesTooLargeError,
+    type StoredWorkspaceUserPreferences
+} from './workspaceUsers'
 import { UsageStore } from './usageStore'
 import { WorkGraphStore } from './workGraphStore'
 import { renameLegacyAssistantGrants } from './assistant'
@@ -76,6 +81,7 @@ export { TaskGoalStore, type StoredTaskGoal } from './taskGoalStore'
 export { TaskScheduleStore, toPublicSchedule, type StoredTaskSchedule } from './taskSchedules'
 export { UserStore } from './userStore'
 export { WorkspaceUserStore } from './workspaceUserStore'
+export { WorkspaceUserPreferencesTooLargeError, type StoredWorkspaceUserPreferences } from './workspaceUsers'
 export { AssistantStore } from './assistantStore'
 export { AssistantMemoryNameTakenError } from './assistant'
 export { UsageStore } from './usageStore'
@@ -102,7 +108,7 @@ export {
     type StoredWeixinPendingAlert
 } from './weixinStore'
 
-export const SCHEMA_VERSION: number = 55
+export const SCHEMA_VERSION: number = 56
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -119,6 +125,7 @@ const REQUIRED_TABLES = [
     'tasks',
     'task_runs',
     'workspace_users',
+    'workspace_user_preferences',
     'assistant_memories',
     'assistant_grants',
     'assistant_questions',
@@ -721,6 +728,7 @@ export class Store {
             52: () => this.migrateFromV52ToV53(),
             53: () => this.migrateFromV53ToV54(),
             54: () => this.migrateFromV54ToV55(),
+            55: () => this.migrateFromV55ToV56(),
         })
 
         if (currentVersion === 0) {
@@ -991,6 +999,7 @@ export class Store {
         `)
         this.db.exec(BOARD_SCHEMA_SQL)
         this.db.exec(WORKSPACE_USER_SCHEMA_SQL)
+        this.db.exec(WORKSPACE_USER_PREFERENCES_SCHEMA_SQL)
         this.db.exec(ASSISTANT_SCHEMA_SQL)
         this.db.exec(ASSISTANT_QUESTIONS_SCHEMA_SQL)
         this.db.exec(TASK_SCHEDULE_SCHEMA_SQL)
@@ -1620,6 +1629,11 @@ export class Store {
         if (!columns.some((entry) => entry.name === 'isolation')) {
             this.db.exec("ALTER TABLE task_goals ADD COLUMN isolation TEXT NOT NULL DEFAULT 'worktree'")
         }
+    }
+
+    /** v55->v56: cross-device per-user preferences JSON storage, cascading on workspace_users delete. */
+    private migrateFromV55ToV56(): void {
+        this.db.exec(WORKSPACE_USER_PREFERENCES_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

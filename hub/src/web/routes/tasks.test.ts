@@ -73,11 +73,19 @@ function reviewableTask(): StoredTask {
 }
 
 const KNOWN_MACHINE = 'box-1'
+let onlineMachines: Array<{ id: string; namespace: string; active: boolean; health?: { collectedAt: number; diskFreeBytes?: number; diskTotalBytes?: number; diskMinFreeBytes?: number } }>
+let existsByMachine: Record<string, Record<string, boolean>>
 
 function fakeEngine(): SyncEngine {
     return {
-        getMachine: (id: string) =>
-            id === KNOWN_MACHINE ? { id, namespace: 'default' } : undefined,
+        getMachine: (id: string) => {
+            if (id === KNOWN_MACHINE) return { id, namespace: 'default', active: true }
+            return onlineMachines.find((machine) => machine.id === id)
+        },
+        getOnlineMachinesByNamespace: (ns: string) =>
+            onlineMachines.filter((machine) => machine.namespace === ns && machine.active),
+        checkPathsExist: async (machineId: string, paths: string[]) =>
+            Object.fromEntries(paths.map((path) => [path, existsByMachine[machineId]?.[path] ?? false])),
         getSession: (id: string) =>
             liveSessionIds.has(id) ? { id, namespace: 'default', active: true } : undefined,
         sendMessage: async (sessionId: string, body: { text: string }) => {
@@ -141,6 +149,8 @@ async function patch(path: string, body: unknown): Promise<Response> {
 
 beforeEach(() => {
     store = new Store(':memory:')
+    onlineMachines = []
+    existsByMachine = {}
     abortCalls = []
     stopSessionCalls = []
     stopSessionStatus = 'stopped'
@@ -289,12 +299,50 @@ describe('POST /api/tasks', () => {
         expect(response.status).toBe(404)
     })
 
-    it('refuses start without a machine', async () => {
+    it('returns a clear error when start is requested without a machine and none are online', async () => {
+        onlineMachines = []
         const response = await post('/api/tasks', {
             prompt: 'x', workdir: '/repo', spawn: { flavor: 'claude' }, start: true
         })
         expect(response.status).toBe(400)
-        expect(await response.json()).toEqual({ error: 'start requires a machineId' })
+        expect(await response.json()).toEqual({
+            error: 'No online machine available to start this task',
+            code: 'no_online_machine'
+        })
+    })
+
+    it('auto-selects the best online machine when start is true and machineId is omitted', async () => {
+        const gib = 1024 ** 3
+        onlineMachines = [
+            {
+                id: 'box-busy',
+                namespace: 'default',
+                active: true,
+                health: { collectedAt: 1, diskFreeBytes: 200 * gib, diskTotalBytes: 600 * gib, diskMinFreeBytes: 10 * gib }
+            },
+            {
+                id: 'box-match',
+                namespace: 'default',
+                active: true,
+                health: { collectedAt: 1, diskFreeBytes: 200 * gib, diskTotalBytes: 600 * gib, diskMinFreeBytes: 10 * gib }
+            }
+        ]
+        existsByMachine = {
+            'box-busy': { '/repo': false },
+            'box-match': { '/repo': true }
+        }
+
+        const response = await post('/api/tasks', {
+            prompt: 'Ship it automatically', workdir: '/repo', spawn: { flavor: 'claude' }, start: true
+        })
+        expect(response.status).toBe(201)
+        const body = await response.json() as {
+            task: { column: string; machineId: string | null }
+            start: { outcome: string; sessionId?: string }
+        }
+        expect(body.task.machineId).toBe('box-match')
+        expect(body.task.column).toBe('running')
+        expect(body.start).toMatchObject({ outcome: 'started', sessionId: 'sess-1' })
     })
 
     it('creates and starts in one call', async () => {

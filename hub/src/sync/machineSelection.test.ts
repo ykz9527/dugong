@@ -1,0 +1,195 @@
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import type { Machine, MachineHealth } from '@hapi/protocol'
+import { Store } from '../store'
+import { isMachineDiskLow, selectBestMachine, selectMachineForHub } from './machineSelection'
+
+const GIB = 1024 ** 3
+
+function makeMachine(
+    id: string,
+    options: {
+        active?: boolean
+        health?: MachineHealth | null
+        displayName?: string
+        namespace?: string
+    } = {}
+): Machine {
+    return {
+        id,
+        namespace: options.namespace ?? 'default',
+        seq: 1,
+        createdAt: 1,
+        updatedAt: 1,
+        active: options.active ?? true,
+        activeAt: 1,
+        metadata: {
+            host: id,
+            platform: 'linux',
+            happyCliVersion: '1.0.0',
+            displayName: options.displayName ?? id
+        },
+        metadataVersion: 1,
+        runnerState: { status: 'running' },
+        runnerStateVersion: 1,
+        health: options.health ?? {
+            collectedAt: 1,
+            diskFreeBytes: 300 * GIB,
+            diskTotalBytes: 600 * GIB,
+            diskMinFreeBytes: 10 * GIB
+        }
+    }
+}
+
+describe('isMachineDiskLow', () => {
+    it('flags machines below diskMinFreeBytes or >=95% used with <100GB free, while allowing roomy large disks', () => {
+        expect(isMachineDiskLow(null)).toBe(false)
+        expect(isMachineDiskLow({ collectedAt: 1, diskFreeBytes: 5 * GIB, diskTotalBytes: 200 * GIB, diskMinFreeBytes: 10 * GIB })).toBe(true)
+        expect(isMachineDiskLow({ collectedAt: 1, diskFreeBytes: 5 * GIB, diskMinFreeBytes: 10 * GIB })).toBe(true)
+        expect(isMachineDiskLow({ collectedAt: 1, diskFreeBytes: 20 * GIB, diskTotalBytes: 600 * GIB, diskMinFreeBytes: 10 * GIB })).toBe(true)
+        expect(isMachineDiskLow({ collectedAt: 1, diskFreeBytes: 150 * GIB, diskTotalBytes: 3600 * GIB, diskMinFreeBytes: 10 * GIB })).toBe(false)
+        expect(isMachineDiskLow({ collectedAt: 1, diskFreeBytes: 200 * GIB, diskTotalBytes: 600 * GIB, diskMinFreeBytes: 10 * GIB })).toBe(false)
+    })
+})
+
+describe('selectBestMachine', () => {
+    it('returns null when no online machines exist', () => {
+        expect(selectBestMachine({ machines: [] })).toBeNull()
+        expect(selectBestMachine({ machines: [makeMachine('m1', { active: false })] })).toBeNull()
+    })
+
+    it('prioritizes machines where workdir exists over lower load or preferred machine', () => {
+        const m1 = makeMachine('m1')
+        const m2 = makeMachine('m2')
+        const picked = selectBestMachine({
+            machines: [m1, m2],
+            workdir: '/srv/project',
+            workdirExistsByMachine: { m1: false, m2: true },
+            runningTaskCounts: { m1: 0, m2: 4 },
+            preferredMachineId: 'm1'
+        })
+        expect(picked?.id).toBe('m2')
+    })
+
+    it('falls through to disk health when workdir exists everywhere or probe has no positive hit', () => {
+        const lowDisk = makeMachine('m1', {
+            health: { collectedAt: 1, diskFreeBytes: 8 * GIB, diskTotalBytes: 500 * GIB, diskMinFreeBytes: 10 * GIB }
+        })
+        const nearlyFullSmall = makeMachine('m2', {
+            health: { collectedAt: 1, diskFreeBytes: 20 * GIB, diskTotalBytes: 600 * GIB, diskMinFreeBytes: 10 * GIB }
+        })
+        const healthy = makeMachine('m3', {
+            health: { collectedAt: 1, diskFreeBytes: 250 * GIB, diskTotalBytes: 600 * GIB, diskMinFreeBytes: 10 * GIB }
+        })
+
+        // All have workdir -> picks disk-healthy m3 despite m1 having 0 running tasks and being preferred.
+        expect(selectBestMachine({
+            machines: [lowDisk, nearlyFullSmall, healthy],
+            workdir: '/srv/project',
+            workdirExistsByMachine: { m1: true, m2: true, m3: true },
+            runningTaskCounts: { m1: 0, m2: 0, m3: 2 },
+            preferredMachineId: 'm1'
+        })?.id).toBe('m3')
+
+        // Probe unavailable/empty -> also picks disk-healthy m3.
+        expect(selectBestMachine({
+            machines: [lowDisk, nearlyFullSmall, healthy],
+            workdir: '/srv/project',
+            workdirExistsByMachine: {},
+            runningTaskCounts: { m1: 0, m2: 0, m3: 2 }
+        })?.id).toBe('m3')
+    })
+
+    it('prioritizes fewest running tasks among disk-healthy machines', () => {
+        const busy = makeMachine('m1')
+        const idle = makeMachine('m2')
+        const picked = selectBestMachine({
+            machines: [busy, idle],
+            runningTaskCounts: { m1: 3, m2: 1 },
+            preferredMachineId: 'm1'
+        })
+        expect(picked?.id).toBe('m2')
+    })
+
+    it('breaks equal-load ties using the user\'s last used machine', () => {
+        const m1 = makeMachine('m1')
+        const m2 = makeMachine('m2')
+        const picked = selectBestMachine({
+            machines: [m1, m2],
+            runningTaskCounts: { m1: 1, m2: 1 },
+            preferredMachineId: 'm2'
+        })
+        expect(picked?.id).toBe('m2')
+    })
+})
+
+describe('selectMachineForHub', () => {
+    let store: Store
+
+    beforeEach(() => {
+        store = new Store(':memory:')
+    })
+
+    afterEach(() => {
+        store.close()
+    })
+
+    it('probes checkPathsExist, counts running tasks from store, and applies preference tie-break', async () => {
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/srv'] })
+        store.workspaceUsers.patchPreferences(user.id, 'default', { lastMachineId: 'm2' })
+
+        // Running tasks on m1, non-running/archived tasks on m2 (must not count against m2)
+        store.tasks.create({
+            namespace: 'default', title: 'r1', prompt: 'p', workdir: '/srv/a',
+            machineId: 'm1', column: 'running', spawn: { flavor: 'claude' }
+        })
+        store.tasks.create({
+            namespace: 'default', title: 'done', prompt: 'p', workdir: '/srv/a',
+            machineId: 'm2', column: 'done', spawn: { flavor: 'claude' }
+        })
+
+        const m1 = makeMachine('m1')
+        const m2 = makeMachine('m2')
+        const m3 = makeMachine('m3')
+        const probed: string[] = []
+
+        const engine = {
+            getOnlineMachinesByNamespace: () => [m1, m2, m3],
+            checkPathsExist: async (machineId: string, paths: string[]) => {
+                probed.push(machineId)
+                if (machineId === 'm3') throw new Error('rpc timeout')
+                return Object.fromEntries(paths.map((p) => [p, machineId === 'm1' || machineId === 'm2']))
+            }
+        }
+
+        // m1 and m2 have /srv/a; m3 failed probe -> narrowed to [m1, m2]; m2 has 0 running vs m1's 1 -> picks m2.
+        const selected = await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/srv/a',
+            workspaceUserId: user.id
+        })
+        expect(selected?.id).toBe('m2')
+        expect(probed.sort()).toEqual(['m1', 'm2', 'm3'])
+    })
+
+    it('uses user lastMachineId tie-break when workdir, disk, and running load are all equal', async () => {
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/srv'] })
+        store.workspaceUsers.patchPreferences(user.id, 'default', { lastMachineId: 'm2' })
+
+        const engine = {
+            getOnlineMachinesByNamespace: () => [makeMachine('m1'), makeMachine('m2')],
+            checkPathsExist: async (_machineId: string, paths: string[]) =>
+                Object.fromEntries(paths.map((p) => [p, true]))
+        }
+
+        const selected = await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/srv/app',
+            workspaceUserId: user.id
+        })
+        expect(selected?.id).toBe('m2')
+    })
+})

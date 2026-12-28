@@ -13,6 +13,7 @@ import { isGitHostOwner } from '../../gitHost'
 import type { Pilot } from '../../pilot'
 import type { Store, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
 import type { GoalLead, GoalResult } from '../../sync/goalLead'
+import { selectMachineForHub } from '../../sync/machineSelection'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { resolveCallerWorkspaceUserId } from '../middleware/authz'
@@ -91,11 +92,34 @@ export function createTaskGoalRoutes(options: {
         if (user instanceof Response) return user
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
-        const machine = requireMachine(c, engine, parsed.data.machineId)
-        if (machine instanceof Response) return machine
         const lead = getGoalLead()
         if (!lead) return c.json({ error: 'Not ready' }, 503)
-        const result = await lead.create(c.get('namespace'), user, parsed.data)
+
+        let resolvedMachineId = parsed.data.machineId
+        if (resolvedMachineId) {
+            const machine = requireMachine(c, engine, resolvedMachineId)
+            if (machine instanceof Response) return machine
+        } else {
+            const selected = await selectMachineForHub({
+                engine,
+                store,
+                namespace: c.get('namespace'),
+                workdir: parsed.data.workdir,
+                workspaceUserId: user.id
+            })
+            if (!selected) {
+                return c.json({
+                    error: 'No online machine available to start this goal',
+                    code: 'no_online_machine'
+                }, 400)
+            }
+            resolvedMachineId = selected.id
+        }
+
+        const result = await lead.create(c.get('namespace'), user, {
+            ...parsed.data,
+            machineId: resolvedMachineId
+        })
         if (!result.ok) return c.json({ error: result.error }, result.status)
         return c.json({ goal: toPublicGoal(result.value) }, 201)
     })

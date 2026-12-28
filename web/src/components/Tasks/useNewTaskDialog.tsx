@@ -1,16 +1,23 @@
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
-import { isPathOwnedBy } from '@hapi/protocol'
-import type { CreateTaskRequest } from '@hapi/protocol/apiTypes'
+import {
+    isGoalLeadFlavor,
+    isPathOwnedBy,
+    mergeRecentWorkdirs
+} from '@hapi/protocol'
+import type {
+    CreateTaskRequest,
+    UpdateWorkspaceUserPreferencesRequest
+} from '@hapi/protocol/apiTypes'
 import type { ApiClient } from '@/api/client'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useTasks } from '@/hooks/queries/useTasks'
-import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
+import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { useTaskActions, type AdoptTaskInput } from '@/hooks/mutations/useTaskActions'
 import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
 import { queryKeys } from '@/lib/query-keys'
-import { NewTaskDialog, type NewGoalInput } from './NewTaskDialog'
+import { NewTaskDialog, type NewGoalInput, type NewTaskSubmitMeta } from './NewTaskDialog'
 
 /** Where a composer opened from a folder starts. */
 export type NewTaskDialogInitial = {
@@ -23,8 +30,8 @@ export type NewTaskDialogInitial = {
  *
  * The sidebar and the folder browser both open it, and it has to be
  * the same composer everywhere: what the dialog asks, how a failed create keeps
- * the prompt, and how adopting a session is chained are decisions about the
- * task, not about where the button happens to sit.
+ * the prompt, how preferences sync across devices, and how adopting a session
+ * is chained are decisions about the task, not about where the button happens to sit.
  */
 export function useNewTaskDialog(
     api: ApiClient | null,
@@ -42,6 +49,7 @@ export function useNewTaskDialog(
     const { machines } = useMachines(api, true)
     const { tasks: existingTasks } = useTasks(api, { includeArchived: false })
     const { activeUser } = useActiveWorkspaceUser(api)
+    const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
     // Its own mutation set, so a create that failed is reported inside the
     // dialog and nowhere else — the host's error line stays about the host's
     // own actions.
@@ -51,6 +59,17 @@ export function useNewTaskDialog(
     const queryClient = useQueryClient()
     const [goalPending, setGoalPending] = useState(false)
     const [goalError, setGoalError] = useState<string | null>(null)
+
+    const savePreferences = (patch: UpdateWorkspaceUserPreferencesRequest) => {
+        if (!api || !activeUser || typeof api.updateWorkspaceUserPreferences !== 'function') return
+        void api.updateWorkspaceUserPreferences(activeUser.id, patch)
+            .then((updated) => {
+                queryClient.setQueryData(queryKeys.workspaceUserPreferences(activeUser.id), updated)
+            })
+            .catch(() => {
+                // Preference sync is best-effort and must never interrupt creation.
+            })
+    }
 
     // Starting work in a directory is what makes it yours. Claiming it here,
     // before the task exists, means the list never has to show a task it is
@@ -63,10 +82,16 @@ export function useNewTaskDialog(
         })
     }
 
-    const handleCreate = async (input: CreateTaskRequest) => {
+    const handleCreate = async (input: CreateTaskRequest, meta: NewTaskSubmitMeta) => {
         try {
             await claimWorkdir(input.workdir)
             const created = await actions.createTask(input)
+            savePreferences({
+                lastWorkdir: input.workdir,
+                recentWorkdirs: mergeRecentWorkdirs(preferences?.recentWorkdirs, input.workdir),
+                lastFlavor: input.spawn.flavor,
+                ...(meta.machineExplicitlyChanged ? { lastMachineId: meta.explicitMachineId } : {})
+            })
             if (created.start && created.start.outcome !== 'started') {
                 setStartFailure(created.start.message ?? created.start.outcome)
                 return
@@ -80,13 +105,22 @@ export function useNewTaskDialog(
     }
 
     // Goals (pilot): the lead conversation starts right away; the goal page is where it is talked to.
-    const handleCreateGoal = async (input: NewGoalInput) => {
+    const handleCreateGoal = async (input: NewGoalInput, meta: NewTaskSubmitMeta) => {
         if (!api || !activeUser) return
         setGoalPending(true)
         setGoalError(null)
         try {
             await claimWorkdir(input.workdir)
             const { goal } = await api.createTaskGoal({ workspaceUserId: activeUser.id, ...input })
+            savePreferences({
+                lastWorkdir: input.workdir,
+                recentWorkdirs: mergeRecentWorkdirs(preferences?.recentWorkdirs, input.workdir),
+                ...(input.spawn?.flavor && isGoalLeadFlavor(input.spawn.flavor)
+                    ? { lastGoalFlavor: input.spawn.flavor }
+                    : {}),
+                lastGoalModel: input.spawn?.model ?? 'auto',
+                ...(meta.machineExplicitlyChanged ? { lastMachineId: meta.explicitMachineId } : {})
+            })
             await queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(activeUser.id) })
             setIsOpen(false)
             void navigate({ to: '/sessions/goals/$goalId', params: { goalId: goal.id } })
@@ -97,10 +131,19 @@ export function useNewTaskDialog(
         }
     }
 
-    const handleAdopt = async (input: AdoptTaskInput, workdir: string) => {
+    const handleAdopt = async (input: AdoptTaskInput, workdir: string, meta: NewTaskSubmitMeta) => {
         try {
             await claimWorkdir(workdir)
             await actions.adoptTask(input)
+            if (workdir || meta.machineExplicitlyChanged) {
+                savePreferences({
+                    ...(workdir ? {
+                        lastWorkdir: workdir,
+                        recentWorkdirs: mergeRecentWorkdirs(preferences?.recentWorkdirs, workdir)
+                    } : {}),
+                    ...(meta.machineExplicitlyChanged ? { lastMachineId: meta.explicitMachineId } : {})
+                })
+            }
             setIsOpen(false)
             options?.onCreated?.()
         } catch {
@@ -125,12 +168,13 @@ export function useNewTaskDialog(
                 initialWorkdir={initial?.workdir}
                 initialMachineId={initial?.machineId}
                 activeUser={activeUser}
+                preferences={preferences}
                 isPending={actions.isPending || userActions.isPending || goalPending}
                 error={actions.error ?? userActions.error ?? goalError}
                 startFailure={startFailure}
-                onSubmit={(input) => void handleCreate(input)}
-                onAdopt={(input, workdir) => void handleAdopt(input, workdir)}
-                onCreateGoal={activeUser?.pilot === true ? (input) => void handleCreateGoal(input) : undefined}
+                onSubmit={(input, meta) => void handleCreate(input, meta)}
+                onAdopt={(input, workdir, meta) => void handleAdopt(input, workdir, meta)}
+                onCreateGoal={activeUser?.pilot === true ? (input, meta) => void handleCreateGoal(input, meta) : undefined}
                 onClose={() => {
                     setIsOpen(false)
                     if (startFailure !== null) options?.onCreated?.()

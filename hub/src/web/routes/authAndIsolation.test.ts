@@ -529,4 +529,116 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
 
         store.close()
     })
+
+    it('enforces member isolation and publishes SSE sync events on workspace-user preferences', async () => {
+        const { app, store, sseManager, kzzWs, leeWs, adminToken, memberToken } = await setupHarness()
+        const otherNsUser = store.workspaceUsers.create({ namespace: 'team-b', name: 'outsider', paths: ['/home/out'] })
+
+        const adminReceived: string[] = []
+        const memberReceived: string[] = []
+        const kzzSub = sseManager.subscribe({
+            id: 'sub-kzz',
+            namespace: 'default',
+            all: true,
+            workspaceUserId: kzzWs.id,
+            send: (event) => {
+                if (event.type === 'workspace-user-preferences-updated') {
+                    adminReceived.push(event.workspaceUserId)
+                }
+            },
+            sendHeartbeat: () => {}
+        })
+        const leeSub = sseManager.subscribe({
+            id: 'sub-lee',
+            namespace: 'default',
+            all: true,
+            workspaceUserId: leeWs.id,
+            canReceiveEvent: (event) =>
+                !('workspaceUserId' in event && typeof event.workspaceUserId === 'string')
+                || event.workspaceUserId === leeWs.id,
+            send: (event) => {
+                if (event.type === 'workspace-user-preferences-updated') {
+                    memberReceived.push(event.workspaceUserId)
+                }
+            },
+            sendHeartbeat: () => {}
+        })
+
+        // Member reads & updates own preferences -> 200
+        const memberGetEmpty = await app.request(`/api/workspace-users/${leeWs.id}/preferences`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(memberGetEmpty.status).toBe(200)
+        expect(await memberGetEmpty.json()).toEqual({
+            workspaceUserId: leeWs.id,
+            preferences: {},
+            updatedAt: 0
+        })
+
+        const memberPatchOwn = await app.request(`/api/workspace-users/${leeWs.id}/preferences`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({
+                lastWorkdir: '/home/lee/project-a',
+                lastFlavor: 'codex',
+                lastMachineId: null
+            })
+        })
+        expect(memberPatchOwn.status).toBe(200)
+        const memberPatchBody = await memberPatchOwn.json() as {
+            workspaceUserId: string
+            preferences: Record<string, unknown>
+            updatedAt: number
+        }
+        expect(memberPatchBody.workspaceUserId).toBe(leeWs.id)
+        expect(memberPatchBody.preferences).toEqual({
+            lastWorkdir: '/home/lee/project-a',
+            recentWorkdirs: ['/home/lee/project-a'],
+            lastFlavor: 'codex',
+            lastMachineId: null
+        })
+        expect(memberPatchBody.updatedAt).toBeGreaterThan(0)
+
+        // Member cannot read or write another user's preferences -> 403
+        const memberReadAdmin = await app.request(`/api/workspace-users/${kzzWs.id}/preferences`, {
+            headers: { authorization: `Bearer ${memberToken}` }
+        })
+        expect(memberReadAdmin.status).toBe(403)
+
+        const memberPatchAdmin = await app.request(`/api/workspace-users/${kzzWs.id}/preferences`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${memberToken}` },
+            body: JSON.stringify({ lastWorkdir: '/home/kzz/hijack' })
+        })
+        expect(memberPatchAdmin.status).toBe(403)
+
+        // Admin can read & update own and same-namespace member preferences -> 200
+        const adminReadLee = await app.request(`/api/workspace-users/${leeWs.id}/preferences`, {
+            headers: { authorization: `Bearer ${adminToken}` }
+        })
+        expect(adminReadLee.status).toBe(200)
+        expect((await adminReadLee.json() as { preferences: { lastWorkdir: string } }).preferences.lastWorkdir)
+            .toBe('/home/lee/project-a')
+
+        const adminPatchSelf = await app.request(`/api/workspace-users/${kzzWs.id}/preferences`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json', authorization: `Bearer ${adminToken}` },
+            body: JSON.stringify({ lastWorkdir: '/home/kzz/dugong', lastGoalFlavor: 'agy', lastGoalModel: 'gemini-4-neon-xhigh' })
+        })
+        expect(adminPatchSelf.status).toBe(200)
+
+        // Admin cannot access a user in another namespace -> 404
+        const adminReadOtherNs = await app.request(`/api/workspace-users/${otherNsUser.id}/preferences`, {
+            headers: { authorization: `Bearer ${adminToken}` }
+        })
+        expect(adminReadOtherNs.status).toBe(404)
+
+        // SSE: admin saw both default-namespace preference updates; member only saw own update.
+        expect(adminReceived).toEqual([leeWs.id, kzzWs.id])
+        expect(memberReceived).toEqual([leeWs.id])
+
+        sseManager.unsubscribe(kzzSub.id)
+        sseManager.unsubscribe(leeSub.id)
+        store.close()
+    })
 })

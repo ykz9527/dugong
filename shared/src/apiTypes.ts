@@ -12,7 +12,8 @@ import {
 import { AgentFlavorSchema } from './modes'
 import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
 import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
-import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH } from './workspaceUser'
+import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH, normalizeWorkspacePath } from './workspaceUser'
+import { GOAL_LEAD_FLAVORS } from './taskGoal'
 import type { AuthUserRole } from './auth'
 import type { WorkspaceUser } from './workspaceUser'
 import type {
@@ -1511,16 +1512,16 @@ export const CreateTaskRequestSchema = z.object({
     workdir: z.string().min(1),
     spawn: TaskSpawnConfigSchema,
     title: z.string().min(1).max(200).optional(),
-    machineId: z.string().min(1).optional(),
+    machineId: z.string().trim().optional().transform((value) => (value && value.length > 0 ? value : undefined)),
     column: TaskColumnSchema.optional(),
     isolation: TaskIsolationSchema.optional(),
     worktreeName: z.string().min(1).max(200).optional(),
     baseRef: z.string().min(1).max(200).optional(),
-    /** Start the task as soon as it is created. Requires `machineId`. */
+    /** Start the task as soon as it is created. Auto-selects an online machine when `machineId` is omitted. */
     start: z.boolean().optional()
 })
 
-export type CreateTaskRequest = z.infer<typeof CreateTaskRequestSchema>
+export type CreateTaskRequest = z.input<typeof CreateTaskRequestSchema>
 
 /**
  * Every field is optional, and `null` is a meaningful value for the nullable
@@ -1669,6 +1670,74 @@ export type WorkspaceUserListResponse = {
 
 export type WorkspaceUserResponse = {
     workspaceUser: WorkspaceUser
+}
+
+export const WORKSPACE_USER_RECENT_WORKDIRS_MAX = 6
+export const WORKSPACE_USER_PREFERENCES_MAX_BYTES = 32_768
+
+/**
+ * Deduplicate and trim a list of recent working directories (preserving order,
+ * capped at `limit`). Deduplication uses normalized path comparison so trailing
+ * slashes do not produce duplicates while preserving the stored path spelling.
+ */
+export function normalizeRecentWorkdirs(
+    workdirs: readonly string[] | undefined,
+    limit = WORKSPACE_USER_RECENT_WORKDIRS_MAX
+): string[] {
+    if (!workdirs || workdirs.length === 0) return []
+    const seen = new Set<string>()
+    const result: string[] = []
+    for (const raw of workdirs) {
+        const trimmed = raw.trim()
+        if (!trimmed) continue
+        const key = normalizeWorkspacePath(trimmed)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        result.push(trimmed)
+        if (result.length >= limit) break
+    }
+    return result
+}
+
+/** Prepend `workdir` to a user's recent directory list (deduplicated, capped at `limit`). */
+export function mergeRecentWorkdirs(
+    existing: readonly string[] | undefined,
+    workdir: string,
+    limit = WORKSPACE_USER_RECENT_WORKDIRS_MAX
+): string[] {
+    const trimmed = workdir.trim()
+    if (!trimmed) return normalizeRecentWorkdirs(existing, limit)
+    return normalizeRecentWorkdirs([trimmed, ...(existing ?? [])], limit)
+}
+
+/**
+ * Cross-device persisted preferences per workspace user.
+ *
+ * Uses `.passthrough()` so future preference batches can store additional keys
+ * without another SQLite migration while known fields remain strongly typed.
+ */
+export const WorkspaceUserPreferencesSchema = z.object({
+    lastWorkdir: z.string().trim().min(1).max(1000).optional(),
+    recentWorkdirs: z.array(z.string().trim().min(1).max(1000)).max(20).optional(),
+    /** `null` explicitly indicates automatic machine selection. */
+    lastMachineId: z.string().trim().min(1).max(200).nullable().optional(),
+    lastFlavor: AgentFlavorSchema.optional(),
+    lastGoalFlavor: z.enum(GOAL_LEAD_FLAVORS).optional(),
+    lastGoalModel: z.string().trim().min(1).max(200).optional(),
+    /** Reserved extension slots for subsequent cross-device sync batches. */
+    consoleChartsHidden: z.boolean().optional(),
+    acknowledgedFues: z.array(z.string().trim().min(1).max(120)).max(200).optional()
+}).passthrough()
+
+export type WorkspaceUserPreferences = z.infer<typeof WorkspaceUserPreferencesSchema>
+
+export const UpdateWorkspaceUserPreferencesRequestSchema = WorkspaceUserPreferencesSchema
+export type UpdateWorkspaceUserPreferencesRequest = z.input<typeof UpdateWorkspaceUserPreferencesRequestSchema>
+
+export type WorkspaceUserPreferencesResponse = {
+    workspaceUserId: string
+    preferences: WorkspaceUserPreferences
+    updatedAt: number
 }
 
 // --- Worktree teardown ------------------------------------------------

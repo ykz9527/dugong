@@ -1,17 +1,23 @@
 import {
     CreateWorkspaceUserRequestSchema,
+    UpdateWorkspaceUserPreferencesRequestSchema,
     UpdateWorkspaceUserRequestSchema,
     isOwnedByWorkspaceUser,
     normalizeWorkspacePath,
     type WorkspaceUser,
     type WorkspaceUserListResponse,
+    type WorkspaceUserPreferencesResponse,
     type WorkspaceUserResponse
 } from '@hapi/protocol'
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import type { DugongAuth } from '../../auth'
 import type { Pilot } from '../../pilot'
-import type { Store, StoredWorkspaceUser } from '../../store'
-import type { SyncEngine } from '../../sync/syncEngine'
+import {
+    WorkspaceUserPreferencesTooLargeError,
+    type Store,
+    type StoredWorkspaceUser
+} from '../../store'
+import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { getAuthUser, requireAdmin } from '../middleware/authz'
 
@@ -43,9 +49,18 @@ export function createWorkspaceUserRoutes(
     pilot: Pilot,
     onDeleted?: (namespace: string, workspaceUserId: string) => void | Promise<void>,
     dugongAuth?: DugongAuth,
-    getSyncEngine?: () => SyncEngine | null
+    getSyncEngine?: () => SyncEngine | null,
+    publish?: (event: SyncEvent) => void
 ): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
+
+    const checkPreferencesAccess = (c: Context<WebAppEnv>, targetId: string): Response | null => {
+        const authUser = getAuthUser(c)
+        if (authUser && authUser.role !== 'admin' && targetId !== authUser.workspaceUserId) {
+            return c.json({ error: 'Only administrators can access other users\' preferences' }, 403)
+        }
+        return null
+    }
 
     const toWorkspaceUser = (row: StoredWorkspaceUser): WorkspaceUser => ({
         id: row.id,
@@ -167,6 +182,66 @@ export function createWorkspaceUserRoutes(
         }
         dugongAuth?.removeAuthUserIfPresent(targetId)
         return c.json({ ok: true })
+    })
+
+    app.get('/workspace-users/:id/preferences', (c) => {
+        const targetId = c.req.param('id') ?? ''
+        const denied = checkPreferencesAccess(c, targetId)
+        if (denied) return denied
+
+        const namespace = c.get('namespace')
+        const record = store.workspaceUsers.getPreferences(targetId, namespace)
+        if (!record) {
+            return c.json({ error: 'Workspace user not found' }, 404)
+        }
+
+        const response: WorkspaceUserPreferencesResponse = {
+            workspaceUserId: record.workspaceUserId,
+            preferences: record.preferences,
+            updatedAt: record.updatedAt
+        }
+        return c.json(response)
+    })
+
+    app.patch('/workspace-users/:id/preferences', async (c) => {
+        const targetId = c.req.param('id') ?? ''
+        const denied = checkPreferencesAccess(c, targetId)
+        if (denied) return denied
+
+        const body = await c.req.json().catch(() => null)
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return c.json({ error: 'Invalid preferences payload' }, 400)
+        }
+        const parsed = UpdateWorkspaceUserPreferencesRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+
+        const namespace = c.get('namespace')
+        try {
+            const record = store.workspaceUsers.patchPreferences(targetId, namespace, parsed.data)
+            if (!record) {
+                return c.json({ error: 'Workspace user not found' }, 404)
+            }
+
+            publish?.({
+                type: 'workspace-user-preferences-updated',
+                namespace,
+                workspaceUserId: targetId
+            })
+
+            const response: WorkspaceUserPreferencesResponse = {
+                workspaceUserId: record.workspaceUserId,
+                preferences: record.preferences,
+                updatedAt: record.updatedAt
+            }
+            return c.json(response)
+        } catch (error) {
+            if (error instanceof WorkspaceUserPreferencesTooLargeError) {
+                return c.json({ error: error.message }, 400)
+            }
+            throw error
+        }
     })
 
     return app
