@@ -1,8 +1,14 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import {
+    DiscoverWorkspaceReposResponseSchema,
+    TASK_TRIGGER_DEFAULT_POLL_SEC,
     TaskTriggerListResponseSchema,
-    TaskTriggerPollResponseSchema
+    TaskTriggerPollResponseSchema,
+    type AuthUser
 } from '@hapi/protocol'
 import { createPilot } from '../../pilot'
 import { Store } from '../../store'
@@ -10,9 +16,16 @@ import { TaskTriggerService } from '../../sync/taskTriggerService'
 import type { WebAppEnv } from '../middleware/auth'
 import { createTaskTriggerRoutes } from './taskTriggers'
 
-function buildHarness(namespace = 'default') {
+const tempDirs: string[] = []
+afterEach(() => {
+    while (tempDirs.length > 0) {
+        rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    }
+})
+
+function buildHarness(namespace = 'default', options: { pilotPaths?: string[]; authUser?: AuthUser | null } = {}) {
     const store = new Store(':memory:')
-    const pilotUser = store.workspaceUsers.create({ namespace, name: 'kzz', paths: ['/home/kzz'] })
+    const pilotUser = store.workspaceUsers.create({ namespace, name: 'kzz', paths: options.pilotPaths ?? ['/home/kzz'] })
     const regularUser = store.workspaceUsers.create({ namespace, name: 'other', paths: ['/home/other'] })
     const pilot = createPilot(store.workspaceUsers, ['kzz'])
     const tokens = { 'github.com': 'ghp_tok' }
@@ -45,6 +58,9 @@ function buildHarness(namespace = 'default') {
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => {
         c.set('namespace', namespace)
+        if (options.authUser) {
+            c.set('authUser', options.authUser)
+        }
         await next()
     })
     app.route('/api', createTaskTriggerRoutes({
@@ -123,5 +139,97 @@ describe('task trigger routes', () => {
 
         const delRes = await app.request(`/api/triggers/${trigger.id}`, { method: 'DELETE' })
         expect(delRes.status).toBe(200)
+    })
+
+    it('discovers workspace repos and auto-resolves repoUrl on POST when repoUrl is omitted', async () => {
+        const workspace = mkdtempSync(join(tmpdir(), 'dugong-trigger-disc-'))
+        tempDirs.push(workspace)
+        const repoWithRemote = join(workspace, 'dugong')
+        const repoNoRemote = join(workspace, 'scratch')
+        mkdirSync(join(repoWithRemote, '.git'), { recursive: true })
+        writeFileSync(join(repoWithRemote, '.git', 'config'), '[remote "origin"]\n\turl = git@github.com:ykz9527/dugong.git\n', 'utf8')
+        mkdirSync(join(repoNoRemote, '.git'), { recursive: true })
+        writeFileSync(join(repoNoRemote, '.git', 'config'), '[core]\n\tbare = false\n', 'utf8')
+
+        const { app, pilotUser, regularUser, store } = buildHarness('default', { pilotPaths: [workspace] })
+
+        // Non-pilot blocked on discover-repos
+        expect((await app.request(`/api/task-triggers/discover-repos?workspaceUser=${regularUser.id}`)).status).toBe(403)
+
+        // Discovers both repos and resolves remote URL for repoWithRemote
+        const discoverRes = await app.request(`/api/task-triggers/discover-repos?workspaceUser=${pilotUser.id}`)
+        expect(discoverRes.status).toBe(200)
+        const discovered = DiscoverWorkspaceReposResponseSchema.parse(await discoverRes.json())
+        expect(discovered.repos).toEqual([
+            {
+                workdir: repoWithRemote,
+                name: 'dugong',
+                repoUrl: 'https://github.com/ykz9527/dugong',
+                displaySlug: 'ykz9527/dugong',
+                machineId: null
+            },
+            {
+                workdir: repoNoRemote,
+                name: 'scratch',
+                repoUrl: null,
+                displaySlug: null,
+                machineId: null
+            }
+        ])
+
+        // POST /api/task-triggers without repoUrl auto-resolves from workdir and applies default poll interval
+        const autoCreateRes = await app.request('/api/task-triggers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                kind: 'github_ci_failure',
+                workdir: repoWithRemote
+            })
+        })
+        expect(autoCreateRes.status).toBe(201)
+        const { trigger } = await autoCreateRes.json() as {
+            trigger: { repoUrl: string; repoSlug: string; pollIntervalSec: number; name: string }
+        }
+        expect(trigger.repoUrl).toBe('https://github.com/ykz9527/dugong')
+        expect(trigger.repoSlug).toBe('ykz9527/dugong')
+        expect(trigger.pollIntervalSec).toBe(TASK_TRIGGER_DEFAULT_POLL_SEC)
+        expect(trigger.name).toBe('ykz9527/dugong · CI (main)')
+
+        // POST without repoUrl for a repo with no remote returns a clear 400 error
+        const unresolvedRes = await app.request('/api/triggers', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                kind: 'github_issue_label',
+                workdir: repoNoRemote
+            })
+        })
+        expect(unresolvedRes.status).toBe(400)
+        const unresolvedBody = await unresolvedRes.json() as { error: string }
+        expect(unresolvedBody.error).toContain('手动填写')
+
+        // Member isolation: a locked member cannot query another pilot user's discovered repos
+        const lockedMemberHarness = buildHarness('default', {
+            pilotPaths: [workspace],
+            authUser: {
+                id: 'auth-other',
+                username: 'other',
+                name: 'other',
+                role: 'member',
+                pilot: true,
+                namespace: 'default',
+                workspaceUserId: 'different-user-id',
+                mustChangePassword: false
+            }
+        })
+        const crossUserRes = await lockedMemberHarness.app.request(
+            `/api/task-triggers/discover-repos?workspaceUser=${lockedMemberHarness.pilotUser.id}`
+        )
+        expect(crossUserRes.status).toBe(403)
+
+        store.close()
+        lockedMemberHarness.store.close()
     })
 })

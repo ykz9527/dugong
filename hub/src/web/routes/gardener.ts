@@ -7,12 +7,16 @@ import {
     GardenerUpdateConfigRequestSchema,
     defaultGardenerName,
     isOwnedByWorkspaceUser,
+    normalizeWorkspacePath,
+    type GardenerDiscoverReposResponse,
     type GardenerListResponse,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import { hydrateGardenerReport, type GardenerService } from '../../gardener/service'
 import type { Pilot } from '../../pilot'
 import { GardenerConfigExistsError, type Store, type StoredWorkspaceUser } from '../../store'
+import type { SyncEngine } from '../../sync/syncEngine'
+import { discoverWorkspaceRepos } from '../../sync/workspaceRepoDiscovery'
 import type { WebAppEnv } from '../middleware/auth'
 import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
@@ -35,8 +39,9 @@ export function createGardenerRoutes(options: {
     store: Store
     pilot: Pilot
     getService: () => GardenerService | null
+    getSyncEngine?: () => SyncEngine | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getService } = options
+    const { store, pilot, getService, getSyncEngine } = options
     const app = new Hono<WebAppEnv>()
 
     const requirePilotUser = (
@@ -74,6 +79,32 @@ export function createGardenerRoutes(options: {
             .listLatestReportsForConfigs(configs.map((cfg) => cfg.id))
             .map((report) => hydrateGardenerReport(store, ctx.namespace, report))
         const response: GardenerListResponse = { configs, reports }
+        return c.json(response)
+    })
+
+    app.get('/gardener/discover-repos', async (c) => {
+        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        if (ctx instanceof Response) return ctx
+
+        const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
+        const existingConfigs = store.gardener.listForUser(ctx.namespace, ctx.user.id)
+        const configuredWorkdirs = new Set(
+            existingConfigs.map((cfg) => normalizeWorkspacePath(cfg.workdir))
+        )
+
+        const discovered = await discoverWorkspaceRepos({
+            userPaths: ctx.user.paths,
+            tasks,
+            namespace: ctx.namespace,
+            syncEngine: getSyncEngine?.() ?? null
+        })
+
+        const response: GardenerDiscoverReposResponse = {
+            repos: discovered.map((repo) => ({
+                ...repo,
+                configured: configuredWorkdirs.has(normalizeWorkspacePath(repo.workdir))
+            }))
+        }
         return c.json(response)
     })
 

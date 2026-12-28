@@ -329,6 +329,24 @@ function makeApi(options: { pilot?: boolean; isAdmin?: boolean; lowDisk?: boolea
                 }
             ]
         })),
+        discoverTriggerRepos: vi.fn(async () => ({
+            repos: [
+                {
+                    workdir: '/srv/dugong',
+                    name: 'dugong',
+                    repoUrl: 'https://github.com/ykz9527/dugong',
+                    displaySlug: 'ykz9527/dugong',
+                    machineId: 'm1'
+                },
+                {
+                    workdir: '/srv/local-notes',
+                    name: 'local-notes',
+                    repoUrl: null,
+                    displaySlug: null,
+                    machineId: null
+                }
+            ]
+        })),
         createTaskTrigger: vi.fn(async () => ({ trigger: { id: 'tr-new' } })),
         updateTaskTrigger: vi.fn(async () => ({ trigger: { id: 'tr-1' } })),
         deleteTaskTrigger: vi.fn(async () => ({ ok: true })),
@@ -387,6 +405,26 @@ function makeApi(options: { pilot?: boolean; isAdmin?: boolean; lowDisk?: boolea
                         }
                     ],
                     createdAt: Date.now() - 60_000
+                }
+            ]
+        })),
+        discoverGardenerRepos: vi.fn(async () => ({
+            repos: [
+                {
+                    workdir: '/srv/dugong',
+                    name: 'dugong',
+                    repoUrl: 'https://github.com/ykz9527/dugong',
+                    displaySlug: 'ykz9527/dugong',
+                    machineId: 'm1',
+                    configured: true
+                },
+                {
+                    workdir: '/srv/sidecar',
+                    name: 'sidecar',
+                    repoUrl: 'https://github.com/ykz9527/sidecar',
+                    displaySlug: 'ykz9527/sidecar',
+                    machineId: 'm1',
+                    configured: false
                 }
             ]
         })),
@@ -566,7 +604,7 @@ describe('console workspace', () => {
         expect(navigate).toHaveBeenCalledWith({ to: '/console/skills' })
     })
 
-    it('lists triggers, polls on demand, creates a new rule, and opens spawned sessions in ConsoleTriggersPage', async () => {
+    it('lists triggers, polls on demand, auto-detects repo from project directory without poll-interval control, and opens spawned sessions in ConsoleTriggersPage', async () => {
         setActiveWorkspaceUserId('u-pilot')
         const api = makeApi()
         renderWithProviders(<ConsoleTriggersPage />, { api })
@@ -587,28 +625,80 @@ describe('console workspace', () => {
         }))
 
         fireEvent.click(screen.getByRole('button', { name: 'New trigger' }))
-        fireEvent.change(screen.getByPlaceholderText('ykz9527/dugong or full repo URL'), {
-            target: { value: 'ykz9527/dugong' }
-        })
+        // Auto-selects discovered project and displays detected owner/repo without exposing manual repo URL input
+        expect(await screen.findByTestId('trigger-detected-repo')).toHaveTextContent('Detected repo: ykz9527/dugong')
+        expect(screen.queryByPlaceholderText('ykz9527/dugong or full repo URL')).toBeNull()
+        // Poll interval selector is completely removed
+        expect(screen.queryByText('Poll interval')).toBeNull()
+        expect(screen.queryByText(/Every 120s/i)).toBeNull()
+
+        // Native <details> advanced fold defaults closed with 1-line summary
+        const advanced = screen.getByTestId('trigger-form-advanced')
+        expect(advanced.tagName).toBe('DETAILS')
+        expect(advanced).not.toHaveAttribute('open')
+        expect(advanced).toHaveTextContent('Auto machine · agy')
+
+        // Picking a repo without detected remote URL automatically reveals the repo URL input
+        fireEvent.click(screen.getByRole('radio', { name: 'local-notes' }))
+        expect(screen.getByPlaceholderText('ykz9527/dugong or full repo URL')).toBeInTheDocument()
+        expect(screen.getByText('Remote repo not detected — enter manually')).toBeInTheDocument()
+
+        // Switching back to dugong restores auto-detected state and hides manual input; escape hatch can still reveal it
+        fireEvent.click(screen.getByRole('radio', { name: /dugong/ }))
+        expect(screen.queryByPlaceholderText('ykz9527/dugong or full repo URL')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Enter repo URL manually' }))
+        expect(screen.getByPlaceholderText('ykz9527/dugong or full repo URL')).toHaveValue('https://github.com/ykz9527/dugong')
+        fireEvent.click(screen.getByRole('button', { name: 'Use detected repo' }))
+
         fireEvent.click(screen.getByRole('button', { name: 'Save trigger' }))
         await waitFor(() => {
             expect(api.createTaskTrigger).toHaveBeenCalledWith(expect.objectContaining({
                 workspaceUserId: 'u-pilot',
                 kind: 'github_issue_label',
-                repoUrl: 'ykz9527/dugong',
+                repoUrl: 'https://github.com/ykz9527/dugong',
+                workdir: '/srv/dugong',
                 label: 'dugong',
                 autoStart: false
             }))
         })
+        const payload = vi.mocked(api.createTaskTrigger).mock.calls[0]?.[0]
+        expect(payload).not.toHaveProperty('pollIntervalSec')
     })
 
-    it('renders gardener reports, triggers on-demand scans, and spawns cleanup cards in ConsoleGardenerPage', async () => {
+    it('surfaces discovered unconfigured repos with one-click enable and preserves manual advanced form in ConsoleGardenerPage', async () => {
         setActiveWorkspaceUserId('u-pilot')
         const api = makeApi()
         renderWithProviders(<ConsoleGardenerPage />, { api })
 
         expect(await screen.findByText('Broken relative links in repository guides')).toBeInTheDocument()
         expect(screen.getByText('1 total · +1 new · -0 resolved')).toBeInTheDocument()
+
+        // Discovered section shows only unconfigured repos (`sidecar`), not already-configured `dugong`
+        const discoveredSection = await screen.findByTestId('gardener-discovered-section')
+        expect(within(discoveredSection).getByText('sidecar')).toBeInTheDocument()
+        expect(within(discoveredSection).getByText('ykz9527/sidecar')).toBeInTheDocument()
+        expect(within(discoveredSection).queryByText('dugong')).toBeNull()
+
+        // One-click enable creates config with defaults without opening any form
+        fireEvent.click(within(discoveredSection).getByRole('button', { name: 'Enable scans' }))
+        await waitFor(() => {
+            expect(api.createGardenerConfig).toHaveBeenCalledWith({
+                workspaceUserId: 'u-pilot',
+                workdir: '/srv/sidecar',
+                name: 'sidecar',
+                cadenceDays: 7,
+                autoCreateCards: false,
+                spawn: { flavor: 'agy' },
+                machineId: null
+            })
+        })
+
+        // Manual directory form keeps cadence/mode/agent/machine in a native <details> fold
+        fireEvent.click(screen.getByRole('button', { name: 'Add directory' }))
+        const gardenerAdvanced = screen.getByTestId('gardener-form-advanced')
+        expect(gardenerAdvanced.tagName).toBe('DETAILS')
+        expect(gardenerAdvanced).not.toHaveAttribute('open')
+        expect(gardenerAdvanced).toHaveTextContent('Weekly · Report only · Auto machine · agy')
 
         fireEvent.click(screen.getByRole('button', { name: 'Scan now' }))
         await waitFor(() => {
@@ -908,13 +998,14 @@ describe('console workspace', () => {
         })
     })
 
-    it('localizes gardener finding titles and cancel button in zh-CN', async () => {
+    it('localizes gardener finding titles, discovered one-click button, and cancel button in zh-CN', async () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
         setActiveWorkspaceUserId('u-pilot')
         renderWithProviders(<ConsoleGardenerPage />)
 
         expect(await screen.findByText('仓库文档存在失效相对链接')).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: '添加巡检仓库' }))
+        expect(await screen.findByRole('button', { name: '一键开启巡检' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('button', { name: '手动添加目录' }))
         expect(screen.getByRole('button', { name: '取消' })).toBeInTheDocument()
     })
 

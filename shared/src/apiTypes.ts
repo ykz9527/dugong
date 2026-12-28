@@ -2105,3 +2105,29 @@ export const CliResolveSkillResponseSchema = z.object({
     skill: CliResolvedSkillSchema.nullable()
 })
 export type CliResolveSkillResponse = z.infer<typeof CliResolveSkillResponseSchema>
+
+// --- Workspace repository auto-discovery (Gardener & Triggers) --------
+
+export const DiscoveredWorkspaceRepoSchema = z.object({
+    workdir: z.string().min(1),
+    name: z.string().min(1),
+    repoUrl: z.string().nullable(),
+    displaySlug: z.string().nullable(),
+    machineId: z.string().nullable().optional()
+})
+export type DiscoveredWorkspaceRepo = z.infer<typeof DiscoveredWorkspaceRepoSchema>
+
+export const GardenerDiscoveredRepoSchema = DiscoveredWorkspaceRepoSchema.extend({
+    configured: z.boolean()
+})
+export type GardenerDiscoveredRepo = z.infer<typeof GardenerDiscoveredRepoSchema>
+
+export const DiscoverWorkspaceReposResponseSchema = z.object({
+    repos: z.array(DiscoveredWorkspaceRepoSchema)
+})
+export type DiscoverWorkspaceReposResponse = z.infer<typeof DiscoverWorkspaceReposResponseSchema>
+
+export const GardenerDiscoverReposResponseSchema = z.object({
+    repos: z.array(GardenerDiscoveredRepoSchema)
+})
+export type GardenerDiscoverReposResponse = z.infer<typeof GardenerDiscoverReposResponseSchema>

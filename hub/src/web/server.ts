@@ -601,12 +601,14 @@ export function createWebApp(options: {
             const settings = await readSettingsOrThrow(getSettingsFile(configuration.dataDir))
             return settings.gitHostTokens
         },
-        getService: options.getTaskTriggers ?? (() => null)
+        getService: options.getTaskTriggers ?? (() => null),
+        getSyncEngine: options.getSyncEngine
     }))
     app.route('/api', createGardenerRoutes({
         store: options.store,
         pilot: activePilot,
-        getService: options.getGardenerService ?? (() => null)
+        getService: options.getGardenerService ?? (() => null),
+        getSyncEngine: options.getSyncEngine
     }))
     app.route('/api', createGitHostRoutes(configuration.dataDir))
 

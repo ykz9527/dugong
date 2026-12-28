@@ -55,7 +55,9 @@ import type {
     CursorChatStoreStatus,
     CursorModelsResponse,
     DeleteUploadResponse,
+    DiscoverWorkspaceReposResponse,
     FileReadResponse,
+    GardenerDiscoverReposResponse,
     GitCommandResponse,
     GrokModelsResponse,
     CopilotModelsResponse,
@@ -2352,6 +2354,11 @@ export class ApiClient {
         return await this.request<TaskTriggerListResponse>(`/api/triggers?${params.toString()}`)
     }
 
+    async discoverTriggerRepos(workspaceUserId: string): Promise<DiscoverWorkspaceReposResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<DiscoverWorkspaceReposResponse>(`/api/task-triggers/discover-repos?${params.toString()}`)
+    }
+
     async createTaskTrigger(payload: TaskTriggerCreateRequest): Promise<{ trigger: TaskTrigger }> {
         return await this.request<{ trigger: TaskTrigger }>('/api/triggers', {
             method: 'POST',
@@ -2382,6 +2389,11 @@ export class ApiClient {
     async getGardener(workspaceUserId: string): Promise<GardenerListResponse> {
         const params = new URLSearchParams({ workspaceUser: workspaceUserId })
         return await this.request<GardenerListResponse>(`/api/gardener?${params.toString()}`)
+    }
+
+    async discoverGardenerRepos(workspaceUserId: string): Promise<GardenerDiscoverReposResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<GardenerDiscoverReposResponse>(`/api/gardener/discover-repos?${params.toString()}`)
     }
 
     async createGardenerConfig(payload: GardenerCreateConfigRequest): Promise<{ config: GardenerConfig }> {
