@@ -265,10 +265,19 @@ describe('responsive settings pages', () => {
         expect(screen.queryByText('Hub database usage')).not.toBeInTheDocument()
     })
 
-    it('changes the application language inline', async () => {
+    it('changes the application language inline and collapses admin agent output contract by default', async () => {
         renderPage(<SettingsGeneralPage />)
-        expect(await screen.findByRole('checkbox', { name: 'Ask agents to emit session status summary' })).toBeInTheDocument()
+        const details = await screen.findByTestId('general-agent-contract-advanced') as HTMLDetailsElement
+        expect(details.open).toBe(false)
+        expect(screen.getByText('Advanced: agent output contract')).toBeInTheDocument()
+        expect(screen.getByText('Off')).toBeInTheDocument()
+
+        const contractToggle = screen.getByRole('checkbox', { name: 'Ask agents to emit session status summary' })
+        expect(contractToggle).toBeInTheDocument()
         expect(screen.getByRole('checkbox', { name: 'Show session status summary in chat' })).toBeInTheDocument()
+        fireEvent.click(contractToggle)
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryContract: true }))
+
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
     })
@@ -294,7 +303,9 @@ describe('responsive settings pages', () => {
         renderPage(<SettingsGeneralPage />)
 
         expect(await screen.findByText('/home/lee')).toBeInTheDocument()
+        expect(screen.queryByTestId('general-agent-contract-advanced')).not.toBeInTheDocument()
         expect(screen.queryByRole('checkbox', { name: 'Ask agents to emit session status summary' })).not.toBeInTheDocument()
+        expect(getHubSettings).not.toHaveBeenCalled()
 
         const pathInput = screen.getByLabelText('My workspace directories')
         fireEvent.change(pathInput, { target: { value: '/data/exp/' } })
@@ -310,13 +321,18 @@ describe('responsive settings pages', () => {
         })
     })
 
-    it('renders compact display controls without dropdown popovers', () => {
+    it('renders compact display controls and folds session header metadata switches with count summary', () => {
         renderPage(<SettingsDisplayPage />)
         expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
         fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
         expect(setColorTheme).toHaveBeenCalledWith('nord')
         expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
         expect(screen.getByRole('spinbutton', { name: 'Sessions before folding' })).toHaveValue(8)
+
+        const headerDetails = screen.getByTestId('display-session-header-advanced') as HTMLDetailsElement
+        expect(headerDetails.open).toBe(false)
+        expect(screen.getByText('Advanced: header metadata')).toBeInTheDocument()
+        expect(screen.getByText('8/10 enabled')).toBeInTheDocument()
         expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Reasoning effort' })).toBeChecked()
         expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()

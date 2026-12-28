@@ -26,6 +26,33 @@ function isTerminalQrState(status: WeixinLoginStatusResponse['status'] | null): 
         || status === 'failed'
 }
 
+export function formatWeixinGuardSummary(
+    config: {
+        quietHoursEnabled: boolean
+        quietHoursStart: string
+        quietHoursEnd: string
+        suppressWhenWebActive: boolean
+        cooldownMinutes: number
+        maxProactivePerDay: number
+    },
+    t: (key: string, params?: Record<string, string | number>) => string
+): string {
+    const parts: string[] = [
+        config.quietHoursEnabled
+            ? t('weixin.guard.summary.quietOn', {
+                start: config.quietHoursStart,
+                end: config.quietHoursEnd
+            })
+            : t('weixin.guard.summary.quietOff')
+    ]
+    if (config.suppressWhenWebActive) {
+        parts.push(t('weixin.guard.summary.suppressWeb'))
+    }
+    parts.push(t('weixin.guard.summary.cooldown', { minutes: config.cooldownMinutes }))
+    parts.push(t('weixin.guard.summary.dailyCap', { max: config.maxProactivePerDay }))
+    return parts.join(' · ')
+}
+
 export function WeixinChannelSection(props: {
     api: ApiClient
     workspaceUserId: string
@@ -393,7 +420,7 @@ export function WeixinChannelSection(props: {
                             })}
                             description={binding.pendingOfflineAlertsCount > 0
                                 ? t('weixin.account.pendingOffline', { count: binding.pendingOfflineAlertsCount })
-                                : t('weixin.commands.desc')}
+                                : undefined}
                         />
 
                         {mutedUntil ? (
@@ -448,60 +475,62 @@ export function WeixinChannelSection(props: {
                         />
 
                         {binding.config.alertsEnabled ? (
-                            <>
-                                <div className="pw-ledger border-b border-[var(--app-border)] py-3.5">
-                                    <div className="text-xs font-semibold text-[var(--app-hint)]">{t('weixin.alerts.types')}</div>
-                                    <div className="mt-2.5 flex flex-wrap gap-2">
-                                        {WEIXIN_ALERT_TYPES.map((type) => {
-                                            const active = binding.config.alertTypes.includes(type)
-                                            return (
-                                                <button
-                                                    key={type}
-                                                    type="button"
-                                                    disabled={updateConfig.isPending}
-                                                    onClick={() => toggleAlertType(type)}
-                                                    className={settingsPillClass(active)}
-                                                >
-                                                    {t(`weixin.alerts.type.${type}`)}
-                                                </button>
-                                            )
-                                        })}
-                                    </div>
+                            <div className="pw-ledger py-3.5">
+                                <div className="text-xs font-semibold text-[var(--app-hint)]">{t('weixin.alerts.types')}</div>
+                                <div className="mt-2.5 flex flex-wrap gap-2">
+                                    {WEIXIN_ALERT_TYPES.map((type) => {
+                                        const active = binding.config.alertTypes.includes(type)
+                                        return (
+                                            <button
+                                                key={type}
+                                                type="button"
+                                                disabled={updateConfig.isPending}
+                                                onClick={() => toggleAlertType(type)}
+                                                className={settingsPillClass(active)}
+                                            >
+                                                {t(`weixin.alerts.type.${type}`)}
+                                            </button>
+                                        )
+                                    })}
                                 </div>
+                            </div>
+                        ) : null}
 
+                        <details className={`group ${settingsRowClass}`} data-testid="weixin-advanced-guard">
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
+                                <span className="min-w-0">
+                                    <span className="block text-[15px] text-[var(--app-fg)]">{t('weixin.guard.advancedTitle')}</span>
+                                    <span className="mt-0.5 block text-[13px] leading-snug text-[var(--app-hint)]">
+                                        {formatWeixinGuardSummary(binding.config, t)}
+                                    </span>
+                                </span>
+                                <span className="pw-plus shrink-0 text-[var(--app-fg)]" aria-hidden="true" />
+                            </summary>
+
+                            <div className="pt-3">
                                 <SettingsSwitch
-                                    label={t('weixin.alerts.suppressWeb')}
-                                    description={t('weixin.alerts.suppressWebDesc')}
-                                    checked={binding.config.suppressWhenWebActive}
+                                    label={t('weixin.guard.quietHours')}
+                                    description={t('weixin.guard.quietHoursDesc')}
+                                    checked={binding.config.quietHoursEnabled}
                                     onChange={(checked) => {
-                                        if (!updateConfig.isPending) updateConfig.mutate({ suppressWhenWebActive: checked })
+                                        if (!updateConfig.isPending) updateConfig.mutate({ quietHoursEnabled: checked })
                                     }}
                                 />
-                            </>
-                        ) : null}
-                    </SettingsSection>
 
-                    {!props.compact ? (
-                        <SettingsSection
-                            title={t('weixin.guard.section')}
-                            description={t('weixin.guard.sectionDesc')}
-                        >
-                            <SettingsSwitch
-                                label={t('weixin.guard.quietHours')}
-                                description={t('weixin.guard.quietHoursDesc')}
-                                checked={binding.config.quietHoursEnabled}
-                                onChange={(checked) => {
-                                    if (!updateConfig.isPending) updateConfig.mutate({ quietHoursEnabled: checked })
-                                }}
-                            />
-                            {binding.config.quietHoursEnabled ? (
-                                <SettingsRow
-                                    label={`${binding.config.quietHoursStart} ${t('weixin.guard.to')} ${binding.config.quietHoursEnd}`}
-                                    description={binding.config.timeZone}
-                                    trailing={(
-                                        <div className="flex items-center gap-2">
+                                {binding.config.quietHoursEnabled ? (
+                                    <div className={`flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${settingsRowClass}`}>
+                                        <div className="min-w-0">
+                                            <div className="text-[15px] text-[var(--app-fg)]">
+                                                {`${binding.config.quietHoursStart} ${t('weixin.guard.to')} ${binding.config.quietHoursEnd}`}
+                                            </div>
+                                            <div className="mt-0.5 text-[13px] leading-snug text-[var(--app-hint)]">
+                                                {binding.config.timeZone}
+                                            </div>
+                                        </div>
+                                        <div className="flex shrink-0 flex-wrap items-center gap-2">
                                             <input
                                                 type="time"
+                                                aria-label={`${t('weixin.guard.quietHours')} start`}
                                                 value={binding.config.quietHoursStart}
                                                 disabled={updateConfig.isPending}
                                                 onChange={(e) => {
@@ -512,6 +541,7 @@ export function WeixinChannelSection(props: {
                                             <span className="text-xs text-[var(--app-hint)]">{t('weixin.guard.to')}</span>
                                             <input
                                                 type="time"
+                                                aria-label={`${t('weixin.guard.quietHours')} end`}
                                                 value={binding.config.quietHoursEnd}
                                                 disabled={updateConfig.isPending}
                                                 onChange={(e) => {
@@ -520,14 +550,24 @@ export function WeixinChannelSection(props: {
                                                 className="border-0 border-b border-[var(--app-rule)] bg-transparent py-0.5 font-mono text-xs text-[var(--app-fg)] focus:border-[var(--app-accent)] focus:outline-none"
                                             />
                                         </div>
-                                    )}
+                                    </div>
+                                ) : null}
+
+                                <SettingsSwitch
+                                    label={t('weixin.alerts.suppressWeb')}
+                                    description={t('weixin.alerts.suppressWebDesc')}
+                                    checked={binding.config.suppressWhenWebActive}
+                                    onChange={(checked) => {
+                                        if (!updateConfig.isPending) updateConfig.mutate({ suppressWhenWebActive: checked })
+                                    }}
                                 />
-                            ) : null}
-                            <SettingsRow
-                                label={t('weixin.guard.cooldown')}
-                                description={t('weixin.guard.cooldownDesc')}
-                                trailing={(
-                                    <div className="flex gap-1.5">
+
+                                <div className={`flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${settingsRowClass}`}>
+                                    <div className="min-w-0">
+                                        <div className="text-[15px] text-[var(--app-fg)]">{t('weixin.guard.cooldown')}</div>
+                                        <div className="mt-0.5 text-[13px] leading-snug text-[var(--app-hint)]">{t('weixin.guard.cooldownDesc')}</div>
+                                    </div>
+                                    <div className="flex shrink-0 flex-wrap gap-1.5">
                                         {[5, 15, 30, 60].map((mins) => (
                                             <button
                                                 key={mins}
@@ -544,13 +584,14 @@ export function WeixinChannelSection(props: {
                                             </button>
                                         ))}
                                     </div>
-                                )}
-                            />
-                            <SettingsRow
-                                label={t('weixin.guard.dailyCap')}
-                                description={t('weixin.guard.dailyCapDesc')}
-                                trailing={(
-                                    <div className="flex gap-1.5">
+                                </div>
+
+                                <div className={`flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${settingsRowClass}`}>
+                                    <div className="min-w-0">
+                                        <div className="text-[15px] text-[var(--app-fg)]">{t('weixin.guard.dailyCap')}</div>
+                                        <div className="mt-0.5 text-[13px] leading-snug text-[var(--app-hint)]">{t('weixin.guard.dailyCapDesc')}</div>
+                                    </div>
+                                    <div className="flex shrink-0 flex-wrap gap-1.5">
                                         {[4, 8, 15, 25].map((cap) => (
                                             <button
                                                 key={cap}
@@ -567,15 +608,25 @@ export function WeixinChannelSection(props: {
                                             </button>
                                         ))}
                                     </div>
-                                )}
-                            />
-                            <SettingsRow
-                                label={t('weixin.cli.label')}
-                                description={t('weixin.cli.hint')}
-                                trailing={<code className="font-mono text-xs text-[var(--app-fg)]">dugong weixin status</code>}
-                            />
-                        </SettingsSection>
-                    ) : props.onOpenFullSettings ? (
+                                </div>
+
+                                <SettingsRow
+                                    label={t('weixin.commands.section')}
+                                    description={t('weixin.commands.desc')}
+                                />
+
+                                <div className={`flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${settingsRowClass}`}>
+                                    <div className="min-w-0">
+                                        <div className="text-[15px] text-[var(--app-fg)]">{t('weixin.cli.statusLabel')}</div>
+                                        <div className="mt-0.5 text-[13px] leading-snug text-[var(--app-hint)]">{t('weixin.cli.statusHint')}</div>
+                                    </div>
+                                    <code className="shrink-0 font-mono text-xs text-[var(--app-fg)]">dugong weixin status</code>
+                                </div>
+                            </div>
+                        </details>
+                    </SettingsSection>
+
+                    {props.compact && props.onOpenFullSettings ? (
                         <div className="flex justify-end">
                             <button
                                 type="button"

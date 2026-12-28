@@ -130,15 +130,9 @@ function ThemeColorControls() {
     )
 }
 
-export default function SettingsDisplayPage() {
+function SessionHeaderMetadataControls() {
     const { t } = useTranslation()
-    const { appearance, setAppearance } = useAppearance()
-    const { fontScale, setFontScale } = useFontScale()
-    const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
-    const { sessionListStatusMode, setSessionListStatusMode } = useSessionListStatusMode()
-    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
-    const { pinInProgressSessions, setPinInProgressSessions } = usePinInProgressSessions()
-    const { preferences: sessionHeaderMetadata, setPreference: setSessionHeaderMetadata } = useSessionHeaderMetadata()
+    const { preferences, setPreference } = useSessionHeaderMetadata()
     const sessionHeaderOptions: ReadonlyArray<{ key: SessionHeaderMetadataKey; labelKey: string }> = [
         { key: 'showLabels', labelKey: 'settings.display.sessionHeader.showLabels' },
         { key: 'agent', labelKey: 'settings.display.sessionHeader.agent' },
@@ -151,6 +145,42 @@ export default function SettingsDisplayPage() {
         { key: 'updatedAt', labelKey: 'settings.display.sessionHeader.updatedAt' },
         { key: 'worktree', labelKey: 'settings.display.sessionHeader.worktree' },
     ]
+    const enabledCount = sessionHeaderOptions.filter((option) => preferences[option.key]).length
+
+    return (
+        <details className={`group ${settingsRowClass}`} data-testid="display-session-header-advanced">
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
+                <span className="min-w-0">
+                    <span className="block text-[15px] text-[var(--app-fg)]">{t('settings.display.sessionHeader.advancedTitle')}</span>
+                    <span className="mt-0.5 block text-[13px] leading-snug text-[var(--app-hint)]">{t('settings.display.sessionHeader.description')}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-3 text-[13px] tabular-nums text-[var(--app-hint)]">
+                    <span>{t('settings.display.sessionHeader.enabledCount', { enabled: enabledCount, total: sessionHeaderOptions.length })}</span>
+                    <span className="pw-plus text-[var(--app-fg)]" aria-hidden="true" />
+                </span>
+            </summary>
+            <div className="pt-3">
+                {sessionHeaderOptions.map((option) => (
+                    <SettingsSwitch
+                        key={option.key}
+                        label={t(option.labelKey)}
+                        checked={preferences[option.key]}
+                        onChange={(checked) => setPreference(option.key, checked)}
+                    />
+                ))}
+            </div>
+        </details>
+    )
+}
+
+export default function SettingsDisplayPage() {
+    const { t } = useTranslation()
+    const { appearance, setAppearance } = useAppearance()
+    const { fontScale, setFontScale } = useFontScale()
+    const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
+    const { sessionListStatusMode, setSessionListStatusMode } = useSessionListStatusMode()
+    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+    const { pinInProgressSessions, setPinInProgressSessions } = usePinInProgressSessions()
 
     return (
         <SettingsPageContent>
@@ -183,15 +213,8 @@ export default function SettingsDisplayPage() {
                 />
             </SettingsSection>
 
-            <SettingsSection title={t('settings.display.sessionHeader')} description={t('settings.display.sessionHeader.description')}>
-                {sessionHeaderOptions.map((option) => (
-                    <SettingsSwitch
-                        key={option.key}
-                        label={t(option.labelKey)}
-                        checked={sessionHeaderMetadata[option.key]}
-                        onChange={(checked) => setSessionHeaderMetadata(option.key, checked)}
-                    />
-                ))}
+            <SettingsSection title={t('settings.display.sessionHeader')}>
+                <SessionHeaderMetadataControls />
             </SettingsSection>
         </SettingsPageContent>
     )

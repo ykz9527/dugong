@@ -19,7 +19,8 @@ import {
     SettingsSection,
     SettingsSwitch,
     settingsFieldClass,
-    settingsFieldLabelClass
+    settingsFieldLabelClass,
+    settingsRowClass
 } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
@@ -340,28 +341,48 @@ export default function SettingsGeneralPage() {
             </SettingsSection>
 
             {isAdmin ? (
-                <SettingsSection title={t('settings.general.agents.title')} description={t('settings.general.agents.description')}>
+                <SettingsSection title={t('settings.general.agents.title')}>
                     {hubSettingsQuery.data ? (
-                        <>
-                            <SettingsSwitch
-                                label={t('settings.general.sessionSummaryContract')}
-                                description={t('settings.general.sessionSummaryContract.desc')}
-                                checked={hubSettingsQuery.data.sessionSummaryContract}
-                                onChange={(checked) => {
-                                    if (hubSettingsMutation.isPending) return
-                                    hubSettingsMutation.mutate({ sessionSummaryContract: checked })
-                                }}
-                            />
-                            <SettingsSwitch
-                                label={t('settings.general.sessionSummaryInChat')}
-                                description={t('settings.general.sessionSummaryInChat.desc')}
-                                checked={hubSettingsQuery.data.sessionSummaryInChat}
-                                onChange={(checked) => {
-                                    if (hubSettingsMutation.isPending) return
-                                    hubSettingsMutation.mutate({ sessionSummaryInChat: checked })
-                                }}
-                            />
-                        </>
+                        <details className={`group ${settingsRowClass}`} data-testid="general-agent-contract-advanced">
+                            <summary className="flex cursor-pointer list-none items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
+                                <span className="min-w-0">
+                                    <span className="block text-[15px] text-[var(--app-fg)]">{t('settings.general.agents.advancedTitle')}</span>
+                                    <span className="mt-0.5 block text-[13px] leading-snug text-[var(--app-hint)]">{t('settings.general.agents.description')}</span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-3 text-[13px] text-[var(--app-hint)]">
+                                    <span>
+                                        {hubSettingsQuery.data.sessionSummaryContract && hubSettingsQuery.data.sessionSummaryInChat
+                                            ? t('settings.general.agents.statusOnWithChat')
+                                            : hubSettingsQuery.data.sessionSummaryContract
+                                                ? t('settings.general.agents.statusOn')
+                                                : hubSettingsQuery.data.sessionSummaryInChat
+                                                    ? t('settings.general.agents.statusChatOnly')
+                                                    : t('settings.general.agents.statusOff')}
+                                    </span>
+                                    <span className="pw-plus text-[var(--app-fg)]" aria-hidden="true" />
+                                </span>
+                            </summary>
+                            <div className="pt-3">
+                                <SettingsSwitch
+                                    label={t('settings.general.sessionSummaryContract')}
+                                    description={t('settings.general.sessionSummaryContract.desc')}
+                                    checked={hubSettingsQuery.data.sessionSummaryContract}
+                                    onChange={(checked) => {
+                                        if (hubSettingsMutation.isPending) return
+                                        hubSettingsMutation.mutate({ sessionSummaryContract: checked })
+                                    }}
+                                />
+                                <SettingsSwitch
+                                    label={t('settings.general.sessionSummaryInChat')}
+                                    description={t('settings.general.sessionSummaryInChat.desc')}
+                                    checked={hubSettingsQuery.data.sessionSummaryInChat}
+                                    onChange={(checked) => {
+                                        if (hubSettingsMutation.isPending) return
+                                        hubSettingsMutation.mutate({ sessionSummaryInChat: checked })
+                                    }}
+                                />
+                            </div>
+                        </details>
                     ) : null}
                 </SettingsSection>
             ) : null}

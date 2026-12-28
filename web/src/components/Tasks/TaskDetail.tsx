@@ -384,23 +384,9 @@ export function TaskDetail(props: {
         permissionOptions.find((o) => o.mode === livePermissionMode)?.label ?? livePermissionMode
     )
 
-    // Stage 1 (quick card): only frequent controls and immediate status.
+    // Stage 1 (quick card): high-frequency decisions and core status only.
+    // Low-frequency kind toggle & 6-column forced move live in Stage 2.
     const quickRows: Array<{ key: string; label: string; value: ReactNode }> = [
-        ...(props.onSetKind ? [{ key: 'kind', label: t('board.kind.label'), value: kindControl }] : []),
-        ...(!isArchived
-            ? [{
-                key: 'status',
-                label: t('board.card.moveTo'),
-                value: (
-                    <TaskColumnSelect
-                        column={task.column}
-                        disabled={props.isBusy}
-                        onChange={(column) => props.onMove(task.id, column)}
-                        className={`w-full cursor-pointer font-medium ${UNDERLINE_SELECT}`}
-                    />
-                )
-            }]
-            : []),
         ...(permissionOptions.length > 0
             ? [{ key: 'permission', label: t('board.new.permission'), value: permissionControl }]
             : []),
@@ -429,13 +415,34 @@ export function TaskDetail(props: {
                     </div>
                 )
             }]
+            : []),
+        ...(task.branch
+            ? [{
+                key: 'branch',
+                label: t('board.detail.branch'),
+                value: <span className="break-all font-mono text-xs">{task.branch}</span>
+            }]
             : [])
     ]
 
-    // Stage 2 (full technical drawer): full metadata ledger; hairlines stagger
-    // in order over the rows that are actually present.
+    // Stage 2 (full technical drawer): full metadata ledger + low-frequency
+    // controls (kind toggle, 6-column forced move); hairlines stagger in order.
     const metaRows: Array<{ key: string; label: string; value: ReactNode }> = [
         ...(props.onSetKind ? [{ key: 'kind', label: t('board.kind.label'), value: kindControl }] : []),
+        ...(!isArchived
+            ? [{
+                key: 'status',
+                label: t('board.card.moveTo'),
+                value: (
+                    <TaskColumnSelect
+                        column={task.column}
+                        disabled={props.isBusy}
+                        onChange={(column) => props.onMove(task.id, column)}
+                        className={`w-full cursor-pointer font-medium ${UNDERLINE_SELECT}`}
+                    />
+                )
+            }]
+            : []),
         ...(task.progress?.text
             ? [{
                 key: 'progress',
@@ -875,26 +882,20 @@ export function TaskDetail(props: {
 
                                 <footer className="flex flex-wrap items-center gap-2 border-t border-[var(--app-rule)] px-5 py-4">
                                     {renderLifecycleButtons(true)}
-
-                                    {!isArchived ? (
-                                        <TaskColumnSelect
-                                            column={task.column}
-                                            disabled={props.isBusy}
-                                            onChange={(column) => props.onMove(task.id, column)}
-                                            className={`ml-auto cursor-pointer font-semibold ${UNDERLINE_SELECT}`}
-                                        />
-                                    ) : null}
                                 </footer>
                             </>
                         ) : (
                             <>
-                                <header className="border-b border-[var(--app-rule)] px-5 py-4">
+                                <header className="border-b border-[var(--app-rule)] px-5 pb-4 pt-4">
                                     <div className="flex items-start gap-3">
                                         <div className="min-w-0 flex-1">
                                             {eyebrowBlock}
                                             {titleBlock}
                                         </div>
                                         {closeButton}
+                                    </div>
+                                    <div className="mt-4">
+                                        <LifecycleRuler column={task.column} archived={isArchived} />
                                     </div>
                                 </header>
 
@@ -924,6 +925,8 @@ export function TaskDetail(props: {
                                     >
                                         <span>{t('board.detail.fullDetails')}</span>
                                         <span className="flex min-w-0 items-center gap-2 text-xs text-[var(--app-hint)]">
+                                            <span className="truncate">{t(`board.kind.${currentKind}`)}</span>
+                                            <span aria-hidden="true">·</span>
                                             <span className="truncate font-mono">{task.spawn.flavor}</span>
                                             <span aria-hidden="true">→</span>
                                         </span>
