@@ -25,6 +25,7 @@ import { z } from 'zod'
 import type { CreateTaskGoalRequestSchema } from '@hapi/protocol'
 import type { Store, StoredTask, StoredTaskGoal, StoredWorkspaceUser } from '../store'
 import { computeAutoReviewSummary } from '../handoff/taskSummaries'
+import { RpcTargetMissingError } from './rpcGateway'
 import { readStoredPull } from './taskReview'
 import type { CancelTaskResult, ContinueTaskResult, StartTaskResult } from './taskOrchestrator'
 
@@ -110,6 +111,43 @@ function pullFacts(task: StoredTask): TaskPullRequest | null {
 
 function grantName(level: TaskGoalGrantLevel): string {
     return level === 1 ? '① 只开卡' : level === 2 ? '② 能合并' : '③ 能合并能部署'
+}
+
+const TERMINAL_DEPLOY_RUN_STATUSES = new Set<string>([
+    'done',
+    'failed',
+    'rolled_back',
+    'cancelled',
+    'superseded'
+])
+
+/** True when a deploy run has reached a terminal state and its pending deploy ask should be closed. */
+export function isTerminalDeployRunStatus(status: string): boolean {
+    return TERMINAL_DEPLOY_RUN_STATUSES.has(status)
+}
+
+/** Human-readable Chinese explanation when a deploy run is not in the `ready` state. */
+export function formatNonReadyDeployRunMessage(status: string): string {
+    switch (status) {
+        case 'checking':
+            return '该部署单正在「检查中」，请等待检查完成后再部署'
+        case 'deploying':
+            return '该部署单正在「部署中」，暂不能重复触发部署'
+        case 'watching':
+            return '该部署单正在「上线观测中」，暂不能重复触发部署'
+        case 'done':
+            return '该部署单当前处于「已完成部署」状态，无需重复部署'
+        case 'failed':
+            return '该部署单当前处于「检查或部署已失败」状态，无法直接部署'
+        case 'rolled_back':
+            return '该部署单当前处于「已回滚」状态，无法直接部署'
+        case 'superseded':
+            return '该部署单当前处于「已被更新版本替代」状态，无需重复部署'
+        case 'cancelled':
+            return '该部署单当前处于「已取消」状态，无需重复部署'
+        default:
+            return `该部署单当前处于「${status}」状态，暂不能触发部署`
+    }
 }
 
 function inside(path: unknown, root: string | null): boolean {
@@ -266,8 +304,9 @@ export class GoalLead {
         return this.deps.now?.() ?? Date.now()
     }
 
-    /** After a restart: deliver whatever was waiting. */
+    /** After a restart: settle stale deploy asks and deliver whatever was waiting. */
     start(): void {
+        this.reconcileDeployAsks()
         for (const goalId of this.deps.store.taskGoals.goalIdsWithEvents()) this.schedule(goalId)
     }
 
@@ -412,9 +451,44 @@ export class GoalLead {
         this.schedule(goalId)
     }
 
-    /** Deploy runs moved: re-look at every card of a live goal with a merged PR. */
+    /** Close open deploy asks whose deploy runs have finished or no longer exist. */
+    private reconcileDeployAsks(): void {
+        const { store } = this.deps
+        const deployer = this.deps.getDeployer()
+        if (!deployer) return
+        const runsById = new Map(deployer.listRuns().map((run) => [run.id, run]))
+        for (const goal of store.taskGoals.listByStatus(['active', 'review', 'paused'])) {
+            const staleRunIds: string[] = []
+            let resolvedOrphaned = false
+            for (const ask of goal.asks) {
+                if (ask.kind !== 'deploy') continue
+                if (!ask.runId) {
+                    if (store.taskGoals.resolveAsk(goal.id, ask.id)) resolvedOrphaned = true
+                    continue
+                }
+                const run = runsById.get(ask.runId) ?? store.deployRuns.get(ask.runId)
+                if (!run || isTerminalDeployRunStatus(run.status)) {
+                    staleRunIds.push(ask.runId)
+                }
+            }
+            const resolvedCount = staleRunIds.length > 0
+                ? store.taskGoals.resolveDeployAsks(goal.id, staleRunIds)
+                : 0
+            if (resolvedCount > 0 || resolvedOrphaned) {
+                this.changed(goal.id)
+            }
+        }
+    }
+
+    private findDeployRun(deployer: GoalDeployer, runId: string): DeployRun | null {
+        return deployer.listRuns().find((entry) => entry.id === runId)
+            ?? this.deps.store.deployRuns.get(runId)
+    }
+
+    /** Deploy runs moved: close finished deploy asks and re-look at every card of a live goal with a merged PR. */
     onDeploysChanged(): void {
         const { store } = this.deps
+        this.reconcileDeployAsks()
         for (const goal of store.taskGoals.listByStatus(['active', 'review', 'paused'])) {
             for (const taskId of goal.taskIds) {
                 const task = store.tasks.get(taskId)
@@ -489,7 +563,13 @@ export class GoalLead {
         }
         const timer = setTimeout(() => {
             this.timers.delete(goalId)
-            void this.flush(goalId)
+            void this.flush(goalId).catch((error) => {
+                if (error instanceof RpcTargetMissingError) {
+                    console.warn(`[goals] flush ${goalId} skipped (target offline: ${error.code}, ${error.method})`)
+                    return
+                }
+                console.error(`[goals] flush ${goalId} failed:`, error)
+            })
         }, delay)
         this.timers.set(goalId, timer)
     }
@@ -569,7 +649,10 @@ export class GoalLead {
             try {
                 await this.deps.sendMessage(task.currentSessionId, text)
                 return true
-            } catch {
+            } catch (error) {
+                if (error instanceof RpcTargetMissingError) {
+                    console.warn(`[goals] sendMessage to ${task.currentSessionId} skipped (target offline: ${error.code}, ${error.method})`)
+                }
                 // Fall through to bringing it back.
             }
         }
@@ -733,7 +816,15 @@ export class GoalLead {
         if (!leadMayAnswer(request, input.decision, cardWorkingDir(task))) {
             return fail(403, `Approving ${summariseRequest(request)} is the owner's call. Ask them with goal_ask_owner, or deny it and tell the card another way.`)
         }
-        await this.deps.answerRequest(task.currentSessionId, input.requestId, input.decision, input.answers)
+        try {
+            await this.deps.answerRequest(task.currentSessionId, input.requestId, input.decision, input.answers)
+        } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                console.warn(`[goals] answerRequest on ${task.currentSessionId} skipped (target offline: ${error.code}, ${error.method})`)
+                return fail(503, '该卡片会话已断开，无法回复请求')
+            }
+            throw error
+        }
         return ok({ tool: request.tool })
     }
 
@@ -793,8 +884,11 @@ export class GoalLead {
         if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
         const deployer = this.deps.getDeployer()
         if (!deployer) return fail(409, 'This hub has no deploy pipeline. Tell the owner how to ship it (goal_ask_owner).')
-        const run = deployer.listRuns().find((entry) => entry.id === runId)
-        if (!run) return fail(404, 'No such deploy run')
+        const run = this.findDeployRun(deployer, runId)
+        if (!run) {
+            if (store.taskGoals.resolveDeployAsks(goal.id, [runId]) > 0) this.changed(goal.id)
+            return fail(404, '该部署单不存在或已过期，无法部署')
+        }
         const goalPulls = new Set(goal.taskIds.map((id) => {
             const task = store.tasks.get(id)
             return task ? pullFacts(task)?.url ?? null : null
@@ -802,7 +896,12 @@ export class GoalLead {
         if (run.pulls.length === 0 || run.pulls.some((pull) => !goalPulls.has(pull.url))) {
             return fail(403, 'That run carries changes from outside this goal; only the owner deploys it')
         }
-        if (run.status !== 'ready') return fail(409, `The run is ${run.status}, not ready`)
+        if (run.status !== 'ready') {
+            if (isTerminalDeployRunStatus(run.status) && store.taskGoals.resolveDeployAsks(goal.id, [run.id]) > 0) {
+                this.changed(goal.id)
+            }
+            return fail(409, formatNonReadyDeployRunMessage(run.status))
+        }
         if (by === 'lead' && (goal.grantLevel < 3 || !this.shipsOnlyGoal(goal, run, deployer))) {
             const ask = store.taskGoals.addAsk(goal.id, {
                 kind: 'deploy',
@@ -816,6 +915,7 @@ export class GoalLead {
         }
         const confirmed = await deployer.confirm(run.id)
         if (!confirmed.ok) return fail(409, confirmed.error)
+        store.taskGoals.resolveDeployAsks(goal.id, [run.id])
         this.changed(goal.id)
         return ok({ outcome: 'deploying' })
     }
@@ -926,6 +1026,18 @@ export class GoalLead {
             store.taskGoals.resolveAsk(goal.id, ask.id)
             this.tell(goal.id, `负责人合并了：${ask.title}（${merged.value.deploy ?? ''}）`)
         } else if (action === 'approve' && ask.kind === 'deploy' && ask.runId) {
+            const deployer = this.deps.getDeployer()
+            if (deployer) {
+                const run = this.findDeployRun(deployer, ask.runId)
+                if (!run || isTerminalDeployRunStatus(run.status)) {
+                    const closed = store.taskGoals.resolveAsk(goal.id, ask.id)
+                    const closedByRun = store.taskGoals.resolveDeployAsks(goal.id, [ask.runId])
+                    if (closed || closedByRun > 0) this.changed(goal.id)
+                    return run
+                        ? fail(409, formatNonReadyDeployRunMessage(run.status))
+                        : fail(404, '该部署单不存在或已过期，无法部署')
+                }
+            }
             const deployed = await this.deploy(goal, ask.runId, 'owner')
             if (!deployed.ok) return deployed
             store.taskGoals.resolveAsk(goal.id, ask.id)

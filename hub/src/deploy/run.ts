@@ -411,6 +411,105 @@ async function reproduceGate(number: number, merge: string, buildDir: string, en
     return `PR #${number}：${tests.length} 个测试文件，没修时失败，修了以后通过`
 }
 
+/**
+ * Transient outbound / wake queues cleared on the dry-run DB copy so the
+ * isolated test hub cannot push to users, fire schedules, wake offline goal
+ * leads, or poke Weixin sessions. Main tables (sessions, messages, tasks,
+ * goals, users, bug reports) stay intact so migrations and queries exercise
+ * real production rows.
+ */
+export const DRY_RUN_CLEARED_TABLES: readonly string[] = [
+    'push_subscriptions',
+    'fcm_devices',
+    'task_schedule_slots',
+    'task_schedules',
+    'task_goal_events',
+    'weixin_pending_alerts',
+    'weixin_active_turns'
+]
+
+export function sanitizeDryRunDatabase(db: Database): string[] {
+    const existing = new Set(
+        (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>)
+            .map((row) => row.name)
+    )
+    const cleared: string[] = []
+    for (const table of DRY_RUN_CLEARED_TABLES) {
+        if (!existing.has(table)) continue
+        db.exec(`DELETE FROM ${table};`)
+        cleared.push(table)
+    }
+    return cleared
+}
+
+const DRY_RUN_ERROR_LINE = /\berror\b|^\s*(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|SQLiteError|SqliteError|AggregateError)\s*:|\bUnhandled promise rejection\b/i
+const EXPECTED_OFFLINE_RPC_HEADER = /^\s*RpcTargetMissingError:\s*RPC (?:handler not registered|socket disconnected):\s*\S+/
+const EXPECTED_OFFLINE_RPC_INLINE = /\bRpcTargetMissingError\b.*RPC (?:handler not registered|socket disconnected):/
+const BUN_SOURCE_SNIPPET_LINE = /(?:^|\s)\d+\s*\|\s/
+const CARET_LINE = /^\s*\^\s*$/
+const STACK_FRAME_LINE = /^\s+at\s+/
+const FATAL_ERROR_HINT = /\b(?:TypeError|ReferenceError|SyntaxError|RangeError|URIError|EvalError|SQLiteError|SqliteError|EADDRINUSE|EACCES|ENOENT|Unhandled|migration|schema)\b/i
+
+function isExpectedOfflineRpcLine(lines: readonly string[], index: number): boolean {
+    const line = lines[index] ?? ''
+    if (EXPECTED_OFFLINE_RPC_HEADER.test(line)) {
+        return true
+    }
+    // Check Bun source snippets FIRST so a real error thrown on the same
+    // minified bundle line as `class ... RpcTargetMissingError` is still caught.
+    if (BUN_SOURCE_SNIPPET_LINE.test(line)) {
+        for (let next = index + 1; next < Math.min(lines.length, index + 8); next += 1) {
+            const candidate = lines[next] ?? ''
+            if (EXPECTED_OFFLINE_RPC_HEADER.test(candidate)) {
+                return true
+            }
+            if (BUN_SOURCE_SNIPPET_LINE.test(candidate) || CARET_LINE.test(candidate) || candidate.trim() === '') {
+                continue
+            }
+            return false
+        }
+        return false
+    }
+    if (EXPECTED_OFFLINE_RPC_INLINE.test(line) && !FATAL_ERROR_HINT.test(line)) {
+        return true
+    }
+    if (STACK_FRAME_LINE.test(line)) {
+        for (let prev = index - 1; prev >= Math.max(0, index - 25); prev -= 1) {
+            const candidate = lines[prev] ?? ''
+            if (EXPECTED_OFFLINE_RPC_HEADER.test(candidate)) {
+                return true
+            }
+            if (
+                STACK_FRAME_LINE.test(candidate)
+                || /^\s*(?:code|method):\s*"/.test(candidate)
+                || candidate.trim() === ''
+            ) {
+                continue
+            }
+            return false
+        }
+    }
+    return false
+}
+
+/**
+ * Extract genuine runtime error lines from a no-runner dry-run hub log.
+ * Filters out expected offline-runner `RpcTargetMissingError` blocks while
+ * strictly preserving real errors, uncaught exceptions, migration/SQLite
+ * failures, and unhandled rejections.
+ */
+export function extractDryRunErrorLines(log: string): string[] {
+    const lines = log.split('\n')
+    const errors: string[] = []
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i]
+        if (!DRY_RUN_ERROR_LINE.test(line)) continue
+        if (isExpectedOfflineRpcLine(lines, i)) continue
+        errors.push(line)
+    }
+    return errors
+}
+
 async function dryRun(ctx: Context, binary: string, commit: string): Promise<string> {
     const { config, run } = ctx
     const port = config.dryRun.port
@@ -419,9 +518,9 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
     mkdirSync(home, { recursive: true })
     const dbCopy = join(home, 'dugong.db')
     ctx.db.exec(`VACUUM INTO '${dbCopy.replace(/'/g, "''")}'`)
-    // So the test hub cannot push to anyone, fire schedules, or fix bugs itself.
+    // So the test hub cannot push to anyone, fire schedules, wake offline goal leads, or fix bugs itself.
     const copy = new Database(dbCopy)
-    copy.exec('DELETE FROM push_subscriptions; DELETE FROM fcm_devices; DELETE FROM task_schedule_slots; DELETE FROM task_schedules;')
+    sanitizeDryRunDatabase(copy)
     copy.close()
 
     const busy = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(2000) }).then(() => true, () => false)
@@ -438,7 +537,8 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
             DUGONG_LISTEN_HOST: '127.0.0.1',
             DUGONG_LISTEN_PORT: String(port),
             CLI_API_TOKEN: ctx.token,
-            DUGONG_BUGFIX_DISABLED: '1'
+            DUGONG_BUGFIX_DISABLED: '1',
+            DUGONG_DRY_RUN: '1'
         },
         stdin: 'ignore',
         stdout: Bun.file(logPath),
@@ -498,14 +598,14 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
         if (!socket.ok) throw new StepFailure(`socket 握手（Origin http://${lan}）返回 ${socket.status}`)
         lines.push('socket 握手正常')
 
-        const before = countErrorLines(readLog(logPath) + readLog(`${logPath}.err`))
+        const before = extractDryRunErrorLines(`${readLog(logPath)}\n${readLog(`${logPath}.err`)}`).length
         await sleep(60_000)
         if (proc.exitCode !== null) throw new StepFailure(`试运行的 hub 中途退出了（${proc.exitCode}）`)
-        const log = readLog(logPath) + readLog(`${logPath}.err`)
-        const after = countErrorLines(log)
-        if (after > 0) {
-            const sample = log.split('\n').filter((line) => /\berror\b/i.test(line)).slice(0, 3).join('\n')
-            throw new StepFailure(`试运行日志里有 ${after} 行错误（启动时 ${before} 行）：\n${sample}`)
+        const log = `${readLog(logPath)}\n${readLog(`${logPath}.err`)}`
+        const errors = extractDryRunErrorLines(log)
+        if (errors.length > 0) {
+            const sample = errors.slice(0, 3).join('\n')
+            throw new StepFailure(`试运行日志里有 ${errors.length} 行错误（启动时 ${before} 行）：\n${sample}`)
         }
         lines.push('运行 60 秒没有错误')
         return lines.join('，')

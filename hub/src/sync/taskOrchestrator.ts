@@ -15,6 +15,7 @@ import {
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
+import { RpcTargetMissingError } from './rpcGateway'
 import { shouldRecordSessionActivity, shouldSupersedePendingHandoff } from './sessionActivity'
 
 /**
@@ -935,7 +936,11 @@ export class TaskOrchestrator {
             try {
                 await this.deps.abortSession(active.sessionId)
             } catch (error) {
-                this.logError(`Failed to abort session ${active.sessionId}`, error)
+                if (error instanceof RpcTargetMissingError) {
+                    this.logOfflineRpc(`Abort session ${active.sessionId} skipped`, error)
+                } else {
+                    this.logError(`Failed to abort session ${active.sessionId}`, error)
+                }
             }
         }
 
@@ -998,6 +1003,10 @@ export class TaskOrchestrator {
             if (status === 'already_gone') return 'already-gone'
             return 'stopped'
         } catch (error) {
+            if (error instanceof RpcTargetMissingError) {
+                this.logOfflineRpc(`Stop session ${task.currentSessionId} skipped`, error)
+                return 'failed'
+            }
             this.logError(`Failed to stop session ${task.currentSessionId}`, error)
             return 'failed'
         }
@@ -1608,7 +1617,15 @@ export class TaskOrchestrator {
         this.deps.onTaskChanged?.(task)
     }
 
+    private logOfflineRpc(message: string, error: RpcTargetMissingError): void {
+        console.warn(`[TaskOrchestrator] ${message} (runner offline: ${error.code}, ${error.method})`)
+    }
+
     private logError(message: string, error?: unknown): void {
+        if (error instanceof RpcTargetMissingError) {
+            this.logOfflineRpc(message, error)
+            return
+        }
         if (this.deps.logger) {
             this.deps.logger.error(`[TaskOrchestrator] ${message}`, error)
             return

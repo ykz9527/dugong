@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import type { Database } from 'bun:sqlite'
 import { encodeTaskError, type SyncEvent } from '@hapi/protocol'
 import { Store } from '../store'
 import type { StoredTask } from '../store'
+import { RpcTargetMissingError } from './rpcGateway'
 import {
     PROMPT_ATTACH_TIMEOUT_MS,
     STARTUP_GRACE_MS,
@@ -2112,5 +2113,48 @@ describe('superseding pending handoffs on newer user conversation', () => {
         expect(followupResume.outcome).toBe('started')
         expect(sentWithOpts.at(-1)?.handoffAction).toBeUndefined()
         expect(store.taskHandoffs.get(v2.id)?.decision).toBe('superseded')
+    })
+
+    it('downgrades offline RpcTargetMissingError during abortSession and retireSession to a single-line warning', async () => {
+        const task = makeTask()
+        const started = await orchestrator.startTask(task.id, 'default')
+        expect(started.outcome).toBe('started')
+        if (started.outcome !== 'started') return
+
+        const errorLogs: Array<{ message: string; error: unknown }> = []
+        const warn = spyOn(console, 'warn').mockImplementation(() => {})
+        const offlineOrchestrator = new TaskOrchestrator({
+            store,
+            getSession: (id) => sessions.get(id) ?? null,
+            spawnSession: async () => ({ type: 'success', sessionId: 'sess-next' }),
+            sendMessage: async () => {},
+            abortSession: async (id) => {
+                throw new RpcTargetMissingError(`${id}:abort`, 'socket-disconnected')
+            },
+            stopSession: async (machineId) => {
+                throw new RpcTargetMissingError(`${machineId}:stop-session`, 'handler-not-registered')
+            },
+            subscribe: () => () => {},
+            logger: {
+                error: (message, error) => {
+                    errorLogs.push({ message, error })
+                }
+            }
+        })
+        try {
+            const canceled = await offlineOrchestrator.cancelTask(task.id, 'default')
+            expect(canceled.outcome).toBe('canceled')
+            const retired = await offlineOrchestrator.retireSession(store.tasks.get(task.id)!)
+            expect(retired).toBe('failed')
+            expect(errorLogs).toEqual([])
+            expect(warn).toHaveBeenCalledTimes(2)
+            for (const call of warn.mock.calls) {
+                const line = String(call[0] ?? '')
+                expect(line).toContain('runner offline')
+                expect(line).not.toMatch(/\berror\b/i)
+            }
+        } finally {
+            warn.mockRestore()
+        }
     })
 })
