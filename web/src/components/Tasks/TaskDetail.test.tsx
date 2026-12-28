@@ -426,6 +426,20 @@ describe('TaskDetail', () => {
         expect(within(panel).getByText('Review · running', { selector: 'p.pw-eyebrow' })).toBeTruthy()
     })
 
+    it('never displays a Done card as running even if historical lastRunStatus or run row still says running', async () => {
+        renderPanel(makeApi(makeTask({ column: 'done', lastRunStatus: 'running' }), {
+            getSession: vi.fn(async () => ({ session: { id: 'sess-1', agentState: { requests: {} } } }))
+        }))
+        const panel = await openFullDetail()
+
+        expect(within(panel).getByText('Done', { selector: 'p.pw-eyebrow' })).toBeTruthy()
+        expect(within(panel).queryByText('Done · running')).toBeNull()
+        expect(within(panel).getByRole('button', { name: 'Archive' })).toBeTruthy()
+        expect(within(panel).queryByRole('button', { name: 'Stop & archive' })).toBeNull()
+        expect(within(panel).queryByText('running')).toBeNull()
+        expect(within(panel).getByText('succeeded')).toBeTruthy()
+    })
+
     it('marks the lifecycle step, and shows a blocked card as stuck at Running', async () => {
         renderPanel(makeApi(makeTask({ column: 'blocked' })))
         const panel = await openFullDetail()

@@ -455,6 +455,49 @@ describe('refreshPullRequest', () => {
         expect(published).toHaveLength(0)
         expect(mergedEvents).toHaveLength(0)
     })
+
+    it('settles active task runs to succeeded when PR merge auto-closes a card into done', async () => {
+        const task = reviewableTask()
+        store.tasks.move(task.id, 'default', 'review')
+        store.tasks.setPullRequest(task.id, 'default', {
+            url: OPEN_PULL.html_url,
+            number: OPEN_PULL.number,
+            state: 'open',
+            title: OPEN_PULL.title,
+            headBranch: OPEN_PULL.head.ref,
+            baseBranch: OPEN_PULL.base.ref,
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: OPEN_PULL.head.sha
+        })
+        const activeRunBefore = store.tasks.getActiveRun(task.id)
+        expect(activeRunBefore).not.toBeNull()
+
+        stubFetch([
+            ['/pulls/7/merge', { status: 200, body: { merged: true, sha: 'merge-sha-7' } }],
+            ['/pulls/7/reviews', { status: 200, body: [] }],
+            ['/pulls/7', { status: 200, body: { ...OPEN_PULL, state: 'closed', merged_at: '2026-01-02T00:00:00Z', merge_commit_sha: 'merge-sha-7' } }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+
+        const merged = await service.mergePullRequest(task.id, 'default', { method: 'squash' })
+        expect(merged.outcome).toBe('ok')
+
+        const updated = store.tasks.get(task.id)
+        expect(updated?.column).toBe('done')
+        expect(updated?.lastRunStatus).toBe('succeeded')
+        expect(updated?.lastError).toBeNull()
+        expect(updated?.currentSessionId).toBe('sess-1')
+        expect(store.tasks.getActiveRun(task.id)).toBeNull()
+        const settledRun = store.tasks.getRun(activeRunBefore!.id)
+        expect(settledRun?.status).toBe('succeeded')
+        expect(settledRun?.endedAt).not.toBeNull()
+        expect(settledRun?.error).toBeNull()
+        expect(published.at(-1)?.lastRunStatus).toBe('succeeded')
+    })
 })
 
 describe('adoptPullRequest', () => {

@@ -1312,7 +1312,8 @@ export function createTasksRoutes(options: {
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
         const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
-        if (current.column !== 'running' && current.archivedAt === null && current.column !== targetColumn) {
+        if (current.column !== 'running' && current.archivedAt === null
+            && (current.column !== targetColumn || (targetColumn === 'done' && store.tasks.getActiveRun(resolved.row.id) !== null))) {
             const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
             if (moved) {
                 current = moved

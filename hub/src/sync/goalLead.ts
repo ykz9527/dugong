@@ -949,7 +949,7 @@ export class GoalLead {
             // Same test as the page's "still open" list: working now, or a PR
             // not merged. A card handed over for review keeps its idle session
             // and is left alone.
-            const running = task.column === 'running' && store.tasks.getActiveRun(task.id) !== null
+            const running = task.column === 'running' && this.isCardActivelyRunning(task.id, task)
             const openPull = pullFacts(task)?.state === 'open'
             if (!running && !openPull) continue
             if (stopOpen) {

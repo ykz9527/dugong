@@ -236,11 +236,58 @@ describe('task runs', () => {
         expect(finished.task?.lastError).toBe('boom')
     })
 
-    it('keeps a card the operator moved to Done in Done when its run settles later', () => {
+    it('settles any active run to succeeded when moved or patched into Done, preserving the session pointer', () => {
+        const movedCard = makeTask()
+        makeSession('sess-move-done')
+        const startedMove = store.tasks.startRun({
+            taskId: movedCard.id, namespace: 'default', origin: 'user', sessionId: 'sess-move-done'
+        })
+        if (startedMove.outcome !== 'started') throw new Error('expected a started run')
+        store.tasks.setProgress(movedCard.id, 'default', { text: 'Finishing up', percent: 90, updatedAt: Date.now() })
+
+        const moved = store.tasks.move(movedCard.id, 'default', 'done')
+        expect(moved?.column).toBe('done')
+        expect(moved?.lastRunStatus).toBe('succeeded')
+        expect(moved?.lastError).toBeNull()
+        expect(moved?.progress).toBeNull()
+        expect(moved?.currentSessionId).toBe('sess-move-done')
+        expect(store.tasks.getActiveRun(movedCard.id)).toBeNull()
+        const settledMoveRun = store.tasks.getRun(startedMove.run.id)
+        expect(settledMoveRun?.status).toBe('succeeded')
+        expect(settledMoveRun?.endedAt).not.toBeNull()
+        expect(settledMoveRun?.error).toBeNull()
+
+        const patchedCard = makeTask({ title: 'Patched to done' })
+        makeSession('sess-patch-done')
+        const startedPatch = store.tasks.startRun({
+            taskId: patchedCard.id, namespace: 'default', origin: 'user', sessionId: 'sess-patch-done'
+        })
+        if (startedPatch.outcome !== 'started') throw new Error('expected a started run')
+
+        const patched = store.tasks.update(patchedCard.id, 'default', { column: 'done', title: 'Done via patch' })
+        expect(patched?.column).toBe('done')
+        expect(patched?.title).toBe('Done via patch')
+        expect(patched?.lastRunStatus).toBe('succeeded')
+        expect(patched?.currentSessionId).toBe('sess-patch-done')
+        expect(store.tasks.getActiveRun(patchedCard.id)).toBeNull()
+        expect(store.tasks.getRun(startedPatch.run.id)?.status).toBe('succeeded')
+        expect(store.tasks.getRun(startedPatch.run.id)?.endedAt).not.toBeNull()
+
+        // Already-settled non-running status (e.g. failed) is preserved when moved to Done.
+        const failedCard = makeTask({ title: 'Failed card' })
+        const startedFail = store.tasks.startRun({ taskId: failedCard.id, namespace: 'default', origin: 'user' })
+        if (startedFail.outcome !== 'started') throw new Error('expected a started run')
+        store.tasks.finishRun(startedFail.run.id, { status: 'failed', error: 'boom', column: 'ready' })
+        const movedFailed = store.tasks.move(failedCard.id, 'default', 'done')
+        expect(movedFailed?.column).toBe('done')
+        expect(movedFailed?.lastRunStatus).toBe('failed')
+        expect(movedFailed?.lastError).toBe('boom')
+    })
+
+    it('keeps a card already in Done in Done when a legacy run settles later', () => {
         const task = makeTask()
-        const started = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user' })
+        const started = store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', column: 'done' })
         if (started.outcome !== 'started') throw new Error('expected a started run')
-        store.tasks.move(task.id, 'default', 'done')
 
         const finished = store.tasks.finishRun(started.run.id, { status: 'canceled', column: 'ready' })
         if (finished.outcome !== 'finished') throw new Error('expected a finished run')
@@ -494,6 +541,47 @@ describe('orphan reconciliation', () => {
         const result = store.tasks.reconcileOrphanedRuns({ machineId: 'box-1' })
         expect(result.taskIds).toEqual([mine.id])
         expect(store.tasks.get(other.id)?.lastRunStatus).toBe('running')
+    })
+
+    it('settles lingering runs on done and archived cards as succeeded without marking them interrupted', () => {
+        const doneCard = makeTask({ machineId: 'box-1' })
+        makeSession('sess-done-legacy')
+        const doneStarted = store.tasks.startRun({
+            taskId: doneCard.id, namespace: 'default', origin: 'user', sessionId: 'sess-done-legacy', column: 'done'
+        })
+        if (doneStarted.outcome !== 'started') throw new Error('expected a started run')
+        setSessionActive(store, 'sess-done-legacy', false)
+
+        const archivedCard = makeTask({ machineId: 'box-1' })
+        makeSession('sess-arch-legacy')
+        const archStarted = store.tasks.startRun({
+            taskId: archivedCard.id, namespace: 'default', origin: 'user', sessionId: 'sess-arch-legacy', column: 'running'
+        })
+        if (archStarted.outcome !== 'started') throw new Error('expected a started run')
+        store.tasks.archive(archivedCard.id, 'default')
+        setSessionActive(store, 'sess-arch-legacy', true)
+
+        // Even under sessionGoneOnly (immediate boot sweep), done/archived cards settle cleanly to succeeded.
+        const result = store.tasks.reconcileOrphanedRuns({ sessionGoneOnly: true })
+        expect(result.runIds).toEqual(expect.arrayContaining([doneStarted.run.id, archStarted.run.id]))
+        expect(result.taskIds).toEqual(expect.arrayContaining([doneCard.id, archivedCard.id]))
+
+        const settledDone = store.tasks.get(doneCard.id)
+        expect(settledDone?.column).toBe('done')
+        expect(settledDone?.lastRunStatus).toBe('succeeded')
+        expect(settledDone?.lastError).toBeNull()
+        expect(settledDone?.currentSessionId).toBe('sess-done-legacy')
+        expect(store.tasks.getActiveRun(doneCard.id)).toBeNull()
+        expect(store.tasks.getRun(doneStarted.run.id)).toMatchObject({ status: 'succeeded', error: null })
+        expect(store.tasks.getRun(doneStarted.run.id)?.endedAt).not.toBeNull()
+
+        const settledArchived = store.tasks.get(archivedCard.id)
+        expect(settledArchived?.archivedAt).not.toBeNull()
+        expect(settledArchived?.column).toBe('running')
+        expect(settledArchived?.lastRunStatus).toBe('succeeded')
+        expect(settledArchived?.lastError).toBeNull()
+        expect(store.tasks.getActiveRun(archivedCard.id)).toBeNull()
+        expect(store.tasks.getRun(archStarted.run.id)).toMatchObject({ status: 'succeeded', error: null })
     })
 
     it('is a no-op when nothing is running', () => {
