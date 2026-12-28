@@ -27,7 +27,7 @@ function build(patch: Partial<AlertInput>) {
 }
 
 describe('buildDispatchAlerts', () => {
-    it('lists every problem at once, work-stopping ones first and housekeeping last', () => {
+    it('lists every problem at once, work-stopping ones first and diagnostics last, without routine reclaim noise', () => {
         const alerts = build({
             machines: [machine('a', 17), machine('b', 300)],
             offline: [{ id: 'c', name: 'c', lastSeenAt: NOW - OFFLINE_AFTER_MS }],
@@ -36,15 +36,54 @@ describe('buildDispatchAlerts', () => {
                 { machineId: 'b', totalWorktrees: 3, reclaimableCount: 2, autoReclaimableCount: 0 }
             ],
             quotas: [{ machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW, accounts: [
-                account({ agent: 'codex', status: 'unauthenticated' }), account({ buckets: [bucket(0)] }), account({ agent: 'agy', buckets: [bucket(4)] })
+                account({ agent: 'codex', status: 'unauthenticated' }),
+                account({ buckets: [bucket(0)] }),
+                account({ agent: 'agy', buckets: [bucket(4)] }),
+                account({ agent: 'gemini', status: 'error' })
             ] }],
             reports: { key: 'reports' }
         })
-        expect(alerts.map((alert) => alert.kind)).toEqual(['offline', 'signedOut', 'quotaOut', 'disk', 'reports', 'quotaLow', 'reclaim'])
-        expect(alerts.filter((alert) => alert.minor).map((alert) => alert.kind)).toEqual(['reclaim'])
-        // Each machine speaks for its own worktrees.
-        expect(alerts.find((alert) => alert.kind === 'disk')?.message.params).toMatchObject({ machine: 'a', count: 19 })
-        expect(alerts.find((alert) => alert.kind === 'reclaim')?.message.params).toEqual({ machine: 'b', count: 2 })
+        expect(alerts.map((alert) => alert.kind)).toEqual(['offline', 'signedOut', 'quotaOut', 'disk', 'reports', 'quotaLow', 'quotaUnknown'])
+        expect(alerts.filter((alert) => alert.minor).map((alert) => alert.kind)).toEqual(['quotaUnknown'])
+        // Low-disk machines still carry their reclaimable worktree count; healthy machines stay quiet.
+        expect(alerts.find((alert) => alert.kind === 'disk')?.message).toEqual({
+            key: 'console.dispatch.alert.diskReclaimable',
+            params: expect.objectContaining({ machine: 'a', count: 19 })
+        })
+    })
+
+    it('omits routine reclaimable worktree alerts when disk space is healthy, while preserving low-disk alerts', () => {
+        // Healthy disk + reclaimable worktrees -> no top alert.
+        expect(build({
+            machines: [machine('healthy', 300)],
+            worktrees: [{ machineId: 'healthy', totalWorktrees: 8, reclaimableCount: 5, autoReclaimableCount: 3 }]
+        })).toEqual([])
+
+        // Low disk + reclaimable worktrees -> diskReclaimable alert pointing to /console/machines.
+        const lowWithReclaim = build({
+            machines: [machine('tight', 17)],
+            worktrees: [{ machineId: 'tight', totalWorktrees: 8, reclaimableCount: 5, autoReclaimableCount: 3 }]
+        })
+        expect(lowWithReclaim).toHaveLength(1)
+        expect(lowWithReclaim[0]).toMatchObject({
+            kind: 'disk',
+            minor: false,
+            message: { key: 'console.dispatch.alert.diskReclaimable', params: expect.objectContaining({ machine: 'tight', count: 5 }) },
+            action: { to: '/console/machines' }
+        })
+
+        // Low disk + 0 reclaimable worktrees -> plain disk alert.
+        const lowPlain = build({
+            machines: [machine('tight', 17)],
+            worktrees: [{ machineId: 'tight', totalWorktrees: 2, reclaimableCount: 0, autoReclaimableCount: 0 }]
+        })
+        expect(lowPlain).toHaveLength(1)
+        expect(lowPlain[0]).toMatchObject({
+            kind: 'disk',
+            minor: false,
+            message: { key: 'console.dispatch.alert.disk', params: expect.objectContaining({ machine: 'tight', count: 0 }) },
+            action: { to: '/console/machines' }
+        })
     })
 
     it('leaves a big disk alone while plenty is free', () => {

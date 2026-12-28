@@ -16,6 +16,7 @@ let commands: Array<{ sessionId: string; command: string; cwd?: string }>
 let commandImpl: RunCommand
 let tokens: Record<string, string> | undefined
 let published: StoredTask[]
+let mergedEvents: Array<{ namespace: string; pull: TaskPullRequest }>
 
 const originalFetch = globalThis.fetch
 
@@ -73,6 +74,7 @@ beforeEach(() => {
     store = new Store(':memory:')
     commands = []
     published = []
+    mergedEvents = []
     tokens = { 'github.com': 'tok' }
     commandImpl = async () => ({ success: true, stdout: 'git@github.com:acme/widget.git', exitCode: 0 })
     service = new TaskReviewService({
@@ -82,7 +84,8 @@ beforeEach(() => {
             return await commandImpl(sessionId, options)
         },
         readTokens: async () => tokens,
-        onTaskChanged: (task) => published.push(task)
+        onTaskChanged: (task) => published.push(task),
+        onPullMerged: (namespace, pull) => mergedEvents.push({ namespace, pull })
     })
 })
 
@@ -335,6 +338,122 @@ describe('refreshPullRequest', () => {
 
     it('404s an unknown task', async () => {
         expect((await service.refreshPullRequest('nope', 'default')).outcome).toBe('task-not-found')
+    })
+
+    it('auto-settles pending/accepted handoffs and moves ordinary cards to done on external merge while keeping conversation, running, and archived cards in place', async () => {
+        const seedOpenPrCard = (opts: {
+            number: number
+            column: string
+            kind?: 'task' | 'conversation'
+            archived?: boolean
+            handoffDecision?: 'accepted' | 'rejected' | 'superseded' | null
+        }) => {
+            const task = store.tasks.create({
+                namespace: 'default',
+                title: `PR #${opts.number}`,
+                prompt: 'p',
+                workdir: '/repo',
+                machineId: 'box-1',
+                column: opts.column,
+                spawn: { flavor: 'codex', ...(opts.kind ? { kind: opts.kind } : {}) }
+            })
+            store.tasks.setPullRequest(task.id, 'default', {
+                url: `https://github.com/acme/widget/pull/${opts.number}`,
+                number: opts.number,
+                state: 'open',
+                title: `PR #${opts.number}`,
+                headBranch: `feat/pr-${opts.number}`,
+                baseBranch: 'main',
+                isDraft: false,
+                mergeable: true,
+                checks: 'passing',
+                checkedAt: 1,
+                headSha: `sha-${opts.number}`
+            })
+            const handoff = store.taskHandoffs.create({
+                taskId: task.id,
+                changes: ['change'],
+                checks: [],
+                evidence: []
+            })
+            if (opts.handoffDecision === 'accepted' || opts.handoffDecision === 'rejected') {
+                store.taskHandoffs.decide(handoff.id, opts.handoffDecision, opts.handoffDecision === 'rejected' ? 'fix first' : null)
+            } else if (opts.handoffDecision === 'superseded') {
+                store.taskHandoffs.supersedePending(task.id)
+            }
+            if (opts.archived) {
+                store.tasks.archive(task.id, 'default')
+            }
+            return { task: store.tasks.get(task.id)!, handoff }
+        }
+
+        const pendingCard = seedOpenPrCard({ number: 11, column: 'review', handoffDecision: null })
+        const acceptedCard = seedOpenPrCard({ number: 12, column: 'review', handoffDecision: 'accepted' })
+        const rejectedCard = seedOpenPrCard({ number: 13, column: 'review', handoffDecision: 'rejected' })
+        const convCard = seedOpenPrCard({ number: 14, column: 'review', kind: 'conversation', handoffDecision: null })
+        const runningCard = seedOpenPrCard({ number: 15, column: 'running', handoffDecision: null })
+        const archivedCard = seedOpenPrCard({ number: 16, column: 'review', archived: true, handoffDecision: null })
+
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.includes('/reviews')) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.includes('/check-runs')) return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            if (url.includes('/status')) return new Response(JSON.stringify({ statuses: [] }), { status: 200 })
+            const match = url.match(/\/pulls\/(\d+)$/)
+            if (!match) throw new Error(`Unexpected URL ${url}`)
+            const num = Number(match[1])
+            return new Response(JSON.stringify({
+                ...OPEN_PULL,
+                number: num,
+                html_url: `https://github.com/acme/widget/pull/${num}`,
+                state: 'closed',
+                merged_at: '2026-01-02T00:00:00Z',
+                merge_commit_sha: `merge-${num}`,
+                head: { ref: `feat/pr-${num}`, sha: `sha-${num}` }
+            }), { status: 200 })
+        }) as typeof fetch
+
+        for (const item of [pendingCard, acceptedCard, rejectedCard, convCard, runningCard, archivedCard]) {
+            const res = await service.refreshPullRequest(item.task.id, 'default')
+            expect(res.outcome).toBe('ok')
+        }
+
+        // Ordinary review cards move to done; pending/accepted handoffs settle to merged; rejected stays rejected.
+        expect(store.tasks.get(pendingCard.task.id)?.column).toBe('done')
+        expect(store.taskHandoffs.get(pendingCard.handoff.id)?.decision).toBe('merged')
+
+        expect(store.tasks.get(acceptedCard.task.id)?.column).toBe('done')
+        expect(store.taskHandoffs.get(acceptedCard.handoff.id)?.decision).toBe('merged')
+
+        expect(store.tasks.get(rejectedCard.task.id)?.column).toBe('done')
+        expect(store.taskHandoffs.get(rejectedCard.handoff.id)?.decision).toBe('rejected')
+
+        // Conversation card settles its handoff to merged but remains in review.
+        expect(store.tasks.get(convCard.task.id)?.column).toBe('review')
+        expect(store.taskHandoffs.get(convCard.handoff.id)?.decision).toBe('merged')
+
+        // Running and archived cards settle handoffs without forcing column transitions.
+        expect(store.tasks.get(runningCard.task.id)?.column).toBe('running')
+        expect(store.taskHandoffs.get(runningCard.handoff.id)?.decision).toBe('merged')
+
+        expect(store.tasks.get(archivedCard.task.id)?.column).toBe('review')
+        expect(store.tasks.get(archivedCard.task.id)?.archivedAt).not.toBeNull()
+        expect(store.taskHandoffs.get(archivedCard.handoff.id)?.decision).toBe('merged')
+
+        // Exactly one broadcast and one onPullMerged per transitioned card, with final column already reflected.
+        expect(published).toHaveLength(6)
+        expect(published.find((t) => t.id === pendingCard.task.id)?.column).toBe('done')
+        expect(published.find((t) => t.id === convCard.task.id)?.column).toBe('review')
+        expect(mergedEvents).toHaveLength(6)
+
+        // Re-refreshing an already-merged PR stays quiet and does not re-move or re-fire callbacks.
+        store.tasks.move(pendingCard.task.id, 'default', 'review')
+        published.length = 0
+        mergedEvents.length = 0
+        await service.refreshPullRequest(pendingCard.task.id, 'default')
+        expect(store.tasks.get(pendingCard.task.id)?.column).toBe('review')
+        expect(published).toHaveLength(0)
+        expect(mergedEvents).toHaveLength(0)
     })
 })
 
