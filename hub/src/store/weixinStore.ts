@@ -422,9 +422,18 @@ export class WeixinStore {
             VALUES (?, ?, ?)
             ON CONFLICT(binding_id, dedupe_key) DO UPDATE SET sent_at = excluded.sent_at
         `).run(bindingId, dedupeKey, now)
-        this.db.prepare(
-            'DELETE FROM weixin_alert_dedupe WHERE sent_at < ?'
-        ).run(now - DEDUPE_RETENTION_MS)
+        this.db.prepare(`
+            DELETE FROM weixin_alert_dedupe
+            WHERE sent_at < ?
+              AND NOT (substr(dedupe_key, 1, 6) = 'quota:' AND substr(dedupe_key, -5) = ':auth')
+        `).run(now - DEDUPE_RETENTION_MS)
+    }
+
+    deleteAlertDedupe(bindingId: string, dedupeKey: string): number {
+        const result = this.db.prepare(
+            'DELETE FROM weixin_alert_dedupe WHERE binding_id = ? AND dedupe_key = ?'
+        ).run(bindingId, dedupeKey)
+        return result.changes
     }
 
     getDailyProactiveCount(bindingId: string, dayKey: string): number {
@@ -507,6 +516,24 @@ export class WeixinStore {
         const result = this.db.prepare(
             `DELETE FROM weixin_pending_alerts WHERE binding_id = ? AND id IN (${placeholders})`
         ).run(bindingId, ...ids)
+        return result.changes
+    }
+
+    deletePendingAlertsByDedupeKey(bindingId: string, dedupeKey: string): number {
+        const result = this.db.prepare(
+            'DELETE FROM weixin_pending_alerts WHERE binding_id = ? AND dedupe_key = ?'
+        ).run(bindingId, dedupeKey)
+        return result.changes
+    }
+
+    deletePendingAlertsBySignInKey(bindingId: string, signInKey: string): number {
+        const exact = `quota:${signInKey}`
+        const prefix = `${exact}:`
+        const result = this.db.prepare(`
+            DELETE FROM weixin_pending_alerts
+            WHERE binding_id = ?
+              AND (dedupe_key = ? OR substr(dedupe_key, 1, ?) = ?)
+        `).run(bindingId, exact, prefix.length, prefix)
         return result.changes
     }
 

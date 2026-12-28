@@ -12,6 +12,7 @@ import {
     toSessionSummaryMetadata
 } from '@hapi/protocol'
 import { MachinePatchSchema, MachineSchema, SessionPatchSchema, SessionSchema } from '@hapi/protocol/schemas'
+import type { UsageQuotasResponse } from '@hapi/protocol/apiTypes'
 import type {
     Machine,
     MachinesResponse,
@@ -1052,6 +1053,15 @@ export function useSSE(options: {
             }
             if (event.type === 'weixin-binding-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.weixinBinding(event.workspaceUserId) })
+            }
+            if (event.type === 'usage-muted-sign-ins-updated') {
+                if (Array.isArray(event.mutedSignIns)) {
+                    const nextMuted = event.mutedSignIns
+                    queryClient.setQueryData<UsageQuotasResponse | undefined>(queryKeys.usageQuotas, (previous) => (
+                        previous ? { ...previous, mutedSignIns: nextMuted } : previous
+                    ))
+                }
+                void queryClient.invalidateQueries({ queryKey: queryKeys.usageQuotas })
             }
             if (event.type === 'goals-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(event.workspaceUserId) })

@@ -59,6 +59,11 @@ export interface Settings {
      * Env vars still win when set at process start (ops override).
      */
     providerCredentials?: Partial<Record<string, string>>
+    /**
+     * Machine/agent sign-in keys (`${machineId}:${agent}`) muted across all
+     * web clients and alert channels. Deduplicated and sorted on write.
+     */
+    mutedSignIns?: string[]
 }
 
 export function getSettingsFile(dataDir: string): string {

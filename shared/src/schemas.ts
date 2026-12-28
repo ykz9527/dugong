@@ -743,6 +743,10 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         type: z.literal('weixin-binding-updated'),
         workspaceUserId: z.string()
     }),
+    SessionEventBaseSchema.extend({
+        type: z.literal('usage-muted-sign-ins-updated'),
+        mutedSignIns: z.array(z.string()).optional()
+    }),
     // A bug report or deploy run changed (filed, triaged, replied, fixed, deployed).
     // Nudge only: clients invalidate their bug-report and deploy queries.
     SessionEventBaseSchema.extend({

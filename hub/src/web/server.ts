@@ -490,7 +490,13 @@ export function createWebApp(options: {
     app.route('/api', createUsageRoutes(
         options.store,
         options.getSyncEngine,
-        (accountKey, title, detail) => options.getWeixinService?.()?.reportQuotaAlert('default', accountKey, title, detail)
+        (accountKey, title, detail, signInKey) => options.getWeixinService?.()?.reportQuotaAlert('default', accountKey, title, detail, signInKey),
+        {
+            dataDir: configuration.dataDir,
+            publish: (event) => options.getSseManager()?.broadcast(event),
+            onAccountRecovered: (signInKey) => options.getWeixinService?.()?.onQuotaAccountRecovered('default', signInKey),
+            onSignInsMuted: (keys) => options.getWeixinService?.()?.onSignInsMuted('default', keys)
+        }
     ))
     app.route('/api', createInsightsRoutes(options.store))
     app.route('/api', createGithubStarsRoutes())

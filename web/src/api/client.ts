@@ -74,6 +74,7 @@ import type {
     SqliteStorageUsageResponse,
     HubSettingsResponse,
     UpdateHubSettingsRequest,
+    UsageMutedSignInsResponse,
     UsageQuotasResponse,
     DispatchInsightsResponse,
     UsageSummaryResponse,
@@ -1387,6 +1388,13 @@ export class ApiClient {
 
     async getUsageQuotas(refresh?: boolean): Promise<UsageQuotasResponse> {
         return await this.request<UsageQuotasResponse>(`/api/usage/quotas${refresh ? '?refresh=1' : ''}`)
+    }
+
+    async setUsageSignInsMuted(keys: readonly string[], muted: boolean): Promise<UsageMutedSignInsResponse> {
+        return await this.request<UsageMutedSignInsResponse>('/api/usage/muted-sign-ins', {
+            method: 'PUT',
+            body: JSON.stringify({ keys: [...keys], muted })
+        })
     }
 
     async getDispatchInsights(workspaceUserId: string | null, timeZone: string): Promise<DispatchInsightsResponse> {

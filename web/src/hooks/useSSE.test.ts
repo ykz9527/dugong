@@ -739,4 +739,29 @@ describe('task-updated SSE sync and reconnect resync', () => {
         expect(queryClient.getQueryData<TaskListResponse>(listKey)?.counts).toEqual({ review: 0, running: 0 })
         unmount()
     })
+
+    it('patches and invalidates usageQuotas on usage-muted-sign-ins-updated SSE events', () => {
+        const queryClient = new QueryClient()
+        queryClient.setQueryData(queryKeys.usageQuotas, {
+            machines: [],
+            mutedSignIns: [],
+            updatedAt: 100
+        })
+        const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+        const { unmount } = renderUseSSE({ queryClient })
+        const source = FakeEventSource.instances[0]!
+        act(() => {
+            source.simulateOpen()
+            source.simulateMessage({
+                type: 'usage-muted-sign-ins-updated',
+                namespace: 'default',
+                mutedSignIns: ['m1:claude']
+            })
+        })
+
+        expect(queryClient.getQueryData<{ mutedSignIns: string[] }>(queryKeys.usageQuotas)?.mutedSignIns).toEqual(['m1:claude'])
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.usageQuotas })
+        unmount()
+    })
 })

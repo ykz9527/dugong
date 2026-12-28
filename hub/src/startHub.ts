@@ -19,6 +19,7 @@ import { TaskWorktreeService } from './sync/taskWorktree'
 import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
 import { SkillRepoService } from './skills/skillRepoService'
 import { getSettingsFile, readSettingsOrThrow } from './config/settings'
+import { isSignInMutedSync } from './config/mutedSignIns'
 import { BUILD_COMMIT, type CodexCollaborationMode, type CopilotAgentMode, type PermissionMode } from '@hapi/protocol'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
@@ -763,7 +764,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getAssistantService: () => assistantService,
         publish: (event) => sseManager?.broadcast(event),
         visibilityTracker,
-        suppressReady: (sessionId) => assistantCompaction.isQuietCompactionInFlight(sessionId)
+        suppressReady: (sessionId) => assistantCompaction.isQuietCompactionInFlight(sessionId),
+        isSignInMuted: (signInKey) => isSignInMutedSync(config.dataDir, signInKey)
     })
 
     // Bug reports (design §1.4, §2, §5): forward to a center if one is

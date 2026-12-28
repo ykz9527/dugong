@@ -47,6 +47,9 @@ function isEventVisibleToMember(
     if (event.type === 'bug-reports-updated') {
         return !event.reporterId || event.reporterId === authUser.workspaceUserId
     }
+    if (event.type === 'usage-muted-sign-ins-updated') {
+        return false
+    }
     if (event.type === 'task-updated') {
         const taskData = event.data as { workdir?: string; worktreePath?: string | null } | undefined
         if (taskData && typeof taskData.workdir === 'string') {
