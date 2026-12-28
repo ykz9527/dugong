@@ -392,7 +392,10 @@ export async function prepareBugfixSandbox(opts: {
             return {
                 command: bwrap,
                 args: [...buildBwrapArgs(plan), '--', relay.command, ...relay.args],
-                env: sandboxEnv(spec.env, home)
+                env: {
+                    ...sandboxEnv(spec.env, home),
+                    ...(flavor === 'agy' ? { AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true' } : {})
+                }
             }
         },
         ...(agyBrainDir ? { agyBrainDir } : {}),

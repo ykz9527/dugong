@@ -219,14 +219,14 @@ describe('bugfix sandbox mounts', () => {
                 args: ['acp', '--disable-telemetry'],
                 env: {
                     PATH: '/usr/bin',
-                    GEMINI_FORCE_FILE_STORAGE: 'true',
+                    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true',
                     CLI_API_TOKEN: 'secret',
                     DUGONG_API_URL: 'http://127.0.0.1:3008',
                     SSH_CLIENT: '1.2.3.4'
                 }
             })
             expect(wrapped.command).toMatch(/bwrap$/)
-            expect(wrapped.env.GEMINI_FORCE_FILE_STORAGE).toBe('true')
+            expect(wrapped.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE).toBe('true')
             expect(wrapped.env.CLI_API_TOKEN).toBeUndefined()
             expect(wrapped.env.DUGONG_API_URL).toBeUndefined()
             expect(wrapped.env.SSH_CLIENT).toBeUndefined()

@@ -61,7 +61,7 @@ describe('agy oneShot prompt helpers', () => {
             PATH: '/usr/bin',
             HOME: '/tmp/iso-home',
             TMPDIR: '/tmp/iso-tmp',
-            GEMINI_FORCE_FILE_STORAGE: 'true'
+            AGY_CLI_FORCE_FILE_TOKEN_STORAGE: 'true'
         })
         for (const key of ['SSH_CLIENT', 'SSH_AUTH_SOCK', 'CLI_API_TOKEN', 'GH_TOKEN', 'DUGONG_API_URL', 'DUGONG_BUG_INTAKE_TOKEN']) {
             expect(env).not.toHaveProperty(key)

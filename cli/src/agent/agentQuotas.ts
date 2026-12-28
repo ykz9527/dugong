@@ -9,7 +9,11 @@ import type {
     AgentQuotaCredits,
     AgentQuotasResponse
 } from '@hapi/protocol/apiTypes'
-import { buildAgyAcpEnv } from '@/agy/utils/agyAcpBackend'
+import {
+    alternateAgyTokenStorage,
+    buildAgyAcpEnv,
+    type AgyTokenStorageMode
+} from '@/agy/utils/agyAcpBackend'
 import { getDefaultClaudeCodePath } from '@/claude/sdk/utils'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import type {
@@ -717,11 +721,16 @@ export function parseAgyCreditsCommandJson(stdout: string): number | null {
     return null
 }
 
-function runAgyHeadlessCommand(command: string, promptCommand: string, env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
+function runAgyHeadlessCommand(
+    command: string,
+    promptCommand: string,
+    env: NodeJS.ProcessEnv,
+    tokenStorage: AgyTokenStorageMode = 'default'
+): Promise<{ stdout: string; stderr: string }> {
     return new Promise((resolve, reject) => {
         const child = spawn(command, ['-p', promptCommand, '--output-format', 'json'], {
             cwd: homedir(),
-            env: buildAgyAcpEnv(env),
+            env: buildAgyAcpEnv(env, { tokenStorage }),
             stdio: ['ignore', 'pipe', 'pipe'],
             shell: false,
             windowsHide: process.platform === 'win32'
@@ -773,12 +782,22 @@ export async function probeAgyQuota(env: NodeJS.ProcessEnv = process.env): Promi
 
     const executable = getAgentLaunchCommand('agy', env)
     try {
-        const [usageOut, creditsOut] = await Promise.all([
+        let [usageOut, creditsOut] = await Promise.all([
             runAgyHeadlessCommand(executable, '/usage', env),
             runAgyHeadlessCommand(executable, '/credits', env).catch(() => ({ stdout: '', stderr: '' }))
         ])
 
-        const parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
+        let parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
+        if (parsedUsage?.unauthenticated) {
+            const fallbackStorage = alternateAgyTokenStorage('default', env)
+            if (fallbackStorage) {
+                [usageOut, creditsOut] = await Promise.all([
+                    runAgyHeadlessCommand(executable, '/usage', env, fallbackStorage),
+                    runAgyHeadlessCommand(executable, '/credits', env, fallbackStorage).catch(() => ({ stdout: '', stderr: '' }))
+                ])
+                parsedUsage = parseAgyUsageCommandJson(`${usageOut.stdout}\n${usageOut.stderr}`)
+            }
+        }
         if (parsedUsage?.unauthenticated) {
             return {
                 agent: 'agy',
