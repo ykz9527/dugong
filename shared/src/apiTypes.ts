@@ -1089,8 +1089,29 @@ export const UsageMachineQuotasEntrySchema = z.object({
 })
 export type UsageMachineQuotasEntry = z.infer<typeof UsageMachineQuotasEntrySchema>
 
+export const USAGE_MUTED_SIGN_IN_KEY_REGEX = /^[A-Za-z0-9._-]{1,128}:[A-Za-z0-9._-]{1,64}$/
+export const USAGE_MUTED_SIGN_IN_MAX_KEYS = 200
+
+export const UsageMutedSignInKeySchema = z
+    .string()
+    .min(3)
+    .max(193)
+    .regex(USAGE_MUTED_SIGN_IN_KEY_REGEX, 'Expected <machineId>:<agent>')
+
+export const UpdateUsageMutedSignInsRequestSchema = z.object({
+    keys: z.array(UsageMutedSignInKeySchema).min(1).max(USAGE_MUTED_SIGN_IN_MAX_KEYS),
+    muted: z.boolean()
+})
+export type UpdateUsageMutedSignInsRequest = z.infer<typeof UpdateUsageMutedSignInsRequestSchema>
+
+export const UsageMutedSignInsResponseSchema = z.object({
+    mutedSignIns: z.array(UsageMutedSignInKeySchema)
+})
+export type UsageMutedSignInsResponse = z.infer<typeof UsageMutedSignInsResponseSchema>
+
 export const UsageQuotasResponseSchema = z.object({
     machines: z.array(UsageMachineQuotasEntrySchema),
+    mutedSignIns: z.array(z.string()),
     updatedAt: z.number()
 })
 export type UsageQuotasResponse = z.infer<typeof UsageQuotasResponseSchema>

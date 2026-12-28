@@ -32,7 +32,12 @@ import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
-import { setSignInsMuted, useMutedSignIns } from '@/lib/mutedSignIns'
+import {
+    toMutedSignInsSet,
+    useLegacyMutedSignInsMigration,
+    useMutedSignIns,
+    useSetUsageSignInsMuted
+} from '@/lib/mutedSignIns'
 import { bucketName, formatResetTime } from '@/lib/quotaText'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
@@ -160,17 +165,22 @@ export default function ConsoleDispatchPage() {
     const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
     const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
-    const mutedSignIns = useMutedSignIns()
     const quotasQuery = useQuery({
         queryKey: queryKeys.usageQuotas,
         queryFn: async () => await api!.getUsageQuotas(false),
         enabled: Boolean(api?.getUsageQuotas) && isHubAdmin,
         // Reading a quota starts the agent's CLI on every machine.
         staleTime: 5 * 60_000,
-        refetchInterval: (query) => quotaRetryInterval(query.state.data?.machines ?? [], mutedSignIns),
+        refetchInterval: (query) => quotaRetryInterval(
+            query.state.data?.machines ?? [],
+            toMutedSignInsSet(query.state.data?.mutedSignIns)
+        ),
         refetchOnWindowFocus: false,
         retry: false,
     })
+    const mutedSignIns = useMutedSignIns(quotasQuery.data?.mutedSignIns)
+    useLegacyMutedSignInsMigration({ api, enabled: isHubAdmin, quotas: quotasQuery.data })
+    const setMutedMutation = useSetUsageSignInsMuted(api)
     const schedules = useTaskSchedules(api)
 
     const reportsAlert = useMemo((): AlertMessage | null => {
@@ -593,7 +603,14 @@ export default function ConsoleDispatchPage() {
 
     return (
         <SettingsPageContent>
-            <DispatchAlerts alerts={alerts} onAct={actOnAlert} onMute={(keys) => setSignInsMuted(keys, true)} />
+            <DispatchAlerts
+                alerts={alerts}
+                onAct={actOnAlert}
+                onMute={(keys) => {
+                    if (keys.length === 0) return
+                    setMutedMutation.mutate({ keys, muted: true })
+                }}
+            />
 
             {hasInsights ? (
                 <section className="pw-section" data-testid="dispatch-charts-section">

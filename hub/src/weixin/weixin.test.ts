@@ -3,6 +3,7 @@ import type { SyncEvent, TaskPullRequest } from '@hapi/protocol'
 import { formatWeixinDayKey, Store } from '../store'
 import type { AssistantService } from '../sync/assistantService'
 import type { Session, SyncEngine } from '../sync/syncEngine'
+import { VisibilityTracker } from '../visibility/visibilityTracker'
 import { parseWeixinCommand } from './commands'
 import {
     DEFAULT_ILINK_BASE_URL,
@@ -105,6 +106,8 @@ describe('WeixinService end-to-end flows', () => {
         fetchFn?: (input: string | URL | Request, init?: RequestInit) => Promise<Response>
         now?: () => number
         turnTimeoutMs?: number
+        visibilityTracker?: VisibilityTracker | null
+        isSignInMuted?: (signInKey: string) => boolean
     }) {
         const store = new Store(':memory:')
         cleanups.push(() => store.close())
@@ -234,12 +237,19 @@ describe('WeixinService end-to-end flows', () => {
             return jsonResponse({ ret: 0 })
         }
 
-        const createService = (serviceOpts?: { now?: () => number; turnTimeoutMs?: number }) => {
+        const createService = (serviceOpts?: {
+            now?: () => number
+            turnTimeoutMs?: number
+            visibilityTracker?: VisibilityTracker | null
+            isSignInMuted?: (signInKey: string) => boolean
+        }) => {
             const instance = new WeixinService({
                 store,
                 getSyncEngine: () => syncEngine,
                 getAssistantService: () => assistantService,
                 publish: (event) => events.push(event),
+                visibilityTracker: serviceOpts?.visibilityTracker ?? opts?.visibilityTracker,
+                isSignInMuted: serviceOpts?.isSignInMuted ?? opts?.isSignInMuted,
                 client: new IlinkClient({ fetchFn: opts?.fetchFn ?? defaultFetch }),
                 now: serviceOpts?.now ?? opts?.now,
                 permissionAlertDelayMs: 15,
@@ -1240,5 +1250,141 @@ describe('WeixinService end-to-end flows', () => {
         })
         expect(h.store.weixin.listPendingAlerts(binding.id)).toEqual([])
         expect(h.sentMessages.some((m) => m.text.includes('离线旧问项'))).toBe(false)
+    })
+
+    it('suppresses quota alerts when sign-in is muted or web UI is active', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai
+        const mutedSet = new Set<string>(['m1:claude'])
+        const visibility = new VisibilityTracker()
+        visibility.registerConnection('conn-1', 'default', 'visible')
+        const h = setupHarness({
+            now: () => fixedNow,
+            visibilityTracker: visibility,
+            isSignInMuted: (key) => mutedSet.has(key)
+        })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-quota-guard@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-quota-guard',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-guard', fixedNow)
+
+        // 1) Muted sign-in never alerts even when web is hidden.
+        visibility.setVisibility('conn-1', 'default', 'hidden')
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '请重新登录', 'm1:claude')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+
+        // 2) Unmuted quota alert respects suppressWhenWebActive (urgent === false).
+        visibility.setVisibility('conn-1', 'default', 'visible')
+        h.service.reportQuotaAlert('default', 'm1:codex:auth', 'Box · codex 登录失效', '请重新登录', 'm1:codex')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(0)
+
+        // 3) Once web becomes hidden, the unmuted quota alert delivers normally.
+        visibility.setVisibility('conn-1', 'default', 'hidden')
+        h.service.reportQuotaAlert('default', 'm1:codex:auth', 'Box · codex 登录失效', '请重新登录', 'm1:codex')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('[配额] Box · codex 登录失效')
+    })
+
+    it('sends unauthenticated quota alert only once until account recovers to ok, then alerts again on next failure', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 1, 0, 0) // 09:00 Asia/Shanghai (keeps +13h at 22:00, outside quiet hours)
+        const h = setupHarness({ now: () => nowMs })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-auth-once@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-auth-once',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-auth-once', nowMs)
+
+        // First auth failure -> sends once.
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '请重新登录', 'm1:claude')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+
+        // Repeated polls after 13 hours and even 10 days (with another alert triggering dedupe cleanup) -> still only 1 alert.
+        nowMs += 13 * 60 * 60_000
+        h.store.weixin.recordInbound(binding.id, 'ctx-auth-once-2', nowMs)
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '请重新登录', 'm1:claude')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+
+        nowMs += 10 * 24 * 60 * 60_000
+        h.store.weixin.recordInbound(binding.id, 'ctx-auth-once-3', nowMs)
+        // Trigger dedupe cleanup via an unrelated alert record; :auth dedupe must survive.
+        h.store.weixin.recordAlertSent(binding.id, 'task:other:blocked', nowMs)
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '请重新登录', 'm1:claude')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+
+        // Account recovers to ok -> clears :auth dedupe.
+        h.service.onQuotaAccountRecovered('default', 'm1:claude')
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, 'quota:m1:claude:auth')).toBeNull()
+
+        // Subsequent auth failure -> sends 2nd alert.
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '再次失效', 'm1:claude')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(2)
+        expect(h.sentMessages[1].text).toContain('再次失效')
+    })
+
+    it('discards queued and offline pending quota alerts once muted or recovered', async () => {
+        const quietNow = Date.UTC(2026, 11, 25, 16, 0, 0) // 00:00 Asia/Shanghai (inside quiet hours)
+        const mutedSet = new Set<string>()
+        const h = setupHarness({
+            now: () => quietNow,
+            isSignInMuted: (key) => mutedSet.has(key)
+        })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-quota-pending@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-quota-pending',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-pending', quietNow)
+
+        // 1) Alert buffered in memory, then muted before aggregation timer fires -> dropped without queueing.
+        h.service.reportQuotaAlert('default', 'm1:agy:auth', 'Box · agy 登录失效', '未登录', 'm1:agy')
+        mutedSet.add('m1:agy')
+        h.service.onSignInsMuted('default', ['m1:agy'])
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(0)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+
+        // 2) Two alerts enter offline pending queue during quiet hours.
+        h.service.reportQuotaAlert('default', 'm1:claude:auth', 'Box · claude 登录失效', '需要登录', 'm1:claude')
+        h.service.reportQuotaAlert('default', 'm1:codex:auth', 'Box · codex 登录失效', '需要登录', 'm1:codex')
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(2)
+
+        // 3) Muting m1:claude via PUT hook purges its pending alert immediately.
+        mutedSet.add('m1:claude')
+        h.service.onSignInsMuted('default', ['m1:claude'])
+        expect(h.store.weixin.listPendingAlerts(binding.id).map((item) => item.dedupeKey)).toEqual(['quota:m1:codex:auth'])
+
+        // 4) Even if m1:codex is muted without calling onSignInsMuted, catch-up flush drops it via isAlertTargetStillActive.
+        mutedSet.add('m1:codex')
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-wake-quota',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/status' } }]
+        })
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+        expect(h.sentMessages.some((m) => m.text.includes('登录失效'))).toBe(false)
     })
 })

@@ -149,6 +149,8 @@ type QueuedAlert = {
     handoffId?: string
     pendingPermission?: { sessionId: string; requestId: string }
     pendingQuestionId?: string
+    signInKey?: string
+    quotaAlertKind?: string
 }
 
 type ResolvedAlertTarget =
@@ -156,8 +158,22 @@ type ResolvedAlertTarget =
     | { type: 'review'; taskId: string; handoffId?: string }
     | { type: 'permission'; sessionId: string; requestId: string }
     | { type: 'question'; questionId: string }
-    | { type: 'quota' }
+    | { type: 'quota'; dedupeKey: string; signInKey?: string; alertKind?: string }
     | { type: 'unknown' }
+
+function parseQuotaDedupeKey(dedupeKey: string): { signInKey?: string; alertKind?: string } {
+    if (!dedupeKey.startsWith('quota:')) return {}
+    const rest = dedupeKey.slice('quota:'.length)
+    const firstColon = rest.indexOf(':')
+    if (firstColon <= 0) return {}
+    const secondColon = rest.indexOf(':', firstColon + 1)
+    if (secondColon === -1) {
+        return rest.length > firstColon + 1 ? { signInKey: rest } : {}
+    }
+    const signInKey = rest.slice(0, secondColon)
+    const alertKind = rest.slice(secondColon + 1) || undefined
+    return { signInKey, alertKind }
+}
 
 function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget {
     const blockedMatch = dedupeKey.match(/^task:([^:]+):blocked$/)
@@ -182,7 +198,13 @@ function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget
     }
 
     if (dedupeKey.startsWith('quota:')) {
-        return { type: 'quota' }
+        const parsed = parseQuotaDedupeKey(dedupeKey)
+        return {
+            type: 'quota',
+            dedupeKey,
+            ...(parsed.signInKey ? { signInKey: parsed.signInKey } : {}),
+            ...(parsed.alertKind ? { alertKind: parsed.alertKind } : {})
+        }
     }
 
     return { type: 'unknown' }
@@ -304,6 +326,7 @@ export type WeixinServiceDeps = {
     publish: (event: SyncEvent) => void
     visibilityTracker?: VisibilityTracker | null
     suppressReady?: (sessionId: string) => boolean
+    isSignInMuted?: (signInKey: string) => boolean
     client?: IlinkClient
     now?: () => number
     longPollTimeoutMs?: number
@@ -614,6 +637,7 @@ export class WeixinService {
     private readonly permissionTimers = new Map<string, ReturnType<typeof setTimeout>>()
     private readonly knownRequestKeys = new Set<string>()
     private readonly knownQuestionIds = new Set<string>()
+    private readonly recoveredAuthSignIns = new Set<string>()
     private readonly alertBuffers = new Map<string, { items: QueuedAlert[]; timer: ReturnType<typeof setTimeout> }>()
     private readonly pendingDeliveries = new Set<Promise<void>>()
     private readonly quoteCache: WeixinQuoteCache
@@ -890,19 +914,76 @@ export class WeixinService {
         }
     }
 
-    reportQuotaAlert(namespace: string, accountKey: string, title: string, detail: string): void {
+    reportQuotaAlert(
+        namespace: string,
+        accountKey: string,
+        title: string,
+        detail: string,
+        signInKey?: string
+    ): void {
         if (namespace !== 'default') return
+        const dedupeKey = `quota:${accountKey}`
+        const parsed = parseQuotaDedupeKey(dedupeKey)
+        const resolvedSignInKey = signInKey?.trim() || parsed.signInKey
+        if (resolvedSignInKey && this.deps.isSignInMuted?.(resolvedSignInKey)) {
+            return
+        }
+        const isAuthAlert = parsed.alertKind === 'auth' || accountKey.endsWith(':auth')
+        if (isAuthAlert && resolvedSignInKey) {
+            this.recoveredAuthSignIns.delete(resolvedSignInKey)
+        }
         const bindings = this.deps.store.weixin.listByNamespace(namespace)
             .filter((b) => b.status === 'active')
         for (const binding of bindings) {
             this.queueAlert(binding, {
                 type: 'quota',
-                dedupeKey: `quota:${accountKey}`,
+                dedupeKey,
                 title: `[配额] ${title}`,
                 body: detail,
-                urgent: true,
-                cooldownMs: QUOTA_COOLDOWN_MS
+                urgent: false,
+                cooldownMs: isAuthAlert ? Number.POSITIVE_INFINITY : QUOTA_COOLDOWN_MS,
+                ...(resolvedSignInKey ? { signInKey: resolvedSignInKey } : {}),
+                ...(isAuthAlert ? { quotaAlertKind: 'auth' } : {})
             })
+        }
+    }
+
+    onQuotaAccountRecovered(namespace: string, signInKey: string): void {
+        if (namespace !== 'default') return
+        const trimmed = signInKey.trim()
+        if (!trimmed) return
+        this.recoveredAuthSignIns.add(trimmed)
+        const authDedupeKey = `quota:${trimmed}:auth`
+        const bindings = this.deps.store.weixin.listByNamespace(namespace)
+        for (const binding of bindings) {
+            this.deps.store.weixin.deleteAlertDedupe(binding.id, authDedupeKey)
+            const removedPending = this.deps.store.weixin.deletePendingAlertsByDedupeKey(binding.id, authDedupeKey)
+            this.pruneAlertBuffer(binding.id, (item) => item.dedupeKey === authDedupeKey)
+            if (removedPending > 0) {
+                this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+            }
+        }
+    }
+
+    onSignInsMuted(namespace: string, signInKeys: readonly string[]): void {
+        if (namespace !== 'default' || signInKeys.length === 0) return
+        const cleaned = [...new Set(signInKeys.map((key) => key.trim()).filter(Boolean))]
+        if (cleaned.length === 0) return
+        const keySet = new Set(cleaned)
+        const bindings = this.deps.store.weixin.listByNamespace(namespace)
+        for (const binding of bindings) {
+            let removedPending = 0
+            for (const signInKey of cleaned) {
+                removedPending += this.deps.store.weixin.deletePendingAlertsBySignInKey(binding.id, signInKey)
+            }
+            this.pruneAlertBuffer(binding.id, (item) => {
+                if (item.type !== 'quota') return false
+                const target = this.resolveQueuedAlertTarget(item)
+                return target.type === 'quota' && Boolean(target.signInKey && keySet.has(target.signInKey))
+            })
+            if (removedPending > 0) {
+                this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+            }
         }
     }
 
@@ -1458,6 +1539,10 @@ export class WeixinService {
         ]
         try {
             await this.deliverText(binding, lines.join('\n'), contextToken)
+            const deliveredAt = this.now()
+            for (const item of stillValid) {
+                this.deps.store.weixin.recordAlertSent(binding.id, item.dedupeKey, deliveredAt)
+            }
             this.deps.store.weixin.deletePendingAlertsByIds(binding.id, stillValid.map((item) => item.id))
             this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
         } catch {
@@ -2765,6 +2850,20 @@ export class WeixinService {
         this.alertBuffers.set(fresh.id, { items, timer })
     }
 
+    private pruneAlertBuffer(bindingId: string, predicate: (item: QueuedAlert) => boolean): void {
+        const buf = this.alertBuffers.get(bindingId)
+        if (!buf) return
+        for (let i = buf.items.length - 1; i >= 0; i -= 1) {
+            if (predicate(buf.items[i])) {
+                buf.items.splice(i, 1)
+            }
+        }
+        if (buf.items.length === 0) {
+            clearTimeout(buf.timer)
+            this.alertBuffers.delete(bindingId)
+        }
+    }
+
     private resolveQueuedAlertTarget(alert: QueuedAlert): ResolvedAlertTarget {
         if (alert.type === 'blocked' && alert.taskId) return { type: 'blocked', taskId: alert.taskId }
         if (alert.type === 'review' && alert.taskId) {
@@ -2784,7 +2883,17 @@ export class WeixinService {
         if (alert.type === 'question' && alert.pendingQuestionId) {
             return { type: 'question', questionId: alert.pendingQuestionId }
         }
-        if (alert.type === 'quota') return { type: 'quota' }
+        if (alert.type === 'quota') {
+            const parsed = parseQuotaDedupeKey(alert.dedupeKey)
+            const signInKey = alert.signInKey ?? parsed.signInKey
+            const alertKind = alert.quotaAlertKind ?? parsed.alertKind
+            return {
+                type: 'quota',
+                dedupeKey: alert.dedupeKey,
+                ...(signInKey ? { signInKey } : {}),
+                ...(alertKind ? { alertKind } : {})
+            }
+        }
         return resolveAlertTargetFromDedupeKey(alert.dedupeKey)
     }
 
@@ -2835,7 +2944,15 @@ export class WeixinService {
                 const question = this.deps.store.assistant.getQuestion(target.questionId, binding.namespace)
                 return Boolean(question && question.workspaceUserId === user.id && question.status === 'open')
             }
-            case 'quota':
+            case 'quota': {
+                if (target.signInKey && this.deps.isSignInMuted?.(target.signInKey)) {
+                    return false
+                }
+                if (target.signInKey && target.alertKind === 'auth' && this.recoveredAuthSignIns.has(target.signInKey)) {
+                    return false
+                }
+                return true
+            }
             case 'unknown':
                 return true
         }

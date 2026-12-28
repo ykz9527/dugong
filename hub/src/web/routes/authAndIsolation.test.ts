@@ -165,6 +165,7 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             { method: 'GET', path: '/api/storage/sqlite' },
             { method: 'GET', path: '/api/usage/summary' },
             { method: 'GET', path: '/api/usage/quotas' },
+            { method: 'PUT', path: '/api/usage/muted-sign-ins', body: { keys: ['machine-1:claude'], muted: true } },
             { method: 'GET', path: '/api/voice/transcription/credentials' },
             { method: 'PUT', path: '/api/hub-settings', body: { sessionSummaryInChat: true } },
             { method: 'GET', path: '/api/machines/worktrees' },

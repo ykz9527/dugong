@@ -7,7 +7,12 @@ import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { formatTokens } from '@/lib/formatTokens'
-import { setSignInsMuted, signInKey, useMutedSignIns } from '@/lib/mutedSignIns'
+import {
+    signInKey,
+    useLegacyMutedSignInsMigration,
+    useMutedSignIns,
+    useSetUsageSignInsMuted
+} from '@/lib/mutedSignIns'
 import { bucketName, formatResetTime } from '@/lib/quotaText'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useTranslation, type Locale } from '@/lib/use-translation'
@@ -69,11 +74,17 @@ function QuotaBucketRow(props: { bucket: AgentQuotaBucket }) {
     )
 }
 
-function AccountQuotaRow(props: { account: AgentQuotaAccount; machineId: string; machineLabel: string | null; index: number }) {
+function AccountQuotaRow(props: {
+    account: AgentQuotaAccount
+    machineId: string
+    machineLabel: string | null
+    index: number
+    muted: boolean
+    onToggleMute: (muteKey: string, nextMuted: boolean) => void
+}) {
     const { t, locale } = useTranslation()
-    const { account } = props
+    const { account, muted } = props
     const muteKey = signInKey(props.machineId, account.agent)
-    const muted = useMutedSignIns().has(muteKey)
     const { lastKnown } = account
     // The runner's own notes are English; only an error's detail is worth showing.
     const note = account.status === 'unauthenticated'
@@ -119,7 +130,7 @@ function AccountQuotaRow(props: { account: AgentQuotaAccount; machineId: string;
                     {muted ? <span>{t('settings.usage.quotas.muted')}</span> : null}
                     <button
                         type="button"
-                        onClick={() => setSignInsMuted([muteKey], !muted)}
+                        onClick={() => props.onToggleMute(muteKey, !muted)}
                         className="cursor-pointer font-semibold text-[var(--app-fg)] underline-offset-4 hover:underline"
                     >
                         {t(muted ? 'settings.usage.quotas.unmute' : 'settings.usage.quotas.mute')}
@@ -173,10 +184,14 @@ function AccountQuotasSection() {
         refetchOnWindowFocus: false,
         retry: false
     })
+    const mutedSignIns = useMutedSignIns(query.data?.mutedSignIns)
+    useLegacyMutedSignInsMigration({ api, enabled: true, quotas: query.data })
+    const setMutedMutation = useSetUsageSignInsMuted(api)
     const refresh = async () => {
         if (!api || refreshing) return
         setRefreshing(true)
         setRefreshError(null)
+        setMutedMutation.reset()
         try {
             queryClient.setQueryData(queryKeys.usageQuotas, await api.getUsageQuotas(true))
         } catch (error) {
@@ -186,7 +201,10 @@ function AccountQuotasSection() {
         }
     }
     const items = useMemo(() => quotaItems(query.data, t('settings.usage.quotas.unsupportedRunner')), [query.data, t])
-    const error = refreshError ?? (query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : null)
+    const mutationError = setMutedMutation.error
+        ? (setMutedMutation.error instanceof Error ? setMutedMutation.error.message : String(setMutedMutation.error))
+        : null
+    const error = refreshError ?? mutationError ?? (query.error ? (query.error instanceof Error ? query.error.message : String(query.error)) : null)
 
     return (
         <SettingsSection title={t('settings.usage.quotas.title')}>
@@ -206,7 +224,18 @@ function AccountQuotasSection() {
                     <div className={`mt-0.5 text-[13px] leading-snug ${item.error ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>{item.message}</div>
                 </div>
             ) : (
-                <AccountQuotaRow key={item.key} account={item.account} machineId={item.machineId} machineLabel={item.machineLabel} index={index} />
+                <AccountQuotaRow
+                    key={item.key}
+                    account={item.account}
+                    machineId={item.machineId}
+                    machineLabel={item.machineLabel}
+                    index={index}
+                    muted={mutedSignIns.has(signInKey(item.machineId, item.account.agent))}
+                    onToggleMute={(key, nextMuted) => {
+                        setMutedMutation.reset()
+                        setMutedMutation.mutate({ keys: [key], muted: nextMuted })
+                    }}
+                />
             ))}
             <div className="flex justify-end py-3">
                 <Button type="button" size="sm" onClick={() => void refresh()} disabled={query.isLoading || refreshing}>

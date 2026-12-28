@@ -36,11 +36,15 @@ const getUsageQuotas = vi.fn().mockResolvedValue({
         },
         { machineId: 'machine-2', machineName: 'Old Box', supported: false, accounts: [], fetchedAt: null }
     ],
+    mutedSignIns: [],
     updatedAt: 1700000000000
 })
+const setUsageSignInsMuted = vi.fn(async (keys: readonly string[], muted: boolean) => ({
+    mutedSignIns: muted ? [...keys] : []
+}))
 
 vi.mock('@/lib/app-context', () => ({
-    useAppContext: () => ({ api: { getUsageSummary, getUsageQuotas } }),
+    useAppContext: () => ({ api: { getUsageSummary, getUsageQuotas, setUsageSignInsMuted } }),
 }))
 
 function renderPage(node: ReactNode) {
@@ -104,6 +108,7 @@ describe('SettingsUsagePage account quotas', () => {
                     { ...base, agent: 'claude', status: 'unauthenticated' }
                 ]
             }],
+            mutedSignIns: [],
             updatedAt: 1700000000000
         })
         renderPage(<SettingsUsagePage />)
@@ -111,8 +116,10 @@ describe('SettingsUsagePage account quotas', () => {
         expect(screen.getByText('18% left')).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: 'Stop warning on the dispatch page' }))
-        expect(localStorage.getItem('dugong.console.mutedSignIns')).toBe('machine-1:claude')
-        fireEvent.click(screen.getByRole('button', { name: 'Warn again' }))
-        expect(localStorage.getItem('dugong.console.mutedSignIns')).toBeNull()
+        await waitFor(() => expect(setUsageSignInsMuted).toHaveBeenCalledWith(['machine-1:claude'], true))
+        const unmuteBtn = await screen.findByRole('button', { name: 'Warn again' })
+        fireEvent.click(unmuteBtn)
+        await waitFor(() => expect(setUsageSignInsMuted).toHaveBeenCalledWith(['machine-1:claude'], false))
+        expect(await screen.findByRole('button', { name: 'Stop warning on the dispatch page' })).toBeInTheDocument()
     })
 })
