@@ -86,8 +86,10 @@ import type {
     TaskListResponse,
     UpdateTaskRequest,
     CreateWorkspaceUserRequest,
+    UpdateWorkspaceUserPreferencesRequest,
     UpdateWorkspaceUserRequest,
     WorkspaceUserListResponse,
+    WorkspaceUserPreferencesResponse,
     WorkspaceUserResponse
 } from '@hapi/protocol/apiTypes'
 import type {
@@ -629,6 +631,25 @@ export class ApiClient {
 
     async deleteWorkspaceUser(id: string): Promise<void> {
         await this.request(`/api/workspace-users/${encodeURIComponent(id)}`, { method: 'DELETE' })
+    }
+
+    async getWorkspaceUserPreferences(id: string): Promise<WorkspaceUserPreferencesResponse> {
+        return await this.request<WorkspaceUserPreferencesResponse>(
+            `/api/workspace-users/${encodeURIComponent(id)}/preferences`
+        )
+    }
+
+    async updateWorkspaceUserPreferences(
+        id: string,
+        payload: UpdateWorkspaceUserPreferencesRequest
+    ): Promise<WorkspaceUserPreferencesResponse> {
+        return await this.request<WorkspaceUserPreferencesResponse>(
+            `/api/workspace-users/${encodeURIComponent(id)}/preferences`,
+            {
+                method: 'PATCH',
+                body: JSON.stringify(payload)
+            }
+        )
     }
 
     // --- Task assistant: one conversation per workspace user ------------

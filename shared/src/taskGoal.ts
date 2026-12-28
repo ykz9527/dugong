@@ -102,7 +102,8 @@ export const CreateTaskGoalRequestSchema = z.object({
     /** The owner's first words; also the lead's first message. */
     text: z.string().trim().min(1).max(20_000),
     title: z.string().trim().min(1).max(200).optional(),
-    machineId: z.string().min(1),
+    /** Omitted or empty lets the hub auto-select the best online machine. */
+    machineId: z.string().trim().optional().transform((value) => (value && value.length > 0 ? value : undefined)),
     workdir: z.string().trim().min(1),
     /** Default isolation for child cards; omitted auto-detects (`worktree` for Git repos, `simple` otherwise). */
     isolation: TaskIsolationSchema.optional(),

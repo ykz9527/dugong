@@ -1,12 +1,16 @@
 import type { Database } from 'bun:sqlite'
+import type { UpdateWorkspaceUserPreferencesRequest } from '@hapi/protocol'
 
 import type { StoredWorkspaceUser } from './types'
 import {
     createWorkspaceUser,
     deleteWorkspaceUser,
     getWorkspaceUser,
+    getWorkspaceUserPreferences,
     listWorkspaceUsers,
-    updateWorkspaceUser
+    patchWorkspaceUserPreferences,
+    updateWorkspaceUser,
+    type StoredWorkspaceUserPreferences
 } from './workspaceUsers'
 
 export class WorkspaceUserStore {
@@ -38,5 +42,17 @@ export class WorkspaceUserStore {
 
     delete(id: string, namespace: string): boolean {
         return deleteWorkspaceUser(this.db, id, namespace)
+    }
+
+    getPreferences(workspaceUserId: string, namespace: string): StoredWorkspaceUserPreferences | null {
+        return getWorkspaceUserPreferences(this.db, workspaceUserId, namespace)
+    }
+
+    patchPreferences(
+        workspaceUserId: string,
+        namespace: string,
+        patch: UpdateWorkspaceUserPreferencesRequest
+    ): StoredWorkspaceUserPreferences | null {
+        return patchWorkspaceUserPreferences(this.db, workspaceUserId, namespace, patch)
     }
 }

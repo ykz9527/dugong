@@ -36,13 +36,14 @@ import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSumma
 import type { Pilot } from '../../pilot'
 import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../tasks/taskMemories'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
+import { selectMachineForHub } from '../../sync/machineSelection'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
 import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
 import { normalizeWorktreePath } from '../../sync/taskWorktreeReaper'
 import type { WebAppEnv } from '../middleware/auth'
-import { assertSessionAccess, assertTaskAccess, assertWorkdirAccess } from '../middleware/authz'
+import { assertSessionAccess, assertTaskAccess, assertWorkdirAccess, getAuthUser } from '../middleware/authz'
 import { requireMachine, requireSyncEngine } from './guards'
 import { resolveWorkspaceScope, taskInScope, type WorkspaceScope } from './workspaceScope'
 
@@ -458,11 +459,10 @@ export function createTasksRoutes(options: {
         const body = parsed.data
         const workdirDenied = assertWorkdirAccess(c, store, body.workdir)
         if (workdirDenied) return workdirDenied
-        if (body.start && !body.machineId) {
-            return c.json({ error: 'start requires a machineId' }, 400)
-        }
-        if (body.machineId) {
-            const denied = checkMachineAccess(c, getSyncEngine, body.machineId)
+
+        let resolvedMachineId = body.machineId
+        if (resolvedMachineId) {
+            const denied = checkMachineAccess(c, getSyncEngine, resolvedMachineId)
             if (denied) return denied
         }
 
@@ -475,6 +475,25 @@ export function createTasksRoutes(options: {
         const orchestrator = body.start ? requireOrchestrator(c, getTaskOrchestrator) : null
         if (orchestrator instanceof Response) return orchestrator
 
+        if (body.start && !resolvedMachineId) {
+            const engine = requireSyncEngine(c, getSyncEngine)
+            if (engine instanceof Response) return engine
+            const selected = await selectMachineForHub({
+                engine,
+                store,
+                namespace: c.get('namespace'),
+                workdir: body.workdir,
+                workspaceUserId: getAuthUser(c)?.workspaceUserId ?? null
+            })
+            if (!selected) {
+                return c.json({
+                    error: 'No online machine available to start this task',
+                    code: 'no_online_machine'
+                }, 400)
+            }
+            resolvedMachineId = selected.id
+        }
+
         const row = store.tasks.create({
             namespace: c.get('namespace'),
             title,
@@ -482,7 +501,7 @@ export function createTasksRoutes(options: {
             workdir: body.workdir,
             spawn: body.spawn,
             column: body.column,
-            machineId: body.machineId,
+            machineId: resolvedMachineId,
             isolation: body.isolation,
             worktreeName: body.worktreeName,
             baseRef: body.baseRef

@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import type { WorkspaceUser } from '@hapi/protocol'
+import type { WorkspaceUser, WorkspaceUserPreferences } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
@@ -52,4 +52,27 @@ export function useActiveWorkspaceUser(api: ApiClient | null): {
     )
 
     return { activeId, activeUser, workspaceUsers, isLoading }
+}
+
+export function useWorkspaceUserPreferences(
+    api: ApiClient | null,
+    workspaceUserId: string | null
+): {
+    preferences: WorkspaceUserPreferences | null
+    isLoading: boolean
+} {
+    const query = useQuery({
+        queryKey: queryKeys.workspaceUserPreferences(workspaceUserId ?? ''),
+        queryFn: async () => {
+            if (!api || !workspaceUserId) throw new Error('API unavailable')
+            return await api.getWorkspaceUserPreferences(workspaceUserId)
+        },
+        enabled: Boolean(api && workspaceUserId && typeof api.getWorkspaceUserPreferences === 'function'),
+        staleTime: 60_000
+    })
+
+    return {
+        preferences: query.data?.preferences ?? null,
+        isLoading: query.isLoading
+    }
 }

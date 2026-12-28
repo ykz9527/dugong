@@ -1063,6 +1063,9 @@ export function useSSE(options: {
                 }
                 void queryClient.invalidateQueries({ queryKey: queryKeys.usageQuotas })
             }
+            if (event.type === 'workspace-user-preferences-updated') {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.workspaceUserPreferences(event.workspaceUserId) })
+            }
             if (event.type === 'goals-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(event.workspaceUserId) })
             }

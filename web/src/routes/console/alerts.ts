@@ -1,5 +1,6 @@
 import {
     getFlavorLabel,
+    isMachineDiskLow,
     type AgentQuotaBucket,
     type MachineWorktreesResponse,
     type OfflineMachine,
@@ -33,9 +34,6 @@ export type DispatchAlert = {
 
 /** A runner restart drops the connection for a moment. */
 export const OFFLINE_AFTER_MS = 3 * 60 * 1000
-const DISK_FULL_PCT = 95
-/** 5% of a big disk is still plenty. */
-const DISK_ROOMY_BYTES = 100 * 1024 ** 3
 const QUOTA_LOW_REMAINING_PCT = 5
 const BYTES_PER_GIB = 1024 * 1024 * 1024
 
@@ -79,10 +77,8 @@ export function machineName(machine: Machine): string {
 }
 
 export function isDiskLow(health: Machine['health']): boolean {
-    const { diskFreeBytes, diskTotalBytes, diskMinFreeBytes } = health ?? {}
-    if (diskFreeBytes === undefined || !diskTotalBytes) return false
-    return diskFreeBytes < (diskMinFreeBytes ?? 0)
-        || (diskFreeBytes < DISK_ROOMY_BYTES && usedPercent(diskFreeBytes, diskTotalBytes) >= DISK_FULL_PCT)
+    if (!health?.diskTotalBytes) return false
+    return isMachineDiskLow(health)
 }
 
 function usedPercent(freeBytes: number, totalBytes: number): number {

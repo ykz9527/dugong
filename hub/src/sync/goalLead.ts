@@ -286,7 +286,7 @@ export class GoalLead {
     async create(
         namespace: string,
         user: StoredWorkspaceUser,
-        body: z.output<typeof CreateTaskGoalRequestSchema>
+        body: Omit<z.output<typeof CreateTaskGoalRequestSchema>, 'machineId'> & { machineId: string }
     ): Promise<GoalResult<StoredTaskGoal>> {
         const { store } = this.deps
         if (!isOwnedByWorkspaceUser([body.workdir], user.paths)) {
