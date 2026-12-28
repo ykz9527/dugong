@@ -555,10 +555,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const settings = await readSettingsOrThrow(getSettingsFile(config.dataDir))
             return settings.gitHostTokens
         },
-        onTaskChanged: (task) => {
-            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
-            weixinService?.onTaskChanged(task)
-        },
+        onTaskChanged: broadcastTaskChanged,
         onPullMerged: (namespace, pull) => {
             void skillRepoService?.syncMatchingPullUrl(namespace, pull.url)
                 .catch((error) => console.warn('[skills] Auto-sync after PR merge failed:', error))

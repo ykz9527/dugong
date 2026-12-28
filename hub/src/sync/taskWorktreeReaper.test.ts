@@ -2,19 +2,29 @@ import { describe, expect, it } from 'bun:test'
 import { Store } from '../store'
 import type { WorktreeTeardownResult } from './taskWorktree'
 import {
+    DEFAULT_MERGED_WORKTREE_RETAIN_HOURS,
     DEFAULT_WORKTREE_RETAIN_DAYS,
+    SWEEP_INTERVAL_MS,
+    readMergedWorktreeRetainHours,
     readWorktreeRetainDays,
     TaskWorktreeReaper
 } from './taskWorktreeReaper'
 
-const DAY_MS = 24 * 60 * 60 * 1000
+const HOUR_MS = 60 * 60 * 1000
+const DAY_MS = 24 * HOUR_MS
 
 describe('TaskWorktreeReaper (F15)', () => {
-    it('reads DUGONG_WORKTREE_RETAIN_DAYS with a 7-day default and allows 0 to disable auto sweeps', () => {
+    it('reads retention env vars with 7d/24h defaults, allows 0 to disable, and uses a 1-hour sweep interval', () => {
         expect(readWorktreeRetainDays({})).toBe(DEFAULT_WORKTREE_RETAIN_DAYS)
         expect(readWorktreeRetainDays({ DUGONG_WORKTREE_RETAIN_DAYS: '14' })).toBe(14)
         expect(readWorktreeRetainDays({ DUGONG_WORKTREE_RETAIN_DAYS: '0' })).toBe(0)
         expect(readWorktreeRetainDays({ DUGONG_WORKTREE_RETAIN_DAYS: '-3' })).toBe(DEFAULT_WORKTREE_RETAIN_DAYS)
+
+        expect(readMergedWorktreeRetainHours({})).toBe(DEFAULT_MERGED_WORKTREE_RETAIN_HOURS)
+        expect(readMergedWorktreeRetainHours({ DUGONG_MERGED_WORKTREE_RETAIN_HOURS: '12' })).toBe(12)
+        expect(readMergedWorktreeRetainHours({ DUGONG_MERGED_WORKTREE_RETAIN_HOURS: '0' })).toBe(0)
+        expect(readMergedWorktreeRetainHours({ DUGONG_MERGED_WORKTREE_RETAIN_HOURS: '-1' })).toBe(DEFAULT_MERGED_WORKTREE_RETAIN_HOURS)
+        expect(SWEEP_INTERVAL_MS).toBe(HOUR_MS)
     })
 
     it('reclaims only finished tasks safely, honors retention days on auto sweeps, and leaves dirty/unmerged/active cards untouched', async () => {
@@ -117,15 +127,18 @@ describe('TaskWorktreeReaper (F15)', () => {
             autoReclaimableCount: 4
         })
 
-        // Automatic sweep skips recentMerged & activeCard, removes oldMerged, prunes missingWt, skips dirty & unmerged
+        // Automatic sweep skips recentMerged & activeCard, removes + auto-archives oldMerged, prunes missingWt, skips dirty & unmerged
         await reaper.sweep('default')
         expect(calls.find((c) => c.worktreePath === '/wt/old-merged')?.mergedHeadSha).toBe('abc1234567')
         expect(calls.some((c) => c.worktreePath === '/wt/recent-merged')).toBe(false)
         expect(calls.some((c) => c.worktreePath === '/wt/active')).toBe(false)
         expect(store.tasks.get(oldMerged.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(oldMerged.id)?.archivedAt).not.toBeNull()
         expect(store.tasks.get(missingWt.id)?.worktreePath).toBeNull()
         expect(store.tasks.get(dirtyCard.id)?.worktreePath).toBe('/wt/dirty')
+        expect(store.tasks.get(dirtyCard.id)?.archivedAt).toBeNull()
         expect(store.tasks.get(unmergedCard.id)?.worktreePath).toBe('/wt/unmerged')
+        expect(store.tasks.get(unmergedCard.id)?.archivedAt).toBeNull()
         expect(store.tasks.get(activeCard.id)?.worktreePath).toBe('/wt/active')
         expect(changedIds).toContain(oldMerged.id)
         expect(changedIds).toContain(missingWt.id)
@@ -436,5 +449,231 @@ describe('TaskWorktreeReaper (F15)', () => {
             headSha: '9999999abcdef',
             reason: 'unmerged'
         }))
+    })
+
+    it('reclaims and auto-archives clean merged worktrees after 24h while keeping <24h, non-merged <7d, dirty, unmerged, shared, and busy cards safe', async () => {
+        const store = new Store(':memory:')
+        const now = Date.now()
+        const setFinishedAge = (taskId: string, ageMs: number) => {
+            const ts = now - ageMs
+            const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+            db.prepare('UPDATE tasks SET updated_at = ?, archived_at = CASE WHEN archived_at IS NOT NULL THEN ? ELSE NULL END WHERE id = ?')
+                .run(ts, ts, taskId)
+        }
+        const makeCard = (opts: {
+            title: string
+            column: string
+            worktreePath: string
+            ageMs: number
+            pullState?: 'merged' | 'open'
+            headSha?: string
+            archived?: boolean
+            sessionId?: string
+        }) => {
+            const task = store.tasks.create({
+                namespace: 'default',
+                title: opts.title,
+                prompt: 'p',
+                workdir: '/repo',
+                machineId: 'm1',
+                column: opts.column,
+                spawn: { flavor: 'codex' }
+            })
+            store.tasks.update(task.id, 'default', {
+                branch: `dugong-${opts.title}`,
+                worktreePath: opts.worktreePath
+            })
+            if (opts.sessionId) {
+                store.sessions.getOrCreateSession(opts.sessionId, { path: opts.worktreePath, host: 'm1' }, null, 'default', undefined, undefined, undefined, opts.sessionId)
+                store.tasks.startRun({
+                    taskId: task.id,
+                    namespace: 'default',
+                    origin: 'user',
+                    sessionId: opts.sessionId,
+                    column: opts.column,
+                    worktreePath: opts.worktreePath
+                })
+            }
+            if (opts.pullState) {
+                store.tasks.setPullRequest(task.id, 'default', {
+                    url: `https://github.com/a/b/pull/${opts.title}`,
+                    number: 10,
+                    state: opts.pullState,
+                    title: opts.title,
+                    headBranch: `dugong-${opts.title}`,
+                    baseBranch: 'main',
+                    isDraft: false,
+                    mergeable: true,
+                    checks: 'passing',
+                    checkedAt: now,
+                    ...(opts.headSha ? { headSha: opts.headSha } : {})
+                })
+            }
+            if (opts.archived) {
+                store.tasks.archive(task.id, 'default')
+            }
+            setFinishedAge(task.id, opts.ageMs)
+            return store.tasks.get(task.id)!
+        }
+
+        // 1. Merged & clean done card at exactly 24h (with an enabled schedule) -> reclaim + auto-archive + pause schedule.
+        const mergedDue = makeCard({ title: 'merged-24h', column: 'done', worktreePath: '/wt/merged-24h', ageMs: 24 * HOUR_MS, pullState: 'merged', headSha: 'sha-24h' })
+        store.taskSchedules.upsert({
+            taskId: mergedDue.id,
+            namespace: 'default',
+            cron: '0 9 * * *',
+            tz: 'UTC',
+            catchup: true,
+            overlap: 'skip',
+            sessionMode: 'fresh',
+            maxRunMs: 3_600_000,
+            nextRunAt: now + HOUR_MS
+        })
+
+        // 2. Merged & missing on disk at 25h -> prunedMissing + auto-archive.
+        const mergedMissing = makeCard({ title: 'merged-missing', column: 'done', worktreePath: '/wt/merged-missing', ageMs: 25 * HOUR_MS, pullState: 'merged', headSha: 'sha-miss' })
+
+        // 3. Merged done card under 24h (23h) -> must wait.
+        const mergedTooFresh = makeCard({ title: 'merged-23h', column: 'done', worktreePath: '/wt/merged-23h', ageMs: 23 * HOUR_MS, pullState: 'merged', headSha: 'sha-23h' })
+
+        // 4. Merged done card at 30h but dirty / unmerged -> strictly skipped, never archived.
+        const mergedDirty = makeCard({ title: 'merged-dirty', column: 'done', worktreePath: '/wt/merged-dirty', ageMs: 30 * HOUR_MS, pullState: 'merged', headSha: 'sha-dirty' })
+        const mergedUnmerged = makeCard({ title: 'merged-unmerged', column: 'done', worktreePath: '/wt/merged-unmerged', ageMs: 30 * HOUR_MS, pullState: 'merged', headSha: 'sha-unm' })
+
+        // 5. Merged done card at 30h sharing worktree with an active review card -> strictly skipped.
+        const mergedShared = makeCard({ title: 'merged-shared', column: 'done', worktreePath: '/wt/shared-active', ageMs: 30 * HOUR_MS, pullState: 'merged', headSha: 'sha-shared' })
+        const activeReview = makeCard({ title: 'active-review', column: 'review', worktreePath: '/wt/shared-active', ageMs: 1 * HOUR_MS })
+
+        // 6. Merged done card at 30h with a busy session -> strictly skipped.
+        const mergedBusy = makeCard({ title: 'merged-busy', column: 'done', worktreePath: '/wt/merged-busy', ageMs: 30 * HOUR_MS, pullState: 'merged', headSha: 'sha-busy', sessionId: 'sess-busy' })
+
+        // 7. Finished sibling card without its own PR sharing a worktree with an archived merged card (both >= 24h) -> reclaimed & archived.
+        const siblingArchivedMerged = makeCard({ title: 'sib-archived', column: 'done', worktreePath: '/wt/sib-ready', ageMs: 30 * HOUR_MS, pullState: 'merged', headSha: 'sha-sib', archived: true })
+        const siblingDoneReady = makeCard({ title: 'sib-done', column: 'done', worktreePath: '/wt/sib-ready', ageMs: 26 * HOUR_MS })
+
+        // 8. Non-merged done cards: 30h & 6d stay until 7d; 7d is reclaimed + auto-archived.
+        const plain30h = makeCard({ title: 'plain-30h', column: 'done', worktreePath: '/wt/plain-30h', ageMs: 30 * HOUR_MS })
+        const plain6d = makeCard({ title: 'plain-6d', column: 'done', worktreePath: '/wt/plain-6d', ageMs: 6 * DAY_MS, pullState: 'open', headSha: 'sha-open' })
+        const plain7d = makeCard({ title: 'plain-7d', column: 'done', worktreePath: '/wt/plain-7d', ageMs: 7 * DAY_MS })
+
+        const seenCalls: Array<{ id: string; force?: boolean; keepUnmerged?: boolean; mergedHeadSha?: string }> = []
+        const reaper = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            mergedRetainHours: 24,
+            now: () => now,
+            getOnlineMachineIds: () => ['m1'],
+            isSessionBusy: (sessionId) => sessionId === 'sess-busy',
+            worktree: {
+                teardown: async (task, options): Promise<WorktreeTeardownResult> => {
+                    seenCalls.push({
+                        id: task.id,
+                        force: options?.force,
+                        keepUnmerged: options?.keepUnmerged,
+                        mergedHeadSha: options?.mergedHeadSha
+                    })
+                    expect(options?.force).toBe(false)
+                    expect(options?.keepUnmerged).toBe(true)
+                    if (task.id === mergedMissing.id) return { outcome: 'not-a-worktree' }
+                    if (task.id === mergedDirty.id) return { outcome: 'dirty', changedFiles: 1 }
+                    if (task.id === mergedUnmerged.id) return { outcome: 'unmerged', branch: 'extra', headSha: 'fff999' }
+                    return { outcome: 'removed', branch: 'deleted' }
+                }
+            },
+            log: () => {}
+        })
+
+        // autoReclaimableCount counts: mergedDue, mergedMissing, mergedDirty, mergedUnmerged, sib-ready (once), plain7d = 6
+        expect(reaper.summarizeMachine('m1', 'default')).toEqual({
+            machineId: 'm1',
+            totalWorktrees: 11,
+            reclaimableCount: 9,
+            autoReclaimableCount: 6
+        })
+
+        await reaper.sweep('default')
+
+        // Reclaimed & auto-archived: mergedDue, mergedMissing, siblingDoneReady (+ siblingArchivedMerged cleared), plain7d.
+        expect(store.tasks.get(mergedDue.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(mergedDue.id)?.archivedAt).not.toBeNull()
+        expect(store.taskSchedules.get(mergedDue.id, 'default')).toMatchObject({ enabled: false, pausedReason: 'archived' })
+        expect(seenCalls.find((c) => c.id === mergedDue.id)?.mergedHeadSha).toBe('sha-24h')
+
+        expect(store.tasks.get(mergedMissing.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(mergedMissing.id)?.archivedAt).not.toBeNull()
+
+        expect(store.tasks.get(siblingDoneReady.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(siblingDoneReady.id)?.archivedAt).not.toBeNull()
+        expect(store.tasks.get(siblingArchivedMerged.id)?.worktreePath).toBeNull()
+        expect(seenCalls.find((c) => c.id === siblingDoneReady.id)?.mergedHeadSha).toBe('sha-sib')
+
+        expect(store.tasks.get(plain7d.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(plain7d.id)?.archivedAt).not.toBeNull()
+
+        // Untouched: <24h merged, dirty, unmerged, shared with active review, busy session, and non-merged <7d.
+        expect(seenCalls.some((c) => c.id === mergedTooFresh.id)).toBe(false)
+        expect(seenCalls.some((c) => c.id === mergedShared.id || c.id === activeReview.id)).toBe(false)
+        expect(seenCalls.some((c) => c.id === mergedBusy.id)).toBe(false)
+        expect(seenCalls.some((c) => c.id === plain30h.id || c.id === plain6d.id)).toBe(false)
+
+        for (const preserved of [mergedTooFresh, mergedDirty, mergedUnmerged, mergedShared, activeReview, mergedBusy, plain30h, plain6d]) {
+            const current = store.tasks.get(preserved.id)
+            expect(current?.worktreePath).toBe(preserved.worktreePath)
+            expect(current?.archivedAt).toBeNull()
+        }
+    })
+
+    it('disables accelerated merged reclaim when mergedRetainHours is 0 and still honors mergedRetainHours when retainDays is 0', async () => {
+        const store = new Store(':memory:')
+        const now = Date.now()
+        const setAge = (taskId: string, ageMs: number) => {
+            const ts = now - ageMs
+            const db = (store as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+            db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(ts, taskId)
+        }
+        const merged30h = store.tasks.create({
+            namespace: 'default', title: 'm30', prompt: 'p', workdir: '/repo', machineId: 'm1', column: 'done', spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(merged30h.id, 'default', { branch: 'b1', worktreePath: '/wt/m30' })
+        store.tasks.setPullRequest(merged30h.id, 'default', {
+            url: 'https://github.com/a/b/pull/30', number: 30, state: 'merged', title: 'm30',
+            headBranch: 'b1', baseBranch: 'main', isDraft: false, mergeable: true, checks: 'passing', checkedAt: now, headSha: 'sha30'
+        })
+        setAge(merged30h.id, 30 * HOUR_MS)
+
+        const plain10d = store.tasks.create({
+            namespace: 'default', title: 'p10d', prompt: 'p', workdir: '/repo', machineId: 'm1', column: 'done', spawn: { flavor: 'codex' }
+        })
+        store.tasks.update(plain10d.id, 'default', { branch: 'b2', worktreePath: '/wt/p10d' })
+        setAge(plain10d.id, 10 * DAY_MS)
+
+        // mergedRetainHours: 0 disables 24h accelerated reclaim (merged30h waits for 7d).
+        const disabledMerged = new TaskWorktreeReaper({
+            store,
+            retainDays: 7,
+            mergedRetainHours: 0,
+            now: () => now,
+            getOnlineMachineIds: () => ['m1'],
+            worktree: { teardown: async () => ({ outcome: 'removed', branch: 'deleted' }) },
+            log: () => {}
+        })
+        expect(disabledMerged.summarizeMachine('m1', 'default').autoReclaimableCount).toBe(1) // only plain10d
+
+        // retainDays: 0, mergedRetainHours: 24 only reclaims merged30h and leaves plain10d alone.
+        const mergedOnly = new TaskWorktreeReaper({
+            store,
+            retainDays: 0,
+            mergedRetainHours: 24,
+            now: () => now,
+            getOnlineMachineIds: () => ['m1'],
+            worktree: { teardown: async () => ({ outcome: 'removed', branch: 'deleted' }) },
+            log: () => {}
+        })
+        expect(mergedOnly.summarizeMachine('m1', 'default').autoReclaimableCount).toBe(1) // only merged30h
+        await mergedOnly.sweep('default')
+        expect(store.tasks.get(merged30h.id)?.worktreePath).toBeNull()
+        expect(store.tasks.get(merged30h.id)?.archivedAt).not.toBeNull()
+        expect(store.tasks.get(plain10d.id)?.worktreePath).toBe('/wt/p10d')
+        expect(store.tasks.get(plain10d.id)?.archivedAt).toBeNull()
     })
 })

@@ -17,7 +17,7 @@ import type { Machine } from '@/types/api'
  * spent, a disk full. Housekeeping comes last and is not red.
  */
 
-export type AlertKind = 'offline' | 'signedOut' | 'quotaOut' | 'disk' | 'reports' | 'schedule' | 'quotaLow' | 'quotaUnknown' | 'reclaim'
+export type AlertKind = 'offline' | 'signedOut' | 'quotaOut' | 'disk' | 'reports' | 'schedule' | 'quotaLow' | 'quotaUnknown'
 
 export type AlertMessage = { key: string; params?: Record<string, string | number> }
 
@@ -173,7 +173,6 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
         if (!machine.active || !isDiskLow(machine.health)) continue
         const { diskFreeBytes = 0, diskTotalBytes = 1 } = machine.health ?? {}
         const count = reclaimable.get(machine.id) ?? 0
-        reclaimable.delete(machine.id)
         alerts.push({
             id: `disk:${machine.id}`, kind: 'disk', minor: false,
             message: {
@@ -206,15 +205,6 @@ export function buildDispatchAlerts(input: AlertInput): DispatchAlert[] {
         })
     }
 
-    const reclaim = input.machines.flatMap((machine): DispatchAlert[] => {
-        const count = reclaimable.get(machine.id) ?? 0
-        return count === 0 ? [] : [{
-            id: `reclaim:${machine.id}`, kind: 'reclaim', minor: true,
-            message: { key: 'console.dispatch.alert.reclaimable', params: { machine: machineName(machine), count } },
-            action: { labelKey: 'console.dispatch.alert.action.clean', to: '/console/machines' }
-        }]
-    })
-
     const order: AlertKind[] = ['offline', 'signedOut', 'quotaOut', 'disk', 'reports', 'schedule']
-    return [...alerts.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)), ...low, ...unknown, ...reclaim]
+    return [...alerts.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind)), ...low, ...unknown]
 }

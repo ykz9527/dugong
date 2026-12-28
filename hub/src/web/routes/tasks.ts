@@ -932,7 +932,7 @@ export function createTasksRoutes(options: {
         const refreshed = store.tasks.get(resolved.row.id)
         const task = refreshed ? toTask(refreshed) : null
         return task
-            ? c.json({ task, pullRequest: result.value })
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), pullRequest: result.value })
             : c.json({ error: 'Task row is not readable' }, 500)
     })
 
@@ -1274,15 +1274,31 @@ export function createTasksRoutes(options: {
         })
         if (merged.outcome !== 'ok') return reviewFailureResponse(c, merged)
 
+        // TaskReviewService.persist() already settles the latest handoff, moves
+        // ordinary cards to `done`, and broadcasts `task-updated` on first merge.
+        // Keep this fallback idempotent for already-merged PRs, conversation cards
+        // returning to `review` from another column, and stubbed review services.
+        let routeMutated = false
         const latest = store.taskHandoffs.latest(resolved.row.id)
-        const handoff = latest && (latest.decision === null || latest.decision === 'accepted')
-            ? (store.taskHandoffs.decide(latest.id, 'merged') ?? store.taskHandoffs.get(latest.id))
-            : latest
+        let handoff = latest
+        if (latest && (latest.decision === null || latest.decision === 'accepted')) {
+            const decided = store.taskHandoffs.decide(latest.id, 'merged')
+            if (decided) {
+                handoff = decided
+                routeMutated = true
+            } else {
+                handoff = store.taskHandoffs.get(latest.id)
+            }
+        }
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
         const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
-        if (current.column !== 'running' && current.column !== targetColumn) {
-            current = store.tasks.move(resolved.row.id, namespace, targetColumn) ?? current
+        if (current.column !== 'running' && current.archivedAt === null && current.column !== targetColumn) {
+            const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
+            if (moved) {
+                current = moved
+                routeMutated = true
+            }
         }
 
         let deploy: { started: boolean; runId?: string; error?: string } | null = null
@@ -1307,7 +1323,9 @@ export function createTasksRoutes(options: {
             }
         }
 
-        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        if (routeMutated) {
+            publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        }
         const task = toTask(current)
         return task
             ? c.json({

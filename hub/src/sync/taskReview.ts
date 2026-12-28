@@ -1,4 +1,4 @@
-import { TaskPullRequestSchema, type TaskPullRequest } from '@hapi/protocol'
+import { getTaskKind, TaskPullRequestSchema, TaskSpawnConfigSchema, type TaskPullRequest } from '@hapi/protocol'
 import { buildFixPullBody } from '../bugReports/fixPrompt'
 import type { Store, StoredTask } from '../store'
 import {
@@ -372,16 +372,51 @@ export class TaskReviewService {
     }
 
     private persist(task: StoredTask, namespace: string, pull: TaskPullRequest): TaskPullRequest {
-        const previous = readStoredPull(task)
-        const updated = this.deps.store.tasks.setPullRequest(task.id, namespace, pull)
+        const before = this.deps.store.tasks.getByNamespace(task.id, namespace)
+        if (!before) return pull
+        const previous = readStoredPull(before)
+        let updated = this.deps.store.tasks.setPullRequest(task.id, namespace, pull)
+        if (!updated) return pull
+
+        const justMerged = pull.state === 'merged' && previous?.state !== 'merged'
+        let settledOnMerge = false
+        if (justMerged) {
+            const latestHandoff = this.deps.store.taskHandoffs.latest(updated.id)
+            if (latestHandoff && (latestHandoff.decision === null || latestHandoff.decision === 'accepted')) {
+                if (this.deps.store.taskHandoffs.decide(latestHandoff.id, 'merged')) {
+                    settledOnMerge = true
+                }
+            }
+            // Conversation cards stay in review for the next round; ordinary cards finish into done.
+            if (!isConversationTask(updated) && updated.column !== 'running' && updated.archivedAt === null && updated.column !== 'done') {
+                const moved = this.deps.store.tasks.move(updated.id, namespace, 'done')
+                if (moved) {
+                    updated = moved
+                    settledOnMerge = true
+                }
+            }
+        }
+
         // Polling refreshes every open PR every 30 s; telling every browser
         // each time when only `checkedAt` moved would be pure noise.
-        if (updated && !samePullExceptCheckedAt(previous, pull)) this.deps.onTaskChanged?.(updated)
-        if (pull.state === 'merged' && previous?.state !== 'merged') {
+        if (settledOnMerge || !samePullExceptCheckedAt(previous, pull)) {
+            this.deps.onTaskChanged?.(updated)
+        }
+        if (justMerged) {
             this.deps.onPullMerged?.(namespace, pull)
         }
         return pull
     }
+}
+
+function isConversationTask(task: Pick<StoredTask, 'spawn'>): boolean {
+    const parsed = TaskSpawnConfigSchema.safeParse(task.spawn)
+    if (parsed.success) return getTaskKind({ spawn: parsed.data }) === 'conversation'
+    if (task.spawn && typeof task.spawn === 'object' && 'kind' in task.spawn) {
+        const kind = (task.spawn as { kind?: unknown }).kind
+        return getTaskKind({ spawn: { kind: kind === 'conversation' ? 'conversation' : 'task' } }) === 'conversation'
+    }
+    return false
 }
 
 /** The task's stored PR. An unreadable snapshot counts as none: the task can open a new one. */

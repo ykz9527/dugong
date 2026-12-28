@@ -6,7 +6,7 @@ import type { SyncEvent } from './syncEngine'
 import { shouldRecordSessionActivity } from './sessionActivity'
 import { isQueuedAutomationFeedbackStale } from './taskFeedback'
 import { TaskPrSync, extractPullRequestUrls } from './taskPrSync'
-import type { TaskReviewResult, TaskReviewService } from './taskReview'
+import { TaskReviewService, type TaskReviewResult } from './taskReview'
 
 const PR_URL = 'https://github.com/acme/widget/pull/7'
 
@@ -160,6 +160,124 @@ describe('TaskPrSync', () => {
         await sync.poll()
         sync.stop()
         expect(refreshed).toEqual([])
+    })
+
+    it('auto-closes handoff and moves ordinary cards to done (keeping conversation cards in review) when polling sees an external PR merge', async () => {
+        const originalFetch = globalThis.fetch
+        const store = new Store(':memory:')
+        store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] })
+        const pilot = createPilot(store.workspaceUsers, ['Kai'])
+        const published: Array<{ id: string; column: string }> = []
+        const mergedUrls: string[] = []
+
+        const review = new TaskReviewService({
+            store,
+            runCommand: async () => ({ success: true, stdout: '', exitCode: 0 }),
+            readTokens: async () => ({ 'github.com': 'tok' }),
+            onTaskChanged: (task) => published.push({ id: task.id, column: task.column }),
+            onPullMerged: (_ns, pull) => mergedUrls.push(pull.url)
+        })
+        const sync = new TaskPrSync({
+            store,
+            pilot,
+            review,
+            deliver: async () => false,
+            escalate: () => {},
+            log: () => {}
+        })
+
+        const ordinary = store.tasks.create({
+            namespace: 'default',
+            title: 'Ordinary feature',
+            prompt: 'p',
+            workdir: '/home/kai/repo',
+            machineId: 'm1',
+            column: 'review',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.setPullRequest(ordinary.id, 'default', {
+            ...OPEN,
+            url: 'https://github.com/acme/widget/pull/21',
+            number: 21,
+            headSha: 'aaa111'
+        })
+        const ordinaryHandoff = store.taskHandoffs.create({
+            taskId: ordinary.id,
+            changes: ['shipped'],
+            checks: [],
+            evidence: []
+        })
+
+        const conversation = store.tasks.create({
+            namespace: 'default',
+            title: 'Ongoing conversation',
+            prompt: 'p',
+            workdir: '/home/kai/repo',
+            machineId: 'm1',
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' }
+        })
+        store.tasks.setPullRequest(conversation.id, 'default', {
+            ...OPEN,
+            url: 'https://github.com/acme/widget/pull/22',
+            number: 22,
+            headSha: 'bbb222'
+        })
+        const convHandoff = store.taskHandoffs.create({
+            taskId: conversation.id,
+            changes: ['round 1'],
+            checks: [],
+            evidence: []
+        })
+
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.includes('/reviews')) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.includes('/check-runs')) return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            if (url.includes('/status')) return new Response(JSON.stringify({ statuses: [] }), { status: 200 })
+            const match = url.match(/\/pulls\/(\d+)$/)
+            if (!match) throw new Error(`Unexpected URL ${url}`)
+            const num = Number(match[1])
+            return new Response(JSON.stringify({
+                number: num,
+                html_url: `https://github.com/acme/widget/pull/${num}`,
+                title: `PR #${num}`,
+                state: 'closed',
+                draft: false,
+                mergeable: true,
+                merged_at: '2026-01-02T00:00:00Z',
+                merge_commit_sha: `merge-${num}`,
+                head: { ref: `feat/${num}`, sha: num === 21 ? 'aaa111' : 'bbb222' },
+                base: { ref: 'main' }
+            }), { status: 200 })
+        }) as typeof fetch
+
+        try {
+            await sync.poll()
+            expect(store.taskHandoffs.get(ordinaryHandoff.id)?.decision).toBe('merged')
+            expect(store.tasks.get(ordinary.id)?.column).toBe('done')
+
+            expect(store.taskHandoffs.get(convHandoff.id)?.decision).toBe('merged')
+            expect(store.tasks.get(conversation.id)?.column).toBe('review')
+
+            expect(published).toHaveLength(2)
+            expect(published).toContainEqual({ id: ordinary.id, column: 'done' })
+            expect(published).toContainEqual({ id: conversation.id, column: 'review' })
+            expect([...mergedUrls].sort()).toEqual([
+                'https://github.com/acme/widget/pull/21',
+                'https://github.com/acme/widget/pull/22'
+            ])
+
+            // Next poll sees neither PR open anymore and stays quiet.
+            published.length = 0
+            mergedUrls.length = 0
+            await sync.poll()
+            expect(published).toEqual([])
+            expect(mergedUrls).toEqual([])
+        } finally {
+            globalThis.fetch = originalFetch
+            store.close()
+        }
     })
 })
 
