@@ -11,6 +11,7 @@ import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
 import { useConsoleOpenSessionId } from '@/lib/consoleChrome'
 import { useWorkspaceUserScopeSync } from '@/hooks/useWorkspaceUserScope'
+import { useFuePreferencesSync } from '@/lib/use-fue'
 import { useReconnectingState } from '@/hooks/useReconnectingState'
 import { useSyncingState } from '@/hooks/useSyncingState'
 import { usePushNotifications } from '@/hooks/usePushNotifications'
@@ -429,6 +430,7 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
     // Mirrors the selected user's root paths where the SSE handler can read
     // them synchronously; must sit above the subscriptions themselves.
     useWorkspaceUserScopeSync(api)
+    useFuePreferencesSync(api, authUser)
 
     const { subscriptionId: globalSubscriptionId, reconnect: reconnectGlobalSse } = useSSE({
         enabled: sseEnabled,

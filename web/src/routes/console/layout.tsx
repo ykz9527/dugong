@@ -1,11 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useMemo, useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import {
     countAttentionDeployRuns,
     countInProgressDeployRuns,
     summarizeAdminBugReports
 } from '@/components/BugReport/bugReportStatus'
-import { FueDot } from '@/components/Fue'
 import { resolveIsAdmin, resolveNamespace } from '@/components/settings/SettingsNav'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
@@ -16,7 +15,6 @@ import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useConsoleChrome } from '@/lib/consoleChrome'
-import { useFue } from '@/lib/use-fue'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
 import { buildReviewInbox } from './inboxScoring'
@@ -53,18 +51,8 @@ export default function ConsoleLayout() {
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
     const reporterId = useBugReporterId()
-    const consoleFue = useFue('console-workspace')
-    const automationFue = useFue('console-automation')
-    const knowledgeFue = useFue('console-knowledge')
     const mainRef = useRef<HTMLElement>(null)
     usePageEnter(mainRef, pathname)
-
-    const { status: consoleFueStatus, dismiss: dismissConsoleFue } = consoleFue
-    useEffect(() => {
-        if (consoleFueStatus !== 'acknowledged') {
-            dismissConsoleFue()
-        }
-    }, [consoleFueStatus, dismissConsoleFue])
 
     const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
@@ -137,18 +125,12 @@ export default function ConsoleLayout() {
                     >
                         {visibleTabs.map((tab) => {
                             const active = activeTab.id === tab.id
-                            const showDot = !active && (
-                                (tab.id === 'automation' && automationFue.status !== 'acknowledged')
-                                || (tab.id === 'knowledge' && knowledgeFue.status !== 'acknowledged')
-                            )
                             return (
                                 <button
                                     key={tab.id}
                                     type="button"
                                     aria-current={active ? 'page' : undefined}
                                     onClick={() => {
-                                        if (tab.id === 'automation') automationFue.dismiss()
-                                        if (tab.id === 'knowledge') knowledgeFue.dismiss()
                                         const firstVisibleSub = (tab.subTabs ?? []).find((sub) => {
                                             if (sub.adminOnly && !isAdmin) return false
                                             if (sub.ownerOnly && !isOwner) return false
@@ -204,7 +186,6 @@ export default function ConsoleLayout() {
                                             !
                                         </span>
                                     ) : null}
-                                    {showDot ? <FueDot pulsing className="-right-0.5 -top-0.5" /> : null}
                                 </button>
                             )
                         })}

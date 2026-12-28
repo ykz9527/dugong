@@ -1,7 +1,7 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import type { TaskSummary } from '@hapi/protocol'
+import type { TaskSummary, WorkspaceUserPreferencesResponse } from '@hapi/protocol'
 import { readableError } from '@/api/client'
 import {
     countAttentionDeployRuns,
@@ -26,8 +26,7 @@ import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { buildGoalView, isDoneGoal, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
-import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
-import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
@@ -42,7 +41,14 @@ import { bucketName, formatResetTime } from '@/lib/quotaText'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
-import { buildDispatchAlerts, quotaRetryInterval, type AlertMessage, type DispatchAlert } from './alerts'
+import {
+    buildDispatchAlerts,
+    quotaRetryInterval,
+    updateQuotaFailures,
+    type AlertMessage,
+    type DispatchAlert,
+    type QuotaFailureMap
+} from './alerts'
 import { DispatchAlerts } from './DispatchAlerts'
 import { DispatchGoals, type GoalOwnerAction } from './DispatchGoals'
 import { FilterChips, InsightsToolbar } from './InsightControls'
@@ -50,6 +56,8 @@ import {
     buildInsightRows,
     DIMENSIONS,
     filteredTaskIds,
+    formatHours,
+    metricValue,
     type Dimension,
     type InsightFilters,
     type Metric,
@@ -79,6 +87,42 @@ const CHARTS_HIDDEN_KEY = 'dugong.console.chartsHidden'
 /** A running agent silent for this long has probably hung. */
 const QUIET_MS = 60 * 60 * 1000
 const MAX_PREVIEW_TASKS_PER_PROJECT = 4
+
+function readLocalChartsHidden(): boolean {
+    if (typeof window === 'undefined') return true
+    try {
+        return localStorage.getItem(CHARTS_HIDDEN_KEY) !== '0'
+    } catch {
+        return true
+    }
+}
+
+function writeLocalChartsHidden(hidden: boolean): void {
+    if (typeof window === 'undefined') return
+    try {
+        localStorage.setItem(CHARTS_HIDDEN_KEY, hidden ? '1' : '0')
+    } catch {
+        // Ignore storage errors (private mode / quota).
+    }
+}
+
+type QuotaFailureStore = {
+    failures: QuotaFailureMap
+    recordedUpdatedAt: number
+}
+
+// Scoped per QueryClient so console tab switches preserve failure streaks while
+// each isolated test QueryClient starts clean.
+const quotaFailureStores = new WeakMap<QueryClient, QuotaFailureStore>()
+
+function getQuotaFailureStore(queryClient: QueryClient): QuotaFailureStore {
+    let store = quotaFailureStores.get(queryClient)
+    if (!store) {
+        store = { failures: new Map(), recordedUpdatedAt: -1 }
+        quotaFailureStores.set(queryClient, store)
+    }
+    return store
+}
 
 type BatchResult = {
     succeeded: number
@@ -165,19 +209,44 @@ export default function ConsoleDispatchPage() {
     const inProgressDeployCount = useMemo(() => countInProgressDeployRuns(deployRuns), [deployRuns])
     const pendingDeploys = attentionDeployCount + inProgressDeployCount
 
+    const quotaFailureStore = getQuotaFailureStore(queryClient)
+    const [quotaFailures, setQuotaFailures] = useState<QuotaFailureMap>(() => quotaFailureStore.failures)
+
     const quotasQuery = useQuery({
         queryKey: queryKeys.usageQuotas,
-        queryFn: async () => await api!.getUsageQuotas(false),
+        queryFn: async () => {
+            const response = await api!.getUsageQuotas(false)
+            const next = updateQuotaFailures(quotaFailureStore.failures, response.machines, Date.now())
+            quotaFailureStore.failures = next
+            quotaFailureStore.recordedUpdatedAt = Math.max(quotaFailureStore.recordedUpdatedAt, response.updatedAt)
+            setQuotaFailures(next)
+            return response
+        },
         enabled: Boolean(api?.getUsageQuotas) && isHubAdmin,
         // Reading a quota starts the agent's CLI on every machine.
         staleTime: 5 * 60_000,
         refetchInterval: (query) => quotaRetryInterval(
             query.state.data?.machines ?? [],
-            toMutedSignInsSet(query.state.data?.mutedSignIns)
+            toMutedSignInsSet(query.state.data?.mutedSignIns),
+            quotaFailureStore.failures,
+            Date.now()
         ),
         refetchOnWindowFocus: false,
         retry: false,
     })
+
+    // Seed failure tracking when `/console` mounts onto already-cached quota data
+    // (e.g. fetched or refreshed on `/console/usage`) using a monotonic watermark
+    // so stale renders, mute patches, and structural-sharing clones never double-count.
+    useEffect(() => {
+        const data = quotasQuery.data
+        if (!data || data.updatedAt <= quotaFailureStore.recordedUpdatedAt) return
+        const next = updateQuotaFailures(quotaFailureStore.failures, data.machines, Date.now())
+        quotaFailureStore.failures = next
+        quotaFailureStore.recordedUpdatedAt = data.updatedAt
+        setQuotaFailures(next)
+    }, [quotasQuery.data, quotaFailureStore])
+
     const mutedSignIns = useMutedSignIns(quotasQuery.data?.mutedSignIns)
     useLegacyMutedSignInsMigration({ api, enabled: isHubAdmin, quotas: quotasQuery.data })
     const setMutedMutation = useSetUsageSignInsMuted(api)
@@ -200,6 +269,7 @@ export default function ConsoleDispatchPage() {
         offline,
         worktrees: worktreesQuery.data?.summaries ?? [],
         quotas: quotasQuery.data?.machines ?? [],
+        quotaFailures,
         mutedSignIns,
         schedules: [...schedules.values()],
         tasks,
@@ -208,7 +278,7 @@ export default function ConsoleDispatchPage() {
         formatReset: (at) => formatResetTime(at, locale),
         bucketName: (bucket) => bucketName(bucket, t),
         formatLastKnown: (agent, left, at) => t('console.dispatch.alert.quotaLastKnown', { agent, left, ago: formatRelativeTime(at, t) ?? '' }),
-    }), [now, machines, offline, worktreesQuery.data, quotasQuery.data, mutedSignIns, schedules, tasks, reportsAlert, t, locale])
+    }), [now, machines, offline, worktreesQuery.data, quotasQuery.data, quotaFailures, mutedSignIns, schedules, tasks, reportsAlert, t, locale])
 
     const pendingBySession = useMemo(
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
@@ -220,15 +290,29 @@ export default function ConsoleDispatchPage() {
         [tasks, pendingBySession]
     )
 
-    const activeUserId = useActiveWorkspaceUserId()
-    const { workspaceUsers } = useWorkspaceUsers(api)
+    const { activeId: activeUserId, activeUser, workspaceUsers } = useActiveWorkspaceUser(api)
+    const preferenceUserId = authUser && authUser.role !== 'admin'
+        ? authUser.workspaceUserId
+        : (activeUser?.id ?? authUser?.workspaceUserId ?? null)
+    const { preferences: userPreferences } = useWorkspaceUserPreferences(api, preferenceUserId)
     const { data: insights, isLoading: insightsLoading, isAvailable: hasInsights } = useDispatchInsights(api)
-    const [chartsHidden, setChartsHidden] = useState(() => localStorage.getItem(CHARTS_HIDDEN_KEY) === '1')
+    const [chartsHidden, setChartsHidden] = useState<boolean>(() => readLocalChartsHidden())
+    const chartsPrefSeqRef = useRef(0)
     const [range, setRange] = useState<Range>(14)
     const [dimension, setDimension] = useState<Dimension>('project')
     const [metric, setMetric] = useState<Metric>('work')
     const [insightFilters, setInsightFilters] = useState<InsightFilters>({})
     const isNarrow = !useIsWide()
+
+    useEffect(() => {
+        if (typeof userPreferences?.consoleChartsHidden !== 'boolean') return
+        const serverHidden = userPreferences.consoleChartsHidden
+        setChartsHidden(serverHidden)
+        writeLocalChartsHidden(serverHidden)
+        if (serverHidden) {
+            setInsightFilters({})
+        }
+    }, [userPreferences?.consoleChartsHidden])
 
     const allRows = useMemo(() => insights ? buildInsightRows({
         sessions: insights.sessions,
@@ -449,14 +533,48 @@ export default function ConsoleDispatchPage() {
     }
 
     const toggleCharts = () => {
-        setChartsHidden((hidden) => {
-            if (hidden) localStorage.removeItem(CHARTS_HIDDEN_KEY)
-            else localStorage.setItem(CHARTS_HIDDEN_KEY, '1')
-            return !hidden
-        })
+        const next = !chartsHidden
+        setChartsHidden(next)
+        writeLocalChartsHidden(next)
         // A filter whose chart is hidden would look like missing cards.
         setInsightFilters({})
+
+        if (!api || !preferenceUserId || typeof api.updateWorkspaceUserPreferences !== 'function') {
+            return
+        }
+        const seq = ++chartsPrefSeqRef.current
+        const queryKey = queryKeys.workspaceUserPreferences(preferenceUserId)
+        void queryClient.cancelQueries({ queryKey })
+        queryClient.setQueryData<WorkspaceUserPreferencesResponse | undefined>(queryKey, (previous) => (
+            previous
+                ? {
+                    ...previous,
+                    preferences: {
+                        ...previous.preferences,
+                        consoleChartsHidden: next
+                    },
+                    updatedAt: Date.now()
+                }
+                : previous
+        ))
+        void api.updateWorkspaceUserPreferences(preferenceUserId, { consoleChartsHidden: next })
+            .then((updated) => {
+                if (chartsPrefSeqRef.current === seq) {
+                    queryClient.setQueryData(queryKey, updated)
+                }
+            })
+            .catch(() => {
+                // Best-effort sync; local state and localStorage stay updated offline.
+            })
     }
+
+    const chartsCollapsedSummary = useMemo(() => {
+        if (!insights || rows.length === 0) return null
+        const workHours = metricValue(rows, 'work', range)
+        const formattedHours = formatHours(workHours)
+        if (workHours <= 0 || formattedHours === '0' || formattedHours === '0.0') return null
+        return `${t('console.charts.days', { count: range })} · ${t('console.charts.hours', { count: formattedHours })}`
+    }, [insights, rows, range, t])
 
     const chartsProps = insights ? {
         rows, days: insights.days, range, filters: insightFilters, dimension: shownDimension, dimensions, metric, isNarrow,
@@ -617,6 +735,7 @@ export default function ConsoleDispatchPage() {
                     <InsightsToolbar
                         range={range}
                         hidden={chartsHidden}
+                        summary={chartsCollapsedSummary}
                         onRange={(next) => {
                             setRange(next)
                             setInsightFilters(({ day: _day, ...rest }) => rest)

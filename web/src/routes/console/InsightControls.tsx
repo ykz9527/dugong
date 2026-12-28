@@ -2,11 +2,26 @@ import { settingsPillClass } from '@/components/settings/SettingsPrimitives'
 import { useTranslation } from '@/lib/use-translation'
 import type { InsightFilters, Range } from './insights'
 
-export function InsightsToolbar(props: { range: Range; hidden: boolean; onRange: (range: Range) => void; onToggle: () => void }) {
+export function InsightsToolbar(props: {
+    range: Range
+    hidden: boolean
+    summary?: string | null
+    onRange: (range: Range) => void
+    onToggle: () => void
+}) {
     const { t } = useTranslation()
     return (
-        <div className="flex flex-wrap items-center gap-1.5 border-b border-[var(--app-rule)] pb-2.5">
-            <h3 className="mr-auto text-[15px] font-semibold text-[var(--app-fg)]">{t('console.charts.title')}</h3>
+        <div
+            className={`flex flex-wrap items-center gap-2 border-b pb-2.5 ${
+                props.hidden ? 'border-[var(--app-border)]' : 'border-[var(--app-rule)]'
+            }`}
+        >
+            <div className="mr-auto flex min-w-0 flex-wrap items-baseline gap-x-2.5 gap-y-0.5">
+                <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">{t('console.charts.title')}</h3>
+                {props.hidden && props.summary ? (
+                    <span className="text-[12.5px] tabular-nums text-[var(--app-hint)]">{props.summary}</span>
+                ) : null}
+            </div>
             {props.hidden ? null : ([7, 14] as const).map((range) => (
                 <button key={range} type="button" aria-pressed={props.range === range} onClick={() => props.onRange(range)} className={settingsPillClass(props.range === range)}>
                     {t('console.charts.days', { count: range })}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import type { GardenerConfig, GardenerReport, TaskTrigger } from '@hapi/protocol'
@@ -14,7 +14,6 @@ import { Button } from '@/components/ui/button'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 import { formatShortProjectPath } from './projectOverview'
 
@@ -36,18 +35,10 @@ export default function ConsoleAutomationPage() {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
-    const automationFue = useFue('console-automation')
 
     const isOwner = namespace === 'default'
     const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
-
-    const { status: fueStatus, dismiss: dismissFue } = automationFue
-    useEffect(() => {
-        if (isPilot && fueStatus !== 'acknowledged') {
-            dismissFue()
-        }
-    }, [isPilot, fueStatus, dismissFue])
 
     const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
     const [busyKey, setBusyKey] = useState<string | null>(null)

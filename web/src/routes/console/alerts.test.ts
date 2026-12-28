@@ -1,8 +1,21 @@
 import { describe, expect, it } from 'vitest'
-import type { AgentQuotaAccount, TaskSchedule, TaskSummary } from '@hapi/protocol'
+import type { AgentQuotaAccount, TaskSchedule, TaskSummary, UsageQuotasResponse } from '@hapi/protocol'
 import type { Machine } from '@/types/api'
 import { signInKey } from '@/lib/mutedSignIns'
-import { buildDispatchAlerts, isDiskLow, quotaRetryInterval, OFFLINE_AFTER_MS, type AlertInput } from './alerts'
+import {
+    buildDispatchAlerts,
+    isDiskLow,
+    isQuotaFailureSurfaced,
+    OFFLINE_AFTER_MS,
+    QUOTA_RETRY_MS,
+    QUOTA_TRANSIENT_RETRY_MS,
+    QUOTA_UNKNOWN_AFTER_MS,
+    QUOTA_UNKNOWN_MIN_FAILURES,
+    quotaRetryInterval,
+    updateQuotaFailures,
+    type AlertInput,
+    type QuotaFailureEntry
+} from './alerts'
 
 const GIB = 1024 ** 3
 const NOW = 1_800_000_000_000
@@ -17,6 +30,10 @@ function account(patch: Partial<AgentQuotaAccount>): AgentQuotaAccount {
 
 function bucket(remainingPercent: number) {
     return { id: 'week', label: 'Weekly', usedPercent: 100 - remainingPercent, remainingPercent, resetsAt: NOW }
+}
+
+function surfacedFailures(keys: string[]): Map<string, QuotaFailureEntry> {
+    return new Map(keys.map((key) => [key, { firstFailedAt: NOW, consecutiveFailures: QUOTA_UNKNOWN_MIN_FAILURES }]))
 }
 
 function build(patch: Partial<AlertInput>) {
@@ -41,6 +58,7 @@ describe('buildDispatchAlerts', () => {
                 account({ agent: 'agy', buckets: [bucket(4)] }),
                 account({ agent: 'gemini', status: 'error' })
             ] }],
+            quotaFailures: surfacedFailures([signInKey('a', 'gemini')]),
             reports: { key: 'reports' }
         })
         expect(alerts.map((alert) => alert.kind)).toEqual(['offline', 'signedOut', 'quotaOut', 'disk', 'reports', 'quotaLow', 'quotaUnknown'])
@@ -104,23 +122,101 @@ describe('buildDispatchAlerts', () => {
         expect(build({ quotas })).toHaveLength(1)
     })
 
-    it('names what was left before a reading failed', () => {
+    it('names what was left before a reading failed once failure threshold is reached', () => {
         const quotas = [{ machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW, accounts: [
             account({ agent: 'agy', status: 'error', lastKnown: { buckets: [bucket(90), bucket(18.3)], updatedAt: NOW } }), account({ agent: 'codex', status: 'error' })
         ] }]
-        expect(build({ quotas }).map((alert) => alert.message.params?.agents)).toEqual(['Antigravity 18%, Codex'])
+        const failures = surfacedFailures([signInKey('a', 'agy'), signInKey('a', 'codex')])
+        expect(build({ quotas, quotaFailures: failures }).map((alert) => alert.message.params?.agents)).toEqual(['Antigravity 18%, Codex'])
     })
 
-    it('stays quiet about a muted sign-in, also when the CLI only times out, and stops re-reading for it', () => {
+    it('suppresses transient quota read failures, retries silently faster, surfaces at threshold, and clears on recovery', () => {
+        const failingQuotas: UsageQuotasResponse['machines'] = [{
+            machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW,
+            accounts: [account({ agent: 'claude', status: 'error' })]
+        }]
+        const healthyQuotas: UsageQuotasResponse['machines'] = [{
+            machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW + 180_000,
+            accounts: [account({ agent: 'claude', status: 'ok', buckets: [bucket(80)] })]
+        }]
+
+        // 1st failure: suppressed, short silent retry interval.
+        let failures = updateQuotaFailures(new Map(), failingQuotas, NOW)
+        expect(failures.get(signInKey('a', 'claude'))).toEqual({ firstFailedAt: NOW, consecutiveFailures: 1 })
+        expect(build({ now: NOW, quotas: failingQuotas, quotaFailures: failures })).toEqual([])
+        expect(quotaRetryInterval(failingQuotas, new Set(), failures, NOW)).toBe(QUOTA_TRANSIENT_RETRY_MS)
+
+        // 2nd consecutive failure (< 3 and < 15m): still suppressed, still fast silent retry.
+        failures = updateQuotaFailures(failures, failingQuotas, NOW + 60_000)
+        expect(failures.get(signInKey('a', 'claude'))).toEqual({ firstFailedAt: NOW, consecutiveFailures: 2 })
+        expect(build({ now: NOW + 60_000, quotas: failingQuotas, quotaFailures: failures })).toEqual([])
+        expect(quotaRetryInterval(failingQuotas, new Set(), failures, NOW + 60_000)).toBe(QUOTA_TRANSIENT_RETRY_MS)
+
+        // 3rd consecutive failure: surfaces gentle `quotaUnknown` alert and backs off to steady retry interval.
+        failures = updateQuotaFailures(failures, failingQuotas, NOW + 120_000)
+        expect(failures.get(signInKey('a', 'claude'))?.consecutiveFailures).toBe(3)
+        const surfaced = build({ now: NOW + 120_000, quotas: failingQuotas, quotaFailures: failures })
+        expect(surfaced).toHaveLength(1)
+        expect(surfaced[0]).toMatchObject({ kind: 'quotaUnknown', minor: true })
+        expect(quotaRetryInterval(failingQuotas, new Set(), failures, NOW + 120_000)).toBe(QUOTA_RETRY_MS)
+
+        // Recovery clears failure tracking immediately so a later single hiccup stays silent again.
+        failures = updateQuotaFailures(failures, healthyQuotas, NOW + 180_000)
+        expect(failures.size).toBe(0)
+        expect(build({ now: NOW + 180_000, quotas: healthyQuotas, quotaFailures: failures })).toEqual([])
+        expect(quotaRetryInterval(healthyQuotas, new Set(), failures, NOW + 180_000)).toBe(false)
+
+        failures = updateQuotaFailures(failures, failingQuotas, NOW + 240_000)
+        expect(failures.get(signInKey('a', 'claude'))).toEqual({ firstFailedAt: NOW + 240_000, consecutiveFailures: 1 })
+        expect(build({ now: NOW + 240_000, quotas: failingQuotas, quotaFailures: failures })).toEqual([])
+    })
+
+    it('surfaces a persistent quota read failure after 15 minutes even with fewer than 3 polls, including whole-machine errors', () => {
+        const machineErrorQuotas: UsageQuotasResponse['machines'] = [{
+            machineId: 'm-err', machineName: 'm-err', supported: true, fetchedAt: null, error: 'RPC timeout', accounts: []
+        }]
+
+        const failures = updateQuotaFailures(new Map(), machineErrorQuotas, NOW)
+        expect(isQuotaFailureSurfaced(failures.get('m-err'), NOW + QUOTA_UNKNOWN_AFTER_MS - 1)).toBe(false)
+        expect(build({ now: NOW + QUOTA_UNKNOWN_AFTER_MS - 1, quotas: machineErrorQuotas, quotaFailures: failures })).toEqual([])
+        expect(quotaRetryInterval(machineErrorQuotas, new Set(), failures, NOW + QUOTA_UNKNOWN_AFTER_MS - 1)).toBe(QUOTA_TRANSIENT_RETRY_MS)
+
+        expect(isQuotaFailureSurfaced(failures.get('m-err'), NOW + QUOTA_UNKNOWN_AFTER_MS)).toBe(true)
+        const alerts = build({ now: NOW + QUOTA_UNKNOWN_AFTER_MS, quotas: machineErrorQuotas, quotaFailures: failures })
+        expect(alerts).toHaveLength(1)
+        expect(alerts[0]).toMatchObject({
+            id: 'quotaUnknown:m-err',
+            kind: 'quotaUnknown',
+            minor: true,
+            message: { key: 'console.dispatch.alert.quotaUnknownAll', params: { machine: 'm-err' } }
+        })
+        expect(quotaRetryInterval(machineErrorQuotas, new Set(), failures, NOW + QUOTA_UNKNOWN_AFTER_MS)).toBe(QUOTA_RETRY_MS)
+    })
+
+    it('keeps blocking alerts immediate even while a transient quota read error is suppressed', () => {
+        const quotas: UsageQuotasResponse['machines'] = [{
+            machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW,
+            accounts: [
+                account({ agent: 'codex', status: 'unauthenticated' }),
+                account({ agent: 'claude', status: 'error' })
+            ]
+        }]
+        const failures = updateQuotaFailures(new Map(), quotas, NOW)
+        const alerts = build({ now: NOW, quotas, quotaFailures: failures })
+        expect(alerts.map((alert) => alert.kind)).toEqual(['signedOut'])
+    })
+
+    it('stays quiet about a muted sign-in, also when the CLI repeatedly times out, and stops re-reading for it', () => {
         const quotas = (status: AgentQuotaAccount['status']) => [{ machineId: 'a', machineName: 'a', supported: true, fetchedAt: NOW, accounts: [account({ status })] }]
         const [alert] = build({ quotas: quotas('unauthenticated') })
         expect(alert.mutes).toEqual([signInKey('a', 'claude')])
         const mutedSignIns = new Set(alert.mutes)
+        const failures = surfacedFailures([signInKey('a', 'claude')])
         expect(build({ quotas: quotas('unauthenticated'), mutedSignIns })).toEqual([])
-        expect(build({ quotas: quotas('error'), mutedSignIns })).toEqual([])
+        expect(build({ quotas: quotas('error'), quotaFailures: failures, mutedSignIns })).toEqual([])
 
-        expect(quotaRetryInterval(quotas('error'), new Set())).toBeGreaterThan(0)
-        expect(quotaRetryInterval(quotas('error'), mutedSignIns)).toBe(false)
+        expect(quotaRetryInterval(quotas('error'), new Set(), failures, NOW)).toBe(QUOTA_RETRY_MS)
+        expect(quotaRetryInterval(quotas('error'), mutedSignIns, failures, NOW)).toBe(false)
         expect(quotaRetryInterval(quotas('ok'), new Set())).toBe(false)
     })
 
