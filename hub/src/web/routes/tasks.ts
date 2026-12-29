@@ -1410,7 +1410,7 @@ export function createTasksRoutes(options: {
             }
         }
 
-        let deploy: { started: boolean; runId?: string; error?: string } | null = null
+        let deploy: { started: boolean; queued?: boolean; runId?: string; message?: string; error?: string } | null = null
         if (parsed.data.deploy) {
             const deployer = getDeployer?.() ?? null
             if (!deployer) {
@@ -1427,7 +1427,9 @@ export function createTasksRoutes(options: {
                     sessionId: current.currentSessionId
                 })
                 deploy = outcome.ok
-                    ? { started: true, runId: outcome.run.id }
+                    ? outcome.queued
+                        ? { started: false, queued: true, message: outcome.message }
+                        : { started: true, runId: outcome.run.id }
                     : { started: false, error: outcome.error }
             }
         }

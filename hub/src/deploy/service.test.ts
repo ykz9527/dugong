@@ -1,9 +1,18 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { TaskPullRequest } from '@hapi/protocol'
 import type { PushPayload } from '../push/pushService'
 import { Store, type StoredBugReport } from '../store'
+import { DeployConfigSchema } from './config'
 import { checkLiveBeforeSwap } from './run'
 import { DeployService, type DeployPhase, type DeployServiceDeps } from './service'
+
+const tempDirs: string[] = []
+afterEach(() => {
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
 
 function awaitingDeploy(store: Store, text: string, taskId: string, at = 1): StoredBugReport {
     const report = store.bugReports.create({
@@ -174,30 +183,305 @@ describe('one-tap deploys', () => {
         expect(store.deployRuns.get(started.run.id)).toMatchObject({ status: 'failed', error: '检查进程意外结束' })
     })
 
-    it('names the blocking deploy run and notifies admins when startCheckForPull is skipped', async () => {
-        const { store, service, pushes } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
+    it('queues merged PRs behind a busy ready run without pushing a skipped alert, and still alerts on mismatched repos', async () => {
+        const { store, service, pushes, launched } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
         const existing = store.deployRuns.create({
             reportIds: [],
             pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/36', number: 36, mergeCommit: 'a'.repeat(40) }]
         }, 1_000_000)
         store.deployRuns.transition(existing.id, ['checking'], 'ready')
 
-        const result = await service.startCheckForPull({
+        const queued = await service.startCheckForPull({
             url: 'https://github.com/ykz9527/dugong/pull/66',
             number: 66,
             mergeCommit: 'b'.repeat(40)
         })
-        expect(result).toEqual({
+        expect(queued).toMatchObject({
+            ok: true,
+            queued: true,
+            pendingCount: 1,
+            blockingRun: { id: existing.id, status: 'ready' }
+        })
+        if (!queued.ok || !queued.queued) throw new Error('expected queued result')
+        expect(queued.message).toContain('#36')
+        expect(queued.message).toContain('待确认部署')
+        expect(queued.message).toContain('已加入待部署队列')
+        expect(pushes).toHaveLength(0)
+        expect(store.deployRuns.get(existing.id)?.status).toBe('ready')
+        expect(store.deployRuns.listPendingPulls().map((p) => p.number)).toEqual([66])
+        expect(service.list().pendingPulls?.map((p) => p.number)).toEqual([66])
+
+        // Cancelling the blocking ready run automatically launches one check run for queued PRs.
+        const cancelled = await service.cancel(existing.id)
+        expect(cancelled.ok).toBe(true)
+        expect(launched).toHaveLength(1)
+        const nextRun = store.deployRuns.get(launched[0].runId)
+        expect(nextRun?.status).toBe('checking')
+        expect(nextRun?.pulls.map((p) => p.number)).toEqual([66])
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+
+        // An unrelated repo still notifies admins and returns 409 without queueing.
+        const wrongRepo = await service.startCheckForPull({
+            url: 'https://github.com/someone/other/pull/99',
+            number: 99,
+            mergeCommit: 'c'.repeat(40)
+        })
+        expect(wrongRepo).toEqual({
             ok: false,
             status: 409,
-            error: '已有一次部署待处理（#36，待确认部署）'
+            error: '该 PR 不属于当前部署配置对应的仓库'
         })
         expect(pushes).toHaveLength(1)
         expect(pushes[0]).toMatchObject({
-            title: '#66 已合并，未启动部署',
-            body: '已有一次部署待处理（#36，待确认部署）。点开去部署页处理。',
+            title: '#99 已合并，未启动部署',
             data: { type: 'deploy', url: '/console/reports' }
         })
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+    })
+
+    it('batches multiple PRs merged during watching into a single follow-up check run, deduplicating by PR URL', async () => {
+        const { store, service, pushes, launched } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
+        const active = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/100', number: 100, mergeCommit: '1'.repeat(40) }]
+        }, 1_000_000)
+        store.deployRuns.transition(active.id, ['checking'], 'watching')
+        store.deployRuns.markNotified(active.id, 'watching')
+
+        const q1 = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/101',
+            number: 101,
+            mergeCommit: '2'.repeat(40),
+            title: 'PR 101'
+        })
+        const q2 = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/102',
+            number: 102,
+            mergeCommit: '3'.repeat(40),
+            title: 'PR 102'
+        })
+        // Re-enqueue #101 with a newer mergeCommit: must deduplicate by URL and keep latest mergeCommit.
+        const q1Updated = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/101',
+            number: 101,
+            mergeCommit: '4'.repeat(40)
+        })
+
+        expect(q1).toMatchObject({ ok: true, queued: true, pendingCount: 1 })
+        expect(q2).toMatchObject({ ok: true, queued: true, pendingCount: 2 })
+        expect(q1Updated).toMatchObject({ ok: true, queued: true, pendingCount: 2 })
+        if (!q1.ok || !q1.queued) throw new Error('expected queued')
+        expect(q1.message).toContain('上线观测中')
+        expect(pushes).toHaveLength(0)
+        expect(launched).toHaveLength(0)
+
+        // Active run finishes watching -> done. One sync launches exactly ONE bundled check run.
+        store.deployRuns.transition(active.id, ['watching'], 'done')
+        await service.sync()
+
+        expect(launched).toHaveLength(1)
+        expect(launched[0].phase).toBe('check')
+        const batched = store.deployRuns.get(launched[0].runId)
+        expect(batched?.status).toBe('checking')
+        expect(batched?.pulls).toEqual([
+            { url: 'https://github.com/ykz9527/dugong/pull/101', number: 101, mergeCommit: '4'.repeat(40), title: 'PR 101' },
+            { url: 'https://github.com/ykz9527/dugong/pull/102', number: 102, mergeCommit: '3'.repeat(40), title: 'PR 102' }
+        ])
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+        // Only the completed deploy push should have been sent (no skipped-deploy spam).
+        expect(pushes.map((p) => p.title)).toEqual(['#100 已部署'])
+    })
+
+    it('skips queued PRs already included in the live build when draining pending pulls', async () => {
+        const liveSha = 'a'.repeat(40)
+        const unshippedSha = 'b'.repeat(40)
+        const { store, service, launched } = setup({
+            repoSlug: 'github.com/ykz9527/dugong',
+            isCommitLive: async (sha) => sha === liveSha
+        })
+        const active = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/200', number: 200, mergeCommit: '0'.repeat(40) }]
+        }, 1_000_000)
+        store.deployRuns.transition(active.id, ['checking'], 'watching')
+        store.deployRuns.markNotified(active.id, 'watching')
+
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/201',
+            number: 201,
+            mergeCommit: liveSha
+        })
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/202',
+            number: 202,
+            mergeCommit: unshippedSha
+        })
+
+        store.deployRuns.transition(active.id, ['watching'], 'done')
+        await service.sync()
+
+        expect(launched).toHaveLength(1)
+        const next = store.deployRuns.get(launched[0].runId)
+        expect(next?.pulls.map((p) => p.number)).toEqual([202])
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+
+        // When every queued PR is already live, draining drops them without launching a run.
+        store.deployRuns.transition(next!.id, ['checking'], 'watching')
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/203',
+            number: 203,
+            mergeCommit: liveSha
+        })
+        store.deployRuns.transition(next!.id, ['watching'], 'done')
+        await service.sync()
+
+        expect(launched).toHaveLength(1)
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+    })
+
+    it('persists queued PRs across hub restarts and drains them automatically once idle', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dugong-deploy-queue-restart-'))
+        tempDirs.push(dir)
+        const dbPath = join(dir, 'dugong.db')
+        const launched: Array<{ runId: string; phase: DeployPhase }> = []
+
+        const makeService = (store: Store) => new DeployService({
+            store,
+            repoSlug: 'github.com/ykz9527/dugong',
+            refreshPull: async () => null,
+            isCommitLive: async () => false,
+            launch: async (runId, phase) => {
+                launched.push({ runId, phase })
+                return { ok: true }
+            },
+            isRunning: async () => true,
+            cleanup: async () => {},
+            onReportUpdated: () => {},
+            notifyAdmins: async () => {},
+            sendToTask: async () => {}
+        })
+
+        // Before restart: active run is watching, two PRs get queued.
+        const storeBefore = new Store(dbPath)
+        const serviceBefore = makeService(storeBefore)
+        const runBefore = storeBefore.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/300', number: 300, mergeCommit: '1'.repeat(40) }]
+        }, 1_000_000)
+        storeBefore.deployRuns.transition(runBefore.id, ['checking'], 'watching')
+        storeBefore.deployRuns.markNotified(runBefore.id, 'watching')
+
+        await serviceBefore.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/301',
+            number: 301,
+            mergeCommit: '2'.repeat(40)
+        })
+        await serviceBefore.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/302',
+            number: 302,
+            mergeCommit: '3'.repeat(40)
+        })
+        // Simulate deploy-run finishing while hub restarts.
+        storeBefore.deployRuns.transition(runBefore.id, ['watching'], 'done')
+        storeBefore.deployRuns.markNotified(runBefore.id, 'done')
+        storeBefore.close()
+
+        // After restart: reopen DB on a fresh DeployService instance and sync.
+        const storeAfter = new Store(dbPath)
+        expect(storeAfter.deployRuns.listPendingPulls().map((p) => p.number)).toEqual([301, 302])
+        const serviceAfter = makeService(storeAfter)
+        await serviceAfter.sync()
+
+        expect(launched).toHaveLength(1)
+        const restartedRun = storeAfter.deployRuns.get(launched[0].runId)
+        expect(restartedRun?.status).toBe('checking')
+        expect(restartedRun?.pulls.map((p) => p.number)).toEqual([301, 302])
+        expect(storeAfter.deployRuns.listPendingPulls()).toEqual([])
+        storeAfter.close()
+    })
+
+    it('keeps auto-check paused after rolled_back without losing queued PRs, and drains them on manual discover(true)', async () => {
+        const { store, service, launched, pushes } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
+        const active = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/400', number: 400, mergeCommit: '1'.repeat(40) }]
+        }, 1_000_000)
+        store.deployRuns.transition(active.id, ['checking'], 'watching')
+        store.deployRuns.markNotified(active.id, 'watching')
+
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/401',
+            number: 401,
+            mergeCommit: '2'.repeat(40)
+        })
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/402',
+            number: 402,
+            mergeCommit: '3'.repeat(40)
+        })
+
+        // Active run rolls back: automatic drain and automatic discover must stay paused.
+        store.deployRuns.transition(active.id, ['watching'], 'rolled_back', '/health failed')
+        await service.sync()
+
+        expect(service.paused()).toBe(true)
+        expect(launched).toHaveLength(0)
+        expect(pushes.map((p) => p.title)).toEqual(['#400 已回滚'])
+        expect(store.deployRuns.listPendingPulls().map((p) => p.number)).toEqual([401, 402])
+        expect(await service.discover(false)).toMatchObject({ ok: false, status: 409 })
+        expect(launched).toHaveLength(0)
+
+        // Manual check by admin drains the preserved queued PRs into one run.
+        const manual = await service.discover(true)
+        expect(manual.ok).toBe(true)
+        if (!manual.ok) throw new Error(manual.error)
+        expect(launched).toHaveLength(1)
+        expect(manual.run.pulls.map((p) => p.number)).toEqual([401, 402])
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+    })
+
+    it('drains queued PRs once after a checking run fails without looping on subsequent failures', async () => {
+        const { store, service, launched } = setup({ repoSlug: 'github.com/ykz9527/dugong' })
+        const active = store.deployRuns.create({
+            reportIds: [],
+            pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/500', number: 500, mergeCommit: '1'.repeat(40) }]
+        }, 1_000_000)
+
+        await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/501',
+            number: 501,
+            mergeCommit: '2'.repeat(40)
+        })
+
+        store.deployRuns.transition(active.id, ['checking'], 'failed', 'flaky test')
+        await service.sync()
+
+        expect(launched).toHaveLength(1)
+        const followUp = store.deployRuns.get(launched[0].runId)
+        expect(followUp?.pulls.map((p) => p.number)).toEqual([501])
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
+
+        // If the follow-up run also fails, sync does not loop.
+        store.deployRuns.transition(followUp!.id, ['checking'], 'failed', 'still failing')
+        await service.sync()
+        expect(launched).toHaveLength(1)
+    })
+
+    it('defaults watchMinutes to 15 minutes for both web and non-web deploys while allowing explicit overrides', () => {
+        const base = {
+            repo: '/srv/dugong',
+            envFile: '/etc/dugong.env',
+            hub: { unit: 'dugong-hub', binary: '/usr/local/bin/dugong', url: 'http://127.0.0.1:3008', backupDir: '/var/backups/dugong' },
+            runner: { unit: 'dugong-runner', stop: ['/usr/local/bin/dugong', 'runner', 'stop'], stateFile: '/var/lib/dugong/runner.state.json' }
+        }
+        const defaults = DeployConfigSchema.parse(base)
+        expect(defaults.watchMinutes).toEqual({ web: 15, other: 15 })
+
+        const overridden = DeployConfigSchema.parse({
+            ...base,
+            watchMinutes: { web: 10, other: 25 }
+        })
+        expect(overridden.watchMinutes).toEqual({ web: 10, other: 25 })
     })
 
     it('reports launch failure cleanly instead of pretending deploy checks started', async () => {

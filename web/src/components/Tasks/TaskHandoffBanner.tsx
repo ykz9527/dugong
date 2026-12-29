@@ -98,6 +98,8 @@ function buildMergeClosureNotice(
     const autoArchived = result?.autoArchived === true
     if (deploy && result?.deploy) {
         const started = result.deploy.started
+        const queued = result.deploy.queued === true
+        const deployMessage = result.deploy.message ?? ''
         const deployError = result.deploy.error ?? ''
         if (started) {
             if (dirty) {
@@ -118,6 +120,30 @@ function buildMergeClosureNotice(
             }
             return {
                 text: t('handoff.deployStarted'),
+                isError: false,
+                showDeployLink: true,
+                showMarkDone: isConversation
+            }
+        }
+        if (queued) {
+            if (dirty) {
+                return {
+                    text: t('handoff.dirtyArchiveSkippedDeployQueued', { count: dirty.changedFiles, message: deployMessage }),
+                    isError: false,
+                    showDeployLink: true,
+                    dirtyWorktree: { changedFiles: dirty.changedFiles, branch }
+                }
+            }
+            if (autoArchived) {
+                return {
+                    text: t('handoff.mergedArchivedDeployQueued', { message: deployMessage }),
+                    isError: false,
+                    showDeployLink: true,
+                    showUndoArchive: true
+                }
+            }
+            return {
+                text: t('handoff.deployQueued', { message: deployMessage }),
                 isError: false,
                 showDeployLink: true,
                 showMarkDone: isConversation
@@ -642,19 +668,27 @@ export function TaskHandoffBannerInner(props: {
             }
             if (deploy && result?.deploy) {
                 const started = result.deploy.started
+                const queued = result.deploy.queued === true
+                const deployMessage = result.deploy.message ?? ''
                 const deployError = result.deploy.error ?? ''
                 toast?.addToast({
-                    title: started ? t('handoff.deployStartedTitle') : t('handoff.deploySkippedTitle'),
+                    title: started
+                        ? t('handoff.deployStartedTitle')
+                        : queued
+                            ? t('handoff.deployQueuedTitle')
+                            : t('handoff.deploySkippedTitle'),
                     body: started
                         ? t('handoff.deployStartedBody')
-                        : t('handoff.deploySkippedBody', { error: deployError }),
+                        : queued
+                            ? t('handoff.deployQueuedBody', { message: deployMessage })
+                            : t('handoff.deploySkippedBody', { error: deployError }),
                     sessionId: '',
                     url: '/console/deploy',
-                    durationMs: started ? 6000 : 12000
+                    durationMs: started || queued ? 6000 : 12000
                 })
             }
             await refreshTaskQueries()
-            if ((!deploy || result?.deploy?.started) && !result?.archiveSkipped) onSettled?.()
+            if ((!deploy || result?.deploy?.started || result?.deploy?.queued) && !result?.archiveSkipped) onSettled?.()
         } catch (error) {
             setActionError(readableError(error))
         } finally {

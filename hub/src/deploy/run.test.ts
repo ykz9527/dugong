@@ -113,18 +113,25 @@ describe('sanitizeDryRunDatabase', () => {
             INSERT INTO weixin_active_turns (session_id, binding_id, after_seq, created_at)
             VALUES ('s1', ?, 0, 1)
         `).run(binding.id)
+        store.deployRuns.enqueuePendingPull({
+            url: 'https://github.com/ykz9527/dugong/pull/77',
+            number: 77,
+            mergeCommit: '7'.repeat(40)
+        }, 1)
 
         const cleared = sanitizeDryRunDatabase(db)
         expect(cleared).toContain('task_goal_events')
         expect(cleared).toContain('push_subscriptions')
         expect(cleared).toContain('weixin_pending_alerts')
         expect(cleared).toContain('weixin_active_turns')
+        expect(cleared).toContain('deploy_pending_pulls')
 
         // Transient wake/outbound queues are cleared.
         expect(store.taskGoals.goalIdsWithEvents()).toEqual([])
         expect((db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions').get() as { n: number }).n).toBe(0)
         expect((db.prepare('SELECT COUNT(*) AS n FROM weixin_pending_alerts').get() as { n: number }).n).toBe(0)
         expect((db.prepare('SELECT COUNT(*) AS n FROM weixin_active_turns').get() as { n: number }).n).toBe(0)
+        expect(store.deployRuns.listPendingPulls()).toEqual([])
 
         // Main data remains untouched.
         expect(store.tasks.get(leadTask.id)?.title).toBe('Goal lead')

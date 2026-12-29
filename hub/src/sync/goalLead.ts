@@ -60,7 +60,11 @@ export type GoalLeadSession = {
 
 export type GoalDeployer = {
     matchesPullUrl: (url: string) => boolean
-    startCheckForPull: (pull: DeployPull) => Promise<{ ok: true; run: { id: string } } | { ok: false; error: string }>
+    startCheckForPull: (pull: DeployPull) => Promise<
+        | { ok: true; queued?: false; run: { id: string } }
+        | { ok: true; queued: true; message: string }
+        | { ok: false; error: string }
+    >
     confirm: (runId: string) => Promise<{ ok: true } | { ok: false; error: string }>
     listRuns: () => DeployRun[]
     /** First-parent commits in `base..head` on the deploy repo, newest first; null when git cannot tell. */
@@ -121,9 +125,14 @@ const TERMINAL_DEPLOY_RUN_STATUSES = new Set<string>([
     'superseded'
 ])
 
-/** True when a deploy run has reached a terminal state and its pending deploy ask should be closed. */
+/** True when a deploy run has reached a terminal state. */
 export function isTerminalDeployRunStatus(status: string): boolean {
     return TERMINAL_DEPLOY_RUN_STATUSES.has(status)
+}
+
+/** True when a deploy run has left `ready` (e.g. deploying/watching or terminal), so its clickable deploy ask must be closed. */
+export function shouldCloseDeployAsk(status: string): boolean {
+    return status !== 'ready'
 }
 
 /** Human-readable Chinese explanation when a deploy run is not in the `ready` state. */
@@ -451,7 +460,7 @@ export class GoalLead {
         this.schedule(goalId)
     }
 
-    /** Close open deploy asks whose deploy runs have finished or no longer exist. */
+    /** Close open deploy asks whose deploy runs are no longer `ready` (e.g. deploying/watching/terminal) or no longer exist. */
     private reconcileDeployAsks(): void {
         const { store } = this.deps
         const deployer = this.deps.getDeployer()
@@ -467,7 +476,7 @@ export class GoalLead {
                     continue
                 }
                 const run = runsById.get(ask.runId) ?? store.deployRuns.get(ask.runId)
-                if (!run || isTerminalDeployRunStatus(run.status)) {
+                if (!run || shouldCloseDeployAsk(run.status)) {
                     staleRunIds.push(ask.runId)
                 }
             }
@@ -868,7 +877,11 @@ export class GoalLead {
                 taskTitle: task.title,
                 sessionId: task.currentSessionId
             })
-            deploy = check.ok ? `deploy check ${check.run.id} started` : `no deploy check: ${check.error}`
+            deploy = check.ok
+                ? check.queued
+                    ? `deploy check queued: ${check.message}`
+                    : `deploy check ${check.run.id} started`
+                : `no deploy check: ${check.error}`
         } else {
             deploy = 'no deploy pipeline for this repo on this hub: merged is as far as the goal can go'
         }
@@ -897,7 +910,7 @@ export class GoalLead {
             return fail(403, 'That run carries changes from outside this goal; only the owner deploys it')
         }
         if (run.status !== 'ready') {
-            if (isTerminalDeployRunStatus(run.status) && store.taskGoals.resolveDeployAsks(goal.id, [run.id]) > 0) {
+            if (shouldCloseDeployAsk(run.status) && store.taskGoals.resolveDeployAsks(goal.id, [run.id]) > 0) {
                 this.changed(goal.id)
             }
             return fail(409, formatNonReadyDeployRunMessage(run.status))
@@ -1029,7 +1042,7 @@ export class GoalLead {
             const deployer = this.deps.getDeployer()
             if (deployer) {
                 const run = this.findDeployRun(deployer, ask.runId)
-                if (!run || isTerminalDeployRunStatus(run.status)) {
+                if (!run || shouldCloseDeployAsk(run.status)) {
                     const closed = store.taskGoals.resolveAsk(goal.id, ask.id)
                     const closedByRun = store.taskGoals.resolveDeployAsks(goal.id, [ask.runId])
                     if (closed || closedByRun > 0) this.changed(goal.id)

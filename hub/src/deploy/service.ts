@@ -80,6 +80,11 @@ export type DeployServiceDeps = {
 
 export type DeployActionResult = { ok: true; run: StoredDeployRun } | { ok: false; status: 404 | 409 | 500; error: string }
 
+export type StartCheckForPullResult =
+    | { ok: true; queued?: false; run: StoredDeployRun }
+    | { ok: true; queued: true; blockingRun: StoredDeployRun; pendingCount: number; message: string }
+    | { ok: false; status: 404 | 409 | 500; error: string }
+
 export type DeployInvestigateResult =
     | { ok: true; run: StoredDeployRun; taskId: string; sessionId: string | null }
     | { ok: false; status: 404 | 409 | 500 | 503; error: string }
@@ -97,7 +102,8 @@ const DEPLOYED_NOTES: Record<DeployScope, string> = {
 const BUSY_STATUS_LABELS: Partial<Record<StoredDeployRun['status'], string>> = {
     ready: '待确认部署',
     checking: '检查中',
-    deploying: '部署中'
+    deploying: '部署中',
+    watching: '上线观测中'
 }
 
 function pullsLabel(run: StoredDeployRun): string {
@@ -109,6 +115,13 @@ function busyDeployError(busy: StoredDeployRun): string {
     return busy.pulls.length > 0
         ? `已有一次部署待处理（${pullsLabel(busy)}，${state}）`
         : `已有一次部署待处理（${state}）`
+}
+
+function queuedDeployMessage(busy: StoredDeployRun, pendingCount: number): string {
+    const state = BUSY_STATUS_LABELS[busy.status] ?? busy.status
+    const current = busy.pulls.length > 0 ? `${pullsLabel(busy)}，${state}` : state
+    const queueNote = pendingCount > 1 ? `（当前队列共 ${pendingCount} 个 PR）` : ''
+    return `当前部署正在进行（${current}），已加入待部署队列${queueNote}，结束后将自动合并补查`
 }
 
 function firstLine(text: string | null): string {
@@ -174,13 +187,15 @@ export class DeployService {
     private syncing: Promise<void> | null = null
     private syncAgain = false
     private discovering: Promise<unknown> | null = null
+    private pendingLock: Promise<unknown> | null = null
 
     constructor(private readonly deps: DeployServiceDeps) {}
 
     start(): void {
         if (this.discoverTimer) return
-        void this.sync()
-        void this.reconcileDeployed().catch((error) => console.warn('[deploy] Reconcile failed:', error))
+        void this.reconcileDeployed()
+            .catch((error) => console.warn('[deploy] Reconcile failed:', error))
+            .finally(() => void this.sync())
         this.discoverTimer = setInterval(() => void this.discover(false), DISCOVER_MS)
         this.syncTimer = setInterval(() => void this.sync(), SYNC_MS)
     }
@@ -203,16 +218,31 @@ export class DeployService {
 
     list(): DeployRunListResponse {
         const runs = this.deps.store.deployRuns.listRecent(10).map(toDeployRun)
+        const pendingPulls = this.deps.store.deployRuns.listPendingPulls()
         const needsHydration = runs.some((run) =>
             run.pulls.some((pull) => !pull.taskTitle && !pull.title && !pull.sessionId)
-        )
+        ) || pendingPulls.some((pull) => !pull.taskTitle && !pull.title && !pull.sessionId)
         if (!needsHydration) {
-            return { configured: true, paused: this.paused(), runs }
+            return {
+                configured: true,
+                paused: this.paused(),
+                runs,
+                ...(pendingPulls.length > 0 ? { pendingPulls } : {})
+            }
         }
         const taskByPrUrl = new Map<string, { task: StoredTask; prTitle: string | null }>()
         for (const task of this.deps.store.tasks.list(GIT_HOST_OWNER_NAMESPACE, { includeArchived: true })) {
             const pr = readStoredPull(task)
             if (pr?.url) taskByPrUrl.set(pr.url, { task, prTitle: pr.title ?? null })
+        }
+        const hydratePull = (pull: DeployPull, fallbackTaskTitle: string | null = null): DeployPull => {
+            const matched = taskByPrUrl.get(pull.url)
+            return {
+                ...pull,
+                title: pull.title ?? matched?.prTitle ?? null,
+                taskTitle: pull.taskTitle ?? matched?.task.title ?? fallbackTaskTitle,
+                sessionId: pull.sessionId ?? matched?.task.currentSessionId ?? null
+            }
         }
         const hydrated = runs.map((run) => {
             const fallbackReportText = run.reportIds.length > 0
@@ -220,18 +250,16 @@ export class DeployService {
                 : null
             return {
                 ...run,
-                pulls: run.pulls.map((pull) => {
-                    const matched = taskByPrUrl.get(pull.url)
-                    return {
-                        ...pull,
-                        title: pull.title ?? matched?.prTitle ?? null,
-                        taskTitle: pull.taskTitle ?? matched?.task.title ?? fallbackReportText,
-                        sessionId: pull.sessionId ?? matched?.task.currentSessionId ?? null
-                    }
-                })
+                pulls: run.pulls.map((pull) => hydratePull(pull, fallbackReportText))
             }
         })
-        return { configured: true, paused: this.paused(), runs: hydrated }
+        const hydratedPending = pendingPulls.map((pull) => hydratePull(pull))
+        return {
+            configured: true,
+            paused: this.paused(),
+            runs: hydrated,
+            ...(hydratedPending.length > 0 ? { pendingPulls: hydratedPending } : {})
+        }
     }
 
     /** True when `pullUrl` points at the exact repository this deploy config builds and swaps. */
@@ -251,8 +279,85 @@ export class DeployService {
         }
     }
 
-    /** Start a deploy check run for a merged pilot-card PR (same build/test/dry-run gates, admin confirms swap). */
-    async startCheckForPull(pull: DeployPull): Promise<DeployActionResult> {
+    private async withPendingLock<T>(fn: () => Promise<T>): Promise<T> {
+        while (this.pendingLock) {
+            await this.pendingLock.catch(() => {})
+        }
+        const work = fn()
+        this.pendingLock = work
+        try {
+            return await work
+        } finally {
+            if (this.pendingLock === work) this.pendingLock = null
+        }
+    }
+
+    private async filterPendingPulls(pending: readonly DeployPull[]): Promise<{ toDeploy: DeployPull[]; alreadyLive: DeployPull[] }> {
+        if (!this.deps.isCommitLive || pending.length === 0) {
+            return { toDeploy: [...pending], alreadyLive: [] }
+        }
+        const toDeploy: DeployPull[] = []
+        const alreadyLive: DeployPull[] = []
+        for (const pull of pending) {
+            const live = await this.deps.isCommitLive(pull.mergeCommit).catch(() => false)
+            if (live) alreadyLive.push(pull)
+            else toDeploy.push(pull)
+        }
+        return { toDeploy, alreadyLive }
+    }
+
+    /**
+     * Drain durably queued merged PRs into a single batched deploy check run once
+     * the deploy channel is idle and not paused by a rollback.
+     */
+    private async drainPendingPulls(options?: { allowWhenPaused?: boolean; fromSync?: boolean }): Promise<StoredDeployRun | null> {
+        const { store } = this.deps
+        const reserved = await this.withPendingLock(async (): Promise<{ run: StoredDeployRun | null; clearedLive: boolean }> => {
+            if (this.busy()) return { run: null, clearedLive: false }
+            if (!options?.allowWhenPaused && this.paused()) return { run: null, clearedLive: false }
+            const pending = store.deployRuns.listPendingPulls()
+            if (pending.length === 0) return { run: null, clearedLive: false }
+
+            const { toDeploy, alreadyLive } = await this.filterPendingPulls(pending)
+            if (alreadyLive.length > 0) {
+                store.deployRuns.removePendingPullsMatching(alreadyLive)
+                console.log(`[deploy] Skipped ${alreadyLive.length} queued PR(s) already live: ${alreadyLive.map((p) => `#${p.number}`).join('、')}`)
+            }
+            if (toDeploy.length === 0) {
+                return { run: null, clearedLive: alreadyLive.length > 0 }
+            }
+            // Re-check synchronously right before creating the run: another run could have started while checking isCommitLive.
+            if (this.busy() || (!options?.allowWhenPaused && this.paused())) {
+                return { run: null, clearedLive: alreadyLive.length > 0 }
+            }
+            const run = store.deployRuns.create({ reportIds: [], pulls: toDeploy }, this.now())
+            store.deployRuns.removePendingPullsMatching(toDeploy)
+            console.log(`[deploy] Drained ${toDeploy.length} queued PR(s) into run ${run.id} (${pullsLabel(run)})`)
+            return { run, clearedLive: alreadyLive.length > 0 }
+        })
+
+        if (!reserved.run) {
+            if (reserved.clearedLive) this.deps.onChanged?.()
+            return null
+        }
+
+        const run = reserved.run
+        const launched = await this.deps.launch(run.id, 'check')
+        if (!launched.ok) {
+            const error = `没能启动部署进程：${launched.message}`
+            store.deployRuns.transition(run.id, ['checking'], 'failed', error, this.now())
+            this.deps.onChanged?.()
+            if (options?.fromSync) this.syncAgain = true
+            else void this.sync()
+            return store.deployRuns.get(run.id) ?? run
+        }
+        this.deps.onChanged?.()
+        if (!options?.fromSync) void this.sync()
+        return store.deployRuns.get(run.id) ?? run
+    }
+
+    /** Start a deploy check run for a merged PR, or durably queue it when another deploy is busy. */
+    async startCheckForPull(pull: DeployPull): Promise<StartCheckForPullResult> {
         const notifySkipped = async (error: string) => {
             await this.deps.notifyAdmins({
                 title: `#${pull.number} 已合并，未启动部署`,
@@ -268,14 +373,71 @@ export class DeployService {
             return { ok: false, status: 409, error }
         }
         const { store } = this.deps
-        const busy = this.busy()
-        if (busy) {
-            const error = busyDeployError(busy)
-            await notifySkipped(error)
-            return { ok: false, status: 409, error }
+        const reserved = await this.withPendingLock(async (): Promise<
+            | { kind: 'existing'; run: StoredDeployRun }
+            | { kind: 'queued'; blockingRun: StoredDeployRun; pendingCount: number; message: string }
+            | { kind: 'created'; run: StoredDeployRun }
+        > => {
+            const enqueueBehind = (busy: StoredDeployRun) => {
+                if (busy.pulls.some((entry) => entry.url === pull.url && entry.mergeCommit === pull.mergeCommit)) {
+                    return { kind: 'existing' as const, run: busy }
+                }
+                store.deployRuns.enqueuePendingPull(pull, this.now())
+                const pendingCount = store.deployRuns.countPendingPulls()
+                const message = queuedDeployMessage(busy, pendingCount)
+                console.log(`[deploy] Queued PR #${pull.number} behind busy run ${busy.id} (${busy.status}); pending=${pendingCount}`)
+                return { kind: 'queued' as const, blockingRun: busy, pendingCount, message }
+            }
+
+            const busy = this.busy()
+            if (busy) return enqueueBehind(busy)
+
+            const existingPending = store.deployRuns.listPendingPulls()
+            let combined: DeployPull[] = [pull]
+            let consumedPending: DeployPull[] = []
+            if (existingPending.length > 0) {
+                const { toDeploy, alreadyLive } = await this.filterPendingPulls(existingPending)
+                if (alreadyLive.length > 0) {
+                    store.deployRuns.removePendingPullsMatching(alreadyLive)
+                }
+                const busyAfterFilter = this.busy()
+                if (busyAfterFilter) return enqueueBehind(busyAfterFilter)
+                const byUrl = new Map<string, DeployPull>()
+                for (const entry of toDeploy) byUrl.set(entry.url, entry)
+                const prev = byUrl.get(pull.url)
+                byUrl.set(pull.url, {
+                    ...pull,
+                    title: pull.title ?? prev?.title ?? null,
+                    taskTitle: pull.taskTitle ?? prev?.taskTitle ?? null,
+                    sessionId: pull.sessionId ?? prev?.sessionId ?? null
+                })
+                combined = [...byUrl.values()]
+                consumedPending = toDeploy
+            }
+
+            const run = store.deployRuns.create({ reportIds: [], pulls: combined }, this.now())
+            if (consumedPending.length > 0) {
+                store.deployRuns.removePendingPullsMatching(consumedPending)
+            }
+            console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)} (handoff merge)`)
+            return { kind: 'created', run }
+        })
+
+        if (reserved.kind === 'existing') {
+            return { ok: true, run: reserved.run }
         }
-        const run = store.deployRuns.create({ reportIds: [], pulls: [pull] }, this.now())
-        console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)} (handoff merge)`)
+        if (reserved.kind === 'queued') {
+            this.deps.onChanged?.()
+            return {
+                ok: true,
+                queued: true,
+                blockingRun: reserved.blockingRun,
+                pendingCount: reserved.pendingCount,
+                message: reserved.message
+            }
+        }
+
+        const run = reserved.run
         const launched = await this.deps.launch(run.id, 'check')
         if (!launched.ok) {
             const error = `没能启动部署进程：${launched.message}`
@@ -495,9 +657,21 @@ export class DeployService {
                 })
             }
         }
-        if (reports.length === 0) return { ok: false, status: 409, error: '没有已合并、等待部署的修复' }
+        if (reports.length === 0) {
+            const drained = await this.drainPendingPulls({ allowWhenPaused: manual })
+            if (drained) return { ok: true, run: drained }
+            return { ok: false, status: 409, error: '没有已合并、等待部署的修复' }
+        }
 
-        const run = store.deployRuns.create({ reportIds: reports.map((report) => report.id), pulls }, this.now())
+        const created = await this.withPendingLock(async () => {
+            const busyBeforeCreate = this.busy()
+            if (busyBeforeCreate) return { ok: false as const, busy: busyBeforeCreate }
+            const run = store.deployRuns.create({ reportIds: reports.map((report) => report.id), pulls }, this.now())
+            store.deployRuns.removePendingPullsMatching(pulls)
+            return { ok: true as const, run }
+        })
+        if (!created.ok) return { ok: false, status: 409, error: busyDeployError(created.busy) }
+        const run = created.run
         console.log(`[deploy] Run ${run.id} checks ${pullsLabel(run)}`)
         const launched = await this.deps.launch(run.id, 'check')
         if (!launched.ok) {
@@ -524,6 +698,7 @@ export class DeployService {
                 }
                 this.deps.onChanged?.()
                 console.log(`[deploy] Run ${runId} (${pullsLabel(existing)}) already live on confirm; skipped swap`)
+                await this.drainPendingPulls()
                 return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
             }
         }
@@ -551,6 +726,7 @@ export class DeployService {
         await this.deps.cleanup(run).catch((error) => console.warn('[deploy] Cleanup failed:', error))
         store.deployRuns.markNotified(runId, 'cancelled')
         this.deps.onChanged?.()
+        await this.drainPendingPulls()
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
@@ -564,6 +740,7 @@ export class DeployService {
         }
         store.deployRuns.markNotified(runId, 'cancelled')
         this.deps.onChanged?.()
+        await this.drainPendingPulls()
         return { ok: true, run: store.deployRuns.get(runId) as StoredDeployRun }
     }
 
@@ -724,6 +901,7 @@ export class DeployService {
             changed = true
         }
         if (changed) this.deps.onChanged?.()
+        await this.drainPendingPulls({ fromSync: true })
     }
 
     private reportsOf(run: StoredDeployRun): StoredBugReport[] {

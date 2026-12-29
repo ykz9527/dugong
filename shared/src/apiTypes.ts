@@ -1667,7 +1667,7 @@ export type MergeTaskPullRequestResponse = {
     task: Task
     pullRequest: TaskPullRequest
     handoff: TaskHandoff | null
-    deploy: { started: boolean; runId?: string; error?: string } | null
+    deploy: { started: boolean; queued?: boolean; runId?: string; message?: string; error?: string } | null
     autoArchived: boolean
     archiveSkipped?: TaskAutoArchiveSkipped
 }

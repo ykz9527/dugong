@@ -1070,7 +1070,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             matchesPullUrl: (url) => deployer.matchesPullUrl(url),
             startCheckForPull: async (pull) => {
                 const result = await deployer.startCheckForPull(pull)
-                return result.ok ? { ok: true, run: { id: result.run.id } } : { ok: false, error: result.error }
+                if (!result.ok) return { ok: false, error: result.error }
+                if (result.queued) return { ok: true, queued: true, message: result.message }
+                return { ok: true, run: { id: result.run.id } }
             },
             confirm: async (runId) => {
                 const result = await deployer.confirm(runId)

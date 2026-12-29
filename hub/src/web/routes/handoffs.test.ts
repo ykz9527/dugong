@@ -44,6 +44,7 @@ afterEach(() => {
 function buildHarness(options?: {
     pilotUsers?: string[]
     deployRepoMatch?: boolean
+    deployQueuedMessage?: string
     probeWorktree?: () => Promise<WorktreeProbeResult>
 }) {
     const store = new Store(':memory:')
@@ -108,6 +109,9 @@ function buildHarness(options?: {
         matchesPullUrl: () => options?.deployRepoMatch === true,
         startCheckForPull: async (pull: { url: string; number: number; mergeCommit: string }) => {
             deployChecks.push(pull)
+            if (options?.deployQueuedMessage) {
+                return { ok: true as const, queued: true as const, pendingCount: 1, message: options.deployQueuedMessage }
+            }
             return { ok: true as const, run: { id: 'deploy-run-1' } }
         }
     } as unknown as DeployService
@@ -362,6 +366,34 @@ describe('task handoffs end-to-end routes', () => {
         expect(h.store.tasks.get(docTask.id)?.column).toBe('done')
         expect(h.store.tasks.get(docTask.id)?.lastRunStatus).toBe('succeeded')
         expect(h.store.tasks.getActiveRun(docTask.id)).toBeNull()
+    })
+
+    it('returns deploy.queued without error when startCheckForPull queues a PR behind a busy deploy', async () => {
+        const queuedMessage = '当前部署正在进行（#36，上线观测中），已加入待部署队列，结束后将自动合并补查'
+        const h = buildHarness({ deployRepoMatch: true, deployQueuedMessage: queuedMessage })
+        const { task } = h.createTaskWithSession('/home/kzz/dugong', 'sess-queued', {
+            url: 'https://github.com/ykz9527/dugong/pull/88',
+            number: 88,
+            state: 'open',
+            title: 'queued fix',
+            headBranch: 'fix/queued',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            mergeCommitSha: null,
+            checkedAt: Date.now()
+        })
+        h.store.taskHandoffs.create({ taskId: task.id, changes: ['fix'], checks: [], evidence: [] })
+        const mergeRes = await h.apiApp.request(`/tasks/${task.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: true })
+        })
+        expect(mergeRes.status).toBe(200)
+        const body = await mergeRes.json() as { deploy: { started: boolean; queued?: boolean; message?: string; error?: string } }
+        expect(body.deploy).toEqual({ started: false, queued: true, message: queuedMessage })
+        expect(h.deployChecks).toHaveLength(1)
     })
 
     it('returns conversation cards to review (not done) after merge or accept, and allows switching kind while live', async () => {

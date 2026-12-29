@@ -37,6 +37,25 @@ export const DEPLOY_RUN_SCHEMA_SQL = `
     CREATE INDEX IF NOT EXISTS idx_deploy_runs_created ON deploy_runs(created_at);
 `
 
+/**
+ * Durable queue of merged PRs waiting for the deploy channel to become idle
+ * (schema v57). Keyed by PR URL so repeated merges/retries deduplicate and
+ * retain the latest `merge_commit`.
+ */
+export const DEPLOY_PENDING_PULLS_SCHEMA_SQL = `
+    CREATE TABLE IF NOT EXISTS deploy_pending_pulls (
+        url TEXT PRIMARY KEY,
+        number INTEGER NOT NULL,
+        merge_commit TEXT NOT NULL,
+        title TEXT,
+        task_title TEXT,
+        session_id TEXT,
+        enqueued_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_deploy_pending_pulls_enqueued ON deploy_pending_pulls(enqueued_at);
+`
+
 /** The binary the checks built, kept for the deploy phase. */
 export type DeployArtifact = { path: string; sha256: string; buildDir: string }
 
@@ -175,5 +194,71 @@ export class DeployRunStore {
 
     markNotified(id: string, status: DeployRunStatus): void {
         this.db.prepare('UPDATE deploy_runs SET notified_status = ? WHERE id = ?').run(status, id)
+    }
+
+    /** Durably enqueue a merged PR while another deploy run is busy (deduped by PR URL, retaining latest mergeCommit). */
+    enqueuePendingPull(pull: DeployPull, now: number = Date.now()): void {
+        this.db.prepare(`
+            INSERT INTO deploy_pending_pulls (url, number, merge_commit, title, task_title, session_id, enqueued_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(url) DO UPDATE SET
+                number = excluded.number,
+                merge_commit = excluded.merge_commit,
+                title = COALESCE(excluded.title, deploy_pending_pulls.title),
+                task_title = COALESCE(excluded.task_title, deploy_pending_pulls.task_title),
+                session_id = COALESCE(excluded.session_id, deploy_pending_pulls.session_id),
+                updated_at = excluded.updated_at
+        `).run(
+            pull.url,
+            pull.number,
+            pull.mergeCommit,
+            pull.title ?? null,
+            pull.taskTitle ?? null,
+            pull.sessionId ?? null,
+            now,
+            now
+        )
+    }
+
+    /** Pending merged PRs waiting for the next deploy check run, in FIFO order. */
+    listPendingPulls(): DeployPull[] {
+        const rows = this.db.prepare(`
+            SELECT url, number, merge_commit, title, task_title, session_id
+            FROM deploy_pending_pulls
+            ORDER BY enqueued_at ASC, url ASC
+        `).all() as Array<{
+            url: string
+            number: number
+            merge_commit: string
+            title: string | null
+            task_title: string | null
+            session_id: string | null
+        }>
+        return rows.map((row) => ({
+            url: row.url,
+            number: row.number,
+            mergeCommit: row.merge_commit,
+            ...(row.title !== null ? { title: row.title } : {}),
+            ...(row.task_title !== null ? { taskTitle: row.task_title } : {}),
+            ...(row.session_id !== null ? { sessionId: row.session_id } : {})
+        }))
+    }
+
+    countPendingPulls(): number {
+        const row = this.db.prepare('SELECT COUNT(*) AS count FROM deploy_pending_pulls').get() as { count: number } | null
+        return row?.count ?? 0
+    }
+
+    /** Remove pending entries only when both `url` and `mergeCommit` still match (safe against concurrent re-enqueue). */
+    removePendingPullsMatching(entries: ReadonlyArray<Pick<DeployPull, 'url' | 'mergeCommit'>>): number {
+        if (entries.length === 0) return 0
+        const stmt = this.db.prepare('DELETE FROM deploy_pending_pulls WHERE url = ? AND merge_commit = ?')
+        return this.db.transaction(() => {
+            let removed = 0
+            for (const entry of entries) {
+                removed += stmt.run(entry.url, entry.mergeCommit).changes
+            }
+            return removed
+        })()
     }
 }

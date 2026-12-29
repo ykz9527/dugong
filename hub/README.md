@@ -78,7 +78,7 @@ Dictation and voice-assistant provider keys can also be added from **Settings â†
   }
   ```
 
-  `repo` is a clone whose `origin` is the public repo. `extraRunners` are swapped only when `cli/` or `shared/` changed. Optional: `branch` (main), `buildRoot` (/tmp), `testTmpRoot` (/var/tmp), `watchMinutes` ({web: 15, other: 30}), `command` (how to start `deploy-run`; default this executable).
+  `repo` is a clone whose `origin` is the public repo. `extraRunners` are swapped only when `cli/` or `shared/` changed. Optional: `branch` (main), `buildRoot` (/tmp), `testTmpRoot` (/var/tmp), `watchMinutes` ({web: 15, other: 15}), `command` (how to start `deploy-run`; default this executable).
 
 ## Running
 
