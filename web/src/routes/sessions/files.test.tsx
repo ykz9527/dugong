@@ -8,6 +8,29 @@ import FilesPage from './files'
 const mocks = vi.hoisted(() => ({
     navigate: vi.fn(),
     fileSearch: vi.fn(),
+    gitStatus: null as null | {
+        branch: string
+        totalStaged: number
+        totalUnstaged: number
+        stagedFiles: Array<{
+            fileName: string
+            filePath: string
+            fullPath: string
+            status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted'
+            isStaged: boolean
+            linesAdded: number
+            linesRemoved: number
+        }>
+        unstagedFiles: Array<{
+            fileName: string
+            filePath: string
+            fullPath: string
+            status: 'modified' | 'added' | 'deleted' | 'renamed' | 'untracked' | 'conflicted'
+            isStaged: boolean
+            linesAdded: number
+            linesRemoved: number
+        }>
+    },
     transferComposerDraftThenNavigate: vi.fn(async (
         _source: string,
         _target: string,
@@ -18,9 +41,9 @@ const mocks = vi.hoisted(() => ({
     sessionHeaderProps: null as null | {
         onSessionReopened?: (newSessionId: string) => void | Promise<void>
     },
-    search: {
-        tab: 'directories' as const,
-        query: '感',
+    search: {} as {
+        tab?: 'changes' | 'directories'
+        query?: string
     },
 }))
 
@@ -53,7 +76,7 @@ vi.mock('@/hooks/queries/useSession', () => ({
 
 vi.mock('@/hooks/queries/useGitStatusFiles', () => ({
     useGitStatusFiles: () => ({
-        status: null,
+        status: mocks.gitStatus,
         error: null,
         isLoading: false,
         refetch: vi.fn(),
@@ -85,16 +108,24 @@ vi.mock('@/components/SessionHeader', () => ({
 }))
 
 vi.mock('@/components/SessionFiles/DirectoryTree', () => ({
-    DirectoryTree: () => null,
+    DirectoryTree: (props: { onOpenFile: (path: string) => void }) => (
+        <div data-testid="directory-tree">
+            <button type="button" onClick={() => props.onOpenFile('src/index.ts')}>
+                index.ts
+            </button>
+        </div>
+    ),
 }))
 
-function renderFilesPage() {
-    const queryClient = new QueryClient({
+function createQueryClient() {
+    return new QueryClient({
         defaultOptions: {
             queries: { retry: false },
         },
     })
+}
 
+function renderFilesPage(queryClient = createQueryClient()) {
     return render(
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
@@ -104,14 +135,139 @@ function renderFilesPage() {
     )
 }
 
-describe('FilesPage search navigation', () => {
+describe('FilesPage tabs and default directory view', () => {
     beforeEach(() => {
         vi.clearAllMocks()
+        mocks.search = {}
+        mocks.gitStatus = null
         window.localStorage.clear()
         window.sessionStorage.clear()
     })
 
-    it('restores the route query and carries it through file navigation', () => {
+    it('places Directories before Changes and defaults to Directories when search.tab is omitted', () => {
+        renderFilesPage()
+
+        const tabs = screen.getAllByRole('tab')
+        expect(tabs).toHaveLength(2)
+        expect(tabs[0]).toHaveTextContent('Directories')
+        expect(tabs[0]).toHaveAttribute('aria-selected', 'true')
+        expect(tabs[1]).toHaveTextContent('Changes')
+        expect(tabs[1]).toHaveAttribute('aria-selected', 'false')
+
+        expect(screen.getByTestId('directory-tree')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Sort files' })).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'index.ts' }))
+        expect(mocks.navigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId/file',
+            params: { sessionId: 'session-1' },
+            search: {
+                path: encodeBase64('src/index.ts'),
+            },
+            resetScroll: false,
+        })
+    })
+
+    it('writes tab=changes when switching to Changes and omits tab when returning to Directories', () => {
+        renderFilesPage()
+
+        const [directoriesTab, changesTab] = screen.getAllByRole('tab')
+        fireEvent.click(changesTab)
+
+        expect(changesTab).toHaveAttribute('aria-selected', 'true')
+        expect(directoriesTab).toHaveAttribute('aria-selected', 'false')
+        expect(screen.queryByTestId('directory-tree')).not.toBeInTheDocument()
+        expect(mocks.navigate).toHaveBeenLastCalledWith({
+            to: '/sessions/$sessionId/files',
+            params: { sessionId: 'session-1' },
+            search: { tab: 'changes' },
+            replace: true,
+            resetScroll: false,
+        })
+
+        fireEvent.click(directoriesTab)
+
+        expect(directoriesTab).toHaveAttribute('aria-selected', 'true')
+        expect(changesTab).toHaveAttribute('aria-selected', 'false')
+        expect(screen.getByTestId('directory-tree')).toBeInTheDocument()
+        expect(mocks.navigate).toHaveBeenLastCalledWith({
+            to: '/sessions/$sessionId/files',
+            params: { sessionId: 'session-1' },
+            search: {},
+            replace: true,
+            resetScroll: false,
+        })
+    })
+
+    it('opens Changes directly when search.tab is explicitly changes and preserves it when opening a diff', () => {
+        mocks.search = { tab: 'changes' }
+        mocks.gitStatus = {
+            branch: 'main',
+            totalStaged: 0,
+            totalUnstaged: 1,
+            stagedFiles: [],
+            unstagedFiles: [{
+                fileName: 'app.ts',
+                filePath: 'src',
+                fullPath: 'src/app.ts',
+                status: 'modified',
+                isStaged: false,
+                linesAdded: 3,
+                linesRemoved: 1,
+            }],
+        }
+
+        renderFilesPage()
+
+        const [directoriesTab, changesTab] = screen.getAllByRole('tab')
+        expect(directoriesTab).toHaveAttribute('aria-selected', 'false')
+        expect(changesTab).toHaveAttribute('aria-selected', 'true')
+        expect(screen.queryByTestId('directory-tree')).not.toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /app\.ts/ }))
+        expect(mocks.navigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId/file',
+            params: { sessionId: 'session-1' },
+            search: {
+                path: encodeBase64('src/app.ts'),
+                staged: false,
+                tab: 'changes',
+            },
+            resetScroll: false,
+        })
+    })
+
+    it('syncs active tab when route search.tab updates', () => {
+        const queryClient = createQueryClient()
+        const view = renderFilesPage(queryClient)
+
+        expect(screen.getAllByRole('tab')[0]).toHaveAttribute('aria-selected', 'true')
+
+        mocks.search = { tab: 'changes' }
+        view.rerender(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <FilesPage />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        const [directoriesTab, changesTab] = screen.getAllByRole('tab')
+        expect(directoriesTab).toHaveAttribute('aria-selected', 'false')
+        expect(changesTab).toHaveAttribute('aria-selected', 'true')
+    })
+})
+
+describe('FilesPage search navigation', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        mocks.search = { query: '感' }
+        mocks.gitStatus = null
+        window.localStorage.clear()
+        window.sessionStorage.clear()
+    })
+
+    it('restores the route query and omits default tab through file navigation on Directories', () => {
         renderFilesPage()
 
         const input = screen.getByRole('textbox')
@@ -135,7 +291,6 @@ describe('FilesPage search navigation', () => {
             params: { sessionId: 'session-1' },
             search: {
                 path: encodeBase64('src/感言.ts'),
-                tab: 'directories',
                 query: '感',
             },
             resetScroll: false,
@@ -146,7 +301,6 @@ describe('FilesPage search navigation', () => {
             to: '/sessions/$sessionId/files',
             params: { sessionId: 'session-1' },
             search: {
-                tab: 'directories',
                 query: '言',
             },
             replace: true,
@@ -157,7 +311,46 @@ describe('FilesPage search navigation', () => {
         expect(mocks.navigate).toHaveBeenLastCalledWith({
             to: '/sessions/$sessionId/files',
             params: { sessionId: 'session-1' },
-            search: { tab: 'directories' },
+            search: {},
+            replace: true,
+            resetScroll: false,
+        })
+    })
+
+    it('preserves tab=changes when searching, opening a result, and clearing search on Changes', () => {
+        mocks.search = { tab: 'changes', query: '感' }
+        renderFilesPage()
+
+        const input = screen.getByRole('textbox')
+        fireEvent.click(screen.getByRole('button', { name: /感言\.ts/ }))
+        expect(mocks.navigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId/file',
+            params: { sessionId: 'session-1' },
+            search: {
+                path: encodeBase64('src/感言.ts'),
+                tab: 'changes',
+                query: '感',
+            },
+            resetScroll: false,
+        })
+
+        fireEvent.change(input, { target: { value: '言' } })
+        expect(mocks.navigate).toHaveBeenLastCalledWith({
+            to: '/sessions/$sessionId/files',
+            params: { sessionId: 'session-1' },
+            search: {
+                tab: 'changes',
+                query: '言',
+            },
+            replace: true,
+            resetScroll: false,
+        })
+
+        fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+        expect(mocks.navigate).toHaveBeenLastCalledWith({
+            to: '/sessions/$sessionId/files',
+            params: { sessionId: 'session-1' },
+            search: { tab: 'changes' },
             replace: true,
             resetScroll: false,
         })
@@ -168,6 +361,8 @@ describe('FilesPage reopen draft transfer', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         mocks.sessionHeaderProps = null
+        mocks.search = {}
+        mocks.gitStatus = null
         window.localStorage.clear()
         window.sessionStorage.clear()
     })

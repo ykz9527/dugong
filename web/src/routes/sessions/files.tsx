@@ -318,17 +318,21 @@ export default function FilesPage() {
     const { session } = useSession(api, sessionId)
     const scrollRef = useRef<HTMLDivElement>(null)
 
-    const initialTab = search.tab === 'directories' ? 'directories' : 'changes'
-    const [activeTab, setActiveTab] = useState<'changes' | 'directories'>(initialTab)
+    const routeTab: 'directories' | 'changes' = search.tab === 'changes' ? 'changes' : 'directories'
+    const [activeTab, setActiveTab] = useState<'directories' | 'changes'>(routeTab)
     const [directorySort, setDirectorySort] = useState<DirectorySort>(readDirectorySort)
     const searchQuery = search.query ?? ''
+
+    useEffect(() => {
+        setActiveTab(routeTab)
+    }, [routeTab])
 
     const setSearchQuery = useCallback((query: string) => {
         navigate({
             to: '/sessions/$sessionId/files',
             params: { sessionId },
             search: {
-                ...(activeTab === 'directories' ? { tab: 'directories' as const } : {}),
+                ...(activeTab === 'changes' ? { tab: 'changes' as const } : {}),
                 ...(query ? { query } : {}),
             },
             replace: true,
@@ -385,7 +389,7 @@ export default function FilesPage() {
         const fileSearch = {
             path: encodeBase64(path),
             ...(staged !== undefined ? { staged } : {}),
-            ...(activeTab === 'directories' ? { tab: 'directories' as const } : {}),
+            ...(activeTab === 'changes' ? { tab: 'changes' as const } : {}),
             ...(searchQuery ? { query: searchQuery } : {}),
         }
         navigate({
@@ -430,13 +434,13 @@ export default function FilesPage() {
         void refetchGit()
     }, [activeTab, queryClient, refetchGit, searchQuery, sessionId])
 
-    const handleTabChange = useCallback((nextTab: 'changes' | 'directories') => {
+    const handleTabChange = useCallback((nextTab: 'directories' | 'changes') => {
         setActiveTab(nextTab)
         navigate({
             to: '/sessions/$sessionId/files',
             params: { sessionId },
             search: {
-                ...(nextTab === 'directories' ? { tab: nextTab } : {}),
+                ...(nextTab === 'changes' ? { tab: nextTab } : {}),
                 ...(searchQuery ? { query: searchQuery } : {}),
             },
             replace: true,
@@ -549,23 +553,23 @@ export default function FilesPage() {
                     <button
                         type="button"
                         role="tab"
-                        aria-selected={activeTab === 'changes'}
-                        onClick={() => handleTabChange('changes')}
-                        className={`py-3 text-center text-[15px] transition-colors duration-300 hover:text-[var(--app-fg)] ${activeTab === 'changes' ? 'font-medium text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
-                    >
-                        <span className={`border-b-2 pb-1 transition-colors duration-300 ${activeTab === 'changes' ? 'border-[var(--app-fg)]' : 'border-transparent'}`}>
-                            {t('files.tab.changes')}
-                        </span>
-                    </button>
-                    <button
-                        type="button"
-                        role="tab"
                         aria-selected={activeTab === 'directories'}
                         onClick={() => handleTabChange('directories')}
                         className={`py-3 text-center text-[15px] transition-colors duration-300 hover:text-[var(--app-fg)] ${activeTab === 'directories' ? 'font-medium text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
                     >
                         <span className={`border-b-2 pb-1 transition-colors duration-300 ${activeTab === 'directories' ? 'border-[var(--app-fg)]' : 'border-transparent'}`}>
                             {t('files.tab.directories')}
+                        </span>
+                    </button>
+                    <button
+                        type="button"
+                        role="tab"
+                        aria-selected={activeTab === 'changes'}
+                        onClick={() => handleTabChange('changes')}
+                        className={`py-3 text-center text-[15px] transition-colors duration-300 hover:text-[var(--app-fg)] ${activeTab === 'changes' ? 'font-medium text-[var(--app-fg)]' : 'text-[var(--app-hint)]'}`}
+                    >
+                        <span className={`border-b-2 pb-1 transition-colors duration-300 ${activeTab === 'changes' ? 'border-[var(--app-fg)]' : 'border-transparent'}`}>
+                            {t('files.tab.changes')}
                         </span>
                     </button>
                 </div>

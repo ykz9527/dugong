@@ -27,8 +27,8 @@ export function getScrollRestorationKey(location: ParsedLocation): string {
         const stagedSuffix = search.staged === true ? '&staged=true' : ''
         return `${location.pathname}?path=${search.path}${stagedSuffix}`
     }
-    if (FILES_ROUTE.test(location.pathname) && search.tab === 'directories') {
-        return `${location.pathname}?tab=directories`
+    if (FILES_ROUTE.test(location.pathname) && search.tab === 'changes') {
+        return `${location.pathname}?tab=changes`
     }
     if (location.pathname === '/browse' && typeof search.machineId === 'string') {
         return `${location.pathname}?machineId=${search.machineId}`

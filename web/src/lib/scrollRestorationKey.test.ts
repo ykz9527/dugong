@@ -75,18 +75,23 @@ describe('getScrollRestorationKey', () => {
         expect(getScrollRestorationKey(machineA)).not.toBe(getScrollRestorationKey(machineB))
     })
 
-    it('differentiates files route by directories tab', () => {
-        const changes = makeLocation({
+    it('differentiates files route by changes tab', () => {
+        const defaultTab = makeLocation({
             pathname: '/sessions/abc123/files',
-            search: { tab: 'changes' },
+            search: {},
         })
         const directories = makeLocation({
             pathname: '/sessions/abc123/files',
             search: { tab: 'directories' },
         })
-        expect(getScrollRestorationKey(changes)).toBe('/sessions/abc123/files')
-        expect(getScrollRestorationKey(directories)).toBe('/sessions/abc123/files?tab=directories')
-        expect(getScrollRestorationKey(changes)).not.toBe(getScrollRestorationKey(directories))
+        const changes = makeLocation({
+            pathname: '/sessions/abc123/files',
+            search: { tab: 'changes' },
+        })
+        expect(getScrollRestorationKey(defaultTab)).toBe('/sessions/abc123/files')
+        expect(getScrollRestorationKey(directories)).toBe('/sessions/abc123/files')
+        expect(getScrollRestorationKey(changes)).toBe('/sessions/abc123/files?tab=changes')
+        expect(getScrollRestorationKey(directories)).not.toBe(getScrollRestorationKey(changes))
     })
 
     it('ignores history-entry-unique state.__TSR_key — same logical key for two history entries', () => {
