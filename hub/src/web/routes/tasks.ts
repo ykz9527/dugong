@@ -156,6 +156,15 @@ function handoffAlreadyDecidedResponse(
     }, 409)
 }
 
+/** Refuse ordinary task handoff / closure actions on a goal's lead conversation card. */
+function goalLeadTaskResponse(c: Context<WebAppEnv>, goalId: string): Response {
+    return c.json({
+        error: 'Goal lead conversation cannot use ordinary task handoff actions; finish or manage the goal instead.',
+        code: 'goal_lead_task',
+        goalId
+    }, 409)
+}
+
 /** Resolve `:id` within the caller's namespace, or produce the 404. */
 function requireTask(
     c: Context<WebAppEnv>,
@@ -424,7 +433,9 @@ export function createTasksRoutes(options: {
         archiveSkipped?: TaskAutoArchiveSkipped
         mutated: boolean
     }> => {
-        if (current.column !== 'done' || current.archivedAt !== null) {
+        if (current.column !== 'done'
+            || current.archivedAt !== null
+            || store.taskGoals.getByLeadTask(current.id) !== null) {
             return { row: current, autoArchived: false, mutated: false }
         }
 
@@ -1117,7 +1128,7 @@ export function createTasksRoutes(options: {
         }
     })
 
-    /** Accept the task's handoff: mark latest handoff accepted, move ordinary cards to Done, and auto-close unless opted out. */
+    /** Accept the task's handoff: mark latest handoff accepted, move ordinary cards to Done, and auto-close unless opted out or an open PR still awaits merge. */
     app.post('/tasks/:id/handoff/accept', async (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
@@ -1126,6 +1137,12 @@ export function createTasksRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
         }
+
+        const leadGoal = store.taskGoals.getByLeadTask(resolved.row.id)
+        if (leadGoal) {
+            return goalLeadTaskResponse(c, leadGoal.id)
+        }
+
         const autoClose = parsed.data.autoClose !== false
 
         const namespace = c.get('namespace')
@@ -1147,7 +1164,9 @@ export function createTasksRoutes(options: {
         }
 
         const isConversation = getTaskKind(resolved.task) === 'conversation'
-        const targetColumn = isConversation ? 'review' : 'done'
+        // Never move a card with an unmerged open PR into Done or auto-archive
+        // it on accept-only: the PR is still open on the forge and awaits merge.
+        const targetColumn = (isConversation || hasOpenPull) ? 'review' : 'done'
         let current = store.tasks.move(resolved.row.id, namespace, targetColumn)
         if (!current) {
             return c.json({ error: 'Task not found' }, 404)
@@ -1155,7 +1174,7 @@ export function createTasksRoutes(options: {
 
         let autoArchived = false
         let archiveSkipped: TaskAutoArchiveSkipped | undefined
-        if (autoClose && !isConversation) {
+        if (autoClose && !isConversation && !hasOpenPull) {
             const closed = await autoCloseCompletedTask(current, namespace)
             current = closed.row
             autoArchived = closed.autoArchived
@@ -1183,6 +1202,11 @@ export function createTasksRoutes(options: {
         const parsed = RejectTaskHandoffRequestSchema.safeParse(json)
         if (!parsed.success) {
             return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const leadGoal = store.taskGoals.getByLeadTask(resolved.row.id)
+        if (leadGoal) {
+            return goalLeadTaskResponse(c, leadGoal.id)
         }
 
         const namespace = c.get('namespace')
@@ -1366,6 +1390,11 @@ export function createTasksRoutes(options: {
     app.post('/tasks/:id/handoff/merge', async (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
+
+        const leadGoal = store.taskGoals.getByLeadTask(resolved.row.id)
+        if (leadGoal) {
+            return goalLeadTaskResponse(c, leadGoal.id)
+        }
 
         const review = requireReview(c)
         if (review instanceof Response) return review

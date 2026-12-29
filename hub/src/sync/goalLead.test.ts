@@ -766,4 +766,29 @@ describe('GoalLead', () => {
         expect(publishedGoals).toContain(goal.id)
         ctx.lead.stop()
     })
+
+    it('unarchives a previously archived lead task when reopening a done goal', async () => {
+        const ctx = setup()
+        const created = await ctx.lead.create('default', ctx.user, {
+            workspaceUserId: ctx.user.id,
+            title: 'Recover archived lead',
+            text: 'finish goal',
+            machineId: 'm1',
+            workdir: '/repo',
+            spawn: { flavor: 'claude' }
+        })
+        if (!created.ok) throw new Error(created.error)
+        const finished = await ctx.lead.finish(ctx.store.taskGoals.get(created.value.id)!, false)
+        expect(finished.ok).toBe(true)
+
+        // Simulate a legacy archived lead card before reopening.
+        ctx.store.tasks.archive(created.value.leadTaskId, 'default')
+        expect(ctx.store.tasks.get(created.value.leadTaskId)?.archivedAt).not.toBeNull()
+
+        const reopened = await ctx.lead.reopen(ctx.store.taskGoals.get(created.value.id)!)
+        expect(reopened.ok).toBe(true)
+        expect(ctx.store.tasks.get(created.value.leadTaskId)?.archivedAt).toBeNull()
+        expect(ctx.store.tasks.get(created.value.leadTaskId)?.column).toBe('ready')
+        ctx.lead.stop()
+    })
 })

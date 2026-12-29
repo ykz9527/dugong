@@ -236,6 +236,25 @@ export class TaskGoalStore {
         return row ? this.toGoal(row) : null
     }
 
+    /** Batch lookup of task ids that are goal lead conversations (for task list hydration, no N+1). */
+    leadTaskIds(taskIds: readonly string[]): Set<string> {
+        const result = new Set<string>()
+        const unique = [...new Set(taskIds.filter((id) => id.length > 0))]
+        if (unique.length === 0) return result
+        const CHUNK = 400
+        for (let i = 0; i < unique.length; i += CHUNK) {
+            const slice = unique.slice(i, i + CHUNK)
+            const placeholders = slice.map(() => '?').join(', ')
+            const rows = this.db.prepare(
+                `SELECT lead_task_id FROM task_goals WHERE lead_task_id IN (${placeholders})`
+            ).all(...slice) as Array<{ lead_task_id: string }>
+            for (const row of rows) {
+                result.add(row.lead_task_id)
+            }
+        }
+        return result
+    }
+
     list(namespace: string, workspaceUserId: string): StoredTaskGoal[] {
         const rows = this.db.prepare(
             'SELECT * FROM task_goals WHERE namespace = ? AND workspace_user_id = ? ORDER BY created_at DESC'

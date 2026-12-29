@@ -17,6 +17,8 @@ const state = vi.hoisted(() => ({
     goalId: 'goal-1',
     goals: [] as TaskGoal[],
     tasks: [] as TaskSummary[],
+    lastUseTasksFilter: undefined as { includeArchived?: boolean } | undefined,
+    lastSessionViewProps: null as { sessionId: string; embedded?: boolean; hideTaskHandoffBanner?: boolean } | null,
     activeUser: {
         id: 'user-1',
         namespace: 'default',
@@ -56,10 +58,16 @@ vi.mock('@/hooks/queries/useTaskGoals', () => ({
 }))
 
 vi.mock('@/hooks/queries/useTasks', () => ({
-    useTasks: () => ({
-        tasks: state.tasks,
-        isLoading: false
-    })
+    useTasks: (_api: unknown, filter?: { includeArchived?: boolean }) => {
+        state.lastUseTasksFilter = filter
+        const filtered = filter?.includeArchived === true
+            ? state.tasks
+            : state.tasks.filter((task) => task.archivedAt === null)
+        return {
+            tasks: filtered,
+            isLoading: false
+        }
+    }
 }))
 
 vi.mock('@/hooks/queries/useWorkspaceUsers', () => ({
@@ -82,9 +90,12 @@ vi.mock('@/lib/app-context', () => ({
 }))
 
 vi.mock('@/components/SessionView', () => ({
-    SessionView: ({ sessionId }: { sessionId: string }) => (
-        <div data-testid="mock-session-view">session:{sessionId}</div>
-    )
+    SessionView: (props: { sessionId: string; embedded?: boolean; hideTaskHandoffBanner?: boolean }) => {
+        state.lastSessionViewProps = props
+        return (
+            <div data-testid="mock-session-view">session:{props.sessionId}</div>
+        )
+    }
 }))
 
 import GoalPage from './goal'
@@ -159,6 +170,8 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         window.sessionStorage.clear()
         state.goalId = 'goal-1'
         state.tasks = [makeLeadTask()]
+        state.lastUseTasksFilter = undefined
+        state.lastSessionViewProps = null
         state.activeUser = {
             id: 'user-1',
             namespace: 'default',
@@ -442,5 +455,47 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         expect(strip.textContent).toContain('已合入子卡')
         expect(strip.textContent).toMatch(/Done|已完成/)
         expect(strip.textContent).not.toMatch(/· Running|· 运行中/)
+    })
+
+    it('suppresses TaskHandoffBanner on the lead SessionView and still resolves an archived lead without leaking archived child cards', () => {
+        state.goals = [makeGoal({ status: 'active', taskIds: ['task-live', 'task-archived'] })]
+        state.tasks = [
+            {
+                ...makeLeadTask(),
+                archivedAt: 123456
+            } as unknown as TaskSummary,
+            {
+                id: 'task-live',
+                title: '活跃子卡',
+                column: 'running',
+                archivedAt: null,
+                pullRequest: null,
+                spawn: { flavor: 'agy' },
+                currentSessionId: 'session-live'
+            } as unknown as TaskSummary,
+            {
+                id: 'task-archived',
+                title: '已归档子卡',
+                column: 'done',
+                archivedAt: 999999,
+                pullRequest: null,
+                spawn: { flavor: 'agy' },
+                currentSessionId: 'session-archived'
+            } as unknown as TaskSummary
+        ]
+        renderGoalPage()
+
+        expect(state.lastUseTasksFilter).toEqual({ includeArchived: true })
+        expect(screen.getByTestId('mock-session-view').textContent).toBe('session:session-lead')
+        expect(state.lastSessionViewProps).toMatchObject({
+            sessionId: 'session-lead',
+            embedded: true,
+            hideTaskHandoffBanner: true
+        })
+
+        fireEvent.click(screen.getByTestId('goal-strip-toggle'))
+        const strip = screen.getByTestId('goal-strip')
+        expect(strip.textContent).toContain('活跃子卡')
+        expect(strip.textContent).not.toContain('已归档子卡')
     })
 })

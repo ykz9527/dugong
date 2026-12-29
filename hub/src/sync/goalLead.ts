@@ -1098,6 +1098,10 @@ export class GoalLead {
         const to = goal.briefConfirmedAt === null ? 'aligning' : 'active'
         if (!store.taskGoals.transition(goal.id, ['done'], to)) return fail(409, `The goal is ${goal.status}`)
         store.taskGoals.setGrant(goal.id, 1)
+        const existingLead = store.tasks.getByNamespace(goal.leadTaskId, goal.namespace)
+        if (existingLead && existingLead.archivedAt !== null) {
+            store.tasks.unarchive(goal.leadTaskId, goal.namespace)
+        }
         const moved = store.tasks.move(goal.leadTaskId, goal.namespace, 'ready')
         if (moved) this.deps.publishTask(moved)
         this.tell(goal.id, '负责人重新打开了目标，授权回到 ① 只开卡。问负责人接下来要做什么。')

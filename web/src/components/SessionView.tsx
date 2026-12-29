@@ -77,6 +77,8 @@ export function SessionView(props: {
     onOutlineConsumed?: () => void
     /** Hosted inside another page's frame: no session header of its own. */
     embedded?: boolean
+    /** Suppress the ordinary task review/handoff banner (e.g. goal lead conversation). */
+    hideTaskHandoffBanner?: boolean
     /** A message was accepted, or a request / handoff was answered successfully. */
     onSettled?: () => void
 }) {
@@ -545,6 +547,7 @@ export function SessionView(props: {
                 tailRevision={tailRevision}
                 onBack={onBack}
                 embedded={props.embedded}
+                hideTaskHandoffBanner={props.hideTaskHandoffBanner}
                 onSettled={onSettled}
                 onRefresh={refreshSelectedSession}
                 onLoadMore={loadMoreMessages}

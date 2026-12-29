@@ -36,4 +36,18 @@ describe('buildGoalView', () => {
     it('holds the lead and cards of both live and done goals so done goals stay grouped', () => {
         expect([...goalTaskIds([goal(), goal({ id: 'h', status: 'done', leadTaskId: 'l2', taskIds: ['z'] })])]).toEqual(['lead', 'a', 'b', 'c', 'l2', 'z'])
     })
+
+    it('keeps an archived lead reachable while still filtering archived child cards out of view.cards', () => {
+        const tasks = new Map([
+            ['lead', task('lead', { column: 'done', archivedAt: 1234, currentSessionId: 'sess-lead' })],
+            ['a', task('a', { column: 'running', archivedAt: null })],
+            ['b', task('b', { column: 'done', archivedAt: 5678 })]
+        ])
+        const view = buildGoalView(goal({ taskIds: ['a', 'b'] }), tasks)
+        expect(view.lead?.id).toBe('lead')
+        expect(view.lead?.currentSessionId).toBe('sess-lead')
+        expect(view.cards.map((card) => card.task.id)).toEqual(['a'])
+        expect(view.running).toBe(1)
+        expect(openCards(view).map((card) => card.task.id)).toEqual(['a'])
+    })
 })

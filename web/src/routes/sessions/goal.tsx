@@ -81,7 +81,9 @@ export default function GoalPage() {
     const { activeUser } = useActiveWorkspaceUser(api)
     const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
     const { goals, enabled, isLoading } = useTaskGoals(api)
-    const { tasks } = useTasks(api, { includeArchived: false })
+    // Include archived tasks so `view.lead` never vanishes (and shares the sidebar cache),
+    // while `buildGoalView` still filters archived child cards out of `view.cards`.
+    const { tasks } = useTasks(api, { includeArchived: true })
     const goal = goals.find((candidate) => candidate.id === goalId) ?? null
     const view = useMemo(
         () => goal ? buildGoalView(goal, new Map(tasks.map((task) => [task.id, task]))) : null,
@@ -329,6 +331,7 @@ export default function GoalPage() {
                         key={leadSessionId}
                         sessionId={leadSessionId}
                         embedded
+                        hideTaskHandoffBanner
                         onBack={() => void navigate({ to: '/sessions' })}
                         onSessionChange={() => queryClient.invalidateQueries({ queryKey: queryKeys.tasks })}
                     />
