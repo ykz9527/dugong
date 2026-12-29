@@ -1,4 +1,5 @@
 import {
+    AcceptTaskHandoffRequestSchema,
     AdoptTaskRequestSchema,
     ArchiveTaskRequestSchema,
     CreateTaskRequestSchema,
@@ -19,6 +20,7 @@ import {
     isTaskRunStatus,
     toTaskSummary,
     type Task,
+    type TaskAutoArchiveSkipped,
     type TaskDetailResponse,
     type TaskHandoff,
     type TaskHandoffListResponse,
@@ -397,8 +399,72 @@ export function createTasksRoutes(options: {
     const probeDirtyWorktree = async (row: StoredTask): Promise<number | null> => {
         const service = getTaskWorktree()
         if (!service) return null
-        const probe = await service.probe(row)
-        return probe.outcome === 'dirty' ? probe.changedFiles : null
+        try {
+            const probe = await service.probe(row)
+            return probe.outcome === 'dirty' ? probe.changedFiles : null
+        } catch {
+            return null
+        }
+    }
+
+    /**
+     * One-click closure after an ordinary task lands in `done`:
+     * 1. Best-effort retire any lingering session so no idle agent is left behind;
+     * 2. Probe an independent (unshared) worktree for uncommitted changes — if dirty,
+     *    keep the task done & unarchived and return `archiveSkipped` without throwing 409;
+     * 3. Otherwise pause any active schedule and silently archive (leaving unmerged
+     *    worktrees safely intact and merged PR worktrees to the background reaper).
+     */
+    const autoCloseCompletedTask = async (
+        current: StoredTask,
+        namespace: string
+    ): Promise<{
+        row: StoredTask
+        autoArchived: boolean
+        archiveSkipped?: TaskAutoArchiveSkipped
+        mutated: boolean
+    }> => {
+        if (current.column !== 'done' || current.archivedAt !== null) {
+            return { row: current, autoArchived: false, mutated: false }
+        }
+
+        const orchestrator = getTaskOrchestrator()
+        if (orchestrator && typeof orchestrator.retireSession === 'function') {
+            try {
+                await orchestrator.retireSession(current)
+            } catch {
+                // Best-effort: retiring a live session must not block closure.
+            }
+        }
+
+        const hasIndependentWorktree = Boolean(
+            current.worktreePath
+            && !hasOtherTaskSharingWorktree(current, { unarchivedOnly: true })
+        )
+        if (hasIndependentWorktree) {
+            const dirty = await probeDirtyWorktree(current)
+            if (dirty !== null && dirty > 0) {
+                return {
+                    row: current,
+                    autoArchived: false,
+                    archiveSkipped: { reason: 'dirty', changedFiles: dirty },
+                    mutated: false
+                }
+            }
+        }
+
+        if (store.taskSchedules.get(current.id, namespace)?.enabled) {
+            store.taskSchedules.pause(current.id, 'archived')
+        }
+        const archived = store.tasks.archive(current.id, namespace)
+        if (!archived) {
+            const latestRow = store.tasks.getByNamespace(current.id, namespace) ?? current
+            return { row: latestRow, autoArchived: false, mutated: false }
+        }
+        if (archived.namespace === GIT_HOST_OWNER_NAMESPACE) {
+            getFixer?.()?.onTaskArchived(archived.id)
+        }
+        return { row: archived, autoArchived: true, mutated: true }
     }
 
     app.get('/tasks', (c) => {
@@ -1051,10 +1117,16 @@ export function createTasksRoutes(options: {
         }
     })
 
-    /** Accept the task's handoff: mark latest handoff accepted and move the card to Done without touching the PR. */
-    app.post('/tasks/:id/handoff/accept', (c) => {
+    /** Accept the task's handoff: mark latest handoff accepted, move ordinary cards to Done, and auto-close unless opted out. */
+    app.post('/tasks/:id/handoff/accept', async (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
+
+        const parsed = AcceptTaskHandoffRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+        const autoClose = parsed.data.autoClose !== false
 
         const namespace = c.get('namespace')
         const hasOpenPull = resolved.task.pullRequest?.state === 'open'
@@ -1074,15 +1146,31 @@ export function createTasksRoutes(options: {
             handoff = decided
         }
 
-        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
-        const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
-        if (!moved) {
+        const isConversation = getTaskKind(resolved.task) === 'conversation'
+        const targetColumn = isConversation ? 'review' : 'done'
+        let current = store.tasks.move(resolved.row.id, namespace, targetColumn)
+        if (!current) {
             return c.json({ error: 'Task not found' }, 404)
         }
-        publish?.(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
-        const task = toTask(moved)
+
+        let autoArchived = false
+        let archiveSkipped: TaskAutoArchiveSkipped | undefined
+        if (autoClose && !isConversation) {
+            const closed = await autoCloseCompletedTask(current, namespace)
+            current = closed.row
+            autoArchived = closed.autoArchived
+            archiveSkipped = closed.archiveSkipped
+        }
+
+        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        const task = toTask(current)
         return task
-            ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
+            ? c.json({
+                task: hydrateSingleTask(store, task, isReviewing),
+                handoff,
+                autoArchived,
+                ...(archiveSkipped ? { archiveSkipped } : {})
+            })
             : c.json({ error: 'Task row is not readable' }, 500)
     })
 
@@ -1311,7 +1399,8 @@ export function createTasksRoutes(options: {
         }
 
         let current = store.tasks.getByNamespace(resolved.row.id, namespace) ?? resolved.row
-        const targetColumn = getTaskKind(resolved.task) === 'conversation' ? 'review' : 'done'
+        const isConversation = getTaskKind(resolved.task) === 'conversation'
+        const targetColumn = isConversation ? 'review' : 'done'
         if (current.column !== 'running' && current.archivedAt === null
             && (current.column !== targetColumn || (targetColumn === 'done' && store.tasks.getActiveRun(resolved.row.id) !== null))) {
             const moved = store.tasks.move(resolved.row.id, namespace, targetColumn)
@@ -1343,6 +1432,19 @@ export function createTasksRoutes(options: {
             }
         }
 
+        const autoClose = parsed.data.autoClose !== false
+        let autoArchived = false
+        let archiveSkipped: TaskAutoArchiveSkipped | undefined
+        if (autoClose && !isConversation) {
+            const closed = await autoCloseCompletedTask(current, namespace)
+            current = closed.row
+            autoArchived = closed.autoArchived
+            archiveSkipped = closed.archiveSkipped
+            if (closed.mutated) {
+                routeMutated = true
+            }
+        }
+
         if (routeMutated) {
             publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
         }
@@ -1352,7 +1454,9 @@ export function createTasksRoutes(options: {
                 task: hydrateSingleTask(store, task, isReviewing),
                 pullRequest: merged.value,
                 handoff,
-                deploy
+                deploy,
+                autoArchived,
+                ...(archiveSkipped ? { archiveSkipped } : {})
             })
             : c.json({ error: 'Task row is not readable' }, 500)
     })

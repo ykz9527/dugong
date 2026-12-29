@@ -10,6 +10,7 @@ import { Store } from '../../store'
 import type { SyncEvent } from '../../sync/syncEngine'
 import { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskReviewService } from '../../sync/taskReview'
+import type { TaskWorktreeService, WorktreeProbeResult } from '../../sync/taskWorktree'
 import type { DeployService } from '../../deploy/service'
 import type { WebAppEnv } from '../middleware/auth'
 import { createCliHandoffRoutes } from './cliHandoff'
@@ -40,7 +41,11 @@ afterEach(() => {
     }
 })
 
-function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boolean }) {
+function buildHarness(options?: {
+    pilotUsers?: string[]
+    deployRepoMatch?: boolean
+    probeWorktree?: () => Promise<WorktreeProbeResult>
+}) {
     const store = new Store(':memory:')
     const dataDir = makeTempDir()
     store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
@@ -50,11 +55,19 @@ function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boole
     const published: SyncEvent[] = []
     const sentMessages: Array<{ sessionId: string; text: string; sentFrom: string }> = []
     const continuedTasks: Array<{ taskId: string; prompt?: string }> = []
+    const retiredTasks: string[] = []
+    const probedWorktrees: string[] = []
     const deployChecks: Array<{ url: string; number: number; mergeCommit: string }> = []
     const reviewing = new Set<string>()
     let liveSessionActive = true
+    let probeImpl: () => Promise<WorktreeProbeResult> = options?.probeWorktree ?? (async () => ({ outcome: 'clean' }))
 
-    const createTaskWithSession = (workdir: string, tag: string, pull?: TaskPullRequest) => {
+    const createTaskWithSession = (
+        workdir: string,
+        tag: string,
+        pull?: TaskPullRequest,
+        extra?: { worktreePath?: string | null }
+    ) => {
         const session = store.sessions.getOrCreateSession(`tag-${tag}`, { path: workdir }, {}, 'default')
         const task = store.tasks.create({
             namespace: 'default',
@@ -71,7 +84,7 @@ function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boole
             baseRef: 'main',
             baseCommit: '1111111',
             branch: 'feat/handoff',
-            worktreePath: null
+            worktreePath: extra?.worktreePath ?? null
         })
         if (started.outcome !== 'started') throw new Error('startRun failed')
         store.tasks.attachRunSession(started.run.id, session.id)
@@ -99,6 +112,14 @@ function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boole
         }
     } as unknown as DeployService
 
+    const fakeWorktree = {
+        probe: async (row: { id: string; worktreePath: string | null }) => {
+            if (!row.worktreePath) return { outcome: 'skipped' as const, reason: 'no-worktree' as const }
+            probedWorktrees.push(row.id)
+            return await probeImpl()
+        }
+    } as unknown as TaskWorktreeService
+
     const apiApp = new Hono<WebAppEnv>()
     apiApp.use('*', async (c, next) => {
         c.set('namespace', 'default')
@@ -121,10 +142,14 @@ function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boole
             continueTask: async (taskId: string, _ns: string, opts: { prompt?: string }) => {
                 continuedTasks.push({ taskId, prompt: opts.prompt })
                 return { outcome: 'started' as const, sessionId: 'resumed-session' }
+            },
+            retireSession: async (row: { id: string }) => {
+                retiredTasks.push(row.id)
+                return 'stopped' as const
             }
         } as never),
         getTaskReview: () => fakeReview,
-        getTaskWorktree: () => null
+        getTaskWorktree: () => fakeWorktree
     }))
 
     // CLI handoff route uses cliAuth which validates against getConfiguration().cliApiToken;
@@ -147,9 +172,12 @@ function buildHarness(options?: { pilotUsers?: string[]; deployRepoMatch?: boole
         published,
         sentMessages,
         continuedTasks,
+        retiredTasks,
+        probedWorktrees,
         deployChecks,
         reviewing,
         setLiveSessionActive: (active: boolean) => { liveSessionActive = active },
+        setProbeImpl: (fn: () => Promise<WorktreeProbeResult>) => { probeImpl = fn },
         createTaskWithSession
     }
 }
@@ -802,9 +830,196 @@ describe('task handoffs end-to-end routes', () => {
             expect(mergeSupRes.status).toBe(200)
             expect(store.taskHandoffs.get(prHandoff.id)?.decision).toBe('superseded')
             expect(store.tasks.get(prTask.id)?.column).toBe('done')
+            expect(store.tasks.get(prTask.id)?.archivedAt).not.toBeNull()
         } finally {
             orchestrator.stop()
             store.close()
         }
+    })
+
+    it('auto-closes ordinary tasks on accept/merge by default, guards dirty worktrees without 409, and honors autoClose: false and conversation kind', async () => {
+        const h = buildHarness({ deployRepoMatch: false })
+
+        // 1. Default accept on clean worktree retires session, pauses schedule, auto-archives, and broadcasts task-updated.
+        const { task: cleanTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-clean', undefined, {
+            worktreePath: '/home/kzz/dugong-wt-clean'
+        })
+        h.store.taskSchedules.upsert({
+            taskId: cleanTask.id,
+            namespace: 'default',
+            cron: '0 9 * * *',
+            tz: 'UTC',
+            catchup: false,
+            overlap: 'skip',
+            sessionMode: 'fresh',
+            maxRunMs: 3_600_000,
+            nextRunAt: Date.now() + 60_000
+        })
+        const cleanAcceptRes = await h.apiApp.request(`/tasks/${cleanTask.id}/handoff/accept`, { method: 'POST' })
+        expect(cleanAcceptRes.status).toBe(200)
+        const cleanAcceptBody = await cleanAcceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+            archiveSkipped?: unknown
+        }
+        expect(cleanAcceptBody.autoArchived).toBe(true)
+        expect(cleanAcceptBody.archiveSkipped).toBeUndefined()
+        expect(cleanAcceptBody.task.column).toBe('done')
+        expect(cleanAcceptBody.task.archivedAt).not.toBeNull()
+        expect(h.retiredTasks).toContain(cleanTask.id)
+        expect(h.probedWorktrees).toContain(cleanTask.id)
+        expect(h.store.taskSchedules.get(cleanTask.id)?.enabled).toBe(false)
+        expect(h.published.at(-1)).toMatchObject({
+            type: 'task-updated',
+            taskId: cleanTask.id,
+            data: expect.objectContaining({ column: 'done', archivedAt: cleanAcceptBody.task.archivedAt })
+        })
+
+        // 2. Dirty independent worktree returns 200 with archiveSkipped and keeps task done & unarchived.
+        h.setProbeImpl(async () => ({ outcome: 'dirty', changedFiles: 4 }))
+        const { task: dirtyAcceptTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-dirty-acc', undefined, {
+            worktreePath: '/home/kzz/dugong-wt-dirty-1'
+        })
+        const dirtyAcceptRes = await h.apiApp.request(`/tasks/${dirtyAcceptTask.id}/handoff/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoClose: true })
+        })
+        expect(dirtyAcceptRes.status).toBe(200)
+        const dirtyAcceptBody = await dirtyAcceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+            archiveSkipped?: { reason: string; changedFiles: number }
+        }
+        expect(dirtyAcceptBody.autoArchived).toBe(false)
+        expect(dirtyAcceptBody.archiveSkipped).toEqual({ reason: 'dirty', changedFiles: 4 })
+        expect(dirtyAcceptBody.task.column).toBe('done')
+        expect(dirtyAcceptBody.task.archivedAt).toBeNull()
+        expect(h.store.tasks.get(dirtyAcceptTask.id)?.archivedAt).toBeNull()
+        expect(h.retiredTasks).toContain(dirtyAcceptTask.id)
+
+        // Dirty worktree on merge also returns 200 with archiveSkipped without 409.
+        const { task: dirtyMergeTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-dirty-mrg', {
+            url: 'https://github.com/ykz9527/dugong/pull/101',
+            number: 101,
+            state: 'open',
+            title: 'Dirty PR',
+            headBranch: 'feat/dirty',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: 'aaaa111'
+        }, { worktreePath: '/home/kzz/dugong-wt-dirty-2' })
+        const dirtyMergeRes = await h.apiApp.request(`/tasks/${dirtyMergeTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(dirtyMergeRes.status).toBe(200)
+        const dirtyMergeBody = await dirtyMergeRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+            archiveSkipped?: { reason: string; changedFiles: number }
+        }
+        expect(dirtyMergeBody.autoArchived).toBe(false)
+        expect(dirtyMergeBody.archiveSkipped).toEqual({ reason: 'dirty', changedFiles: 4 })
+        expect(dirtyMergeBody.task.column).toBe('done')
+        expect(dirtyMergeBody.task.archivedAt).toBeNull()
+
+        // 3. Explicit autoClose: false keeps task done & unarchived without retiring session or probing worktree.
+        const { task: optOutAcceptTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-optout-acc', undefined, {
+            worktreePath: '/home/kzz/dugong-wt-optout-1'
+        })
+        const optOutAcceptRes = await h.apiApp.request(`/tasks/${optOutAcceptTask.id}/handoff/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoClose: false })
+        })
+        expect(optOutAcceptRes.status).toBe(200)
+        const optOutAcceptBody = await optOutAcceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(optOutAcceptBody.autoArchived).toBe(false)
+        expect(optOutAcceptBody.task.column).toBe('done')
+        expect(optOutAcceptBody.task.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(optOutAcceptTask.id)
+        expect(h.probedWorktrees).not.toContain(optOutAcceptTask.id)
+
+        const { task: optOutMergeTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-optout-mrg', {
+            url: 'https://github.com/ykz9527/dugong/pull/102',
+            number: 102,
+            state: 'open',
+            title: 'Opt out merge',
+            headBranch: 'feat/optout',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: 'bbbb222'
+        }, { worktreePath: '/home/kzz/dugong-wt-optout-2' })
+        const optOutMergeRes = await h.apiApp.request(`/tasks/${optOutMergeTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false, autoClose: false })
+        })
+        expect(optOutMergeRes.status).toBe(200)
+        const optOutMergeBody = await optOutMergeRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(optOutMergeBody.autoArchived).toBe(false)
+        expect(optOutMergeBody.task.column).toBe('done')
+        expect(optOutMergeBody.task.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(optOutMergeTask.id)
+
+        // 4. Conversation tasks never auto-archive or retire session even when autoClose is true.
+        h.setProbeImpl(async () => ({ outcome: 'clean' }))
+        const { task: convTask } = h.createTaskWithSession('/home/kzz/dugong', 'sess-conv-no-close', {
+            url: 'https://github.com/ykz9527/dugong/pull/103',
+            number: 103,
+            state: 'open',
+            title: 'Conv PR',
+            headBranch: 'feat/conv',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: 1,
+            headSha: 'cccc333'
+        })
+        h.store.tasks.update(convTask.id, 'default', { spawn: { flavor: 'codex', kind: 'conversation' } })
+        const convMergeRes = await h.apiApp.request(`/tasks/${convTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false, autoClose: true })
+        })
+        expect(convMergeRes.status).toBe(200)
+        const convMergeBody = await convMergeRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(convMergeBody.autoArchived).toBe(false)
+        expect(convMergeBody.task.column).toBe('review')
+        expect(convMergeBody.task.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(convTask.id)
+
+        const convAcceptRes = await h.apiApp.request(`/tasks/${convTask.id}/handoff/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoClose: true })
+        })
+        expect(convAcceptRes.status).toBe(200)
+        const convAcceptBody = await convAcceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(convAcceptBody.autoArchived).toBe(false)
+        expect(convAcceptBody.task.column).toBe('review')
+        expect(convAcceptBody.task.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(convTask.id)
     })
 })

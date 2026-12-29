@@ -484,4 +484,64 @@ describe('TaskDetail', () => {
         expect(within(panel).getByText('Progress')).toBeTruthy()
         expect(within(panel).getByText('Writing unit tests · 60%')).toBeTruthy()
     })
+
+    it('keeps quick card actions focused (1-2 contextual verbs) and tucks Archive, Delete, and PR actions into full details', async () => {
+        const pullRequest = {
+            url: 'https://github.com/acme/widget/pull/7',
+            number: 7,
+            state: 'open' as const,
+            title: 'Fix the parser',
+            headBranch: 'hapi-0821-abcd',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing' as const,
+            checkedAt: 1
+        }
+
+        // Running card: quick card has Open chat + Stop only; Archive/Delete/Refresh PR live in full details.
+        const runningRender = renderPanel(makeApi(makeTask({ column: 'running', pullRequest })))
+        const runningPanel = await openDetail()
+        expect(within(runningPanel).getByText('Open chat')).toBeTruthy()
+        expect(within(runningPanel).getByRole('button', { name: 'Stop' })).toBeTruthy()
+        expect(within(runningPanel).queryByRole('button', { name: 'Archive' })).toBeNull()
+        expect(within(runningPanel).queryByRole('button', { name: 'Stop & archive' })).toBeNull()
+        expect(within(runningPanel).queryByRole('button', { name: 'Delete' })).toBeNull()
+        expect(within(runningPanel).queryByRole('button', { name: 'Refresh PR' })).toBeNull()
+
+        fireEvent.click(within(runningPanel).getByTestId('task-detail-expand-full'))
+        expect(within(runningPanel).getByRole('button', { name: 'Stop & archive' })).toBeTruthy()
+        expect(within(runningPanel).getByRole('button', { name: 'Delete' })).toBeTruthy()
+        expect(within(runningPanel).getByRole('button', { name: 'Refresh PR' })).toBeTruthy()
+        runningRender.unmount()
+
+        // Done card with session & branch: quick card has Open chat only; Archive/Delete/Open PR live in full details.
+        const doneRender = renderPanel(makeApi(makeTask({ column: 'done', lastRunStatus: 'succeeded', pullRequest: null }), {
+            getSession: vi.fn(async () => ({ session: { id: 'sess-1', agentState: { requests: {} } } }))
+        }))
+        const donePanel = await openDetail()
+        expect(within(donePanel).getByText('Open chat')).toBeTruthy()
+        expect(within(donePanel).queryByRole('button', { name: 'Start' })).toBeNull()
+        expect(within(donePanel).queryByRole('button', { name: 'Archive' })).toBeNull()
+        expect(within(donePanel).queryByRole('button', { name: 'Delete' })).toBeNull()
+        expect(within(donePanel).queryByRole('button', { name: 'Open PR' })).toBeNull()
+
+        fireEvent.click(within(donePanel).getByTestId('task-detail-expand-full'))
+        expect(within(donePanel).getByRole('button', { name: 'Archive' })).toBeTruthy()
+        expect(within(donePanel).getByRole('button', { name: 'Delete' })).toBeTruthy()
+        expect(within(donePanel).getByRole('button', { name: 'Open PR' })).toBeTruthy()
+        doneRender.unmount()
+
+        // Archived card: quick card has Unarchive + Open chat only; Delete stays in full details.
+        renderPanel(makeApi(makeTask({ column: 'done', archivedAt: 100, lastRunStatus: 'succeeded' }), {
+            getSession: vi.fn(async () => ({ session: { id: 'sess-1', agentState: { requests: {} } } }))
+        }))
+        const archivedPanel = await openDetail()
+        expect(within(archivedPanel).getByRole('button', { name: 'Unarchive' })).toBeTruthy()
+        expect(within(archivedPanel).getByText('Open chat')).toBeTruthy()
+        expect(within(archivedPanel).queryByRole('button', { name: 'Delete' })).toBeNull()
+
+        fireEvent.click(within(archivedPanel).getByTestId('task-detail-expand-full'))
+        expect(within(archivedPanel).getByRole('button', { name: 'Delete' })).toBeTruthy()
+    })
 })

@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
 import type { TaskColumn, TaskKind, TaskSchedule, TaskSummary } from '@hapi/protocol'
-import { getTaskKind, taskNeedsAttention } from '@hapi/protocol'
+import { getTaskKind } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
 import { SidebarBugReports } from '@/components/BugReport/SidebarBugReports'
@@ -19,8 +19,7 @@ import { useBugReporterId } from '@/lib/bugReportOpener'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, laneForTask, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
-import { StatusDot, taskColumnTone } from './StatusDot'
-import { TaskColumnSelect } from './TaskColumnSelect'
+import { StatusDot } from './StatusDot'
 import { useTaskLifecycle } from './useTaskLifecycle'
 
 // Opened from a row's info button; it carries the schedule editor (cronstrue)
@@ -92,9 +91,9 @@ export function collectArchivedTasks(tasks: TaskSummary[]): TaskSummary[] {
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
 }
 
-/** Cards that are waiting on a human — what the tab badge counts. Pilot users
- *  follow the lane view (`needs-you` + `in-review`), so a running card waiting
- *  on permission counts while a review card waiting on CI stays quiet. */
+/** Cards that are waiting on a human — what the tab badge counts. Follows the
+ *  smart intent lanes (`needs-you` + `in-review`) for all users, so a running
+ *  card waiting on permission counts while a review card waiting on CI stays quiet. */
 export function countAttentionTasks(
     tasks: TaskSummary[],
     options?: {
@@ -102,13 +101,10 @@ export function countAttentionTasks(
         pendingBySession?: ReadonlyMap<string, number>
     }
 ): number {
-    if (options?.pilot) {
-        const pendingBySession = options.pendingBySession
-        const pendingFor = (task: TaskSummary) =>
-            task.currentSessionId ? pendingBySession?.get(task.currentSessionId) ?? 0 : 0
-        return countPilotAttentionTasks(tasks, pendingFor)
-    }
-    return tasks.filter((task) => taskNeedsAttention(task)).length
+    const pendingBySession = options?.pendingBySession
+    const pendingFor = (task: TaskSummary) =>
+        task.currentSessionId ? pendingBySession?.get(task.currentSessionId) ?? 0 : 0
+    return countPilotAttentionTasks(tasks, pendingFor)
 }
 
 export function TaskSwitcher(props: {
@@ -133,7 +129,6 @@ export function TaskSwitcher(props: {
         [sessions]
     )
     const scheduleByTask = useTaskSchedules(props.api)
-    // dugong 2.0 pilot: lanes by what each card needs, instead of columns.
     const { activeUser } = useActiveWorkspaceUser(props.api)
     const reporterId = useBugReporterId()
     const mineBugReportsQuery = useBugReportList(props.api, reporterId, 'mine')
@@ -143,37 +138,27 @@ export function TaskSwitcher(props: {
         () => mineBugReports.some((report) => !isBugReportSettled(report.status)),
         [mineBugReports]
     )
-    const lanes = activeUser?.pilot === true
-    // Goals (pilot): live goals sit in their own top section; finished goals sit
-    // in the Done lane so they remain discoverable and reopenable without
-    // scattering their lead/child cards into plain tasks.
+    // Goals remain scoped to pilot users; smart intent lanes apply to everyone.
+    const showGoals = activeUser?.pilot === true
     const { goals } = useTaskGoals(props.api)
     const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
     const goalViews = useMemo(() => {
-        if (!lanes) return []
+        if (!showGoals) return []
         return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, tasksById))
-    }, [lanes, goals, tasksById])
+    }, [showGoals, goals, tasksById])
     const doneGoalViews = useMemo(() => {
-        if (!lanes) return []
+        if (!showGoals) return []
         return goals
             .filter(isDoneGoal)
             .sort((a, b) => (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt))
             .map((goal) => buildGoalView(goal, tasksById))
-    }, [lanes, goals, tasksById])
-    const heldByGoals = useMemo(() => lanes ? goalTaskIds(goals) : new Set<string>(), [lanes, goals])
+    }, [showGoals, goals, tasksById])
+    const heldByGoals = useMemo(() => showGoals ? goalTaskIds(goals) : new Set<string>(), [showGoals, goals])
     const pathname = useRouterState({ select: (state) => state.location.pathname })
     const selectedGoalId = pathname.startsWith('/sessions/goals/')
         ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
         : null
-    const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane?: TaskLane }> => {
-        if (!lanes) {
-            return groupTasksForSwitcher(tasks).map((group) => ({
-                key: group.column,
-                label: t(`board.column.${group.column}`),
-                textClass: taskColumnTone(group.column).text,
-                tasks: group.tasks
-            }))
-        }
+    const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane: TaskLane }> => {
         const pendingFor = (task: TaskSummary) =>
             task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0
         return groupTasksIntoLanes(tasks.filter((task) => !heldByGoals.has(task.id)), pendingFor).map((group) => ({
@@ -183,7 +168,7 @@ export function TaskSwitcher(props: {
             tasks: group.tasks,
             lane: group.lane
         }))
-    }, [lanes, tasks, pendingBySession, heldByGoals, t])
+    }, [tasks, pendingBySession, heldByGoals, t])
     const archived = useMemo(() => collectArchivedTasks(tasks), [tasks])
     const lifecycle = useTaskLifecycle(props.api)
     const { actions } = lifecycle
@@ -229,7 +214,7 @@ export function TaskSwitcher(props: {
     const selectedSessionId = clickedSessionId ?? props.selectedSessionId
     const lastAutoExpandedSessionRef = useRef<string | null>(null)
     useEffect(() => {
-        if (!lanes || !selectedSessionId || lastAutoExpandedSessionRef.current === selectedSessionId) return
+        if (!selectedSessionId || lastAutoExpandedSessionRef.current === selectedSessionId) return
         const inParked = groups.some(
             (group) => group.lane === 'parked' && group.tasks.some((task) => task.currentSessionId === selectedSessionId)
         )
@@ -237,14 +222,13 @@ export function TaskSwitcher(props: {
             lastAutoExpandedSessionRef.current = selectedSessionId
             setShowParked(true)
         }
-    }, [lanes, groups, selectedSessionId])
+    }, [groups, selectedSessionId])
 
     const renderRow = (task: TaskSummary, index: number, lane?: TaskLane) => (
         <TaskSwitcherRow
             key={task.id}
             index={index}
             task={task}
-            isPilotLane={lane !== undefined}
             note={lane ? noteForTask(task, lane) : null}
             badge={lane ? badgeForTask(task, lane) : null}
             selected={
@@ -257,8 +241,6 @@ export function TaskSwitcher(props: {
                     : 0
             }
             schedule={scheduleByTask.get(task.id)}
-            isBusy={actions.isPending}
-            onMove={lifecycle.move}
             onOpenDetail={setDetailTaskId}
             onNavigate={() => {
                 setClickedSessionId(task.currentSessionId)
@@ -455,17 +437,13 @@ export function TaskSwitcher(props: {
 function TaskSwitcherRow(props: {
     index: number
     task: TaskSummary
-    /** True when rendered inside a 2.0 pilot lane (column changes move to the detail panel). */
-    isPilotLane?: boolean
-    /** Pilot lanes only: what the card is doing about its PR or self-reported progress. */
+    /** Short status beneath the title: PR feedback or self-reported progress. */
     note?: TaskLaneNote | null
-    /** Pilot lanes only: compact evidence count pill. */
+    /** Compact evidence count pill in review/mergeable lanes. */
     badge?: TaskLaneBadge | null
     selected: boolean
     pendingCount: number
     schedule?: TaskSchedule
-    isBusy: boolean
-    onMove: (taskId: string, column: TaskColumn) => void
     onOpenDetail: (taskId: string) => void
     onNavigate?: () => void
 }) {
@@ -615,17 +593,6 @@ function TaskSwitcherRow(props: {
         >
             {link}
             <div className={rowControls}>
-                {/* Classic column view keeps inline column switching; pilot lanes
-                    group by lane rather than column, so column changes live in
-                    the detail panel. Archived tasks must be restored first. */}
-                {!isArchived && !props.isPilotLane ? (
-                    <TaskColumnSelect
-                        column={task.column}
-                        disabled={props.isBusy}
-                        onChange={(column) => props.onMove(task.id, column)}
-                        className={`shrink-0 cursor-pointer bg-transparent px-0.5 py-0.5 text-xs font-semibold ${muted} focus:outline-none focus-visible:ring-1 focus-visible:ring-[var(--app-accent)] disabled:opacity-50 [&>option]:text-[var(--app-fg)] [&>option]:bg-[var(--app-bg)]`}
-                    />
-                ) : null}
                 <button
                     type="button"
                     onClick={() => props.onOpenDetail(task.id)}

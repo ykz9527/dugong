@@ -1,7 +1,15 @@
 import * as Popover from '@radix-ui/react-popover'
 import { useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getTaskKind, type TaskAutoReview, type TaskHandoff, type TaskHandoffEvidence, type TaskSummary } from '@hapi/protocol'
+import {
+    getTaskKind,
+    type AcceptTaskHandoffResponse,
+    type MergeTaskPullRequestResponse,
+    type TaskAutoReview,
+    type TaskHandoff,
+    type TaskHandoffEvidence,
+    type TaskSummary
+} from '@hapi/protocol'
 import { ApiError, readableError, type ApiClient } from '@/api/client'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
@@ -13,22 +21,31 @@ import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 
 /**
- * dugong 2.0 handoff card (`docs/dugong-2.0/frontend-changes.html` §3,
- * `handoff-explained.html`).
+ * Unified task review & handoff banner shown directly under the session header
+ * for all users whenever the session's task is waiting for review:
+ * - structured handoff card, open PR, or automatic review;
+ * - or any ordinary (non-conversation) task that entered `review` without a
+ *   submitted handoff/PR.
  *
- * Shown directly under the session header only for pilot workspace users when
- * the session's task is in `review` and has a submitted handoff, an open PR,
- * or an automatic review. Defaults to a compact conclusion + screenshots +
- * attention-check view with full changes/checks behind a details toggle, a
- * binary accept/merge vs. send-back action bar, and an integrated path from
- * send-back reasons into MarkCorrectionDialog.
+ * Defaults to a binary approve (with one-click closure) vs. send-back action
+ * bar, tucking non-archiving expert actions behind the `▾` menu, and keeps
+ * post-closure notices (undo archive / finish dirty worktree / deploy status)
+ * visible even after auto-archive completes.
  */
-type PostMergeNotice = {
-    taskId: string
+type ClosureNoticePayload = {
     text: string
     isError: boolean
     showDeployLink?: boolean
     showMarkDone?: boolean
+    showUndoArchive?: boolean
+    dirtyWorktree?: {
+        changedFiles: number
+        branch?: string
+    }
+}
+
+type PostMergeNotice = ClosureNoticePayload & {
+    taskId: string
 }
 
 type PostRejectPrompt = {
@@ -40,6 +57,113 @@ type SecondaryAction = {
     key: string
     label: string
     onClick: () => void
+}
+
+type TranslateFn = (key: string, params?: Record<string, string | number>) => string
+
+function buildAcceptClosureNotice(
+    result: AcceptTaskHandoffResponse | undefined,
+    isConversation: boolean,
+    branch: string | undefined,
+    t: TranslateFn
+): ClosureNoticePayload | null {
+    if (isConversation) {
+        return { text: t('handoff.acceptedConversationNotice'), isError: false, showMarkDone: true }
+    }
+    if (result?.archiveSkipped?.reason === 'dirty') {
+        return {
+            text: t('handoff.dirtyArchiveSkipped', { count: result.archiveSkipped.changedFiles }),
+            isError: false,
+            dirtyWorktree: { changedFiles: result.archiveSkipped.changedFiles, branch }
+        }
+    }
+    if (result?.autoArchived) {
+        return {
+            text: t('handoff.acceptedAndArchivedNotice'),
+            isError: false,
+            showUndoArchive: true
+        }
+    }
+    return null
+}
+
+function buildMergeClosureNotice(
+    result: MergeTaskPullRequestResponse | undefined,
+    deploy: boolean,
+    isConversation: boolean,
+    branch: string | undefined,
+    t: TranslateFn
+): ClosureNoticePayload | null {
+    const dirty = result?.archiveSkipped?.reason === 'dirty' ? result.archiveSkipped : null
+    const autoArchived = result?.autoArchived === true
+    if (deploy && result?.deploy) {
+        const started = result.deploy.started
+        const deployError = result.deploy.error ?? ''
+        if (started) {
+            if (dirty) {
+                return {
+                    text: t('handoff.dirtyArchiveSkippedDeployStarted', { count: dirty.changedFiles }),
+                    isError: false,
+                    showDeployLink: true,
+                    dirtyWorktree: { changedFiles: dirty.changedFiles, branch }
+                }
+            }
+            if (autoArchived) {
+                return {
+                    text: t('handoff.mergedArchivedDeployStarted'),
+                    isError: false,
+                    showDeployLink: true,
+                    showUndoArchive: true
+                }
+            }
+            return {
+                text: t('handoff.deployStarted'),
+                isError: false,
+                showDeployLink: true,
+                showMarkDone: isConversation
+            }
+        }
+        if (dirty) {
+            return {
+                text: t('handoff.dirtyArchiveSkippedDeploySkipped', { count: dirty.changedFiles, error: deployError }),
+                isError: true,
+                showDeployLink: true,
+                dirtyWorktree: { changedFiles: dirty.changedFiles, branch }
+            }
+        }
+        if (autoArchived) {
+            return {
+                text: t('handoff.mergedArchivedDeploySkipped', { error: deployError }),
+                isError: true,
+                showDeployLink: true,
+                showUndoArchive: true
+            }
+        }
+        return {
+            text: t('handoff.deploySkipped', { error: deployError }),
+            isError: true,
+            showDeployLink: true,
+            showMarkDone: isConversation
+        }
+    }
+    if (isConversation) {
+        return { text: t('handoff.mergedConversationNotice'), isError: false, showMarkDone: true }
+    }
+    if (dirty) {
+        return {
+            text: t('handoff.dirtyArchiveSkipped', { count: dirty.changedFiles }),
+            isError: false,
+            dirtyWorktree: { changedFiles: dirty.changedFiles, branch }
+        }
+    }
+    if (autoArchived) {
+        return {
+            text: t('handoff.acceptedAndArchivedNotice'),
+            isError: false,
+            showUndoArchive: true
+        }
+    }
+    return null
 }
 
 export function TaskHandoffBanner(props: {
@@ -57,6 +181,8 @@ export function TaskHandoffBanner(props: {
     const correctionFue = useFue('mark-correction')
     const [postMergeNotice, setPostMergeNotice] = useState<PostMergeNotice | null>(null)
     const [markingDone, setMarkingDone] = useState(false)
+    const [undoingArchive, setUndoingArchive] = useState(false)
+    const [finishingWorktree, setFinishingWorktree] = useState(false)
     const [postRejectPrompt, setPostRejectPrompt] = useState<PostRejectPrompt | null>(null)
     const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
 
@@ -64,6 +190,9 @@ export function TaskHandoffBanner(props: {
         setPostMergeNotice(null)
         setPostRejectPrompt(null)
         setCorrectionRequest(null)
+        setMarkingDone(false)
+        setUndoingArchive(false)
+        setFinishingWorktree(false)
     }, [sessionId])
 
     const task = useMemo(
@@ -71,20 +200,61 @@ export function TaskHandoffBanner(props: {
         [tasks, sessionId]
     )
 
-    if (!api || activeUser?.pilot !== true || !task || task.archivedAt !== null) {
+    if (!api || !task) {
         return null
     }
 
+    const canSaveCorrection = activeUser?.pilot === true && Boolean(activeUser.id)
+
     const openCorrection = (text: string) => {
+        if (!canSaveCorrection) return
         setPostRejectPrompt(null)
         correctionFue.engage()
         setCorrectionRequest({ text })
     }
 
-    const activeMergeNotice = postMergeNotice && postMergeNotice.taskId === task.id ? postMergeNotice : null
-    const activeRejectPrompt = postRejectPrompt && postRejectPrompt.taskId === task.id ? postRejectPrompt : null
+    const handleUndoArchive = () => {
+        setUndoingArchive(true)
+        void api.unarchiveTask(task.id)
+            .then(async () => {
+                setPostMergeNotice(null)
+                await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            })
+            .catch((error) => {
+                setPostMergeNotice({
+                    taskId: task.id,
+                    text: readableError(error),
+                    isError: true
+                })
+            })
+            .finally(() => setUndoingArchive(false))
+    }
 
-    const correctionDialog = (
+    const handleFinishDirtyWorktree = (branch?: string) => {
+        setFinishingWorktree(true)
+        void api.finishTaskWorktree(task.id, {
+            reason: 'dirty',
+            branch
+        })
+            .then(async () => {
+                setPostMergeNotice(null)
+                await queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            })
+            .catch((error) => {
+                setPostMergeNotice({
+                    taskId: task.id,
+                    text: readableError(error),
+                    isError: true
+                })
+            })
+            .finally(() => setFinishingWorktree(false))
+    }
+
+    const activeMergeNotice = postMergeNotice && postMergeNotice.taskId === task.id ? postMergeNotice : null
+    const activeRejectPrompt = canSaveCorrection && postRejectPrompt && postRejectPrompt.taskId === task.id ? postRejectPrompt : null
+    const hasActivePostNotice = Boolean(activeMergeNotice || activeRejectPrompt || (canSaveCorrection && correctionRequest))
+
+    const correctionDialog = canSaveCorrection && activeUser ? (
         <MarkCorrectionDialog
             api={api}
             workspaceUserId={activeUser.id}
@@ -94,7 +264,7 @@ export function TaskHandoffBanner(props: {
             onDismissFue={correctionFue.dismiss}
             onClose={() => setCorrectionRequest(null)}
         />
-    )
+    ) : null
 
     const hasOpenPull = task.pullRequest?.state === 'open'
     const isAutoReviewing = task.autoReviewSummary?.pending === true
@@ -112,8 +282,8 @@ export function TaskHandoffBanner(props: {
             || (task.handoffSummary == null && task.pullRequest !== null && task.pullRequest.state !== 'open')
         )
 
-    if (task.column !== 'review' || deliverableSettled) {
-        if (!activeMergeNotice && !activeRejectPrompt && !correctionRequest) return null
+    if (task.archivedAt !== null || task.column !== 'review' || deliverableSettled) {
+        if (!hasActivePostNotice) return null
         return (
             <>
                 {activeMergeNotice ? (
@@ -129,6 +299,28 @@ export function TaskHandoffBanner(props: {
                             >
                                 {activeMergeNotice.text}
                             </span>
+                            {activeMergeNotice.showUndoArchive ? (
+                                <button
+                                    type="button"
+                                    data-testid="task-handoff-undo-archive"
+                                    disabled={undoingArchive}
+                                    onClick={handleUndoArchive}
+                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                                >
+                                    {undoingArchive ? t('handoff.action.undoingArchive') : t('handoff.action.undoArchive')}
+                                </button>
+                            ) : null}
+                            {activeMergeNotice.dirtyWorktree ? (
+                                <button
+                                    type="button"
+                                    data-testid="task-handoff-finish-worktree"
+                                    disabled={finishingWorktree}
+                                    onClick={() => handleFinishDirtyWorktree(activeMergeNotice.dirtyWorktree!.branch)}
+                                    className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                                >
+                                    {finishingWorktree ? t('handoff.action.finishingWorktree') : t('handoff.action.finishWorktree')}
+                                </button>
+                            ) : null}
                             {activeMergeNotice.showDeployLink && onOpenDeploys ? (
                                 <button
                                     type="button"
@@ -163,7 +355,7 @@ export function TaskHandoffBanner(props: {
                                 onClick={() => setPostMergeNotice(null)}
                                 className="ml-auto cursor-pointer text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
                             >
-                                {t('button.dismiss')}
+                                {activeMergeNotice.dirtyWorktree ? t('handoff.action.ignoreForNow') : t('button.dismiss')}
                             </button>
                         </div>
                     </section>
@@ -208,19 +400,24 @@ export function TaskHandoffBanner(props: {
                 key={task.id}
                 api={api}
                 task={task}
+                canSaveCorrection={canSaveCorrection}
                 postRejectPrompt={activeRejectPrompt}
                 onDismissRejectPrompt={() => setPostRejectPrompt(null)}
-                onOpenCorrection={openCorrection}
+                onOpenCorrection={canSaveCorrection ? openCorrection : undefined}
                 onOpenDeploys={onOpenDeploys}
+                onUndoArchive={handleUndoArchive}
+                undoingArchive={undoingArchive}
+                onFinishDirtyWorktree={handleFinishDirtyWorktree}
+                finishingWorktree={finishingWorktree}
                 onSettled={props.onSettled}
                 onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
-                onRejected={(reason, saveAsRule) => {
+                onRejected={canSaveCorrection ? (reason, saveAsRule) => {
                     if (saveAsRule) {
                         openCorrection(reason)
                     } else {
                         setPostRejectPrompt({ taskId: task.id, reason })
                     }
-                }}
+                } : undefined}
             />
             {correctionDialog}
         </>
@@ -230,21 +427,31 @@ export function TaskHandoffBanner(props: {
 export function TaskHandoffBannerInner(props: {
     api: ApiClient
     task: TaskSummary
+    canSaveCorrection?: boolean
     postRejectPrompt?: PostRejectPrompt | null
     onDismissRejectPrompt?: () => void
     onOpenCorrection?: (text: string) => void
     onOpenDeploys?: () => void
+    onUndoArchive?: () => void
+    undoingArchive?: boolean
+    onFinishDirtyWorktree?: (branch?: string) => void
+    finishingWorktree?: boolean
     onSettled?: () => void
-    onMergeNotice?: (notice: { text: string; isError: boolean; showDeployLink?: boolean; showMarkDone?: boolean } | null) => void
+    onMergeNotice?: (notice: ClosureNoticePayload | null) => void
     onRejected?: (reason: string, saveAsRule: boolean) => void
 }) {
     const {
         api,
         task,
+        canSaveCorrection = true,
         postRejectPrompt,
         onDismissRejectPrompt,
         onOpenCorrection,
         onOpenDeploys,
+        onUndoArchive,
+        undoingArchive = false,
+        onFinishDirtyWorktree,
+        finishingWorktree = false,
         onSettled,
         onMergeNotice,
         onRejected
@@ -301,10 +508,13 @@ export function TaskHandoffBannerInner(props: {
     const [saveAsRule, setSaveAsRule] = useState(false)
     const [busyAction, setBusyAction] = useState<'accept' | 'reject' | 'merge' | null>(null)
     const [actionError, setActionError] = useState<string | null>(null)
-    const [actionNotice, setActionNotice] = useState<{ text: string; isError: boolean; showDeployLink?: boolean } | null>(null)
+    const [actionNotice, setActionNotice] = useState<ClosureNoticePayload | null>(null)
     const [lightboxItem, setLightboxItem] = useState<{ url: string; label: string } | null>(null)
 
-    const shouldRender = Boolean(activeHandoff || hasOpenPull || isAutoReviewing)
+    const isConversation = getTaskKind(task) === 'conversation'
+    const isPlainReviewTask = !isConversation && task.column === 'review' && !handoffAlreadyDecided
+    const shouldRender = Boolean(activeHandoff || hasOpenPull || isAutoReviewing || isPlainReviewTask)
+    const isPlainReviewOnly = !activeHandoff && !hasOpenPull && !isAutoReviewing
 
     const prevChangeSet = useMemo(
         () => new Set(previous?.changes ?? []),
@@ -364,21 +574,22 @@ export function TaskHandoffBannerInner(props: {
         ])
     }
 
-    const handleAccept = async () => {
+    const handleAccept = async (autoClose: boolean) => {
         setMoreMenuOpen(false)
         setBusyAction('accept')
         setActionError(null)
         setActionNotice(null)
+        onMergeNotice?.(null)
         try {
-            await api.acceptTaskHandoff(task.id)
+            const result = await api.acceptTaskHandoff(task.id, { autoClose })
             setRejectOpen(false)
-            if (getTaskKind(task) === 'conversation') {
-                const notice = { text: t('handoff.acceptedConversationNotice'), isError: false, showMarkDone: true }
+            const notice = buildAcceptClosureNotice(result, isConversation, task.branch ?? undefined, t)
+            if (notice) {
                 setActionNotice(notice)
                 onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
-            onSettled?.()
+            if (!result?.archiveSkipped) onSettled?.()
         } catch (error) {
             if (error instanceof ApiError && error.code === 'handoff_already_decided') {
                 await refreshTaskQueries()
@@ -392,7 +603,7 @@ export function TaskHandoffBannerInner(props: {
     const handleRejectSubmit = async () => {
         const trimmed = rejectReason.trim()
         if (!trimmed) return
-        const shouldSaveRule = saveAsRule
+        const shouldSaveRule = canSaveCorrection && saveAsRule
         setBusyAction('reject')
         setActionError(null)
         setActionNotice(null)
@@ -416,23 +627,22 @@ export function TaskHandoffBannerInner(props: {
         }
     }
 
-    const handleMerge = async (deploy: boolean) => {
+    const handleMerge = async (deploy: boolean, autoClose: boolean) => {
         setMoreMenuOpen(false)
         setBusyAction('merge')
         setActionError(null)
         setActionNotice(null)
         onMergeNotice?.(null)
         try {
-            const result = await api.mergeTaskPullRequest(task.id, { method: 'squash', deploy })
-            const isConversation = getTaskKind(task) === 'conversation'
-            if (deploy && result.deploy) {
-                const started = result.deploy.started
-                const deployError = result.deploy.error ?? ''
-                const notice = started
-                    ? { text: t('handoff.deployStarted'), isError: false, showDeployLink: true, showMarkDone: isConversation }
-                    : { text: t('handoff.deploySkipped', { error: deployError }), isError: true, showDeployLink: true, showMarkDone: isConversation }
+            const result = await api.mergeTaskPullRequest(task.id, { method: 'squash', deploy, autoClose })
+            const notice = buildMergeClosureNotice(result, deploy, isConversation, task.branch ?? undefined, t)
+            if (notice) {
                 setActionNotice(notice)
                 onMergeNotice?.(notice)
+            }
+            if (deploy && result?.deploy) {
+                const started = result.deploy.started
+                const deployError = result.deploy.error ?? ''
                 toast?.addToast({
                     title: started ? t('handoff.deployStartedTitle') : t('handoff.deploySkippedTitle'),
                     body: started
@@ -442,13 +652,9 @@ export function TaskHandoffBannerInner(props: {
                     url: '/console/deploy',
                     durationMs: started ? 6000 : 12000
                 })
-            } else if (isConversation) {
-                const notice = { text: t('handoff.mergedConversationNotice'), isError: false, showMarkDone: true }
-                setActionNotice(notice)
-                onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
-            if (!deploy || result.deploy?.started) onSettled?.()
+            if ((!deploy || result?.deploy?.started) && !result?.archiveSkipped) onSettled?.()
         } catch (error) {
             setActionError(readableError(error))
         } finally {
@@ -473,7 +679,8 @@ export function TaskHandoffBannerInner(props: {
         || task.pullRequest
     )
 
-    // Binary footer choice: one primary pill + optional secondary dropdown + Send back.
+    // Binary footer choice: one primary pill (with one-click closure) + optional
+    // secondary dropdown (non-archiving / expert overrides) + Send back.
     // Once the latest handoff version is already decided (and no new open-PR round
     // has replaced it), drop accept/reject actions and keep only PR merge if open.
     const primaryAction: { label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void } | null = (() => {
@@ -484,14 +691,14 @@ export function TaskHandoffBannerInner(props: {
                     label: t('handoff.action.mergeAndDeploy'),
                     busyLabel: t('handoff.action.merging'),
                     action: 'merge',
-                    onClick: () => void handleMerge(true)
+                    onClick: () => void handleMerge(true, true)
                 }
             }
             return {
                 label: t('handoff.action.merge'),
                 busyLabel: t('handoff.action.merging'),
                 action: 'merge',
-                onClick: () => void handleMerge(false)
+                onClick: () => void handleMerge(false, true)
             }
         }
         if (prReadyToMerge) {
@@ -500,33 +707,49 @@ export function TaskHandoffBannerInner(props: {
                     label: t('handoff.action.mergeAndDeploy'),
                     busyLabel: t('handoff.action.merging'),
                     action: 'merge',
-                    onClick: () => void handleMerge(true)
+                    onClick: () => void handleMerge(true, true)
                 }
             }
             return {
                 label: t('handoff.action.acceptAndMerge'),
                 busyLabel: t('handoff.action.merging'),
                 action: 'merge',
-                onClick: () => void handleMerge(false)
+                onClick: () => void handleMerge(false, true)
             }
         }
         return {
             label: t('handoff.action.accept'),
             busyLabel: t('handoff.action.accepting'),
             action: 'accept',
-            onClick: () => void handleAccept()
+            onClick: () => void handleAccept(true)
         }
     })()
 
     const secondaryActions: SecondaryAction[] = (() => {
-        if (!canMergePull) return []
         const items: SecondaryAction[] = []
+        if (!canMergePull) {
+            if (!handoffAlreadyDecided && !isConversation) {
+                items.push({
+                    key: 'accept-no-archive',
+                    label: t('handoff.action.acceptNoArchive'),
+                    onClick: () => void handleAccept(false)
+                })
+            }
+            return items
+        }
         if (handoffAlreadyDecided) {
             if (deployAvailable) {
                 items.push({
                     key: 'merge-only',
                     label: t('handoff.action.mergeOnly'),
-                    onClick: () => void handleMerge(false)
+                    onClick: () => void handleMerge(false, true)
+                })
+            }
+            if (!isConversation) {
+                items.push({
+                    key: 'merge-no-archive',
+                    label: t('handoff.action.mergeNoArchive'),
+                    onClick: () => void handleMerge(false, false)
                 })
             }
             return items
@@ -536,32 +759,53 @@ export function TaskHandoffBannerInner(props: {
                 items.push({
                     key: 'merge-only',
                     label: t('handoff.action.mergeOnly'),
-                    onClick: () => void handleMerge(false)
+                    onClick: () => void handleMerge(false, true)
+                })
+            }
+            if (!isConversation) {
+                items.push({
+                    key: 'merge-no-archive',
+                    label: t('handoff.action.mergeNoArchive'),
+                    onClick: () => void handleMerge(false, false)
                 })
             }
             items.push({
                 key: 'accept-only',
-                label: t('handoff.action.acceptOnly'),
-                onClick: () => void handleAccept()
+                label: isConversation ? t('handoff.action.acceptOnly') : t('handoff.action.acceptNoArchive'),
+                onClick: () => void handleAccept(false)
             })
         } else {
+            if (!isConversation) {
+                items.push({
+                    key: 'accept-no-archive',
+                    label: t('handoff.action.acceptNoArchive'),
+                    onClick: () => void handleAccept(false)
+                })
+            }
             if (deployAvailable) {
                 items.push({
                     key: 'merge-deploy',
                     label: t('handoff.action.mergeAndDeploy'),
-                    onClick: () => void handleMerge(true)
+                    onClick: () => void handleMerge(true, true)
                 })
                 items.push({
                     key: 'merge-only',
-                    label: t('handoff.action.mergeOnly'),
-                    onClick: () => void handleMerge(false)
+                    label: isConversation ? t('handoff.action.mergeOnly') : t('handoff.action.mergeNoArchive'),
+                    onClick: () => void handleMerge(false, false)
                 })
             } else {
                 items.push({
                     key: 'merge',
                     label: t('handoff.action.merge'),
-                    onClick: () => void handleMerge(false)
+                    onClick: () => void handleMerge(false, true)
                 })
+                if (!isConversation) {
+                    items.push({
+                        key: 'merge-no-archive',
+                        label: t('handoff.action.mergeNoArchive'),
+                        onClick: () => void handleMerge(false, false)
+                    })
+                }
             }
         }
         return items
@@ -618,6 +862,222 @@ export function TaskHandoffBannerInner(props: {
 
     const showAttentionStrip = attentionChecks.length > 0 || screenshotItems.length > 0 || otherEvidenceItems.length > 0
     const showFooter = Boolean(primaryAction || canReject || (postRejectPrompt && onOpenCorrection))
+
+    const actionButtons = (
+        <>
+            {primaryAction ? (
+                <div className="inline-flex items-center gap-1">
+                    <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={primaryAction.onClick}
+                        className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                    >
+                        {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
+                    </button>
+
+                    {secondaryActions.length > 0 ? (
+                        <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+                            <Popover.Trigger asChild>
+                                <button
+                                    type="button"
+                                    disabled={busyAction !== null}
+                                    data-testid="handoff-more-actions-button"
+                                    aria-label={t('handoff.action.moreActions')}
+                                    title={t('handoff.action.moreActions')}
+                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                                >
+                                    ▾
+                                </button>
+                            </Popover.Trigger>
+                            <Popover.Portal>
+                                <Popover.Content
+                                    side="bottom"
+                                    align="start"
+                                    sideOffset={6}
+                                    collisionPadding={8}
+                                    className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
+                                >
+                                    {secondaryActions.map((item) => (
+                                        <button
+                                            key={item.key}
+                                            type="button"
+                                            disabled={busyAction !== null}
+                                            onClick={item.onClick}
+                                            className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
+                                        >
+                                            {item.label}
+                                        </button>
+                                    ))}
+                                </Popover.Content>
+                            </Popover.Portal>
+                        </Popover.Root>
+                    ) : null}
+                </div>
+            ) : null}
+
+            {canReject ? (
+                <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                        setRejectOpen((v) => !v)
+                        setActionError(null)
+                    }}
+                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                >
+                    {t('handoff.action.reject')}
+                </button>
+            ) : null}
+
+            {postRejectPrompt && onOpenCorrection ? (
+                <div
+                    data-testid="task-handoff-reject-correction-bar"
+                    className="ml-auto flex flex-wrap items-center gap-2 text-xs"
+                >
+                    <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
+                    <button
+                        type="button"
+                        onClick={() => onOpenCorrection(postRejectPrompt.reason)}
+                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                    >
+                        {t('correction.action')}
+                    </button>
+                    {onDismissRejectPrompt ? (
+                        <button
+                            type="button"
+                            onClick={onDismissRejectPrompt}
+                            className="cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                        >
+                            {t('button.dismiss')}
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
+        </>
+    )
+
+    const rejectForm = canReject && rejectOpen ? (
+        <form
+            onSubmit={(event) => {
+                event.preventDefault()
+                void handleRejectSubmit()
+            }}
+            className="space-y-2 border-t border-[var(--app-border)] pb-3 pt-2.5"
+        >
+            <div className="flex flex-wrap items-center gap-2">
+                <input
+                    type="text"
+                    value={rejectReason}
+                    onChange={(event) => setRejectReason(event.target.value)}
+                    placeholder={t('handoff.action.rejectPlaceholder')}
+                    disabled={busyAction !== null}
+                    autoFocus
+                    className="min-w-0 flex-1 border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-[13px] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
+                />
+                <button
+                    type="submit"
+                    disabled={busyAction !== null || rejectReason.trim().length === 0}
+                    className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                >
+                    {busyAction === 'reject' ? t('handoff.action.rejectSending') : t('handoff.action.rejectSubmit')}
+                </button>
+                <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => setRejectOpen(false)}
+                    className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
+                >
+                    {t('handoff.action.cancel')}
+                </button>
+            </div>
+            {canSaveCorrection ? (
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--app-hint)] hover:text-[var(--app-fg)]">
+                    <input
+                        type="checkbox"
+                        checked={saveAsRule}
+                        onChange={(event) => setSaveAsRule(event.target.checked)}
+                        disabled={busyAction !== null}
+                        className="h-3.5 w-3.5 accent-[var(--app-fg)]"
+                    />
+                    <span>{t('handoff.action.saveAsRule')}</span>
+                </label>
+            ) : null}
+        </form>
+    ) : null
+
+    const inlineStatusBlock = (
+        <>
+            {actionError ? (
+                <p role="alert" className="pb-2.5 text-xs text-[var(--app-accent)]">{actionError}</p>
+            ) : null}
+            {actionNotice ? (
+                <div className="flex flex-wrap items-center gap-2.5 pb-2.5 text-xs">
+                    <span
+                        role={actionNotice.isError ? 'alert' : 'status'}
+                        className={actionNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}
+                    >
+                        {actionNotice.text}
+                    </span>
+                    {actionNotice.showUndoArchive && onUndoArchive ? (
+                        <button
+                            type="button"
+                            data-testid="task-handoff-undo-archive"
+                            disabled={undoingArchive}
+                            onClick={onUndoArchive}
+                            className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                        >
+                            {undoingArchive ? t('handoff.action.undoingArchive') : t('handoff.action.undoArchive')}
+                        </button>
+                    ) : null}
+                    {actionNotice.dirtyWorktree && onFinishDirtyWorktree ? (
+                        <button
+                            type="button"
+                            data-testid="task-handoff-finish-worktree"
+                            disabled={finishingWorktree}
+                            onClick={() => onFinishDirtyWorktree(actionNotice.dirtyWorktree!.branch)}
+                            className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                        >
+                            {finishingWorktree ? t('handoff.action.finishingWorktree') : t('handoff.action.finishWorktree')}
+                        </button>
+                    ) : null}
+                    {actionNotice.showDeployLink && onOpenDeploys ? (
+                        <button
+                            type="button"
+                            data-testid="task-handoff-open-deploys"
+                            onClick={onOpenDeploys}
+                            className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
+                        >
+                            {t('handoff.action.viewDeploys')}
+                        </button>
+                    ) : null}
+                </div>
+            ) : null}
+        </>
+    )
+
+    // Plain ordinary review task without a structured handoff, open PR, or auto-review:
+    // render a sleek single-row binary review strip instead of an empty handoff shell.
+    if (isPlainReviewOnly) {
+        return (
+            <section
+                aria-label={t('handoff.plainReviewTitle')}
+                data-testid="task-handoff-banner"
+                className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
+            >
+                <div className="mx-auto w-full max-w-content px-4 sm:px-6">
+                    <div className="flex flex-wrap items-center gap-2 py-2">
+                        <span className="pw-eyebrow mr-1 text-[var(--app-fg)]">
+                            {t('handoff.plainReviewTitle')}
+                        </span>
+                        {actionButtons}
+                    </div>
+                    {rejectForm}
+                    {inlineStatusBlock}
+                </div>
+            </section>
+        )
+    }
 
     return (
         <section
@@ -897,169 +1357,13 @@ export function TaskHandoffBannerInner(props: {
                 {/* Footer binary actions */}
                 {showFooter ? (
                     <div className="flex flex-wrap items-center gap-2 border-t border-[var(--app-border)] py-2">
-                        {primaryAction ? (
-                            <div className="inline-flex items-center gap-1">
-                                <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    onClick={primaryAction.onClick}
-                                    className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                                >
-                                    {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
-                                </button>
-
-                                {secondaryActions.length > 0 ? (
-                                    <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
-                                        <Popover.Trigger asChild>
-                                            <button
-                                                type="button"
-                                                disabled={busyAction !== null}
-                                                data-testid="handoff-more-actions-button"
-                                                aria-label={t('handoff.action.moreActions')}
-                                                title={t('handoff.action.moreActions')}
-                                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
-                                            >
-                                                ▾
-                                            </button>
-                                        </Popover.Trigger>
-                                        <Popover.Portal>
-                                            <Popover.Content
-                                                side="bottom"
-                                                align="start"
-                                                sideOffset={6}
-                                                collisionPadding={8}
-                                                className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
-                                            >
-                                                {secondaryActions.map((item) => (
-                                                    <button
-                                                        key={item.key}
-                                                        type="button"
-                                                        disabled={busyAction !== null}
-                                                        onClick={item.onClick}
-                                                        className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
-                                                    >
-                                                        {item.label}
-                                                    </button>
-                                                ))}
-                                            </Popover.Content>
-                                        </Popover.Portal>
-                                    </Popover.Root>
-                                ) : null}
-                            </div>
-                        ) : null}
-
-                        {canReject ? (
-                            <button
-                                type="button"
-                                disabled={busyAction !== null}
-                                onClick={() => {
-                                    setRejectOpen((v) => !v)
-                                    setActionError(null)
-                                }}
-                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
-                            >
-                                {t('handoff.action.reject')}
-                            </button>
-                        ) : null}
-
-                        {postRejectPrompt && onOpenCorrection ? (
-                            <div
-                                data-testid="task-handoff-reject-correction-bar"
-                                className="ml-auto flex flex-wrap items-center gap-2 text-xs"
-                            >
-                                <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
-                                <button
-                                    type="button"
-                                    onClick={() => onOpenCorrection(postRejectPrompt.reason)}
-                                    className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
-                                >
-                                    {t('correction.action')}
-                                </button>
-                                {onDismissRejectPrompt ? (
-                                    <button
-                                        type="button"
-                                        onClick={onDismissRejectPrompt}
-                                        className="cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
-                                    >
-                                        {t('button.dismiss')}
-                                    </button>
-                                ) : null}
-                            </div>
-                        ) : null}
+                        {actionButtons}
                     </div>
                 ) : null}
 
                 {/* Inline rejection form with optional "also save as rule / memory" */}
-                {canReject && rejectOpen ? (
-                    <form
-                        onSubmit={(event) => {
-                            event.preventDefault()
-                            void handleRejectSubmit()
-                        }}
-                        className="space-y-2 border-t border-[var(--app-border)] pb-3 pt-2.5"
-                    >
-                        <div className="flex flex-wrap items-center gap-2">
-                            <input
-                                type="text"
-                                value={rejectReason}
-                                onChange={(event) => setRejectReason(event.target.value)}
-                                placeholder={t('handoff.action.rejectPlaceholder')}
-                                disabled={busyAction !== null}
-                                autoFocus
-                                className="min-w-0 flex-1 border-0 border-b border-[var(--app-rule)] bg-transparent py-1 text-[13px] text-[var(--app-fg)] placeholder:text-[var(--app-hint)] focus:border-[var(--app-accent)] focus:outline-none"
-                            />
-                            <button
-                                type="submit"
-                                disabled={busyAction !== null || rejectReason.trim().length === 0}
-                                className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                            >
-                                {busyAction === 'reject' ? t('handoff.action.rejectSending') : t('handoff.action.rejectSubmit')}
-                            </button>
-                            <button
-                                type="button"
-                                disabled={busyAction !== null}
-                                onClick={() => setRejectOpen(false)}
-                                className="cursor-pointer px-2 py-1 text-xs font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)]"
-                            >
-                                {t('handoff.action.cancel')}
-                            </button>
-                        </div>
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--app-hint)] hover:text-[var(--app-fg)]">
-                            <input
-                                type="checkbox"
-                                checked={saveAsRule}
-                                onChange={(event) => setSaveAsRule(event.target.checked)}
-                                disabled={busyAction !== null}
-                                className="h-3.5 w-3.5 accent-[var(--app-fg)]"
-                            />
-                            <span>{t('handoff.action.saveAsRule')}</span>
-                        </label>
-                    </form>
-                ) : null}
-
-                {actionError ? (
-                    <p role="alert" className="pb-2.5 text-xs text-[var(--app-accent)]">{actionError}</p>
-                ) : null}
-                {actionNotice ? (
-                    <div className="flex flex-wrap items-center gap-2.5 pb-2.5 text-xs">
-                        <span
-                            role={actionNotice.isError ? 'alert' : 'status'}
-                            className={actionNotice.isError ? 'font-medium text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}
-                        >
-                            {actionNotice.text}
-                        </span>
-                        {actionNotice.showDeployLink && onOpenDeploys ? (
-                            <button
-                                type="button"
-                                data-testid="task-handoff-open-deploys"
-                                onClick={onOpenDeploys}
-                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
-                            >
-                                {t('handoff.action.viewDeploys')}
-                            </button>
-                        ) : null}
-                    </div>
-                ) : null}
+                {rejectForm}
+                {inlineStatusBlock}
             </div>
 
             {lightboxItem ? (

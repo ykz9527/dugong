@@ -606,6 +606,93 @@ export function TaskDetail(props: {
         </>
     )
 
+    // Quick card keeps only the 1-2 most direct contextual actions; archive,
+    // delete, and PR actions stay in the expanded full-details drawer.
+    const quickShowStart = !isArchived
+        && !isLive
+        && Boolean(task.machineId)
+        && (task.column === 'backlog' || task.column === 'ready' || task.column === 'blocked' || !sessionId)
+    const quickHasActions = isArchived || isLive || quickShowStart || Boolean(sessionId)
+
+    const renderQuickActions = () => {
+        if (isArchived) {
+            return (
+                <>
+                    <Button
+                        type="button"
+                        size="sm"
+                        disabled={props.isBusy}
+                        onClick={() => props.onUnarchive(task.id)}
+                    >
+                        {t('board.card.unarchive')}
+                    </Button>
+                    {sessionId ? (
+                        <Button asChild variant="outline" size="sm">
+                            <Link
+                                to="/sessions/$sessionId"
+                                params={{ sessionId }}
+                                onClick={props.onNavigate}
+                            >
+                                {t('board.card.openChat')}
+                            </Link>
+                        </Button>
+                    ) : null}
+                </>
+            )
+        }
+        if (isLive) {
+            return (
+                <>
+                    {sessionId ? (
+                        <Button asChild size="sm">
+                            <Link
+                                to="/sessions/$sessionId"
+                                params={{ sessionId }}
+                                onClick={props.onNavigate}
+                            >
+                                {t('board.card.openChat')}
+                            </Link>
+                        </Button>
+                    ) : null}
+                    <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={props.isBusy}
+                        onClick={() => props.onCancel(task.id)}
+                    >
+                        {t('board.card.cancel')}
+                    </Button>
+                </>
+            )
+        }
+        return (
+            <>
+                {quickShowStart ? (
+                    <Button
+                        type="button"
+                        size="sm"
+                        disabled={props.isBusy}
+                        onClick={() => props.onStart(task.id)}
+                    >
+                        {t('board.card.start')}
+                    </Button>
+                ) : null}
+                {sessionId ? (
+                    <Button asChild variant={quickShowStart ? 'outline' : 'default'} size="sm">
+                        <Link
+                            to="/sessions/$sessionId"
+                            params={{ sessionId }}
+                            onClick={props.onNavigate}
+                        >
+                            {t('board.card.openChat')}
+                        </Link>
+                    </Button>
+                ) : null}
+            </>
+        )
+    }
+
     const renderLifecycleButtons = (includePrActions: boolean) => (
         <>
             {/* Start is offered on every parked task here, even when the list
@@ -922,14 +1009,16 @@ export function TaskDetail(props: {
                                 </div>
 
                                 <footer className="border-t border-[var(--app-rule)]">
-                                    <div className="flex flex-wrap items-center gap-2 px-5 py-3.5">
-                                        {renderLifecycleButtons(false)}
-                                    </div>
+                                    {quickHasActions ? (
+                                        <div className="flex flex-wrap items-center gap-2 px-5 py-3.5">
+                                            {renderQuickActions()}
+                                        </div>
+                                    ) : null}
                                     <button
                                         type="button"
                                         data-testid="task-detail-expand-full"
                                         onClick={() => setExpandedFull(true)}
-                                        className="pw-row-fill flex w-full items-center justify-between gap-3 border-t border-[var(--app-border)] px-5 py-3 text-left text-[13px] font-medium text-[var(--app-fg)]"
+                                        className={`pw-row-fill flex w-full items-center justify-between gap-3 px-5 py-3 text-left text-[13px] font-medium text-[var(--app-fg)] ${quickHasActions ? 'border-t border-[var(--app-border)]' : ''}`}
                                     >
                                         <span>{t('board.detail.fullDetails')}</span>
                                         <span className="flex min-w-0 items-center gap-2 text-xs text-[var(--app-hint)]">

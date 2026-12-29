@@ -81,8 +81,13 @@ import type {
     DispatchInsightsResponse,
     UsageSummaryResponse,
     UploadFileResponse,
+    AcceptTaskHandoffRequest,
+    AcceptTaskHandoffResponse,
     AdoptTaskRequest,
     CreateTaskRequest,
+    FinishTaskWorktreeRequest,
+    MergeTaskPullRequest,
+    MergeTaskPullRequestResponse,
     MoveTaskRequest,
     TaskDetailResponse,
     TaskListResponse,
@@ -2014,7 +2019,7 @@ export class ApiClient {
 
     async finishTaskWorktree(
         taskId: string,
-        options?: { reason?: 'dirty' | 'unmerged' }
+        options?: FinishTaskWorktreeRequest
     ): Promise<{ task: Task; sessionId: string | null }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/finish-worktree`, {
             method: 'POST',
@@ -2053,8 +2058,14 @@ export class ApiClient {
         return await response.blob()
     }
 
-    async acceptTaskHandoff(taskId: string): Promise<{ task: Task; handoff: TaskHandoff | null }> {
-        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/accept`, { method: 'POST' })
+    async acceptTaskHandoff(
+        taskId: string,
+        options?: AcceptTaskHandoffRequest
+    ): Promise<AcceptTaskHandoffResponse> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/accept`, {
+            method: 'POST',
+            ...(options !== undefined ? { body: JSON.stringify(options) } : {})
+        })
     }
 
     async rejectTaskHandoff(taskId: string, reason: string): Promise<{ task: Task; handoff: TaskHandoff | null }> {
@@ -2066,13 +2077,8 @@ export class ApiClient {
 
     async mergeTaskPullRequest(
         taskId: string,
-        options?: { method?: 'squash' | 'merge' | 'rebase'; deploy?: boolean }
-    ): Promise<{
-        task: Task
-        pullRequest: TaskPullRequest
-        handoff: TaskHandoff | null
-        deploy: { started: boolean; runId?: string; error?: string } | null
-    }> {
+        options?: MergeTaskPullRequest
+    ): Promise<MergeTaskPullRequestResponse> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/merge`, {
             method: 'POST',
             body: JSON.stringify(options ?? {})

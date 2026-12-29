@@ -196,14 +196,28 @@ describe('dugong 2.0 lanes', () => {
         expect(screen.queryByText('Finished child 1')).toBeNull()
     })
 
-    it('leaves everyone else on the column groups', async () => {
+    it('groups non-pilot users into smart intent lanes too, hiding inline column selects and pilot-only goals', async () => {
         setActiveWorkspaceUserId('u1')
-        const api = makeApi(tasks)
+        const api = makeApi([
+            ...tasks,
+            makeTask({ id: 'g-lead', column: 'running', title: 'Goal lead' })
+        ])
         vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(false) })
+        ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
+            goals: [{
+                id: 'goal-1', namespace: 'default', workspaceUserId: 'u1', title: 'Hidden pilot goal', status: 'active',
+                pauseReason: null, machineId: 'box-1', workdir: '/srv/repo',
+                brief: { goal: 'g', accept: 'a', dont: '' }, briefConfirmedAt: 1, pendingBrief: null, grantLevel: 2,
+                leadTaskId: 'g-lead', taskIds: [], cardBudget: 12, wakesToday: 1, asks: [],
+                createdAt: 1, updatedAt: 1, doneAt: null
+            }]
+        }))
         renderSwitcher(api)
 
-        await screen.findByText('Stuck')
-        expect(headings()).toEqual(['Blocked1', 'Review1'])
+        await screen.findByText('Needs you')
+        expect(headings()).toEqual(['Needs you1', 'In review1', 'Working1'])
+        expect(screen.queryByText('Hidden pilot goal')).toBeNull()
+        expect(within(await findRow('Waiting')).queryByRole('combobox')).toBeNull()
     })
 
     it('splits ready/backlog into a collapsible Parked section collapsed by default', async () => {
@@ -307,17 +321,8 @@ describe('collectArchivedTasks', () => {
 })
 
 describe('countAttentionTasks', () => {
-    it('counts only blocked and review for classic column users', () => {
-        expect(countAttentionTasks([
-            makeTask({ id: 'a', column: 'blocked' }),
-            makeTask({ id: 'b', column: 'review' }),
-            makeTask({ id: 'c', column: 'running' }),
-            makeTask({ id: 'd', column: 'done' })
-        ])).toBe(2)
-    })
-
-    it('counts needs-you and in-review lanes for pilot users', () => {
-        expect(countAttentionTasks([
+    it('counts needs-you and in-review lanes uniformly for all users regardless of pilot flag', () => {
+        const items = [
             makeTask({ id: 'perm', column: 'running', currentSessionId: 's-1' }),
             makeTask({ id: 'settled', column: 'review' }),
             makeTask({
@@ -337,24 +342,35 @@ describe('countAttentionTasks', () => {
                     mergeState: 'unknown'
                 }
             }),
-            makeTask({ id: 'parked', column: 'backlog' })
-        ], {
-            pilot: true,
-            pendingBySession: new Map([['s-1', 1]])
-        })).toBe(2)
+            makeTask({ id: 'parked', column: 'backlog' }),
+            makeTask({ id: 'done', column: 'done' })
+        ]
+        const pendingBySession = new Map([['s-1', 1]])
+
+        expect(countAttentionTasks(items, { pilot: false, pendingBySession })).toBe(2)
+        expect(countAttentionTasks(items, { pilot: true, pendingBySession })).toBe(2)
+        expect(countAttentionTasks(items, { pendingBySession })).toBe(2)
+        expect(countAttentionTasks([
+            makeTask({ id: 'a', column: 'blocked' }),
+            makeTask({ id: 'b', column: 'review' }),
+            makeTask({ id: 'c', column: 'running' }),
+            makeTask({ id: 'd', column: 'done' })
+        ])).toBe(2)
     })
 })
 
 describe('TaskSwitcher', () => {
-    it('groups tasks under their column heading', async () => {
+    it('groups tasks under their smart intent lane headings', async () => {
         renderSwitcher(makeApi([
             makeTask({ id: 'a', title: 'Parser work', column: 'review', currentSessionId: 'sess-a' }),
             makeTask({ id: 'b', title: 'Docs pass', column: 'running', currentSessionId: 'sess-b' })
         ]))
 
-        const review = (await screen.findByRole('heading', { name: /Review/ })).closest('section') as HTMLElement
-        expect(within(review).getByText('Parser work')).toBeTruthy()
-        expect(within(review).queryByText('Docs pass')).toBeNull()
+        const inReview = (await screen.findByRole('heading', { name: /In review/ })).closest('section') as HTMLElement
+        expect(within(inReview).getByText('Parser work')).toBeTruthy()
+        expect(within(inReview).queryByText('Docs pass')).toBeNull()
+        const working = screen.getByRole('heading', { name: /Working/ }).closest('section') as HTMLElement
+        expect(within(working).getByText('Docs pass')).toBeTruthy()
     })
 
     it('links a row to the task\'s session', async () => {
@@ -378,17 +394,16 @@ describe('TaskSwitcher', () => {
         expect(other.getAttribute('aria-current')).toBeNull()
     })
 
-    it('colours a row and its heading by column, loudest for review', async () => {
+    it('highlights only the Needs you lane heading in accent color and keeps rows uncoloured', async () => {
         renderSwitcher(makeApi([
-            makeTask({ id: 'a', title: 'Parser work', column: 'review', currentSessionId: 'sess-a' }),
-            makeTask({ id: 'b', title: 'Docs pass', column: 'backlog', currentSessionId: 'sess-b' })
+            makeTask({ id: 'a', title: 'Blocked work', column: 'blocked', currentSessionId: 'sess-a' }),
+            makeTask({ id: 'b', title: 'Docs pass', column: 'review', currentSessionId: 'sess-b' })
         ]))
 
-        const review = await findRow('Parser work')
-        // Rows stay uncoloured; the column shows in the heading and the dot.
-        expect(review.className).not.toContain('accent')
-        expect(screen.getByRole('heading', { name: /Review/ }).className).toContain('text-[var(--app-accent)]')
-        expect(screen.getByRole('heading', { name: /Backlog/ }).className).toContain('text-[var(--app-hint)]')
+        const blocked = await findRow('Blocked work')
+        expect(blocked.className).not.toContain('accent')
+        expect(screen.getByRole('heading', { name: /Needs you/ }).className).toContain('text-[var(--app-accent)]')
+        expect(screen.getByRole('heading', { name: /In review/ }).className).toContain('text-[var(--app-hint)]')
 
         const quiet = await findRow('Docs pass')
         expect(quiet.className).not.toContain('accent')
@@ -397,6 +412,7 @@ describe('TaskSwitcher', () => {
     it('opens the detail panel for a task that never ran instead of a dead row', async () => {
         renderSwitcher(makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'ready' })]))
 
+        fireEvent.click(await screen.findByRole('button', { name: /Parked/ }))
         const row = await findRow('Parser work')
         expect(within(row).queryByRole('link')).toBeNull()
         fireEvent.click(within(row).getByText('Parser work'))
@@ -440,12 +456,14 @@ describe('TaskSwitcher', () => {
         await waitFor(() => expect(api.unarchiveTask).toHaveBeenCalledWith('b'))
     })
 
-    it('archives a finished card from its detail panel', async () => {
+    it('archives a finished card from the expanded full details view', async () => {
         const api = makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'done', currentSessionId: 'sess-a' })])
         renderSwitcher(api)
 
         fireEvent.click(within(await findRow('Parser work')).getByRole('button', { name: 'Details' }))
         const panel = await screen.findByRole('dialog')
+        expect(within(panel).queryByRole('button', { name: 'Archive' })).toBeNull()
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
         fireEvent.click(within(panel).getByRole('button', { name: 'Archive' }))
 
         await waitFor(() => expect(api.archiveTask).toHaveBeenCalledWith('a', {
@@ -456,12 +474,15 @@ describe('TaskSwitcher', () => {
         }))
     })
 
-    it('deletes a card from its detail panel after a second press, then closes it', async () => {
+    it('deletes a card from the expanded full details view after a second press, then closes it', async () => {
         const api = makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'backlog' })])
         renderSwitcher(api)
 
+        fireEvent.click(await screen.findByRole('button', { name: /Parked/ }))
         fireEvent.click(within(await findRow('Parser work')).getByRole('button', { name: 'Details' }))
         const panel = await screen.findByRole('dialog')
+        expect(within(panel).queryByRole('button', { name: 'Delete' })).toBeNull()
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
         fireEvent.click(within(panel).getByRole('button', { name: 'Delete' }))
         expect(api.deleteTask).not.toHaveBeenCalled()
 
@@ -491,7 +512,7 @@ describe('TaskSwitcher', () => {
         expect(onNavigate).toHaveBeenCalled()
     })
 
-    it('moves a card to another column without leaving the conversation', async () => {
+    it('hides inline row column select and delegates column moves to expanded full details', async () => {
         const onNavigate = vi.fn()
         const api = makeApi([
             makeTask({ id: 'a', title: 'Parser work', column: 'review', currentSessionId: 'sess-a' })
@@ -499,11 +520,14 @@ describe('TaskSwitcher', () => {
         renderSwitcher(api, 'sess-a', onNavigate)
 
         const row = await findRow('Parser work')
-        fireEvent.change(within(row).getByRole('combobox'), { target: { value: 'done' } })
+        expect(within(row).queryByRole('combobox')).toBeNull()
+
+        fireEvent.click(within(row).getByRole('button', { name: 'Details' }))
+        const panel = await screen.findByRole('dialog')
+        fireEvent.click(within(panel).getByTestId('task-detail-expand-full'))
+        fireEvent.change(within(panel).getByLabelText('Status'), { target: { value: 'done' } })
 
         await waitFor(() => expect(api.moveTask).toHaveBeenCalledWith('a', 'done'))
-        // The select sits outside the link, so changing it is not a click on
-        // the row.
         expect(onNavigate).not.toHaveBeenCalled()
     })
 

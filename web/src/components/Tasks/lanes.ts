@@ -1,17 +1,11 @@
 import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
 
 /**
- * dugong 2.0 lanes (B2): the sidebar for a pilot user, grouped by what the
- * card needs instead of by column.
- *
- * Today `review` holds every card whose agent went quiet, so it is long and
- * says little. With the hub reading each card's PR and sending CI feedback back
- * to the agent (B1, B2), the PR says more than the column does:
+ * Smart intent lanes: the sidebar task list grouped by what each card needs
+ * right now rather than raw Kanban columns.
  *
  *  - needs-you: blocked, a permission request, or a PR problem (red CI, a
- *    conflict, a change request) that the agent is not working on, either
- *    because the feedback could not reach it or because it gave up after
- *    five rounds;
+ *    conflict, a change request) that the agent is not working on;
  *  - in-review: settled `review` cards waiting on a person to review or accept;
  *  - working: actively running, or waiting on CI checks / cross-model
  *    automatic review (nothing for a person to do yet);
@@ -19,9 +13,6 @@ import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
  *  - parked: `ready` and `backlog` cards set aside for later (or sleeping
  *    between scheduled runs), kept out of `working` so active load stays clear;
  *  - done.
- *
- * Only shown for a workspace user in the pilot (`WorkspaceUser.pilot`);
- * everyone else keeps the column groups.
  */
 
 export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'parked', 'done'] as const
@@ -97,7 +88,7 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     return null
 }
 
-/** Pilot attention count: non-archived tasks waiting on a human (`needs-you` or `in-review`). */
+/** Attention count: non-archived tasks waiting on a human (`needs-you` or `in-review`). */
 export function countPilotAttentionTasks(
     tasks: TaskSummary[],
     pendingFor: (task: TaskSummary) => number
