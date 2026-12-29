@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { TaskAutoReview, TaskHandoff, TaskPullRequest, TaskSummary, WorkspaceUser } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type TaskAutoReview, type TaskHandoff, type TaskPullRequest, type TaskSummary, type WorkspaceUser } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
@@ -123,14 +123,21 @@ function renderBanner(options: {
         updatedAt: 1
     }
     setActiveWorkspaceUserId(pilotUser.id)
-    const acceptTaskHandoff = vi.fn(async () => ({ task: makeTask({ column: 'done' }), handoff: { ...HANDOFF_V2, decision: 'accepted' as const } }))
+    const acceptTaskHandoff = vi.fn(async () => ({
+        task: makeTask({ column: 'done', archivedAt: 500 }),
+        handoff: { ...HANDOFF_V2, decision: 'accepted' as const },
+        autoArchived: true
+    }))
     const rejectTaskHandoff = vi.fn(async () => ({ task: makeTask({ column: 'running' }), handoff: { ...HANDOFF_V2, decision: 'rejected' as const } }))
     const mergeTaskPullRequest = vi.fn(async () => ({
-        task: makeTask({ column: 'done' }),
+        task: makeTask({ column: 'done', archivedAt: 500 }),
         pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
         handoff: { ...HANDOFF_V2, decision: 'merged' as const },
-        deploy: { started: true, runId: 'd-1' }
+        deploy: { started: true, runId: 'd-1' },
+        autoArchived: true
     }))
+    const unarchiveTask = vi.fn(async () => ({ task: makeTask({ column: 'done', archivedAt: null }) }))
+    const finishTaskWorktree = vi.fn(async () => ({ task: makeTask({ column: 'running' }), sessionId: 's-1' }))
 
     const api = {
         getWorkspaceUsers: vi.fn(async () => ({ workspaceUsers: [pilotUser] })),
@@ -143,6 +150,8 @@ function renderBanner(options: {
         acceptTaskHandoff,
         rejectTaskHandoff,
         mergeTaskPullRequest,
+        unarchiveTask,
+        finishTaskWorktree,
         ...options.overrides
     } as unknown as ApiClient
 
@@ -165,6 +174,8 @@ function renderBanner(options: {
         acceptTaskHandoff,
         rejectTaskHandoff,
         mergeTaskPullRequest,
+        unarchiveTask,
+        finishTaskWorktree,
         onOpenDeploys,
         getToasts: () => latestToasts
     }
@@ -198,16 +209,16 @@ describe('TaskHandoffBanner', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Details (1)' }))
         expect(screen.getByText('Missing timeout')).toBeTruthy()
 
-        // Binary action bar: Merge & deploy is primary (PR passing + deployAvailable); Accept only lives in the dropdown.
+        // Binary action bar: Merge & deploy is primary (PR passing + deployAvailable); non-archiving expert actions live in the dropdown.
         expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy()
         expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
         fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
-        fireEvent.click(screen.getByRole('button', { name: 'Accept only' }))
-        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1'))
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no archive)' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
 
         fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
-        await waitFor(() => expect(mergeTaskPullRequest).toHaveBeenCalledWith('t-1', { method: 'squash', deploy: true }))
-        expect(screen.getByText('Merged. Deploy checks started.')).toBeTruthy()
+        await waitFor(() => expect(mergeTaskPullRequest).toHaveBeenCalledWith('t-1', { method: 'squash', deploy: true, autoClose: true }))
+        expect(screen.getByText('Merged & archived. Deploy checks started.')).toBeTruthy()
 
         // Reject inline form without checking "save as rule" sends feedback and offers a one-click correction bar.
         fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
@@ -285,10 +296,11 @@ describe('TaskHandoffBanner', () => {
         expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy()
     })
 
-    it('stays hidden for non-pilot users and running cards', async () => {
+    it('shows the review banner for non-pilot users (hiding pilot-only rule checkbox) and stays hidden for running cards', async () => {
         const nonPilot = renderBanner({ pilot: false })
-        await new Promise((r) => setTimeout(r, 30))
-        expect(nonPilot.queryByTestId('task-handoff-banner')).toBeNull()
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
+        expect(screen.queryByRole('checkbox', { name: 'Also save as rule / memory' })).toBeNull()
         nonPilot.unmount()
 
         const running = renderBanner({ pilot: true, task: makeTask({ column: 'running' }) })
@@ -296,16 +308,162 @@ describe('TaskHandoffBanner', () => {
         expect(running.queryByTestId('task-handoff-banner')).toBeNull()
     })
 
+    it('renders a concise binary review bar for ordinary review tasks even without handoff or PR, while hiding plain conversation cards', async () => {
+        const plainTask = makeTask({
+            column: 'review',
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        const { acceptTaskHandoff, unmount } = renderBanner({
+            pilot: false,
+            task: plainTask,
+            handoffs: [],
+            deployAvailable: false,
+            reviews: []
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByText('Ready for review')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+
+        // Expert non-archiving option is tucked behind ▾.
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no archive)' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
+
+        // Primary Accept triggers one-click closure (autoClose: true).
+        fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: true }))
+        unmount()
+
+        // Conversation cards without handoff/PR/auto-review stay hidden.
+        const plainConv = renderBanner({
+            pilot: false,
+            task: makeTask({
+                column: 'review',
+                spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' },
+                pullRequest: null,
+                handoffSummary: null,
+                autoReviewSummary: null
+            }),
+            handoffs: [],
+            deployAvailable: false,
+            reviews: []
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        expect(plainConv.queryByTestId('task-handoff-banner')).toBeNull()
+    })
+
+    it('keeps the undo-archive notice visible even after the task becomes archived, and restores on click', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const acceptTaskHandoff = vi.fn(async () => {
+            currentTask = makeTask({
+                column: 'done',
+                archivedAt: 12345,
+                pullRequest: null,
+                handoffSummary: null,
+                autoReviewSummary: null
+            })
+            return { task: currentTask, handoff: null, autoArchived: true }
+        })
+        const unarchiveTask = vi.fn(async () => {
+            currentTask = { ...currentTask, archivedAt: null }
+            return { task: currentTask }
+        })
+
+        renderBanner({
+            pilot: false,
+            task: currentTask,
+            handoffs: [],
+            deployAvailable: false,
+            reviews: [],
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                acceptTaskHandoff: acceptTaskHandoff as unknown as ApiClient['acceptTaskHandoff'],
+                unarchiveTask: unarchiveTask as unknown as ApiClient['unarchiveTask']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy()
+        expect(screen.getByText('Accepted and archived.')).toBeTruthy()
+
+        fireEvent.click(screen.getByTestId('task-handoff-undo-archive'))
+        await waitFor(() => expect(unarchiveTask).toHaveBeenCalledWith('t-1'))
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull())
+    })
+
+    it('shows the dirty-worktree fallback notice with Ask agent to commit and Ignore for now', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            branch: 'feat/handoff',
+            worktreePath: '/repo-wt/handoff',
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const acceptTaskHandoff = vi.fn(async () => {
+            currentTask = { ...currentTask, column: 'done', archivedAt: null }
+            return {
+                task: currentTask,
+                handoff: null,
+                autoArchived: false,
+                archiveSkipped: { reason: 'dirty' as const, changedFiles: 3 }
+            }
+        })
+        const finishTaskWorktree = vi.fn(async () => {
+            currentTask = { ...currentTask, column: 'running' }
+            return { task: currentTask, sessionId: 's-1' }
+        })
+
+        renderBanner({
+            pilot: false,
+            task: currentTask,
+            handoffs: [],
+            deployAvailable: false,
+            reviews: [],
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                acceptTaskHandoff: acceptTaskHandoff as unknown as ApiClient['acceptTaskHandoff'],
+                finishTaskWorktree: finishTaskWorktree as unknown as ApiClient['finishTaskWorktree']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy())
+        expect(screen.getByText('Marked done, but 3 uncommitted change(s) remain in the worktree — not archived.')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Ignore for now' })).toBeTruthy()
+
+        fireEvent.click(screen.getByTestId('task-handoff-finish-worktree'))
+        await waitFor(() => expect(finishTaskWorktree).toHaveBeenCalledWith('t-1', { reason: 'dirty', branch: 'feat/handoff' }))
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull())
+    })
+
     it('keeps the post-merge deploy notice visible after the task moves to done and lets the user dismiss it', async () => {
         let currentTask = makeTask({ column: 'review' })
         const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
         const mergeTaskPullRequest = vi.fn(async () => {
-            currentTask = makeTask({ column: 'done' })
+            currentTask = makeTask({ column: 'done', archivedAt: 500 })
             return {
                 task: currentTask,
                 pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
                 handoff: { ...HANDOFF_V2, decision: 'merged' as const },
-                deploy: { started: false, error: 'Deploy checks paused' }
+                deploy: { started: false, error: 'Deploy checks paused' },
+                autoArchived: true
             }
         })
 
@@ -319,10 +477,11 @@ describe('TaskHandoffBanner', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy())
         fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
 
-        // Task moves out of review to done, collapsing the full handoff banner into the post-merge notice bar.
+        // Task moves out of review to done & archived, collapsing the full handoff banner into the post-merge notice bar.
         await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
         expect(screen.getByTestId('task-handoff-merge-notice')).toBeTruthy()
-        expect(screen.getByText('Merged. Deploy not started: Deploy checks paused')).toBeTruthy()
+        expect(screen.getByText('Merged & archived. Deploy not started: Deploy checks paused')).toBeTruthy()
+        expect(screen.getByTestId('task-handoff-undo-archive')).toBeTruthy()
         expect(getToasts()).toEqual([
             expect.objectContaining({
                 title: 'Merged — deploy not started',
@@ -355,7 +514,8 @@ describe('TaskHandoffBanner', () => {
                 task: currentTask,
                 pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
                 handoff: { ...HANDOFF_V2, decision: 'merged' as const },
-                deploy: null
+                deploy: null,
+                autoArchived: false
             }
         })
         const moveTask = vi.fn(async () => ({ task: { ...currentTask, column: 'done' as const } }))

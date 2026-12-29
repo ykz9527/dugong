@@ -10,6 +10,7 @@ import {
 } from '../../sync/taskOrchestrator'
 import { TaskReviewService, type RunCommand } from '../../sync/taskReview'
 import { TaskWorktreeService } from '../../sync/taskWorktree'
+import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
 import type {
     RemoveWorktreeRequest,
     RemoveWorktreeResponse
@@ -1521,5 +1522,113 @@ describe('task REST mutations broadcast task-updated over SSE', () => {
             namespace: 'default',
             data: null
         })
+    })
+})
+
+describe('handoff one-click auto-close', () => {
+    it('stops the live session, keeps clean worktree intact for background reaper, pauses schedules, and archives on default accept', async () => {
+        const task = reviewableTask()
+        store.tasks.move(task.id, 'default', 'review')
+        store.taskSchedules.upsert({
+            taskId: task.id,
+            namespace: 'default',
+            cron: '0 9 * * *',
+            tz: 'UTC',
+            catchup: false,
+            overlap: 'skip',
+            sessionMode: 'fresh',
+            maxRunMs: 3_600_000,
+            nextRunAt: Date.now() + 60_000
+        })
+
+        const res = await post(`/api/tasks/${task.id}/handoff/accept`)
+        expect(res.status).toBe(200)
+        const body = await res.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+            archiveSkipped?: unknown
+        }
+        expect(body.autoArchived).toBe(true)
+        expect(body.archiveSkipped).toBeUndefined()
+        expect(body.task.column).toBe('done')
+        expect(body.task.archivedAt).not.toBeNull()
+        expect(stopSessionCalls).toEqual([{ machineId: KNOWN_MACHINE, sessionId: 'sess-1' }])
+        expect(probeCalls).toHaveLength(1)
+        // Worktree is never destructively removed during silent auto-archive.
+        expect(removeWorktreeCalls).toHaveLength(0)
+        expect(store.taskSchedules.get(task.id)).toMatchObject({ enabled: false, pausedReason: 'archived' })
+    })
+
+    it('returns archiveSkipped on dirty worktree and lets finish-worktree resume the agent seamlessly', async () => {
+        const task = reviewableTask()
+        store.tasks.move(task.id, 'default', 'review')
+        removeWorktreeImpl = async () => ({ outcome: 'dirty', changedFiles: 2, branch: 'hapi/fix' })
+
+        const acceptRes = await post(`/api/tasks/${task.id}/handoff/accept`)
+        expect(acceptRes.status).toBe(200)
+        const acceptBody = await acceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+            archiveSkipped?: { reason: string; changedFiles: number }
+        }
+        expect(acceptBody.autoArchived).toBe(false)
+        expect(acceptBody.archiveSkipped).toEqual({ reason: 'dirty', changedFiles: 2 })
+        expect(acceptBody.task.column).toBe('done')
+        expect(acceptBody.task.archivedAt).toBeNull()
+        expect(stopSessionCalls).toHaveLength(1)
+
+        // One-click fallback hands the dirty worktree back to the agent to commit/push.
+        const finishRes = await post(`/api/tasks/${task.id}/finish-worktree`, { reason: 'dirty', branch: 'hapi/fix' })
+        expect(finishRes.status).toBe(200)
+        expect(store.tasks.get(task.id)?.column).toBe('running')
+        expect(sentMessages).toHaveLength(1)
+        expect(sentMessages[0].text).toContain('未提交改动')
+    })
+
+    it('skips dirty probe and auto-archives when another unarchived task shares the same worktree', async () => {
+        const task = reviewableTask()
+        store.tasks.move(task.id, 'default', 'review')
+        const sibling = makeTask({ column: 'review', title: 'Sibling in same worktree' })
+        store.tasks.update(sibling.id, 'default', {
+            branch: task.branch,
+            worktreePath: task.worktreePath
+        })
+        removeWorktreeImpl = async () => ({ outcome: 'dirty', changedFiles: 5 })
+
+        const res = await post(`/api/tasks/${task.id}/handoff/accept`)
+        expect(res.status).toBe(200)
+        const body = await res.json() as { autoArchived: boolean; archiveSkipped?: unknown }
+        expect(body.autoArchived).toBe(true)
+        expect(body.archiveSkipped).toBeUndefined()
+        expect(probeCalls).toHaveLength(0)
+        expect(store.tasks.get(task.id)?.archivedAt).not.toBeNull()
+    })
+
+    it('honors autoClose: false on accept and keeps conversation cards unarchived', async () => {
+        const task = reviewableTask()
+        store.tasks.move(task.id, 'default', 'review')
+
+        const optOut = await post(`/api/tasks/${task.id}/handoff/accept`, { autoClose: false })
+        expect(optOut.status).toBe(200)
+        const optOutBody = await optOut.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(optOutBody.autoArchived).toBe(false)
+        expect(optOutBody.task.column).toBe('done')
+        expect(optOutBody.task.archivedAt).toBeNull()
+        expect(stopSessionCalls).toHaveLength(0)
+        expect(probeCalls).toHaveLength(0)
+
+        const conv = makeTask({ column: 'review', spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' } })
+        const convRes = await post(`/api/tasks/${conv.id}/handoff/accept`, { autoClose: true })
+        expect(convRes.status).toBe(200)
+        const convBody = await convRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(convBody.autoArchived).toBe(false)
+        expect(convBody.task.column).toBe('review')
+        expect(convBody.task.archivedAt).toBeNull()
     })
 })

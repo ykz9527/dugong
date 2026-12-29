@@ -218,4 +218,18 @@ describe('lanes', () => {
         expect(badgeForTask(supersededInReview, 'in-review')).toBeNull()
         expect(badgeForTask(supersededMergeable, 'mergeable')).toBeNull()
     })
+
+    it('places plain review cards without handoff or PR into in-review and counts them as needing attention', () => {
+        const plainReview = task({
+            id: 'plain-review',
+            column: 'review',
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        expect(laneForTask(plainReview, 0)).toBe('in-review')
+        expect(noteForTask(plainReview, 'in-review')).toBeNull()
+        expect(badgeForTask(plainReview, 'in-review')).toBeNull()
+        expect(countPilotAttentionTasks([plainReview], () => 0)).toBe(1)
+    })
 })

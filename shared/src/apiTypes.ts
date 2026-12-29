@@ -11,7 +11,7 @@ import {
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
 import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
-import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
+import type { Task, TaskHandoff, TaskPullRequest, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH, normalizeWorkspacePath } from './workspaceUser'
 import { GOAL_LEAD_FLAVORS, TaskGoalGrantLevelSchema } from './taskGoal'
 import type { AuthUserRole } from './auth'
@@ -1632,6 +1632,12 @@ export const SubmitTaskHandoffRequestSchema = z.object({
 })
 export type SubmitTaskHandoffRequest = z.infer<typeof SubmitTaskHandoffRequestSchema>
 
+export const AcceptTaskHandoffRequestSchema = z.object({
+    /** Automatically retire session and archive ordinary completed tasks (defaults to true). */
+    autoClose: z.boolean().optional()
+})
+export type AcceptTaskHandoffRequest = z.infer<typeof AcceptTaskHandoffRequestSchema>
+
 export const RejectTaskHandoffRequestSchema = z.object({
     reason: z.string().trim().min(1).max(4000)
 })
@@ -1639,9 +1645,32 @@ export type RejectTaskHandoffRequest = z.infer<typeof RejectTaskHandoffRequestSc
 
 export const MergeTaskPullRequestSchema = z.object({
     method: z.enum(['squash', 'merge', 'rebase']).optional(),
-    deploy: z.boolean().optional()
+    deploy: z.boolean().optional(),
+    /** Automatically retire session and archive ordinary completed tasks (defaults to true). */
+    autoClose: z.boolean().optional()
 })
 export type MergeTaskPullRequest = z.infer<typeof MergeTaskPullRequestSchema>
+
+export type TaskAutoArchiveSkipped = {
+    reason: 'dirty'
+    changedFiles: number
+}
+
+export type AcceptTaskHandoffResponse = {
+    task: Task
+    handoff: TaskHandoff | null
+    autoArchived: boolean
+    archiveSkipped?: TaskAutoArchiveSkipped
+}
+
+export type MergeTaskPullRequestResponse = {
+    task: Task
+    pullRequest: TaskPullRequest
+    handoff: TaskHandoff | null
+    deploy: { started: boolean; runId?: string; error?: string } | null
+    autoArchived: boolean
+    archiveSkipped?: TaskAutoArchiveSkipped
+}
 
 export type TaskHandoffListResponse = {
     handoffs: TaskHandoff[]
