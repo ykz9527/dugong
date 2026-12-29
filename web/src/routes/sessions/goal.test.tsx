@@ -1,14 +1,42 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { TaskGoal, TaskSummary } from '@hapi/protocol'
+import {
+    TASK_GOAL_DAILY_WAKES,
+    type TaskGoal,
+    type TaskSummary,
+    type UpdateWorkspaceUserPreferencesRequest,
+    type WorkspaceUser,
+    type WorkspaceUserPreferences
+} from '@hapi/protocol'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 
 const state = vi.hoisted(() => ({
     goalId: 'goal-1',
     goals: [] as TaskGoal[],
-    tasks: [] as TaskSummary[]
+    tasks: [] as TaskSummary[],
+    activeUser: {
+        id: 'user-1',
+        namespace: 'default',
+        name: 'Owner',
+        paths: ['/home/dev/repo'],
+        pilot: true,
+        createdAt: 1000,
+        updatedAt: 1000
+    } as WorkspaceUser | null,
+    preferences: {} as WorkspaceUserPreferences | null
+}))
+
+const apiMocks = vi.hoisted(() => ({
+    taskGoalAction: vi.fn(async () => ({})),
+    answerTaskGoalAsk: vi.fn(async () => ({})),
+    updateWorkspaceUserPreferences: vi.fn(async (id: string, patch: UpdateWorkspaceUserPreferencesRequest) => ({
+        workspaceUserId: id,
+        preferences: { ...(state.preferences ?? {}), ...patch },
+        updatedAt: 2000
+    }))
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -34,12 +62,22 @@ vi.mock('@/hooks/queries/useTasks', () => ({
     })
 }))
 
+vi.mock('@/hooks/queries/useWorkspaceUsers', () => ({
+    useActiveWorkspaceUser: () => ({
+        activeId: state.activeUser?.id ?? null,
+        activeUser: state.activeUser,
+        workspaceUsers: state.activeUser ? [state.activeUser] : [],
+        isLoading: false
+    }),
+    useWorkspaceUserPreferences: () => ({
+        preferences: state.preferences,
+        isLoading: false
+    })
+}))
+
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: {
-            taskGoalAction: vi.fn(async () => ({})),
-            answerTaskGoalAsk: vi.fn(async () => ({}))
-        }
+        api: apiMocks
     })
 }))
 
@@ -57,13 +95,13 @@ function makeGoal(overrides: Partial<TaskGoal> = {}): TaskGoal {
         namespace: 'default',
         workspaceUserId: 'user-1',
         title: '做出满意的 PPT',
-        status: 'review',
+        status: 'active',
         pauseReason: null,
         machineId: 'machine-1',
-        workdir: '/home/fdse/ytest/pppt',
-        isolation: 'simple',
+        workdir: '/home/dev/demo-project',
+        isolation: 'worktree',
         brief: {
-            goal: '交付 4 页精华版原生可编辑 PPTX 与两支自动播放短片',
+            goal: '交付 4 页精华版可编辑幻灯片与两支短片',
             accept: '1. 四页内容完整\n2. 视频自动播放',
             dont: '不要改动源文件'
         },
@@ -91,7 +129,7 @@ function makeLeadTask(): TaskSummary {
         pullRequest: null,
         spawn: {
             flavor: 'agy',
-            model: 'gemini-4-neon-xhigh'
+            model: 'lead-model-v1'
         },
         currentSessionId: 'session-lead'
     } as unknown as TaskSummary
@@ -101,68 +139,285 @@ function renderGoalPage() {
     const queryClient = new QueryClient({
         defaultOptions: { queries: { retry: false } }
     })
-    return render(
+    const ui = () => (
         <QueryClientProvider client={queryClient}>
             <I18nProvider>
                 <GoalPage />
             </I18nProvider>
         </QueryClientProvider>
     )
+    const rendered = render(ui())
+    return {
+        ...rendered,
+        queryClient,
+        rerenderPage: () => rendered.rerender(ui())
+    }
 }
 
-describe('GoalPage collapsible header strip', () => {
+describe('GoalPage calm layout, smart strip, and cross-device grant memory', () => {
     beforeEach(() => {
         window.sessionStorage.clear()
         state.goalId = 'goal-1'
         state.tasks = [makeLeadTask()]
+        state.activeUser = {
+            id: 'user-1',
+            namespace: 'default',
+            name: 'Owner',
+            paths: ['/home/dev/demo-project'],
+            pilot: true,
+            createdAt: 1000,
+            updatedAt: 1000
+        }
+        state.preferences = {}
+        apiMocks.taskGoalAction.mockReset()
+        apiMocks.taskGoalAction.mockResolvedValue({})
+        apiMocks.answerTaskGoalAsk.mockReset()
+        apiMocks.answerTaskGoalAsk.mockResolvedValue({})
+        apiMocks.updateWorkspaceUserPreferences.mockReset()
+        apiMocks.updateWorkspaceUserPreferences.mockImplementation(async (id, patch) => ({
+            workspaceUserId: id,
+            preferences: { ...(state.preferences ?? {}), ...patch },
+            updatedAt: 2000
+        }))
     })
 
     afterEach(() => {
         cleanup()
     })
 
-    it('defaults to collapsed in review status so chat stays unobstructed, with quick Finish and expand toggle', () => {
-        state.goals = [makeGoal({ status: 'review' })]
+    it('keeps active goals collapsed with a calm subtitle and hides orchestrator meters by default', () => {
+        state.goals = [makeGoal({ status: 'active', isolation: 'simple', taskIds: ['task-1', 'task-2'], cardBudget: 12, wakesToday: 5 })]
         renderGoalPage()
 
         expect(screen.queryByTestId('goal-strip')).toBeNull()
+        const subtitle = screen.getByTestId('goal-header-subtitle')
+        expect(subtitle.textContent).toContain('demo-project')
+        expect(subtitle.textContent).not.toMatch(/2\/12/)
+        expect(subtitle.textContent).not.toMatch(/Direct dir|目录直跑/)
+        expect(subtitle.textContent).not.toContain('lead-model-v1')
+        expect(screen.queryByTestId('goal-limit-alert')).toBeNull()
+
         const toggle = screen.getByTestId('goal-strip-toggle')
         expect(toggle.getAttribute('aria-expanded')).toBe('false')
 
-        // Clicking expand reveals the full strip
+        // Expanding reveals cards/actions without persistent budget/wakes meters or grant select
         fireEvent.click(toggle)
-        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+        const strip = screen.getByTestId('goal-strip')
         expect(toggle.getAttribute('aria-expanded')).toBe('true')
         expect(window.sessionStorage.getItem('dugong.goalStripCollapsed.goal-1')).toBe('0')
+        expect(strip.textContent).not.toMatch(/Cards 2\/12|卡 2\/12/)
+        expect(strip.textContent).not.toMatch(/Wakes today|今天唤醒/)
+        expect(screen.queryByTestId('goal-details')).toBeNull()
+        expect(screen.queryByTestId('goal-details-grant-select')).toBeNull()
 
-        // Clicking collapse hides it again and persists choice
+        // Collapsing persists user choice
         fireEvent.click(toggle)
         expect(screen.queryByTestId('goal-strip')).toBeNull()
         expect(window.sessionStorage.getItem('dugong.goalStripCollapsed.goal-1')).toBe('1')
     })
 
-    it('opens the finish confirmation panel when clicking Finish from the collapsed review header', () => {
+    it('auto-expands on review/paused/asks states and supports quick Finish when review is manually collapsed', () => {
         state.goals = [makeGoal({ status: 'review' })]
         renderGoalPage()
 
+        // Review needs owner acceptance, so it auto-expands
+        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+        const toggle = screen.getByTestId('goal-strip-toggle')
+        expect(toggle.getAttribute('aria-expanded')).toBe('true')
+
+        // Manual collapse still shows quick Finish in header, which opens the finish panel
+        fireEvent.click(toggle)
         expect(screen.queryByTestId('goal-strip')).toBeNull()
-        const finishButtons = screen.getAllByRole('button', { name: /Finish goal|完成目标/ })
-        fireEvent.click(finishButtons[0])
+        const finishButton = screen.getByRole('button', { name: /Finish goal|完成目标/ })
+        fireEvent.click(finishButton)
 
         expect(screen.getByTestId('goal-strip')).toBeTruthy()
         expect(screen.getByTestId('goal-finish')).toBeTruthy()
     })
 
-    it('defaults to expanded when the brief waits for confirmation and allows manual collapse', () => {
-        state.goals = [makeGoal({ status: 'aligning', briefConfirmedAt: null })]
-        renderGoalPage()
+    it('auto-expands when transitioning from active into an attention state even after prior manual collapse', () => {
+        state.goals = [makeGoal({ status: 'active' })]
+        const { rerenderPage } = renderGoalPage()
 
-        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+        // Manually expand then collapse during active execution
         const toggle = screen.getByTestId('goal-strip-toggle')
-        expect(toggle.getAttribute('aria-expanded')).toBe('true')
-
+        fireEvent.click(toggle)
         fireEvent.click(toggle)
         expect(screen.queryByTestId('goal-strip')).toBeNull()
+
+        // An ask arrives -> automatically expands
+        state.goals = [makeGoal({
+            status: 'active',
+            asks: [{
+                id: 'ask-1',
+                kind: 'merge',
+                title: 'Merge PR #42',
+                detail: 'CI passed',
+                taskId: 'task-1',
+                runId: null,
+                createdAt: 1500
+            }]
+        })]
+        rerenderPage()
+        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+
+        // Once asks clear, falls back to collapsed automatically
+        state.goals = [makeGoal({ status: 'active', asks: [] })]
+        rerenderPage()
+        expect(screen.queryByTestId('goal-strip')).toBeNull()
+    })
+
+    it('surfaces limit warning and Allow more button when card budget or daily wakes approach limits', async () => {
+        const elevenCards = Array.from({ length: 11 }, (_, i) => `task-${i + 1}`)
+        state.goals = [makeGoal({
+            status: 'active',
+            taskIds: elevenCards,
+            cardBudget: 12,
+            wakesToday: TASK_GOAL_DAILY_WAKES - 5
+        })]
+        renderGoalPage()
+
+        // Visible immediately even while active strip is collapsed
+        expect(screen.queryByTestId('goal-strip')).toBeNull()
+        const alert = screen.getByTestId('goal-limit-alert')
+        expect(alert.textContent).toContain('11/12')
+        expect(alert.textContent).toContain(`${TASK_GOAL_DAILY_WAKES - 5}/${TASK_GOAL_DAILY_WAKES}`)
+
+        const addMore = screen.getByRole('button', { name: /Allow 12 more|再给 12 张/ })
+        fireEvent.click(addMore)
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledWith('goal-1', 'budget', undefined)
+        })
+    })
+
+    it('reveals full orchestration metrics, isolation, lead model, and grant selector when details are expanded', async () => {
+        state.goals = [makeGoal({
+            status: 'active',
+            isolation: 'simple',
+            grantLevel: 2,
+            taskIds: ['task-1', 'task-2'],
+            cardBudget: 12,
+            wakesToday: 7
+        })]
+        const { queryClient } = renderGoalPage()
+
+        fireEvent.click(screen.getByTestId('goal-strip-toggle'))
+        const detailsToggle = screen.getByTestId('goal-details-toggle')
+        expect(detailsToggle.getAttribute('aria-expanded')).toBe('false')
+        expect(screen.queryByTestId('goal-details')).toBeNull()
+
+        fireEvent.click(detailsToggle)
+        expect(detailsToggle.getAttribute('aria-expanded')).toBe('true')
+        const details = screen.getByTestId('goal-details')
+        expect(details.textContent).toMatch(/2\/12/)
+        expect(details.textContent).toMatch(new RegExp(`7/${TASK_GOAL_DAILY_WAKES}`))
+        expect(details.textContent).toMatch(/Direct dir|目录直跑/)
+        expect(details.textContent).toContain('lead-model-v1')
+
+        const grantSelect = screen.getByTestId('goal-details-grant-select') as HTMLSelectElement
+        expect(grantSelect.value).toBe('2')
+        fireEvent.change(grantSelect, { target: { value: '3' } })
+
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledWith('goal-1', 'grant', { grantLevel: 3 })
+            expect(apiMocks.updateWorkspaceUserPreferences).toHaveBeenCalledWith('user-1', { defaultGoalGrantLevel: 3 })
+        })
+        await waitFor(() => {
+            const cached = queryClient.getQueryData<{ preferences: WorkspaceUserPreferences }>(
+                queryKeys.workspaceUserPreferences('user-1')
+            )
+            expect(cached?.preferences.defaultGoalGrantLevel).toBe(3)
+        })
+    })
+
+    it('shows compact remembered grant in brief confirmation, expands radio picker on Change, saves preference and auto-collapses on confirm', async () => {
+        state.preferences = { defaultGoalGrantLevel: 3 }
+        state.goals = [makeGoal({ status: 'aligning', isolation: 'worktree', briefConfirmedAt: null })]
+        const { queryClient } = renderGoalPage()
+
+        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+        const summary = screen.getByTestId('goal-grant-summary')
+        expect(summary.textContent).toMatch(/May merge and deploy|能合并和部署/)
+        // Radio picker is collapsed by default
+        expect(screen.queryByTestId('goal-grant-picker')).toBeNull()
+
+        // Clicking Change reveals the 3-option radio group and description
+        fireEvent.click(screen.getByTestId('goal-grant-edit'))
+        expect(screen.getByTestId('goal-grant-picker')).toBeTruthy()
+        const radios = screen.getAllByRole('radio')
+        expect(radios).toHaveLength(3)
+        expect(radios[2].getAttribute('aria-checked')).toBe('true')
+
+        // Picking level 2 updates summary and persists cross-device preference
+        fireEvent.click(radios[1])
+        expect(summary.textContent).toMatch(/May merge|能合并/)
+        await waitFor(() => {
+            expect(apiMocks.updateWorkspaceUserPreferences).toHaveBeenCalledWith('user-1', { defaultGoalGrantLevel: 2 })
+        })
+
+        // Confirming brief submits selected grant, writes preference + cache, and auto-collapses strip
+        fireEvent.click(screen.getByRole('button', { name: /Confirm brief|确认说明/ }))
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledWith('goal-1', 'confirm', { grantLevel: 2 })
+            expect(screen.queryByTestId('goal-strip')).toBeNull()
+        })
+        await waitFor(() => {
+            const cached = queryClient.getQueryData<{ preferences: WorkspaceUserPreferences }>(
+                queryKeys.workspaceUserPreferences('user-1')
+            )
+            expect(cached?.preferences.defaultGoalGrantLevel).toBe(2)
+        })
+    })
+
+    it('keeps strip expanded after confirm if the user manually expanded it, and defaults simple isolation to level 1', async () => {
+        state.preferences = { defaultGoalGrantLevel: 3 }
+        state.goals = [makeGoal({ status: 'aligning', isolation: 'simple', briefConfirmedAt: null })]
+        renderGoalPage()
+
+        // Simple non-Git goal defaults to level 1 even when remembered preference is 3
+        const summary = screen.getByTestId('goal-grant-summary')
+        expect(summary.textContent).toMatch(/Cards only|只开卡/)
+
+        // User explicitly collapses then manually expands
+        const toggle = screen.getByTestId('goal-strip-toggle')
+        fireEvent.click(toggle)
+        expect(screen.queryByTestId('goal-strip')).toBeNull()
+        fireEvent.click(toggle)
+        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+
+        // Explicit grant change is respected even in simple mode
+        fireEvent.click(screen.getByTestId('goal-grant-edit'))
+        fireEvent.click(screen.getAllByRole('radio')[1])
+        expect(screen.getByTestId('goal-grant-summary').textContent).toMatch(/May merge|能合并/)
+
+        fireEvent.click(screen.getByRole('button', { name: /Confirm brief|确认说明/ }))
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledWith('goal-1', 'confirm', { grantLevel: 2 })
+        })
+        // Remains expanded because the user manually clicked Expand
+        expect(screen.getByTestId('goal-strip')).toBeTruthy()
+    })
+
+    it('adopts asynchronously loaded defaultGoalGrantLevel unless the user already changed it', () => {
+        state.preferences = null
+        state.goals = [makeGoal({ status: 'aligning', isolation: 'worktree', briefConfirmedAt: null })]
+        const { rerenderPage } = renderGoalPage()
+
+        expect(screen.getByTestId('goal-grant-summary').textContent).toMatch(/May merge|能合并/)
+
+        // Preferences finish loading before any user edit -> adopts remembered level 3
+        state.preferences = { defaultGoalGrantLevel: 3 }
+        rerenderPage()
+        expect(screen.getByTestId('goal-grant-summary').textContent).toMatch(/May merge and deploy|能合并和部署/)
+
+        // User explicitly changes to level 1 -> later preference updates do not overwrite user choice
+        fireEvent.click(screen.getByTestId('goal-grant-edit'))
+        fireEvent.click(screen.getAllByRole('radio')[0])
+        expect(screen.getByTestId('goal-grant-summary').textContent).toMatch(/Cards only|只开卡/)
+
+        state.preferences = { defaultGoalGrantLevel: 2 }
+        rerenderPage()
+        expect(screen.getByTestId('goal-grant-summary').textContent).toMatch(/Cards only|只开卡/)
     })
 
     it('renders done goal child cards as Done rather than Running even with stale lastRunStatus', () => {
@@ -176,7 +431,7 @@ describe('GoalPage collapsible header strip', () => {
                 lastRunStatus: 'running',
                 archivedAt: null,
                 pullRequest: null,
-                spawn: { flavor: 'claude' },
+                spawn: { flavor: 'agy' },
                 currentSessionId: 'session-done'
             } as unknown as TaskSummary
         ]

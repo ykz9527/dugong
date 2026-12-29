@@ -13,7 +13,7 @@ import { AgentFlavorSchema } from './modes'
 import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
 import type { Task, TaskHandoff, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH, normalizeWorkspacePath } from './workspaceUser'
-import { GOAL_LEAD_FLAVORS } from './taskGoal'
+import { GOAL_LEAD_FLAVORS, TaskGoalGrantLevelSchema } from './taskGoal'
 import type { AuthUserRole } from './auth'
 import type { WorkspaceUser } from './workspaceUser'
 import type {
@@ -1724,6 +1724,7 @@ export const WorkspaceUserPreferencesSchema = z.object({
     lastFlavor: AgentFlavorSchema.optional(),
     lastGoalFlavor: z.enum(GOAL_LEAD_FLAVORS).optional(),
     lastGoalModel: z.string().trim().min(1).max(200).optional(),
+    defaultGoalGrantLevel: TaskGoalGrantLevelSchema.optional(),
     /** Reserved extension slots for subsequent cross-device sync batches. */
     consoleChartsHidden: z.boolean().optional(),
     acknowledgedFues: z.array(z.string().trim().min(1).max(120)).max(200).optional()
