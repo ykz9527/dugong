@@ -2248,6 +2248,8 @@ export default {
   'sessions.finished.show': '显示',
   'sessions.finished.hide': '隐藏',
   'sidebar.title': '任务',
+  'sidebar.footer.more': '更多操作',
+  'sidebar.footer.browseFiles': '浏览文件',
   'sidebar.starOnGithub': '去 GitHub 点星',
   'sidebar.starInvite.label': '已经用了一周多',
   'sidebar.starInvite.body': '用得顺手的话，去 GitHub 点个星',

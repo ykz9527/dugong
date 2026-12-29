@@ -351,7 +351,11 @@ describe('dugong 2.0 lanes', () => {
 
         const mergeableRow = await findRow('Green PR ready')
         const mergeableMeta = within(mergeableRow).getByTestId('task-row-meta')
-        expect(within(mergeableMeta).getByTestId('task-row-mergeable-tag')).toHaveTextContent('Mergeable')
+        const mergeableTag = within(mergeableMeta).getByTestId('task-row-mergeable-tag')
+        expect(mergeableTag).toHaveTextContent('Mergeable')
+        expect(mergeableTag.className).not.toContain('badge-success')
+        expect(mergeableTag.className).toContain('border-[var(--app-fg)]')
+        expect(mergeableTag.className).toContain('text-[var(--app-fg)]')
         expect(within(mergeableMeta).getByText('2 evidence')).toBeTruthy()
         expect(within(mergeableMeta).getByText('CI passed · reviewed')).toBeTruthy()
 
@@ -366,6 +370,43 @@ describe('dugong 2.0 lanes', () => {
         fireEvent.click(doneToggle)
         expect(doneToggle).toHaveAttribute('aria-expanded', 'true')
         expect(screen.getByText('Shipped fix')).toBeTruthy()
+    })
+
+    it('uses monochrome border-current styling on selected mergeable tags without green classes', async () => {
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
+        const api = makeApi([
+            makeTask({
+                id: 'mergeable-selected',
+                column: 'review',
+                title: 'Ready PR selected',
+                workdir: '/workspace/demo',
+                currentSessionId: 's-mergeable',
+                spawn: { flavor: defaultFlavor },
+                pullRequest: {
+                    url: 'https://github.com/a/b/pull/43',
+                    number: 43,
+                    state: 'open',
+                    title: 'Ready PR',
+                    headBranch: 'feat/ready',
+                    baseBranch: 'main',
+                    isDraft: false,
+                    mergeable: true,
+                    checks: 'passing',
+                    checkedAt: 10,
+                    mergeState: 'clean'
+                },
+                autoReviewSummary: { headSha: 'def', outcome: 'ok', majors: 0, minors: 0, pending: false },
+                handoffSummary: { version: 1, evidenceCount: 3, questionCount: 0, decision: 'accepted' }
+            })
+        ])
+
+        renderSwitcher(api, 's-mergeable')
+
+        const selectedRow = await findRow('Ready PR selected')
+        const mergeableTag = within(selectedRow).getByTestId('task-row-mergeable-tag')
+        expect(mergeableTag.className).not.toContain('badge-success')
+        expect(mergeableTag.className).toContain('border-current')
+        expect(mergeableTag.className).toContain('opacity-90')
     })
 
     it('renders progress on a second line and hides inline column select in pilot lanes', async () => {

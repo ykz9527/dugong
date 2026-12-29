@@ -1,5 +1,7 @@
-import type { ReactNode } from 'react'
-import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import type { ApiClient } from '@/api/client'
+import { GitHubStarMenuItem } from '@/components/GitHubStar'
+import { MoreHorizontalIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
 
 /**
@@ -105,20 +107,49 @@ function SidebarFolderIcon(props: { className?: string }) {
 }
 
 /**
- * Restrained bottom utility strip of the sidebar: houses Settings and compact
- * secondary tools (workspace file browser when enabled, problem feedback) so
- * the top bar stays focused on the 3 core workflow actions.
+ * Restrained bottom utility strip of the sidebar: houses Settings on the left
+ * and a compact `⋯` overflow menu on the right for infrequent actions
+ * (workspace file browser when enabled, and GitHub Star).
  */
 export function SidebarFooter(props: {
+    api?: ApiClient | null
     accountName?: string | null
     canBrowse: boolean
     onOpenSettings: () => void
     onOpenBrowse: () => void
-    onOpenBugReport: () => void
 }) {
     const { t } = useTranslation()
+    const [menuOpen, setMenuOpen] = useState(false)
+    const menuId = useId()
+    const menuContainerRef = useRef<HTMLDivElement>(null)
+    const moreButtonRef = useRef<HTMLButtonElement>(null)
     const settingsLabel = t('settings.title')
     const settingsTitle = props.accountName ? `${settingsLabel} · ${props.accountName}` : settingsLabel
+    const moreLabel = t('sidebar.footer.more')
+
+    useEffect(() => {
+        if (!menuOpen) return
+        const handleOutsidePress = (event: Event) => {
+            const target = event.target as Node | null
+            if (target && menuContainerRef.current?.contains(target)) return
+            setMenuOpen(false)
+        }
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            setMenuOpen(false)
+            moreButtonRef.current?.focus()
+        }
+        document.addEventListener('pointerdown', handleOutsidePress, true)
+        document.addEventListener('mousedown', handleOutsidePress, true)
+        document.addEventListener('keydown', handleKeyDown, true)
+        return () => {
+            document.removeEventListener('pointerdown', handleOutsidePress, true)
+            document.removeEventListener('mousedown', handleOutsidePress, true)
+            document.removeEventListener('keydown', handleKeyDown, true)
+        }
+    }, [menuOpen])
 
     return (
         <div
@@ -142,27 +173,55 @@ export function SidebarFooter(props: {
                         </span>
                     ) : null}
                 </button>
-                <div className="flex shrink-0 items-center gap-1">
-                    {props.canBrowse ? (
-                        <button
-                            type="button"
-                            onClick={props.onOpenBrowse}
-                            title={t('browse.nav')}
-                            aria-label={t('browse.nav')}
-                            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] split:h-8 split:w-8"
-                        >
-                            <SidebarFolderIcon className="h-4 w-4" />
-                        </button>
-                    ) : null}
+                <div ref={menuContainerRef} className="relative shrink-0">
                     <button
+                        ref={moreButtonRef}
                         type="button"
-                        onClick={props.onOpenBugReport}
-                        title={t('bugReport.title')}
-                        aria-label={t('bugReport.title')}
-                        className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] split:h-8 split:w-8"
+                        data-testid="sidebar-footer-more"
+                        onClick={() => setMenuOpen((open) => !open)}
+                        title={moreLabel}
+                        aria-label={moreLabel}
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        aria-controls={menuOpen ? menuId : undefined}
+                        className={`flex h-9 w-9 items-center justify-center rounded-full transition-colors split:h-8 split:w-8 ${
+                            menuOpen
+                                ? 'bg-[var(--app-subtle-bg)] text-[var(--app-fg)]'
+                                : 'text-[var(--app-hint)] hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+                        }`}
                     >
-                        <BugReportIcon className="h-4 w-4" />
+                        <MoreHorizontalIcon className="h-4 w-4" />
                     </button>
+                    {menuOpen ? (
+                        <div
+                            id={menuId}
+                            role="menu"
+                            data-testid="sidebar-footer-menu"
+                            data-state="open"
+                            aria-label={moreLabel}
+                            className="pw-pop absolute bottom-[calc(100%+6px)] right-0 z-50 flex min-w-[188px] max-w-[calc(100vw-24px)] flex-col rounded-none border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
+                        >
+                            {props.canBrowse ? (
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    data-testid="sidebar-footer-browse"
+                                    onClick={() => {
+                                        setMenuOpen(false)
+                                        props.onOpenBrowse()
+                                    }}
+                                    className="pw-row-fill flex w-full cursor-pointer items-center gap-2 whitespace-nowrap px-3 py-2 text-left text-[13px] text-[var(--app-fg)] focus:bg-[var(--app-subtle-bg)] focus:outline-none"
+                                >
+                                    <SidebarFolderIcon className="h-4 w-4 shrink-0 text-[var(--app-hint)]" />
+                                    <span className="min-w-0 flex-1 truncate">{t('sidebar.footer.browseFiles')}</span>
+                                </button>
+                            ) : null}
+                            <GitHubStarMenuItem
+                                api={props.api ?? null}
+                                onSelect={() => setMenuOpen(false)}
+                            />
+                        </div>
+                    ) : null}
                 </div>
             </div>
         </div>

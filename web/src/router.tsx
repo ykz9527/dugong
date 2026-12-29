@@ -298,6 +298,9 @@ function SessionsPage() {
     )
     const sidebarActions = (
         <div className="pw-sidebar-actions ml-auto flex shrink-0 items-center gap-1">
+            {/* The phone's list has the floating button instead. */}
+            {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
+            {bugReportButton}
             <button
                 type="button"
                 onClick={() => {
@@ -318,8 +321,6 @@ function SessionsPage() {
                     </span>
                 ) : null}
             </button>
-            {/* The phone's list has the floating button instead. */}
-            {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
             {newTaskButton}
         </div>
     )
@@ -372,11 +373,11 @@ function SessionsPage() {
                         }}
                     />
                     <SidebarFooter
+                        api={api}
                         accountName={authUser?.name ?? activeUser?.name ?? null}
                         canBrowse={canBrowse}
                         onOpenSettings={() => { void navigate({ to: '/settings' }) }}
                         onOpenBrowse={() => { void navigate({ to: '/browse' }) }}
-                        onOpenBugReport={() => { openBugReport({ sessionId: focusedSessionId }) }}
                     />
                 </div>
             </div>

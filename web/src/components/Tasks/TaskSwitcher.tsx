@@ -541,7 +541,7 @@ function TaskSwitcherRow(props: {
                             className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
                                 props.selected
                                     ? 'border-current opacity-90'
-                                    : 'border-[var(--app-badge-success-border)] bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+                                    : 'border-[var(--app-fg)] text-[var(--app-fg)]'
                             }`}
                         >
                             {t('lanes.badge.mergeable')}

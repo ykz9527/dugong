@@ -2244,6 +2244,8 @@ export default {
   'sessions.finished.show': 'Show',
   'sessions.finished.hide': 'Hide',
   'sidebar.title': 'Tasks',
+  'sidebar.footer.more': 'More actions',
+  'sidebar.footer.browseFiles': 'Browse files',
   'sidebar.starOnGithub': 'Star on GitHub',
   'sidebar.starInvite.label': 'Over a week with dugong',
   'sidebar.starInvite.body': 'If it works for you, star it on GitHub',
