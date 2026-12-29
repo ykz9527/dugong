@@ -398,6 +398,8 @@ export const TaskSchema = z.object({
     /** Derived summaries for dugong 2.0 pilot cards (computed on read, not stored on `tasks`). */
     autoReviewSummary: TaskAutoReviewSummarySchema.nullable().optional(),
     handoffSummary: TaskHandoffSummarySchema.nullable().optional(),
+    /** Derived flag set when this task is the lead conversation of a goal (computed on read). */
+    isGoalLead: z.boolean().optional(),
     archivedAt: z.number().nullable(),
     createdAt: z.number(),
     updatedAt: z.number(),

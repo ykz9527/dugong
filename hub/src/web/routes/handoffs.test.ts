@@ -1054,4 +1054,123 @@ describe('task handoffs end-to-end routes', () => {
         expect(convAcceptBody.task.archivedAt).toBeNull()
         expect(h.retiredTasks).not.toContain(convTask.id)
     })
+
+    it('rejects ordinary handoff accept/reject/merge on a goal lead task and hydrates isGoalLead', async () => {
+        const h = buildHarness({ deployRepoMatch: false })
+        const user = h.store.workspaceUsers.list('default').find((u) => u.name === 'kzz')!
+        const { task: leadTask } = h.createTaskWithSession('/home/user/dugong', 'sess-goal-lead')
+        const goal = h.store.taskGoals.create({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            title: 'Ship goal safely',
+            machineId: 'm-1',
+            workdir: '/home/user/dugong',
+            isolation: 'simple',
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+            leadTaskId: leadTask.id
+        })
+        const { task: ordinaryTask } = h.createTaskWithSession('/home/user/dugong', 'sess-ordinary')
+
+        // Task list & detail hydrate `isGoalLead: true` only for goal lead cards.
+        const listRes = await h.apiApp.request('/tasks')
+        expect(listRes.status).toBe(200)
+        const listBody = await listRes.json() as { tasks: Array<{ id: string; isGoalLead?: boolean }> }
+        expect(listBody.tasks.find((item) => item.id === leadTask.id)?.isGoalLead).toBe(true)
+        expect(listBody.tasks.find((item) => item.id === ordinaryTask.id)?.isGoalLead).toBeUndefined()
+
+        const detailRes = await h.apiApp.request(`/tasks/${leadTask.id}`)
+        expect(detailRes.status).toBe(200)
+        const detailBody = await detailRes.json() as { task: { isGoalLead?: boolean } }
+        expect(detailBody.task.isGoalLead).toBe(true)
+
+        // POST /handoff/accept refuses goal lead with 409 and never moves, stops, or archives it.
+        const acceptRes = await h.apiApp.request(`/tasks/${leadTask.id}/handoff/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoClose: true })
+        })
+        expect(acceptRes.status).toBe(409)
+        expect(await acceptRes.json()).toMatchObject({ code: 'goal_lead_task', goalId: goal.id })
+        expect(h.store.tasks.get(leadTask.id)?.column).toBe('review')
+        expect(h.store.tasks.get(leadTask.id)?.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(leadTask.id)
+
+        // POST /handoff/reject refuses goal lead with 409 without sending feedback or mutating column.
+        const rejectRes = await h.apiApp.request(`/tasks/${leadTask.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: 'Do not treat lead as ordinary card' })
+        })
+        expect(rejectRes.status).toBe(409)
+        expect(await rejectRes.json()).toMatchObject({ code: 'goal_lead_task', goalId: goal.id })
+        expect(h.sentMessages).toHaveLength(0)
+        expect(h.store.tasks.get(leadTask.id)?.column).toBe('review')
+        expect(h.store.tasks.get(leadTask.id)?.archivedAt).toBeNull()
+
+        // POST /handoff/merge also refuses goal lead with 409.
+        const mergeRes = await h.apiApp.request(`/tasks/${leadTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(mergeRes.status).toBe(409)
+        expect(await mergeRes.json()).toMatchObject({ code: 'goal_lead_task', goalId: goal.id })
+        expect(h.store.tasks.get(leadTask.id)?.archivedAt).toBeNull()
+    })
+
+    it('keeps a task with an unmerged open PR in review and unarchived on /handoff/accept even when autoClose is true', async () => {
+        const h = buildHarness({ deployRepoMatch: false })
+        const { task: pendingPrTask } = h.createTaskWithSession('/home/user/dugong', 'sess-open-pr-pending', {
+            url: 'https://github.com/ykz9527/dugong/pull/150',
+            number: 150,
+            state: 'open',
+            title: 'CI still running',
+            headBranch: 'feat/pr-150',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'pending',
+            mergeState: 'clean',
+            checkedAt: 1,
+            headSha: 'dddd444'
+        }, { worktreePath: '/home/user/dugong-wt-150' })
+        const v1 = h.store.taskHandoffs.create({ taskId: pendingPrTask.id, changes: ['v1'], checks: [], evidence: [] })
+
+        // Even with default/explicit autoClose: true, accepting while PR is open must NOT move to done, retire session, or archive.
+        const acceptRes = await h.apiApp.request(`/tasks/${pendingPrTask.id}/handoff/accept`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ autoClose: true })
+        })
+        expect(acceptRes.status).toBe(200)
+        const acceptBody = await acceptRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            handoff: { decision: string | null } | null
+            autoArchived: boolean
+        }
+        expect(acceptBody.autoArchived).toBe(false)
+        expect(acceptBody.task.column).toBe('review')
+        expect(acceptBody.task.archivedAt).toBeNull()
+        expect(acceptBody.handoff?.decision).toBe('accepted')
+        expect(h.store.tasks.get(pendingPrTask.id)?.column).toBe('review')
+        expect(h.store.tasks.get(pendingPrTask.id)?.archivedAt).toBeNull()
+        expect(h.retiredTasks).not.toContain(pendingPrTask.id)
+
+        // Once the PR is merged via /handoff/merge, handoff upgrades to merged and the card moves to done & auto-archives.
+        const mergeRes = await h.apiApp.request(`/tasks/${pendingPrTask.id}/handoff/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ method: 'squash', deploy: false })
+        })
+        expect(mergeRes.status).toBe(200)
+        const mergeBody = await mergeRes.json() as {
+            task: { column: string; archivedAt: number | null }
+            autoArchived: boolean
+        }
+        expect(mergeBody.autoArchived).toBe(true)
+        expect(mergeBody.task.column).toBe('done')
+        expect(mergeBody.task.archivedAt).not.toBeNull()
+        expect(h.store.taskHandoffs.get(v1.id)?.decision).toBe('merged')
+        expect(h.retiredTasks).toContain(pendingPrTask.id)
+    })
 })

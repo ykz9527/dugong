@@ -326,7 +326,8 @@ export class TaskWorktreeReaper {
                     })
                 }
                 let latest = this.deps.store.tasks.update(target.id, target.namespace, { worktreePath: null }) ?? target
-                if (shouldArchive && latest.column === 'done' && latest.archivedAt === null) {
+                if (shouldArchive && latest.column === 'done' && latest.archivedAt === null
+                    && this.deps.store.taskGoals.getByLeadTask(latest.id) === null) {
                     if (this.deps.store.taskSchedules.get(latest.id, latest.namespace)?.enabled) {
                         this.deps.store.taskSchedules.pause(latest.id, 'archived')
                     }

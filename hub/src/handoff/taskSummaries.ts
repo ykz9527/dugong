@@ -6,6 +6,7 @@ import type { SyncEvent } from '../sync/syncEngine'
 export type TaskSummaryExtra = {
     autoReviewSummary?: TaskAutoReviewSummary | null
     handoffSummary?: TaskHandoffSummary | null
+    isGoalLead?: boolean
 }
 
 export function computeAutoReviewSummary(
@@ -24,7 +25,7 @@ export function computeAutoReviewSummary(
     }
 }
 
-/** Batch-load derived 2.0 summaries for a list of tasks in two indexed queries (no N+1). */
+/** Batch-load derived 2.0 summaries for a list of tasks in indexed queries (no N+1). */
 export function hydrateTasksWithSummaries<T extends Pick<Task, 'id'>>(
     store: Store,
     tasks: readonly T[],
@@ -34,17 +35,20 @@ export function hydrateTasksWithSummaries<T extends Pick<Task, 'id'>>(
     const ids = tasks.map((task) => task.id)
     const reviews = store.taskAutoReviews.latestByTaskIds(ids)
     const handoffs = store.taskHandoffs.latestSummaryByTaskIds(ids)
+    const leadIds = store.taskGoals.leadTaskIds(ids)
     return tasks.map((task) => {
         const autoReviewSummary = computeAutoReviewSummary(
             reviews.get(task.id) ?? null,
             isReviewing?.(task.id) === true
         )
         const handoffSummary = handoffs.get(task.id) ?? null
-        if (!autoReviewSummary && !handoffSummary) return task
+        const isGoalLead = leadIds.has(task.id)
+        if (!autoReviewSummary && !handoffSummary && !isGoalLead) return task
         return {
             ...task,
             ...(autoReviewSummary ? { autoReviewSummary } : {}),
-            ...(handoffSummary ? { handoffSummary } : {})
+            ...(handoffSummary ? { handoffSummary } : {}),
+            ...(isGoalLead ? { isGoalLead: true } : {})
         }
     })
 }
@@ -58,11 +62,13 @@ export function hydrateSingleTask(
     const latestHandoff = store.taskHandoffs.latest(task.id)
     const autoReviewSummary = computeAutoReviewSummary(latestReview, isReviewing?.(task.id) === true)
     const handoffSummary = latestHandoff ? toTaskHandoffSummary(latestHandoff) : null
-    if (!autoReviewSummary && !handoffSummary) return task
+    const isGoalLead = store.taskGoals.getByLeadTask(task.id) !== null
+    if (!autoReviewSummary && !handoffSummary && !isGoalLead) return task
     return {
         ...task,
         ...(autoReviewSummary ? { autoReviewSummary } : {}),
-        ...(handoffSummary ? { handoffSummary } : {})
+        ...(handoffSummary ? { handoffSummary } : {}),
+        ...(isGoalLead ? { isGoalLead: true } : {})
     }
 }
 
@@ -76,9 +82,15 @@ export function buildHydratedTaskUpdatedEvent(
     const latestHandoff = store.taskHandoffs.latest(row.id)
     const autoReviewSummary = computeAutoReviewSummary(latestReview, isReviewing?.(row.id) === true)
     const handoffSummary = latestHandoff ? toTaskHandoffSummary(latestHandoff) : null
-    const data = (!autoReviewSummary && !handoffSummary)
+    const isGoalLead = store.taskGoals.getByLeadTask(row.id) !== null
+    const data = (!autoReviewSummary && !handoffSummary && !isGoalLead)
         ? row
-        : { ...row, autoReviewSummary, handoffSummary }
+        : {
+            ...row,
+            autoReviewSummary,
+            handoffSummary,
+            ...(isGoalLead ? { isGoalLead: true } : {})
+        }
     return {
         type: 'task-updated',
         taskId: row.id,

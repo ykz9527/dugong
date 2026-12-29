@@ -376,6 +376,8 @@ type SessionChatProps = {
     onBack: () => void
     /** Hosted inside another page's frame, which brings its own title bar. */
     embedded?: boolean
+    /** Suppress the ordinary task review/handoff banner (e.g. goal lead conversation). */
+    hideTaskHandoffBanner?: boolean
     /** A request or a handoff was answered successfully. */
     onSettled?: () => void
     onRefresh: () => void
@@ -1851,12 +1853,14 @@ function SessionChatInner(props: SessionChatProps) {
 
             <CursorMigrationBanner metadata={props.session.metadata} />
 
-            <TaskHandoffBanner
-                api={props.api}
-                sessionId={props.session.id}
-                onOpenDeploys={() => void navigate({ to: '/console/deploy' })}
-                onSettled={props.onSettled}
-            />
+            {props.hideTaskHandoffBanner ? null : (
+                <TaskHandoffBanner
+                    api={props.api}
+                    sessionId={props.session.id}
+                    onOpenDeploys={() => void navigate({ to: '/console/deploy' })}
+                    onSettled={props.onSettled}
+                />
+            )}
 
             {sessionStatus ? <SessionStatusPanel data={sessionStatus} /> : null}
 

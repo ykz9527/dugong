@@ -13,6 +13,7 @@ import {
 import { ApiError, readableError, type ApiClient } from '@/api/client'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { queryKeys } from '@/lib/query-keys'
@@ -64,9 +65,14 @@ type TranslateFn = (key: string, params?: Record<string, string | number>) => st
 function buildAcceptClosureNotice(
     result: AcceptTaskHandoffResponse | undefined,
     isConversation: boolean,
+    hasOpenPull: boolean,
+    pullNumber: number | undefined,
     branch: string | undefined,
     t: TranslateFn
 ): ClosureNoticePayload | null {
+    if (hasOpenPull && pullNumber !== undefined) {
+        return { text: t('handoff.acceptedOpenPullNotice', { number: pullNumber }), isError: false }
+    }
     if (isConversation) {
         return { text: t('handoff.acceptedConversationNotice'), isError: false, showMarkDone: true }
     }
@@ -204,6 +210,7 @@ export function TaskHandoffBanner(props: {
     const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
     const { tasks } = useTasks(api, { includeArchived: true })
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
     const correctionFue = useFue('mark-correction')
     const [postMergeNotice, setPostMergeNotice] = useState<PostMergeNotice | null>(null)
     const [markingDone, setMarkingDone] = useState(false)
@@ -225,8 +232,13 @@ export function TaskHandoffBanner(props: {
         () => tasks.find((row) => row.currentSessionId === sessionId) ?? null,
         [tasks, sessionId]
     )
+    const isGoalLead = Boolean(
+        task && (task.isGoalLead === true || goals.some((goal) => goal.leadTaskId === task.id))
+    )
 
-    if (!api || !task) {
+    // Goal lead conversations have their own header and finish/reopen flow and
+    // must never show ordinary task review / handoff closure actions.
+    if (!api || !task || isGoalLead) {
         return null
     }
 
@@ -486,17 +498,18 @@ export function TaskHandoffBannerInner(props: {
     const queryClient = useQueryClient()
     const toast = useOptionalToast()
 
+    const isGoalLead = task.isGoalLead === true
     const handoffsQuery = useQuery({
         queryKey: queryKeys.taskHandoffs(task.id),
         queryFn: async () => await api.getTaskHandoffs(task.id),
-        enabled: true
+        enabled: !isGoalLead
     })
 
     const hasPull = task.pullRequest !== null
     const reviewsQuery = useQuery({
         queryKey: queryKeys.taskAutoReviews(task.id),
         queryFn: async () => await api.getTaskAutoReviews(task.id),
-        enabled: hasPull
+        enabled: !isGoalLead && hasPull
     })
 
     const handoffs = handoffsQuery.data?.handoffs ?? []
@@ -539,7 +552,7 @@ export function TaskHandoffBannerInner(props: {
 
     const isConversation = getTaskKind(task) === 'conversation'
     const isPlainReviewTask = !isConversation && task.column === 'review' && !handoffAlreadyDecided
-    const shouldRender = Boolean(activeHandoff || hasOpenPull || isAutoReviewing || isPlainReviewTask)
+    const shouldRender = !isGoalLead && Boolean(activeHandoff || hasOpenPull || isAutoReviewing || isPlainReviewTask)
     const isPlainReviewOnly = !activeHandoff && !hasOpenPull && !isAutoReviewing
 
     const prevChangeSet = useMemo(
@@ -609,13 +622,20 @@ export function TaskHandoffBannerInner(props: {
         try {
             const result = await api.acceptTaskHandoff(task.id, { autoClose })
             setRejectOpen(false)
-            const notice = buildAcceptClosureNotice(result, isConversation, task.branch ?? undefined, t)
+            const notice = buildAcceptClosureNotice(
+                result,
+                isConversation,
+                hasOpenPull,
+                task.pullRequest?.number,
+                task.branch ?? undefined,
+                t
+            )
             if (notice) {
                 setActionNotice(notice)
                 onMergeNotice?.(notice)
             }
             await refreshTaskQueries()
-            if (!result?.archiveSkipped) onSettled?.()
+            if (!result?.archiveSkipped && !hasOpenPull) onSettled?.()
         } catch (error) {
             if (error instanceof ApiError && error.code === 'handoff_already_decided') {
                 await refreshTaskQueries()
@@ -696,11 +716,12 @@ export function TaskHandoffBannerInner(props: {
         }
     }
 
-    const canMergePull = Boolean(task.pullRequest && task.pullRequest.state === 'open' && !task.pullRequest.isDraft)
-    const prReadyToMerge = canMergePull
-        && task.pullRequest?.checks !== 'failing'
-        && task.pullRequest?.checks !== 'pending'
-        && task.pullRequest?.mergeState !== 'dirty'
+    const isDraftPull = Boolean(hasOpenPull && task.pullRequest?.isDraft)
+    const canMergePull = Boolean(hasOpenPull && !task.pullRequest?.isDraft)
+    const prHasConflicts = canMergePull && task.pullRequest?.mergeState === 'dirty'
+    const prChecksFailing = canMergePull && task.pullRequest?.checks === 'failing'
+    const prChecksPending = canMergePull && task.pullRequest?.checks === 'pending'
+    const prReadyToMerge = canMergePull && !prHasConflicts && !prChecksFailing && !prChecksPending
 
     const passCount = activeHandoff ? activeHandoff.checks.filter((c) => c.status === 'pass').length : 0
     const questionCount = activeHandoff ? activeHandoff.checks.filter((c) => c.status === 'question').length : 0
@@ -713,45 +734,104 @@ export function TaskHandoffBannerInner(props: {
         || task.pullRequest
     )
 
+    const canReject = !handoffAlreadyDecided
+    const readyMergeLabel = deployAvailable
+        ? t('handoff.action.mergeAndDeploy')
+        : handoffAlreadyDecided
+            ? t('handoff.action.merge')
+            : t('handoff.action.acceptAndMerge')
+
+    const prBlockState: 'conflicts-and-failing' | 'conflicts' | 'failing' | 'pending' | 'draft' | null = (() => {
+        if (prHasConflicts && prChecksFailing) return 'conflicts-and-failing'
+        if (prHasConflicts) return 'conflicts'
+        if (prChecksFailing) return 'failing'
+        if (prChecksPending) return 'pending'
+        if (isDraftPull) return 'draft'
+        return null
+    })()
+
+    const prBlockedNeedsAttention = prBlockState === 'conflicts-and-failing'
+        || prBlockState === 'conflicts'
+        || prBlockState === 'failing'
+
+    const prBlockHint: { text: string; isAccent: boolean } | null = (() => {
+        switch (prBlockState) {
+            case 'pending':
+                return {
+                    text: t('handoff.prBlocked.pending', { action: readyMergeLabel }),
+                    isAccent: false
+                }
+            case 'conflicts-and-failing':
+                return {
+                    text: canReject
+                        ? t('handoff.prBlocked.conflictsAndFailing')
+                        : t('handoff.prBlocked.conflictsAndFailingDecided'),
+                    isAccent: true
+                }
+            case 'conflicts':
+                return {
+                    text: canReject
+                        ? t('handoff.prBlocked.conflicts')
+                        : t('handoff.prBlocked.conflictsDecided'),
+                    isAccent: true
+                }
+            case 'failing':
+                return {
+                    text: canReject
+                        ? t('handoff.prBlocked.failing')
+                        : t('handoff.prBlocked.failingDecided'),
+                    isAccent: true
+                }
+            case 'draft':
+                return {
+                    text: t('handoff.prBlocked.draft'),
+                    isAccent: false
+                }
+            default:
+                return null
+        }
+    })()
+
     // Binary footer choice: one primary pill (with one-click closure) + optional
     // secondary dropdown (non-archiving / expert overrides) + Send back.
-    // Once the latest handoff version is already decided (and no new open-PR round
-    // has replaced it), drop accept/reject actions and keep only PR merge if open.
-    const primaryAction: { label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void } | null = (() => {
-        if (handoffAlreadyDecided) {
-            if (!canMergePull) return null
-            if (deployAvailable) {
+    // When an open PR is not ready to merge (pending CI, failing CI, conflicts,
+    // or draft), NEVER fall back to "Accept & archive" as the primary button.
+    type PrimaryAction =
+        | { kind: 'action'; label: string; busyLabel: string; action: 'accept' | 'merge'; onClick: () => void }
+        | { kind: 'disabled'; label: string; title: string }
+
+    const primaryAction: PrimaryAction | null = (() => {
+        if (hasOpenPull) {
+            if (prReadyToMerge) {
+                if (deployAvailable) {
+                    return {
+                        kind: 'action',
+                        label: t('handoff.action.mergeAndDeploy'),
+                        busyLabel: t('handoff.action.merging'),
+                        action: 'merge',
+                        onClick: () => void handleMerge(true, true)
+                    }
+                }
                 return {
-                    label: t('handoff.action.mergeAndDeploy'),
+                    kind: 'action',
+                    label: handoffAlreadyDecided ? t('handoff.action.merge') : t('handoff.action.acceptAndMerge'),
                     busyLabel: t('handoff.action.merging'),
                     action: 'merge',
-                    onClick: () => void handleMerge(true, true)
+                    onClick: () => void handleMerge(false, true)
                 }
             }
-            return {
-                label: t('handoff.action.merge'),
-                busyLabel: t('handoff.action.merging'),
-                action: 'merge',
-                onClick: () => void handleMerge(false, true)
-            }
-        }
-        if (prReadyToMerge) {
-            if (deployAvailable) {
+            if (prBlockState === 'pending') {
                 return {
-                    label: t('handoff.action.mergeAndDeploy'),
-                    busyLabel: t('handoff.action.merging'),
-                    action: 'merge',
-                    onClick: () => void handleMerge(true, true)
+                    kind: 'disabled',
+                    label: t('handoff.action.ciPending'),
+                    title: t('handoff.prBlocked.pending', { action: readyMergeLabel })
                 }
             }
-            return {
-                label: t('handoff.action.acceptAndMerge'),
-                busyLabel: t('handoff.action.merging'),
-                action: 'merge',
-                onClick: () => void handleMerge(false, true)
-            }
+            return null
         }
+        if (handoffAlreadyDecided) return null
         return {
+            kind: 'action',
             label: t('handoff.action.accept'),
             busyLabel: t('handoff.action.accepting'),
             action: 'accept',
@@ -759,9 +839,14 @@ export function TaskHandoffBannerInner(props: {
         }
     })()
 
+    const acceptKeepPrOpenLabel = isConversation
+        ? t('handoff.action.acceptNoMerge')
+        : t('handoff.action.acceptNoMergeNoArchive')
+    const canAcceptPendingHandoffOnly = Boolean(activeHandoff && activeHandoff.decision === null)
+
     const secondaryActions: SecondaryAction[] = (() => {
         const items: SecondaryAction[] = []
-        if (!canMergePull) {
+        if (!hasOpenPull) {
             if (!handoffAlreadyDecided && !isConversation) {
                 items.push({
                     key: 'accept-no-archive',
@@ -771,19 +856,12 @@ export function TaskHandoffBannerInner(props: {
             }
             return items
         }
-        if (handoffAlreadyDecided) {
-            if (deployAvailable) {
+        if (!canMergePull) {
+            if (canAcceptPendingHandoffOnly) {
                 items.push({
-                    key: 'merge-only',
-                    label: t('handoff.action.mergeOnly'),
-                    onClick: () => void handleMerge(false, true)
-                })
-            }
-            if (!isConversation) {
-                items.push({
-                    key: 'merge-no-archive',
-                    label: t('handoff.action.mergeNoArchive'),
-                    onClick: () => void handleMerge(false, false)
+                    key: 'accept-only',
+                    label: acceptKeepPrOpenLabel,
+                    onClick: () => void handleAccept(false)
                 })
             }
             return items
@@ -803,49 +881,56 @@ export function TaskHandoffBannerInner(props: {
                     onClick: () => void handleMerge(false, false)
                 })
             }
-            items.push({
-                key: 'accept-only',
-                label: isConversation ? t('handoff.action.acceptOnly') : t('handoff.action.acceptNoArchive'),
-                onClick: () => void handleAccept(false)
-            })
-        } else {
-            if (!isConversation) {
+            if (canAcceptPendingHandoffOnly) {
                 items.push({
-                    key: 'accept-no-archive',
-                    label: t('handoff.action.acceptNoArchive'),
+                    key: 'accept-only',
+                    label: acceptKeepPrOpenLabel,
                     onClick: () => void handleAccept(false)
                 })
             }
-            if (deployAvailable) {
+            return items
+        }
+        if (deployAvailable) {
+            items.push({
+                key: 'merge-deploy',
+                label: t('handoff.action.mergeAndDeploy'),
+                onClick: () => void handleMerge(true, true)
+            })
+            items.push({
+                key: 'merge-only',
+                label: t('handoff.action.mergeOnly'),
+                onClick: () => void handleMerge(false, true)
+            })
+            if (!isConversation) {
                 items.push({
-                    key: 'merge-deploy',
-                    label: t('handoff.action.mergeAndDeploy'),
-                    onClick: () => void handleMerge(true, true)
-                })
-                items.push({
-                    key: 'merge-only',
-                    label: isConversation ? t('handoff.action.mergeOnly') : t('handoff.action.mergeNoArchive'),
+                    key: 'merge-no-archive',
+                    label: t('handoff.action.mergeNoArchive'),
                     onClick: () => void handleMerge(false, false)
                 })
-            } else {
-                items.push({
-                    key: 'merge',
-                    label: t('handoff.action.merge'),
-                    onClick: () => void handleMerge(false, true)
-                })
-                if (!isConversation) {
-                    items.push({
-                        key: 'merge-no-archive',
-                        label: t('handoff.action.mergeNoArchive'),
-                        onClick: () => void handleMerge(false, false)
-                    })
-                }
             }
+        } else {
+            items.push({
+                key: 'merge',
+                label: t('handoff.action.merge'),
+                onClick: () => void handleMerge(false, true)
+            })
+            if (!isConversation) {
+                items.push({
+                    key: 'merge-no-archive',
+                    label: t('handoff.action.mergeNoArchive'),
+                    onClick: () => void handleMerge(false, false)
+                })
+            }
+        }
+        if (canAcceptPendingHandoffOnly) {
+            items.push({
+                key: 'accept-only',
+                label: acceptKeepPrOpenLabel,
+                onClick: () => void handleAccept(false)
+            })
         }
         return items
     })()
-
-    const canReject = !handoffAlreadyDecided
 
     if (collapsed) {
         return (
@@ -895,73 +980,141 @@ export function TaskHandoffBannerInner(props: {
     }
 
     const showAttentionStrip = attentionChecks.length > 0 || screenshotItems.length > 0 || otherEvidenceItems.length > 0
-    const showFooter = Boolean(primaryAction || canReject || (postRejectPrompt && onOpenCorrection))
+    const safePrUrl = task.pullRequest?.url && /^https?:\/\//i.test(task.pullRequest.url)
+        ? task.pullRequest.url
+        : null
+    const showViewPrAction = Boolean(
+        task.pullRequest
+        && safePrUrl
+        && hasOpenPull
+        && (prBlockedNeedsAttention || prBlockState === 'draft')
+    )
+    const rejectIsPrimary = canReject && prBlockedNeedsAttention
+    const viewPrIsPrimary = showViewPrAction && !rejectIsPrimary
+    const showFooter = Boolean(
+        primaryAction
+        || showViewPrAction
+        || canReject
+        || secondaryActions.length > 0
+        || prBlockHint
+        || (postRejectPrompt && onOpenCorrection)
+    )
+
+    const moreActionsPopover = secondaryActions.length > 0 ? (
+        <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
+            <Popover.Trigger asChild>
+                <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    data-testid="handoff-more-actions-button"
+                    aria-label={t('handoff.action.moreActions')}
+                    title={t('handoff.action.moreActions')}
+                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+                >
+                    ▾
+                </button>
+            </Popover.Trigger>
+            <Popover.Portal>
+                <Popover.Content
+                    side="bottom"
+                    align="start"
+                    sideOffset={6}
+                    collisionPadding={8}
+                    className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
+                >
+                    {secondaryActions.map((item) => (
+                        <button
+                            key={item.key}
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={item.onClick}
+                            className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
+                        >
+                            {item.label}
+                        </button>
+                    ))}
+                </Popover.Content>
+            </Popover.Portal>
+        </Popover.Root>
+    ) : null
+
+    const rejectButton = canReject ? (
+        <button
+            type="button"
+            disabled={busyAction !== null}
+            onClick={() => {
+                setRejectOpen((v) => !v)
+                setActionError(null)
+            }}
+            className={rejectIsPrimary
+                ? 'pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50'
+                : 'pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50'}
+        >
+            {t('handoff.action.reject')}
+        </button>
+    ) : null
+
+    const viewPrAction = showViewPrAction && task.pullRequest && safePrUrl ? (
+        <a
+            href={safePrUrl}
+            target="_blank"
+            rel="noreferrer"
+            data-testid="handoff-view-pr-link"
+            className={viewPrIsPrimary
+                ? 'pw-sweep inline-flex items-center rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)]'
+                : 'pw-ghost-sweep inline-flex items-center rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-fg)] hover:text-[var(--app-bg)]'}
+        >
+            {t('handoff.action.viewPr', { number: task.pullRequest.number })}
+        </a>
+    ) : null
 
     const actionButtons = (
         <>
             {primaryAction ? (
                 <div className="inline-flex items-center gap-1">
-                    <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={primaryAction.onClick}
-                        className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                    >
-                        {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
-                    </button>
+                    {primaryAction.kind === 'disabled' ? (
+                        <button
+                            type="button"
+                            disabled
+                            data-testid="handoff-primary-action"
+                            title={primaryAction.title}
+                            className="cursor-not-allowed rounded-full border border-[var(--app-border)] bg-[var(--app-subtle-bg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-hint)]"
+                        >
+                            {busyAction === 'merge' ? t('handoff.action.merging') : primaryAction.label}
+                        </button>
+                    ) : (
+                        <button
+                            type="button"
+                            data-testid="handoff-primary-action"
+                            disabled={busyAction !== null}
+                            onClick={primaryAction.onClick}
+                            className="pw-sweep cursor-pointer rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                        >
+                            {busyAction === primaryAction.action ? primaryAction.busyLabel : primaryAction.label}
+                        </button>
+                    )}
 
-                    {secondaryActions.length > 0 ? (
-                        <Popover.Root open={moreMenuOpen} onOpenChange={setMoreMenuOpen}>
-                            <Popover.Trigger asChild>
-                                <button
-                                    type="button"
-                                    disabled={busyAction !== null}
-                                    data-testid="handoff-more-actions-button"
-                                    aria-label={t('handoff.action.moreActions')}
-                                    title={t('handoff.action.moreActions')}
-                                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-2 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
-                                >
-                                    ▾
-                                </button>
-                            </Popover.Trigger>
-                            <Popover.Portal>
-                                <Popover.Content
-                                    side="bottom"
-                                    align="start"
-                                    sideOffset={6}
-                                    collisionPadding={8}
-                                    className="pw-pop z-50 min-w-[140px] border border-[var(--app-rule)] bg-[var(--app-bg)] py-1"
-                                >
-                                    {secondaryActions.map((item) => (
-                                        <button
-                                            key={item.key}
-                                            type="button"
-                                            disabled={busyAction !== null}
-                                            onClick={item.onClick}
-                                            className="pw-row-fill flex w-full cursor-pointer items-center px-3 py-1.5 text-left text-xs font-medium text-[var(--app-fg)] disabled:opacity-50"
-                                        >
-                                            {item.label}
-                                        </button>
-                                    ))}
-                                </Popover.Content>
-                            </Popover.Portal>
-                        </Popover.Root>
-                    ) : null}
+                    {moreActionsPopover}
                 </div>
-            ) : null}
+            ) : (
+                <>
+                    {rejectIsPrimary ? rejectButton : null}
+                    {viewPrAction}
+                    {!rejectIsPrimary ? rejectButton : null}
+                    {moreActionsPopover}
+                </>
+            )}
 
-            {canReject ? (
-                <button
-                    type="button"
-                    disabled={busyAction !== null}
-                    onClick={() => {
-                        setRejectOpen((v) => !v)
-                        setActionError(null)
-                    }}
-                    className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3.5 py-1 text-xs font-semibold hover:text-[var(--app-bg)] disabled:opacity-50"
+            {primaryAction ? rejectButton : null}
+
+            {prBlockHint ? (
+                <span
+                    data-testid="handoff-pr-block-hint"
+                    role={prBlockHint.isAccent ? 'alert' : 'status'}
+                    className={prBlockHint.isAccent ? 'text-xs font-medium text-[var(--app-accent)]' : 'text-xs text-[var(--app-hint)]'}
                 >
-                    {t('handoff.action.reject')}
-                </button>
+                    {prBlockHint.text}
+                </span>
             ) : null}
 
             {postRejectPrompt && onOpenCorrection ? (

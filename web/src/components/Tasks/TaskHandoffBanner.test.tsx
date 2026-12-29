@@ -215,7 +215,7 @@ describe('TaskHandoffBanner', () => {
         expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy()
         expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
         fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
-        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no archive)' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no merge, no archive)' }))
         await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
 
         fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
@@ -282,20 +282,158 @@ describe('TaskHandoffBanner', () => {
         }))
     })
 
-    it('uses Accept as primary when PR checks are failing and puts Merge PR into More actions', async () => {
-        renderBanner({
+    it('never falls back to Accept & archive when PR checks are pending, and switches to Merge & deploy once CI passes', async () => {
+        let currentTask = makeTask({
+            pullRequest: { ...PULL, checks: 'pending', mergeState: 'clean' }
+        })
+        const { client, acceptTaskHandoff } = renderBanner({
+            task: currentTask,
+            deployAvailable: true,
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } })) as unknown as ApiClient['getTasks']
+            }
+        })
+
+        const primary = await waitFor(() => screen.getByTestId('handoff-primary-action') as HTMLButtonElement)
+        expect(primary.textContent).toBe('CI checks running…')
+        expect(primary.disabled).toBe(true)
+        await waitFor(() => {
+            expect(screen.getByTestId('handoff-pr-block-hint').textContent).toBe('Switches to "Merge & deploy" once CI passes')
+        })
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+
+        // Secondary menu keeps merge override and explicit non-merging accept (autoClose: false).
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no merge, no archive)' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
+
+        // Once CI passes, the primary button flips automatically to enabled Merge & deploy.
+        currentTask = makeTask({
+            pullRequest: { ...PULL, checks: 'passing', mergeState: 'clean' }
+        })
+        await client.invalidateQueries({ queryKey: ['tasks'] })
+        await waitFor(() => {
+            const updated = screen.getByTestId('handoff-primary-action') as HTMLButtonElement
+            expect(updated.textContent).toBe('Merge & deploy')
+            expect(updated.disabled).toBe(false)
+        })
+        expect(screen.queryByTestId('handoff-pr-block-hint')).toBeNull()
+    })
+
+    it('guides Send back or View PR instead of Accept when PR checks fail or have merge conflicts, keeping expert options in More actions', async () => {
+        const failing = renderBanner({
             task: makeTask({
-                pullRequest: { ...PULL, checks: 'failing' }
+                pullRequest: { ...PULL, checks: 'failing', mergeState: 'clean' }
             }),
             overrides: {
                 getTaskHandoffs: vi.fn(async () => ({ handoffs: [HANDOFF_V2], deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
             }
         })
 
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy())
+        await waitFor(() => expect(screen.getByTestId('handoff-pr-block-hint')).toBeTruthy())
+        expect(screen.getByTestId('handoff-pr-block-hint').textContent).toBe('CI checks failed — view PR or send back')
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Accept & merge' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        const prLink = screen.getByTestId('handoff-view-pr-link') as HTMLAnchorElement
+        expect(prLink.getAttribute('href')).toBe(PULL.url)
+
         fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
         expect(screen.getByRole('button', { name: 'Merge PR' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: 'Accept only (no merge, no archive)' }))
+        await waitFor(() => expect(failing.acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
+        failing.unmount()
+
+        const dirty = renderBanner({
+            task: makeTask({
+                pullRequest: { ...PULL, checks: 'passing', mergeState: 'dirty' }
+            }),
+            overrides: {
+                getTaskHandoffs: vi.fn(async () => ({ handoffs: [HANDOFF_V2], deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('handoff-pr-block-hint')).toBeTruthy())
+        expect(screen.getByTestId('handoff-pr-block-hint').textContent).toBe('PR has merge conflicts — view PR or send back')
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Accept & merge' })).toBeNull()
+        expect(screen.getByTestId('handoff-view-pr-link')).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        dirty.unmount()
+
+        // Draft open PR also never falls back to Accept & archive.
+        renderBanner({
+            task: makeTask({
+                pullRequest: { ...PULL, isDraft: true, checks: 'passing', mergeState: 'clean' }
+            }),
+            overrides: {
+                getTaskHandoffs: vi.fn(async () => ({ handoffs: [HANDOFF_V2], deployAvailable: false })) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('handoff-pr-block-hint')).toBeTruthy())
+        expect(screen.getByTestId('handoff-pr-block-hint').textContent).toBe('Draft PR — mark ready for review before merging')
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.getByTestId('handoff-view-pr-link')).toBeTruthy()
+    })
+
+    it('never renders TaskHandoffBanner for a goal lead conversation (via isGoalLead flag or goals list)', async () => {
+        const byFlag = renderBanner({
+            task: makeTask({
+                column: 'review',
+                isGoalLead: true,
+                pullRequest: null,
+                handoffSummary: null,
+                autoReviewSummary: null
+            }),
+            handoffs: [],
+            reviews: []
+        })
+        await new Promise((r) => setTimeout(r, 30))
+        expect(byFlag.queryByTestId('task-handoff-banner')).toBeNull()
+        byFlag.unmount()
+
+        const byGoalsList = renderBanner({
+            task: makeTask({
+                id: 'task-lead-1',
+                column: 'review',
+                pullRequest: null,
+                handoffSummary: null,
+                autoReviewSummary: null
+            }),
+            handoffs: [],
+            reviews: [],
+            overrides: {
+                getTaskGoals: vi.fn(async () => ({
+                    goals: [{
+                        id: 'goal-1',
+                        namespace: 'default',
+                        workspaceUserId: 'u-kzz',
+                        title: 'Goal',
+                        status: 'active',
+                        pauseReason: null,
+                        machineId: 'm-1',
+                        workdir: '/home/user/dugong',
+                        isolation: 'simple',
+                        brief: null,
+                        briefConfirmedAt: null,
+                        pendingBrief: null,
+                        grantLevel: 1,
+                        leadTaskId: 'task-lead-1',
+                        taskIds: [],
+                        cardBudget: 12,
+                        wakesToday: 0,
+                        asks: [],
+                        createdAt: 1,
+                        updatedAt: 1,
+                        doneAt: null
+                    }]
+                })) as unknown as ApiClient['getTaskGoals']
+            }
+        })
+        await waitFor(() => expect(byGoalsList.queryByTestId('task-handoff-banner')).toBeNull())
     })
 
     it('shows the review banner for non-pilot users (hiding pilot-only rule checkbox) and stays hidden for running cards', async () => {
