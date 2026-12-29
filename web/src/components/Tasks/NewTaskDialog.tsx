@@ -40,7 +40,8 @@ import {
     countRunningTasksByMachine,
     formatRecentWorkdirLabel,
     getMachineDisplayName,
-    selectBestMachine
+    selectBestMachine,
+    selectSmartWorkdir
 } from './machineSelection'
 import {
     hasActiveTaskInDirectory,
@@ -54,10 +55,11 @@ import {
 /**
  * Compose a task or goal.
  *
- * The default view keeps only prompt + project directory + one compact summary
- * line, starting immediately on the best online machine unless the user saves
- * to backlog or opens More options to override machine, agent, model,
- * permissions, isolation, title, type, or adopt an existing session.
+ * The default view keeps only prompt + project directory + a single primary
+ * action, starting immediately on the best online machine with smart defaults
+ * unless no machine is online (degrading safely to Save to backlog) or the user
+ * expands Advanced options to override mode, source, kind, machine, agent,
+ * model, permissions, isolation, title, or save to backlog only.
  */
 export type NewGoalInput = {
     text: string
@@ -94,6 +96,8 @@ export function NewTaskDialog(props: {
     activeUser: { id: string; name: string; paths: readonly string[] } | null
     /** Cross-device persisted preferences for `activeUser`. */
     preferences?: WorkspaceUserPreferences | null
+    /** True while active user or persisted preferences are still loading. */
+    isUserContextLoading?: boolean
     isPending: boolean
     error: string | null
     /** Set once the task exists but did not start; the dialog then only closes. */
@@ -160,9 +164,6 @@ export function NewTaskDialog(props: {
     useEffect(() => {
         const prefs = props.preferences
         if (!prefs) return
-        if (!workdirTouched && !props.initialWorkdir && !workdir && prefs.lastWorkdir) {
-            setWorkdir(prefs.lastWorkdir)
-        }
         if (!taskFlavorTouched && isCreatableFlavor(prefs.lastFlavor)) {
             setTaskFlavor(prefs.lastFlavor)
             if (!permissionModeTouched) {
@@ -186,11 +187,8 @@ export function NewTaskDialog(props: {
         }
     }, [
         props.preferences,
-        props.initialWorkdir,
         props.initialMachineId,
         props.machines,
-        workdir,
-        workdirTouched,
         taskFlavorTouched,
         permissionModeTouched,
         goalFlavorTouched,
@@ -272,7 +270,6 @@ export function NewTaskDialog(props: {
         : (props.machines.find((machine) => machine.id === machineSelection) ?? autoSelectedMachine)
     const effectiveMachineId = effectiveMachine?.id ?? ''
     const autoMachineName = autoSelectedMachine ? getMachineDisplayName(autoSelectedMachine) : ''
-    const effectiveMachineName = effectiveMachine ? getMachineDisplayName(effectiveMachine) : ''
 
     // Probe `<workdir>/.git` for prefilled or quick-pill directories so
     // auto-isolation knows whether it is a Git repository.
@@ -351,11 +348,6 @@ export function NewTaskDialog(props: {
         }, {})
     }, [goalModelOptionsWithCurrent])
 
-    const selectedGoalModelLabel = useMemo(() => {
-        if (!goalModel || goalModel === 'auto') return null
-        return goalModelOptionsWithCurrent.find((option) => option.value === goalModel)?.label ?? goalModel
-    }, [goalModel, goalModelOptionsWithCurrent])
-
     const allUserPaths = props.activeUser?.paths ?? []
     const userPathsHere = useQuery({
         queryKey: ['machine-paths-exist', effectiveMachineId, allUserPaths],
@@ -378,6 +370,32 @@ export function NewTaskDialog(props: {
         }),
         [props.preferences?.recentWorkdirs, props.preferences?.lastWorkdir, existingTasks]
     )
+
+    const hasExplicitInitialWorkdir = Boolean(
+        props.initialWorkdir?.trim() || props.preferences?.lastWorkdir?.trim()
+    )
+    const isSmartWorkdirWaiting = !hasExplicitInitialWorkdir && Boolean(
+        props.isUserContextLoading
+        || (allUserPaths.length > 0 && Boolean(effectiveMachineId) && userPathsHere.isLoading)
+    )
+    const smartWorkdir = useMemo(
+        () => selectSmartWorkdir({
+            initialWorkdir: props.initialWorkdir,
+            lastWorkdir: props.preferences?.lastWorkdir,
+            userPaths,
+            recentWorkdirs,
+            roots
+        }),
+        [props.initialWorkdir, props.preferences?.lastWorkdir, userPaths, recentWorkdirs, roots]
+    )
+
+    useEffect(() => {
+        if (workdirTouched || isAdopting || isSmartWorkdirWaiting) return
+        if (smartWorkdir && smartWorkdir !== workdir) {
+            setWorkdir(smartWorkdir)
+            setWorkdirIsGitRepo(undefined)
+        }
+    }, [workdirTouched, isAdopting, isSmartWorkdirWaiting, smartWorkdir, workdir])
 
     const autoIsolation = useMemo(
         () => recommendTaskIsolation({
@@ -479,22 +497,6 @@ export function NewTaskDialog(props: {
         }
     }
 
-    // Summary line pieces reflecting current auto or explicit decisions.
-    const machineSummaryLabel = !hasOnlineMachine
-        ? t('board.new.summaryNoMachine')
-        : isAutoMachine
-            ? t('board.new.summaryAutoMachine', { name: effectiveMachineName })
-            : effectiveMachineName
-    const agentSummaryLabel = isGoal && selectedGoalModelLabel
-        ? `${getFlavorLabel(selectedAgentFlavor)} · ${selectedGoalModelLabel}`
-        : getFlavorLabel(selectedAgentFlavor)
-    const activeIsolation = isGoal ? goalIsolation : isolation
-    const isAutoIsolation = isGoal ? !manualGoalIsolation : !manualIsolation
-    const isolationShortLabel = t(`board.new.isolationShort.${activeIsolation}`)
-    const isolationSummaryLabel = isAutoIsolation
-        ? t('board.new.summaryIsolationAuto', { mode: isolationShortLabel })
-        : t(`board.new.isolation.${activeIsolation}`)
-
     // Template `.m-field`: label above, no box, one rule underneath.
     const fieldClass = 'w-full min-w-0 rounded-none border-0 border-b border-[var(--app-rule)] bg-transparent pb-[7px] pt-1.5 text-[15px] leading-[1.3] text-[var(--app-fg)] placeholder:text-[var(--app-hint)]'
     const selectClass = `${fieldClass} pr-6`
@@ -515,27 +517,6 @@ export function NewTaskDialog(props: {
                         <DialogPrimitive.Title className="text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">
                             {t(isGoal ? 'goals.new.title' : 'board.new.title')}
                         </DialogPrimitive.Title>
-
-                        {props.onCreateGoal ? (
-                            <div className="flex items-center gap-1.5" role="group" aria-label={t('goals.new.mode')}>
-                                {(['task', 'goal'] as const).map((value) => (
-                                    <button
-                                        key={value}
-                                        type="button"
-                                        data-testid={`new-mode-${value}`}
-                                        aria-pressed={mode === value}
-                                        onClick={() => setMode(value)}
-                                        className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 ${
-                                            mode === value
-                                                ? 'border-[var(--app-button)] bg-[var(--app-button)] text-[var(--app-button-text)]'
-                                                : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
-                                        }`}
-                                    >
-                                        {t(`goals.new.mode.${value}`)}
-                                    </button>
-                                ))}
-                            </div>
-                        ) : null}
                     </div>
 
                     <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto px-5 pb-3.5 pt-1">
@@ -638,7 +619,7 @@ export function NewTaskDialog(props: {
 
                             {!hasOnlineMachine ? (
                                 <span className="text-[13px] text-[var(--app-badge-warning-text)]">
-                                    {t('board.new.noMachines')}
+                                    {t(!isGoal && !isAdopting ? 'board.new.noMachinesBacklog' : 'board.new.noMachines')}
                                 </span>
                             ) : willBindWorkdir && props.activeUser ? (
                                 <span className="text-[13px] text-[var(--app-hint)]">
@@ -647,45 +628,14 @@ export function NewTaskDialog(props: {
                             ) : null}
                         </div>
 
-                        {/* Compact summary row + collapsible More options toggle */}
-                        <div className={`flex items-start justify-between gap-3 border-t border-[var(--app-border)] pt-3 sm:items-center ${showMore ? 'border-b pb-3' : ''}`}>
-                            <div
-                                data-testid="new-task-summary"
-                                className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-0.5 text-[13px] leading-[1.4] text-[var(--app-hint)]"
-                            >
-                                <span className={!hasOnlineMachine ? 'text-[var(--app-badge-warning-text)]' : 'text-[var(--app-fg)]'}>
-                                    {machineSummaryLabel}
-                                </span>
-                                <span aria-hidden="true">·</span>
-                                <span>{agentSummaryLabel}</span>
-                                {!isAdopting ? (
-                                    <>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{isolationSummaryLabel}</span>
-                                    </>
-                                ) : null}
-                                {!isGoal && selectedPermissionOption ? (
-                                    <>
-                                        <span aria-hidden="true">·</span>
-                                        <span className={permissionModeTone === 'danger' ? 'text-[var(--app-accent)]' : undefined}>
-                                            {selectedPermissionOption.label}
-                                        </span>
-                                    </>
-                                ) : null}
-                                {!isGoal && kind === 'conversation' ? (
-                                    <>
-                                        <span aria-hidden="true">·</span>
-                                        <span>{t('board.kind.conversation')}</span>
-                                    </>
-                                ) : null}
-                            </div>
-
+                        {/* Collapsible Advanced options toggle (no engineering summary in default view) */}
+                        <div className={`flex items-center justify-between gap-3 border-t border-[var(--app-border)] pt-3 ${showMore ? 'border-b pb-3' : ''}`}>
                             <button
                                 type="button"
                                 data-testid="new-task-more-options"
                                 aria-expanded={showMore}
                                 onClick={() => setShowMore((value) => !value)}
-                                className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[13px] font-semibold text-[var(--app-fg)] transition-colors duration-300 hover:text-[var(--app-accent)]"
+                                className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 text-[13px] font-medium text-[var(--app-hint)] transition-colors duration-300 hover:text-[var(--app-fg)]"
                             >
                                 <span>{t(showMore ? 'board.new.lessOptions' : 'board.new.moreOptions')}</span>
                                 <svg
@@ -707,6 +657,29 @@ export function NewTaskDialog(props: {
                         {/* Collapsible advanced controls: every existing option stays reachable */}
                         {showMore ? (
                             <div data-testid="new-task-advanced" className="flex flex-col gap-4">
+                                {props.onCreateGoal ? (
+                                    <div className="flex flex-col gap-1.5">
+                                        <span className={labelClass}>{t('goals.new.mode')}</span>
+                                        <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('goals.new.mode')}>
+                                            {(['task', 'goal'] as const).map((value) => (
+                                                <button
+                                                    key={value}
+                                                    type="button"
+                                                    data-testid={`new-mode-${value}`}
+                                                    aria-pressed={mode === value}
+                                                    onClick={() => setMode(value)}
+                                                    className={`h-7 cursor-pointer rounded-full border px-3 text-xs font-semibold transition-colors duration-300 ${
+                                                        mode === value
+                                                            ? 'border-[var(--app-button)] bg-[var(--app-button)] text-[var(--app-button-text)]'
+                                                            : 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                                    }`}
+                                                >
+                                                    {t(`goals.new.mode.${value}`)}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    </div>
+                                ) : null}
                                 {!isGoal ? (
                                     <div className="flex flex-col gap-1.5">
                                         <span className={labelClass}>{t('board.new.source.label')}</span>
@@ -983,6 +956,24 @@ export function NewTaskDialog(props: {
                                         className={fieldClass}
                                     />
                                 </label>
+
+                                {!isGoal && !isAdopting && hasOnlineMachine ? (
+                                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-border)] pt-3">
+                                        <span className="text-[13px] text-[var(--app-hint)]">
+                                            {t('board.new.saveBacklogHint')}
+                                        </span>
+                                        <Button
+                                            type="button"
+                                            variant="outline"
+                                            size="sm"
+                                            data-testid="new-task-save-backlog"
+                                            disabled={!canSubmit}
+                                            onClick={() => submit(false)}
+                                        >
+                                            {t('board.new.saveBacklogOnly')}
+                                        </Button>
+                                    </div>
+                                ) : null}
                             </div>
                         ) : null}
 
@@ -1032,39 +1023,21 @@ export function NewTaskDialog(props: {
                                 </button>
 
                                 <div className="flex flex-wrap items-center justify-end gap-2">
-                                    {!isGoal && !isAdopting && hasOnlineMachine ? (
-                                        <>
-                                            <Button
-                                                type="button"
-                                                variant="outline"
-                                                disabled={!canSubmit}
-                                                onClick={() => submit(false)}
-                                            >
-                                                {t('board.new.saveBacklog')}
-                                            </Button>
-                                            <Button
-                                                type="button"
-                                                disabled={!canSubmit}
-                                                onClick={() => submit(true)}
-                                            >
-                                                {props.isPending ? t('board.new.creating') : t('board.new.createAndStart')}
-                                            </Button>
-                                        </>
-                                    ) : (
-                                        <Button
-                                            type="button"
-                                            disabled={!canSubmit}
-                                            onClick={() => submit(isGoal)}
-                                        >
-                                            {props.isPending
-                                                ? t('board.new.creating')
-                                                : isGoal
-                                                    ? t('goals.new.create')
-                                                    : isAdopting
-                                                        ? t('board.new.create')
+                                    <Button
+                                        type="button"
+                                        disabled={!canSubmit}
+                                        onClick={() => submit(isGoal || (!isAdopting && hasOnlineMachine))}
+                                    >
+                                        {props.isPending
+                                            ? t('board.new.creating')
+                                            : isGoal
+                                                ? t('goals.new.create')
+                                                : isAdopting
+                                                    ? t('board.new.create')
+                                                    : hasOnlineMachine
+                                                        ? t('board.new.createAndStart')
                                                         : t('board.new.saveBacklog')}
-                                        </Button>
-                                    )}
+                                    </Button>
                                 </div>
                             </>
                         )}

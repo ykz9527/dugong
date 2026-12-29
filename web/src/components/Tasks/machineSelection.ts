@@ -60,3 +60,36 @@ export function buildRecentWorkdirPills(input: {
     ]
     return normalizeRecentWorkdirs(combined, limit)
 }
+
+/**
+ * Smart default working directory when opening the composer without an explicit
+ * `initialWorkdir` or remembered `lastWorkdir`:
+ * 1. Single bound user directory present on the current online machine (`userPaths`)
+ * 2. Most recent project directory (`recentWorkdirs[0]`)
+ * 3. Single workspace root on the current online machine (`roots`)
+ */
+export function selectSmartWorkdir(input: {
+    initialWorkdir?: string
+    lastWorkdir?: string
+    userPaths: readonly string[]
+    recentWorkdirs: readonly string[]
+    roots: readonly string[]
+}): string {
+    const initial = input.initialWorkdir?.trim()
+    if (initial) return initial
+    const last = input.lastWorkdir?.trim()
+    if (last) return last
+    if (input.userPaths.length === 1) {
+        const onlyUserPath = input.userPaths[0]?.trim()
+        if (onlyUserPath) return onlyUserPath
+    }
+    if (input.recentWorkdirs.length > 0) {
+        const latest = input.recentWorkdirs[0]?.trim()
+        if (latest) return latest
+    }
+    if (input.roots.length === 1) {
+        const onlyRoot = input.roots[0]?.trim()
+        if (onlyRoot) return onlyRoot
+    }
+    return ''
+}
