@@ -230,4 +230,97 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
             path: '/home/ada/coding/hapi/docs/a.md',
         })
     })
+
+    it('supports Chinese, percent-encoded Chinese, .svg, and #L10-L20 / :line:col paths inside workspace', () => {
+        const pppt = '/home/fdse/ytest/pppt'
+        expect(
+            classifyNoSchemeHref(
+                '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md#L10-L20',
+                { workspacePath: pppt }
+            )
+        ).toEqual({
+            action: 'file',
+            path: '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+        })
+        expect(
+            classifyNoSchemeHref(
+                '/home/fdse/ytest/pppt/%E4%BB%A3%E7%A0%81%E6%95%B0%E5%AD%97%E5%AD%AA%E7%94%9F-%E6%95%B4%E4%BD%93%E6%95%85%E4%BA%8B.md#L10-L20',
+                { workspacePath: pppt }
+            )
+        ).toEqual({
+            action: 'file',
+            path: '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+        })
+        expect(
+            classifyNoSchemeHref(
+                '/home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+                { workspacePath: pppt }
+            )
+        ).toEqual({
+            action: 'file',
+            path: '/home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+        })
+        expect(
+            classifyNoSchemeHref('/home/fdse/ytest/pppt/src/app.ts:10:2', {
+                workspacePath: pppt,
+            })
+        ).toEqual({
+            action: 'file',
+            path: '/home/fdse/ytest/pppt/src/app.ts',
+        })
+    })
+
+    it('routes forward-slash Windows paths (from file:///C:/...) inside a backslash Windows workspace', () => {
+        expect(
+            classifyNoSchemeHref('C:/Users/ada/coding/hapi/docs/a.md#L10-L20', {
+                workspacePath: 'C:\\Users\\ada\\coding\\hapi',
+            })
+        ).toEqual({
+            action: 'file',
+            path: 'C:/Users/ada/coding/hapi/docs/a.md',
+        })
+    })
+
+    it('rejects absolute POSIX and Windows paths that escape workspace via ..', () => {
+        expect(
+            classifyNoSchemeHref('/home/ada/coding/hapi/../../etc/passwd.sh', {
+                workspacePath: workspace,
+            })
+        ).toEqual({ action: 'inert' })
+        expect(
+            classifyNoSchemeHref('C:/Users/ada/coding/hapi/../../secret.ts', {
+                workspacePath: 'C:\\Users\\ada\\coding\\hapi',
+            })
+        ).toEqual({ action: 'inert' })
+    })
+
+    it('preserves literal % and # in filenames when alreadyDecoded is true', () => {
+        expect(
+            classifyNoSchemeHref('/home/ada/coding/hapi/report 50%.md', {
+                workspacePath: workspace,
+                alreadyDecoded: true,
+            })
+        ).toEqual({
+            action: 'file',
+            path: '/home/ada/coding/hapi/report 50%.md',
+        })
+        expect(
+            classifyNoSchemeHref('/home/ada/coding/hapi/C#.md', {
+                workspacePath: workspace,
+                alreadyDecoded: true,
+            })
+        ).toEqual({
+            action: 'file',
+            path: '/home/ada/coding/hapi/C#.md',
+        })
+        expect(
+            classifyNoSchemeHref('/home/ada/coding/hapi/docs/a.md#L10-L20', {
+                workspacePath: workspace,
+                alreadyDecoded: true,
+            })
+        ).toEqual({
+            action: 'file',
+            path: '/home/ada/coding/hapi/docs/a.md',
+        })
+    })
 })

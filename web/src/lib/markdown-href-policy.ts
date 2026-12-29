@@ -186,7 +186,7 @@ function looksPathLike(path: string): boolean {
  */
 export function classifyNoSchemeHref(
     href: string,
-    options: { workspacePath?: string | null } = {}
+    options: { workspacePath?: string | null; alreadyDecoded?: boolean } = {}
 ): MarkdownHrefDecision {
     const trimmed = href.trim()
     if (!trimmed) return { action: 'inert' }
@@ -196,13 +196,24 @@ export function classifyNoSchemeHref(
 
     if (isKnownSpaHref(trimmed)) return { action: 'navigate' }
 
-    const { path: rawPath } = splitHrefMeta(trimmed)
+    // Pre-decoded candidate paths (from `hapi-file-candidate:`) already had
+    // URI query/fragment stripped and percent-escapes decoded once; preserve
+    // literal `%` / `#` characters in filenames when the whole path already
+    // ends with a known file extension, while still stripping `#L10-L20` /
+    // `?query` if passed directly.
+    const rawPath = options.alreadyDecoded && hasKnownFileExtension(trimmed)
+        ? trimmed
+        : splitHrefMeta(trimmed).path
     // mdast→hast percent-encodes spaces etc.; compare against literal workspace.
     let decodedPath: string
-    try {
-        decodedPath = decodeURIComponent(rawPath)
-    } catch {
-        return { action: 'inert' }
+    if (options.alreadyDecoded) {
+        decodedPath = rawPath
+    } else {
+        try {
+            decodedPath = decodeURIComponent(rawPath)
+        } catch {
+            return { action: 'inert' }
+        }
     }
     const path = stripLineSuffix(decodedPath)
     const workspacePath = options.workspacePath ?? null

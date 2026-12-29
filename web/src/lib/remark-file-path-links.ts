@@ -1,6 +1,8 @@
 const FILE_PATH_HREF_PREFIX = 'hapi-file:'
-// Encoded Windows abs handoff: raw `C:\…` is URI-normalized to `%5C` before <A>,
-// which breaks drive detection. Candidate scheme preserves the path through hast.
+// Encoded absolute-path handoff for targets that need session workspace
+// containment in <A> (Windows `C:\…` whose backslashes would be URI-normalized
+// to `%5C` through hast, and local `file://` URIs that must bypass
+// `denyOnlyTransform` without weakening DENY_SCHEMES for native `file:`).
 const FILE_PATH_CANDIDATE_HREF_PREFIX = 'hapi-file-candidate:'
 
 const PATH_PATTERN = /(?:[A-Za-z]:[\\/]|\.\/|[A-Za-z0-9_.-]+\/)[^\s`"\'<>]*?\.(?:[A-Za-z0-9]{1,12}|lock)(?::\d+(?::\d+)?)?|(?:[A-Za-z0-9_.-]+\.(?:[A-Za-z0-9]{1,12}|lock))(?::\d+(?::\d+)?)?/g
@@ -44,9 +46,22 @@ export function decodeFilePathHref(href: string): string | null {
 }
 
 export function decodeFilePathCandidateHref(href: string): string | null {
-    // Decode scheme bypass spellings (`HAPI-FILE-CANDIDATE:`, percent-encoded)
-    // before extracting the payload. Empty payload → null (caller fails closed).
-    let value = href.trimStart()
+    const trimmed = href.trimStart()
+    // Fast path: literal scheme prefix — decode payload exactly once so
+    // literal `%` characters in filenames (encoded as `%25`) survive intact
+    // and malformed escape sequences fail closed to null.
+    if (/^hapi-file-candidate:/i.test(trimmed)) {
+        const payload = trimmed.slice(FILE_PATH_CANDIDATE_HREF_PREFIX.length)
+        if (!payload) return null
+        try {
+            return decodeURIComponent(payload)
+        } catch {
+            return null
+        }
+    }
+    // Fallback: decode scheme bypass spellings (percent-encoded scheme names)
+    // before extracting the payload. Empty or malformed payload → null.
+    let value = trimmed
     for (let i = 0; i < 2; i++) {
         try {
             const next = decodeURIComponent(value)
@@ -64,12 +79,77 @@ export function decodeFilePathCandidateHref(href: string): string | null {
         // Payload may already be decoded by the loop above; retry is a no-op.
         return decodeURIComponent(payload)
     } catch {
-        return payload
+        return null
     }
 }
 
 function createFileCandidateHref(path: string): string {
     return `${FILE_PATH_CANDIDATE_HREF_PREFIX}${encodeURIComponent(path)}`
+}
+
+function stripHrefMeta(url: string): string {
+    const hashIdx = url.indexOf('#')
+    const queryIdx = url.indexOf('?')
+    let cut = -1
+    if (hashIdx >= 0 && queryIdx >= 0) cut = Math.min(hashIdx, queryIdx)
+    else if (hashIdx >= 0) cut = hashIdx
+    else if (queryIdx >= 0) cut = queryIdx
+    return cut >= 0 ? url.slice(0, cut) : url
+}
+
+/**
+ * Parse a local `file://` URI into an absolute POSIX or Windows filesystem path.
+ *
+ * Accepts only empty authority (`file:///...`) or `localhost`
+ * (`file://localhost/...`), strips `?query` / `#fragment` and trailing
+ * `:line(:col)`, percent-decodes the path, and rejects non-local hosts, UNC /
+ * double-slash paths (`file:////...`), ASCII control characters, malformed
+ * percent sequences, and any `..` traversal segment.
+ */
+export function parseFileUriToPath(rawUrl: string): string | null {
+    const trimmed = rawUrl.trim()
+    if (!/^file:\/\//i.test(trimmed)) return null
+
+    const withoutMeta = stripHrefMeta(trimmed)
+    const rest = withoutMeta.slice('file://'.length)
+    const slashIdx = rest.indexOf('/')
+    if (slashIdx < 0) return null
+
+    const host = rest.slice(0, slashIdx)
+    if (host !== '' && host.toLowerCase() !== 'localhost') {
+        return null
+    }
+
+    const rawPath = rest.slice(slashIdx)
+    if (rawPath.startsWith('//') || rawPath.startsWith('/\\')) {
+        return null
+    }
+
+    let decoded: string
+    try {
+        decoded = decodeURIComponent(rawPath)
+    } catch {
+        return null
+    }
+
+    if (/[\x00-\x1F\x7F]/.test(decoded)) return null
+    if (decoded.startsWith('//') || decoded.startsWith('/\\')) return null
+
+    // Windows drive URI: `/C:/Users/...` or `/C:\Users\...` → `C:/Users/...`
+    const path = /^\/[A-Za-z]:[\\/]/.test(decoded) ? decoded.slice(1) : decoded
+    const cleanPath = stripLineSuffix(path)
+
+    // Reject any `..` path traversal segment (covers raw `..`, `%2e%2e`, `..%2f`, `..%5c`).
+    if (cleanPath.split(/[\\/]/).includes('..')) return null
+
+    if (!cleanPath.startsWith('/') && !isWindowsAbsolutePath(cleanPath)) {
+        return null
+    }
+    if (cleanPath === '/' || /^[A-Za-z]:[\\/]?$/.test(cleanPath)) {
+        return null
+    }
+
+    return cleanPath
 }
 
 function splitTrailingPunctuation(value: string): { path: string; trailing: string } {
@@ -203,28 +283,35 @@ function linkInlineCodeNode(node: MarkdownNode): MarkdownNode | null {
     }
 }
 
-// Rewrite an explicit markdown link `[label](…file.ext)` into a `hapi-file:` href
-// so it opens the session file viewer instead of dead-ending in the SPA router.
+// Rewrite an explicit markdown link `[label](…file.ext)` into a `hapi-file:`
+// or `hapi-file-candidate:` href so it opens the session file viewer instead
+// of dead-ending in the SPA router or getting stripped by `denyOnlyTransform`.
 //
 // Accepts:
-// - repo-relative allowlisted paths (including `./` and `#fragment` / `:line` stripped)
+// - repo-relative allowlisted paths (including `./` and `#fragment` / `:line` stripped) → `hapi-file:`
+// - Windows absolute allowlisted paths and local `file://` URIs (`file:///…`, `file://localhost/…`) → `hapi-file-candidate:` (strict workspace containment in <A>)
 //
-// Still rejects: POSIX/Windows abs / `~/` (need session cwd — handled fail-closed in <A>),
-// `../`, scheme-bearing URLs, and non-file targets (`/settings`, `#section`).
+// Still rejects: raw POSIX abs / `~/` (handled fail-closed in <A>), `../`,
+// non-local `file://` hosts, other scheme-bearing URLs, and non-file targets.
 function rewriteFileLinkNode(node: MarkdownNode): void {
     if (node.type !== 'link') return
     const url = node.url
     if (!url) return
     if (url.startsWith(FILE_PATH_HREF_PREFIX)) return
 
+    // Local `file://` URIs (e.g. `file:///abs/path.md#L10-L20`, `file://localhost/...`,
+    // `file:///C:/...`) are encoded as `hapi-file-candidate:` so they bypass
+    // `denyOnlyTransform` while `DENY_SCHEMES` keeps blocking native `file:`.
+    // Workspace containment is enforced fail-closed inside <A>.
+    const fileUriPath = parseFileUriToPath(url)
+    if (fileUriPath) {
+        if (!hasKnownFileExtension(fileUriPath)) return
+        node.url = createFileCandidateHref(fileUriPath)
+        return
+    }
+
     // Strip #fragment / ?query so `file.md#section` can still rewrite.
-    const hashIdx = url.indexOf('#')
-    const queryIdx = url.indexOf('?')
-    let cut = -1
-    if (hashIdx >= 0 && queryIdx >= 0) cut = Math.min(hashIdx, queryIdx)
-    else if (hashIdx >= 0) cut = hashIdx
-    else if (queryIdx >= 0) cut = queryIdx
-    const withoutMeta = cut >= 0 ? url.slice(0, cut) : url
+    const withoutMeta = stripHrefMeta(url)
 
     const target = stripLineSuffix(withoutMeta)
 

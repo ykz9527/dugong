@@ -584,10 +584,16 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
  *   `?`, `/sessions/…`) stay SPA-navigable; workspace file targets open via
  *   FilePathAnchor; any other path-like href renders as inert (non-clickable)
  *   text so we never paint a blue link that SPA-404s.
+ * - `hapi-file-candidate:` hrefs (rewritten by remarkFilePathLinks for Windows
+ *   absolute paths and local `file://` URIs): validated via `classifyNoSchemeHref`
+ *   with session workspace containment. Only in-workspace files with chat context
+ *   become FilePathAnchor; everything else fails closed to InertMarkdownHref
+ *   (never navigates SPA routes or opens the custom-scheme dialog).
  * - IANA safe schemes (https/http/mailto/irc/ircs/xmpp): navigate directly.
- * - Deny schemes (javascript/data/vbscript/file): silently block. denyOnlyTransform
- *   already strips the href to "", so href="" in DOM (belt-and-suspenders onClick
- *   guard also calls preventDefault).
+ * - Deny schemes (javascript/data/vbscript/file) and empty hrefs: denyOnlyTransform
+ *   strips denied schemes to "", and <A> renders empty or denied hrefs as
+ *   InertMarkdownHref (never paints an underlined fake link or emits a denied
+ *   href in the DOM).
  * - Custom schemes, NOT yet allowed by user: href="#" in DOM (not the live URL)
  *   so middle-click / drag-to-bar cannot bypass the dialog. Dialog opens on left-click
  *   via the shared UriConfirmContext (single dialog per markdown root).
@@ -596,12 +602,13 @@ function SessionPathAnchor(props: ComponentPropsWithoutRef<'a'> & { targetSessio
  *   which uses useNavigate for SPA routing.
  * - Session citation paths (`/sessions/<id>`): SessionPathAnchor SPA navigation.
  */
-function InertMarkdownHref(props: { href: string; children?: ReactNode; className?: string }) {
+function InertMarkdownHref(props: { href?: string; children?: ReactNode; className?: string }) {
     // Plain/muted — intentionally not an <a>, so middle-click / copy-link can't
     // invent a dead SPA route either.
+    const title = props.href || undefined
     return (
         <span
-            title={props.href}
+            title={title}
             className={cn('aui-md-a-inert text-[var(--app-hint)]', props.className)}
         >
             {props.children}
@@ -641,21 +648,42 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
 
     const { onClick, href, ...rest } = props
 
-    // Windows candidate (or raw / %5C-normalized drive path): classify with workspace
-    // before painting FilePathAnchor or treating `C:` as a custom URI scheme.
-    // Candidates are Windows-only; reject empty / non-drive payloads fail-closed
-    // (do not fall through to custom-scheme confirmation for this scheme).
+    // Candidate absolute paths (Windows abs or local `file://` URIs rewritten by
+    // remarkFilePathLinks): require strict workspace containment before painting
+    // FilePathAnchor. Never fall through to SPA navigation or custom-scheme
+    // confirmation — reject empty, non-absolute, out-of-workspace, or contextless
+    // payloads fail-closed as InertMarkdownHref.
     const isCandidateHref = href ? normalizedScheme(href) === 'hapi-file-candidate' : false
-    if (isCandidateHref && (!candidatePath || !/^[A-Za-z]:[\\/]/.test(candidatePath))) {
+    if (isCandidateHref) {
+        const isAbsoluteCandidate =
+            candidatePath !== null
+            && !candidatePath.split(/[\\/]/).includes('..')
+            && (
+                /^[A-Za-z]:[\\/]/.test(candidatePath)
+                || (candidatePath.startsWith('/') && !candidatePath.startsWith('//'))
+            )
+        if (!isAbsoluteCandidate) {
+            return (
+                <InertMarkdownHref href={candidatePath ?? ''} className={props.className}>
+                    {props.children}
+                </InertMarkdownHref>
+            )
+        }
+        const decision = classifyNoSchemeHref(candidatePath, {
+            workspacePath: chat?.metadata?.path ?? null,
+            alreadyDecoded: true,
+        })
+        if (decision.action === 'file' && chat) {
+            return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
+        }
         return (
-            <InertMarkdownHref href={href ?? ''} className={props.className}>
+            <InertMarkdownHref href={candidatePath} className={props.className}>
                 {props.children}
             </InertMarkdownHref>
         )
     }
 
     const windowsPathFromHref = (() => {
-        if (candidatePath) return candidatePath
         if (!href) return null
         if (/^[A-Za-z]:[\\/]/.test(href)) return href
         // mdast→hast may percent-encode backslashes before props.href arrives.
@@ -675,14 +703,25 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
         })
         if (decision.action === 'file') {
             if (!chat) {
-                return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
+                return <InertMarkdownHref href={windowsPathFromHref ?? href ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
             }
             return <FilePathAnchor {...props} filePath={decision.path} sessionId={chat.sessionId} />
         }
         if (decision.action === 'inert') {
-            return <InertMarkdownHref href={href ?? windowsPathFromHref ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
+            return <InertMarkdownHref href={windowsPathFromHref ?? href ?? ''} className={props.className}>{props.children}</InertMarkdownHref>
         }
         // action === 'navigate' → fall through (only for non-Windows scheme-less SPA)
+    }
+
+    // Empty or whitespace-only href (e.g. `denyOnlyTransform` stripped a denied
+    // scheme like `javascript:` or an unrewritten `file:` URI) → fail closed to
+    // inert text instead of painting an underlined fake link.
+    if (!href || !href.trim()) {
+        return (
+            <InertMarkdownHref href="" className={props.className}>
+                {props.children}
+            </InertMarkdownHref>
+        )
     }
 
     const isAllowed = ctx?.isAllowed ?? (() => false)
@@ -692,45 +731,38 @@ function A(props: ComponentPropsWithoutRef<'a'>) {
     // scheme, which previously caused the onClick handler to preventDefault and
     // silently break all relative markdown links. Treat them as 'iana' so the
     // browser or SPA router can navigate normally.
-    const isRelative = href ? (!hasScheme(href) || Boolean(windowsPathFromHref)) : false
-    const classification = href && !isRelative ? classifyScheme(href) : 'iana'
-    const colonIdx = href ? href.indexOf(':') : -1
-    const scheme = colonIdx > 0 && !isRelative ? href!.slice(0, colonIdx).toLowerCase() : ''
+    const isRelative = !hasScheme(href) || Boolean(windowsPathFromHref)
+    const classification = !isRelative ? classifyScheme(href) : 'iana'
+
+    // Belt-and-suspenders: if a deny-listed scheme reaches <A> directly
+    // (bypassing denyOnlyTransform), render inert text instead of an underlined
+    // <a> with a denied href in the DOM.
+    if (classification === 'deny') {
+        return (
+            <InertMarkdownHref href="" className={props.className}>
+                {props.children}
+            </InertMarkdownHref>
+        )
+    }
+
+    const colonIdx = href.indexOf(':')
+    const scheme = colonIdx > 0 && !isRelative ? href.slice(0, colonIdx).toLowerCase() : ''
     const isCustomAllowed = classification === 'custom' && isAllowed(scheme)
 
     const domHref =
         classification === 'iana' || isCustomAllowed
             ? href
-            : classification === 'custom'
-                ? '#'
-                : href
+            : '#'
 
     const handleClick = (e: React.MouseEvent<HTMLAnchorElement>) => {
-        const url = href ?? ''
-
-        if (!url) {
-            e.preventDefault()
-            return
-        }
-
-        if (classification === 'deny') {
-            e.preventDefault()
-            return
-        }
-
-        if (classification === 'iana') {
-            onClick?.(e)
-            return
-        }
-
-        if (isCustomAllowed) {
+        if (classification === 'iana' || isCustomAllowed) {
             onClick?.(e)
             return
         }
 
         // Unallowed custom scheme: show confirmation dialog via context.
         e.preventDefault()
-        ctx?.openUri(url, scheme)
+        ctx?.openUri(href, scheme)
     }
 
     return (

@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { decodeFilePathHref, remarkFilePathLinks } from '@/lib/remark-file-path-links'
+import {
+    decodeFilePathCandidateHref,
+    decodeFilePathHref,
+    parseFileUriToPath,
+    remarkFilePathLinks,
+} from '@/lib/remark-file-path-links'
 
 type TestNode = {
     type: string
@@ -215,13 +220,128 @@ describe('remarkFilePathLinks — explicit markdown links', () => {
         'foo:bar.md',
         '/settings',
         './relative-route',
-        '#section'
+        '#section',
+        'file://other-host/home/ada/coding/hapi/docs/a.md',
+        'file://evil.example/etc/passwd.sh',
+        'file:///home/ada/coding/hapi/../../etc/passwd.sh',
+        'file:///home/ada/coding/hapi/%2e%2e/%2e%2e/etc/passwd.sh',
+        'file:///etc/passwd',
+        'file:///settings',
+        'file:/home/ada/docs/a.md',
     ])('does not rewrite non-file / unsafe link url %s', (url) => {
         const nodes = transformNodes([linkNode(url)])
         const link = nodes.find((node) => node.type === 'link')!
         // url is either untouched or still not a hapi-file target
         expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(decodeFilePathCandidateHref(link.url as string)).toBeNull()
         expect(link.url).toBe(url)
+    })
+
+    it.each([
+        [
+            'file:///home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+            '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+        ],
+        [
+            'file:///home/fdse/ytest/pppt/%E4%BB%A3%E7%A0%81%E6%95%B0%E5%AD%97%E5%AD%AA%E7%94%9F-%E6%95%B4%E4%BD%93%E6%95%85%E4%BA%8B.md',
+            '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+        ],
+        [
+            'file:///home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+            '/home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+        ],
+        [
+            'file:///home/fdse/My%20Project/notes.md#L10-L20',
+            '/home/fdse/My Project/notes.md',
+        ],
+        [
+            'file:///home/fdse/ytest/pppt/app.ts?raw=1#section',
+            '/home/fdse/ytest/pppt/app.ts',
+        ],
+        [
+            'file:///home/fdse/ytest/pppt/app.ts:10:2',
+            '/home/fdse/ytest/pppt/app.ts',
+        ],
+        [
+            'file://localhost/home/fdse/ytest/pppt/readme.md#L1-L5',
+            '/home/fdse/ytest/pppt/readme.md',
+        ],
+        [
+            'FILE://LOCALHOST/home/fdse/ytest/pppt/readme.md',
+            '/home/fdse/ytest/pppt/readme.md',
+        ],
+        [
+            'file:///C:/Users/dev/project/handoff.md#L10-L20',
+            'C:/Users/dev/project/handoff.md',
+        ],
+        [
+            'file:///c:/Users/dev/My%20Project/main.ts:10:2',
+            'c:/Users/dev/My Project/main.ts',
+        ],
+        [
+            'file://localhost/C:/Users/dev/project/diagram.svg',
+            'C:/Users/dev/project/diagram.svg',
+        ],
+        [
+            'file:///C%3A/Users/dev/project/handoff.md',
+            'C:/Users/dev/project/handoff.md',
+        ],
+    ])('rewrites local file:// link %s to hapi-file-candidate (containment in <A>)', (url, expectedPath) => {
+        const nodes = transformNodes([linkNode(url, 'file label')])
+        const link = nodes.find((node) => node.type === 'link')!
+        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(link.url).toBe('hapi-file-candidate:' + encodeURIComponent(expectedPath))
+        expect(decodeFilePathCandidateHref(link.url as string)).toBe(expectedPath)
+        expect(link.children?.[0]?.value).toBe('file label')
+    })
+})
+
+describe('parseFileUriToPath', () => {
+    it.each([
+        ['file:///home/fdse/a.md', '/home/fdse/a.md'],
+        ['file://localhost/home/fdse/a.md', '/home/fdse/a.md'],
+        ['file:///home/fdse/report%2050%25.md', '/home/fdse/report 50%.md'],
+        ['file:///home/fdse/a..b/c.md#L10-L20', '/home/fdse/a..b/c.md'],
+        ['file:///C:/Users/dev/a.md', 'C:/Users/dev/a.md'],
+        ['file:///C:\\Users\\dev\\a.md', 'C:\\Users\\dev\\a.md'],
+    ])('parses valid local file URI %s → %s', (uri, expected) => {
+        expect(parseFileUriToPath(uri)).toBe(expected)
+    })
+
+    it.each([
+        'file://evil.example/etc/passwd',
+        'file://other-host/home/fdse/a.md',
+        'file://127.0.0.1/home/fdse/a.md',
+        'file://user@localhost/home/fdse/a.md',
+        'file://localhost:8080/home/fdse/a.md',
+        'file:////server/share/a.md',
+        'file:///%2Fserver/share/a.md',
+        'file:///%5Cserver/share/a.md',
+        'file:///home/fdse/../secret.md',
+        'file:///home/fdse/%2e%2e/secret.md',
+        'file:///home/fdse/..%2fsecret.md',
+        'file:///home/fdse/..%5csecret.md',
+        'file:///C:/Users/../secret.md',
+        'file:///home/fdse/%E0%A4%A.md',
+        'file:///home/fdse/bad%00.md',
+        'file:///home/fdse/bad\n.md',
+        'file:/home/fdse/a.md',
+        'file:///',
+        'file:///C:/',
+        'https://example.com/a.md',
+    ])('rejects invalid or unsafe URI %s', (uri) => {
+        expect(parseFileUriToPath(uri)).toBeNull()
+    })
+})
+
+describe('decodeFilePathCandidateHref', () => {
+    it('preserves literal % in filenames without double-decoding', () => {
+        const path = '/home/fdse/report 50%.md'
+        expect(decodeFilePathCandidateHref('hapi-file-candidate:' + encodeURIComponent(path))).toBe(path)
+    })
+
+    it('returns null for malformed percent-encoding', () => {
+        expect(decodeFilePathCandidateHref('hapi-file-candidate:%E0%A4%A')).toBeNull()
     })
 })
 
@@ -237,13 +357,15 @@ describe('remarkFilePathLinks — rewriteExplicitLinks:false', () => {
         return tree.children?.[0]?.children ?? []
     }
 
-    it('leaves explicit markdown links untouched', () => {
+    it('leaves explicit markdown links untouched (including file:// links)', () => {
         const nodes = transformStandalone([
-            { type: 'link', url: 'docs/foo.md', children: [{ type: 'text', value: 'the docs' }] }
+            { type: 'link', url: 'docs/foo.md', children: [{ type: 'text', value: 'the docs' }] },
+            { type: 'link', url: 'file:///home/fdse/ytest/pppt/代码数字孪生-整体故事.md', children: [{ type: 'text', value: 'story' }] },
         ])
-        const link = nodes.find((node) => node.type === 'link')!
-        expect(link.url).toBe('docs/foo.md')
-        expect(decodeFilePathHref(link.url as string)).toBeNull()
+        expect(nodes[0]?.url).toBe('docs/foo.md')
+        expect(decodeFilePathHref(nodes[0]?.url as string)).toBeNull()
+        expect(nodes[1]?.url).toBe('file:///home/fdse/ytest/pppt/代码数字孪生-整体故事.md')
+        expect(decodeFilePathCandidateHref(nodes[1]?.url as string)).toBeNull()
     })
 
     it('still autolinks bare paths and inlineCode', () => {
