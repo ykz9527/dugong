@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { TaskAutoReview, TaskHandoff, TaskPullRequest, TaskSummary, WorkspaceUser } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type TaskAutoReview, type TaskHandoff, type TaskPullRequest, type TaskSummary, type WorkspaceUser } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { ToastProvider, useToast, type Toast } from '@/lib/toast-context'
@@ -343,7 +343,7 @@ describe('TaskHandoffBanner', () => {
             pilot: false,
             task: makeTask({
                 column: 'review',
-                spawn: { flavor: 'codex', kind: 'conversation' },
+                spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' },
                 pullRequest: null,
                 handoffSummary: null,
                 autoReviewSummary: null

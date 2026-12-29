@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import type { TaskPullRequest } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type TaskPullRequest } from '@hapi/protocol'
 import { createConfiguration } from '../../configuration'
 import { createPilot } from '../../pilot'
 import { Store } from '../../store'
@@ -991,7 +991,7 @@ describe('task handoffs end-to-end routes', () => {
             checkedAt: 1,
             headSha: 'cccc333'
         })
-        h.store.tasks.update(convTask.id, 'default', { spawn: { flavor: 'codex', kind: 'conversation' } })
+        h.store.tasks.update(convTask.id, 'default', { spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' } })
         const convMergeRes = await h.apiApp.request(`/tasks/${convTask.id}/handoff/merge`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },

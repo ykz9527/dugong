@@ -10,6 +10,7 @@ import {
 } from '../../sync/taskOrchestrator'
 import { TaskReviewService, type RunCommand } from '../../sync/taskReview'
 import { TaskWorktreeService } from '../../sync/taskWorktree'
+import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
 import type {
     RemoveWorktreeRequest,
     RemoveWorktreeResponse
@@ -1619,7 +1620,7 @@ describe('handoff one-click auto-close', () => {
         expect(stopSessionCalls).toHaveLength(0)
         expect(probeCalls).toHaveLength(0)
 
-        const conv = makeTask({ column: 'review', spawn: { flavor: 'claude', kind: 'conversation' } })
+        const conv = makeTask({ column: 'review', spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' } })
         const convRes = await post(`/api/tasks/${conv.id}/handoff/accept`, { autoClose: true })
         expect(convRes.status).toBe(200)
         const convBody = await convRes.json() as {
