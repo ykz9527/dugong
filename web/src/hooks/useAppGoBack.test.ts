@@ -31,8 +31,8 @@ describe('getSettingsBackTarget', () => {
         ['/settings/general', '/settings'],
         ['/settings/display', '/settings'],
         ['/settings/voice', '/settings'],
-        ['/settings/voice/voices', '/settings/voice'],
-        ['/settings/voice/advanced', '/settings/voice'],
+        ['/settings/voice/voices', '/settings/chat'],
+        ['/settings/voice/advanced', '/settings/chat'],
         ['/sessions', null],
     ])('maps %s to %s', (pathname, target) => {
         expect(getSettingsBackTarget(pathname)).toBe(target)

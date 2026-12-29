@@ -1,10 +1,11 @@
 import { useRef } from 'react'
 import { Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { usePageEnter } from '@/lib/use-page-enter'
+import { useAppContext } from '@/lib/app-context'
 import { useTranslation } from '@/lib/use-translation'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
-import { SettingsNav } from '@/components/settings/SettingsNav'
-import { getSettingsCategory } from './categories'
+import { SettingsNav, resolveIsAdmin } from '@/components/settings/SettingsNav'
+import { getSettingsCategory, getSettingsCategoryTitleKey } from './categories'
 
 function BackIcon() {
     return (
@@ -16,20 +17,23 @@ function BackIcon() {
 
 export default function SettingsLayout() {
     const { t } = useTranslation()
+    const { isAdmin: ctxIsAdmin, token } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const goBack = useAppGoBack()
     const navigate = useNavigate()
     const pathname = useLocation({ select: (location) => location.pathname })
     const category = getSettingsCategory(pathname)
     const mainRef = useRef<HTMLElement>(null)
     usePageEnter(mainRef, pathname)
+    const categoryTitleKey = category ? getSettingsCategoryTitleKey(category, isAdmin) : undefined
     const mobileTitleKey = pathname === '/settings/voice/voices'
         ? 'settings.voice.voice'
         : pathname === '/settings/voice/advanced'
             ? 'settings.voice.advanced.title'
-            : category?.titleKey ?? 'settings.title'
+            : categoryTitleKey ?? 'settings.title'
     const mobileTitle = t(mobileTitleKey)
-    // Desktop shows Display at /settings, so its page title follows the nav.
-    const pageTitle = t(category || pathname !== '/settings' ? mobileTitleKey : 'settings.display.title')
+    // Desktop shows General & Appearance at /settings, so its page title follows the nav.
+    const pageTitle = t(category || pathname !== '/settings' ? mobileTitleKey : 'settings.general.title')
 
     return (
         <div className="flex h-full min-h-0 flex-col bg-[var(--app-bg)]">
@@ -51,7 +55,7 @@ export default function SettingsLayout() {
             <div className="min-h-0 flex-1">
                 <div className="mx-auto flex h-full w-full max-w-content min-h-0">
                     <aside className="hidden w-56 shrink-0 border-r border-[var(--app-rule)] lg:block">
-                        <SettingsNav activeId={category?.id ?? 'display'} />
+                        <SettingsNav activeId={category?.id ?? 'general'} />
                     </aside>
                     <main ref={mainRef} className="app-scroll-y min-w-0 flex-1 lg:[scrollbar-gutter:stable_both-edges]">
                         <div className="mx-auto hidden w-full max-w-[720px] px-8 pb-6 pt-8 lg:block">

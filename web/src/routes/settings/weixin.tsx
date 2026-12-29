@@ -4,31 +4,35 @@ import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/
 import { WeixinChannelSection } from '@/components/Assistant/WeixinChannelSection'
 import { useTranslation } from '@/lib/use-translation'
 
-export default function SettingsWeixinPage() {
+export function WeixinSettingsSection() {
     const { api } = useAppContext()
     const { t } = useTranslation()
     const { activeUser } = useActiveWorkspaceUser(api)
 
     if (!api || !activeUser) {
         return (
-            <SettingsPageContent>
-                <SettingsSection title={t('weixin.title')}>
-                    <SettingsRow
-                        label={t('weixin.pickUser.title')}
-                        description={t('weixin.pickUser.body')}
-                    />
-                </SettingsSection>
-            </SettingsPageContent>
+            <SettingsSection title={t('weixin.title')}>
+                <SettingsRow
+                    label={t('weixin.pickUser.title')}
+                    description={t('weixin.pickUser.body')}
+                />
+            </SettingsSection>
         )
     }
 
     return (
+        <WeixinChannelSection
+            api={api}
+            workspaceUserId={activeUser.id}
+            workspaceUserName={activeUser.name}
+        />
+    )
+}
+
+export default function SettingsWeixinPage() {
+    return (
         <SettingsPageContent>
-            <WeixinChannelSection
-                api={api}
-                workspaceUserId={activeUser.id}
-                workspaceUserName={activeUser.name}
-            />
+            <WeixinSettingsSection />
         </SettingsPageContent>
     )
 }

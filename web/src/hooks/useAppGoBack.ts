@@ -4,7 +4,7 @@ import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 
 export function getSettingsBackTarget(pathname: string): string | null {
     if (pathname === '/settings') return '/sessions'
-    if (pathname === '/settings/voice/advanced' || pathname === '/settings/voice/voices') return '/settings/voice'
+    if (pathname === '/settings/voice/advanced' || pathname === '/settings/voice/voices') return '/settings/chat'
     if (pathname.startsWith('/settings/')) return '/settings'
     if (pathname === '/console' || pathname.startsWith('/console/')) return '/sessions'
     return null

@@ -16,7 +16,7 @@ import { useTranslation } from '@/lib/use-translation'
 
 const gitHostTokensKey = ['git-host-tokens'] as const
 
-export default function SettingsGitHostPage() {
+export function GitHostSettingsSection() {
     const { api, token: authToken, isAdmin: ctxIsAdmin } = useAppContext()
     const isAdmin = resolveIsAdmin(ctxIsAdmin, authToken)
     const { t } = useTranslation()
@@ -54,16 +54,14 @@ export default function SettingsGitHostPage() {
 
     if (!isAdmin) {
         return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow label={t('console.users.adminOnly')} />
-                </SettingsSection>
-            </SettingsPageContent>
+            <SettingsSection>
+                <SettingsRow label={t('console.users.adminOnly')} />
+            </SettingsSection>
         )
     }
 
     return (
-        <SettingsPageContent>
+        <>
             <SettingsSection title={t('settings.gitHost.configured')} description={t('settings.gitHost.description')}>
                 {query.data?.tokens.length ? (
                     query.data.tokens.map((entry) => (
@@ -140,6 +138,14 @@ export default function SettingsGitHostPage() {
                     </Button>
                 </div>
             </SettingsSection>
+        </>
+    )
+}
+
+export default function SettingsGitHostPage() {
+    return (
+        <SettingsPageContent>
+            <GitHostSettingsSection />
         </SettingsPageContent>
     )
 }

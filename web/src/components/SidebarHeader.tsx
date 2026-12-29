@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
 import { useTranslation } from '@/lib/use-translation'
 
 /**
@@ -59,5 +60,111 @@ export function DugongMark() {
                 <rect x="40" y="76" width="24" height="8" rx="4" style={fg} />
             </g>
         </svg>
+    )
+}
+
+function SidebarSettingsIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+            aria-hidden="true"
+        >
+            <circle cx="12" cy="12" r="3" />
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+    )
+}
+
+function SidebarFolderIcon(props: { className?: string }) {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={props.className}
+            aria-hidden="true"
+        >
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+        </svg>
+    )
+}
+
+/**
+ * Restrained bottom utility strip of the sidebar: houses Settings and compact
+ * secondary tools (workspace file browser when enabled, problem feedback) so
+ * the top bar stays focused on the 3 core workflow actions.
+ */
+export function SidebarFooter(props: {
+    accountName?: string | null
+    canBrowse: boolean
+    onOpenSettings: () => void
+    onOpenBrowse: () => void
+    onOpenBugReport: () => void
+}) {
+    const { t } = useTranslation()
+    const settingsLabel = t('settings.title')
+    const settingsTitle = props.accountName ? `${settingsLabel} · ${props.accountName}` : settingsLabel
+
+    return (
+        <div
+            data-testid="sidebar-footer"
+            className="pw-sidebar-footer shrink-0 border-t border-[var(--app-border)] bg-[var(--app-bg)] pb-[env(safe-area-inset-bottom)]"
+        >
+            {/* Reserve bottom-right room on phone where the floating assistant pill sits. */}
+            <div className="mx-auto flex w-full max-w-content items-center justify-between gap-2 py-1.5 pl-3 pr-36 split:px-3">
+                <button
+                    type="button"
+                    onClick={props.onOpenSettings}
+                    title={settingsTitle}
+                    aria-label={settingsLabel}
+                    className="flex h-9 min-w-0 items-center gap-2 rounded-full px-2 text-left text-[13px] font-medium text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] split:h-8"
+                >
+                    <SidebarSettingsIcon className="h-4 w-4 shrink-0" />
+                    <span className="truncate text-[var(--app-fg)]">{settingsLabel}</span>
+                    {props.accountName ? (
+                        <span className="hidden truncate text-xs font-normal text-[var(--app-hint)] split:inline">
+                            {props.accountName}
+                        </span>
+                    ) : null}
+                </button>
+                <div className="flex shrink-0 items-center gap-1">
+                    {props.canBrowse ? (
+                        <button
+                            type="button"
+                            onClick={props.onOpenBrowse}
+                            title={t('browse.nav')}
+                            aria-label={t('browse.nav')}
+                            className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] split:h-8 split:w-8"
+                        >
+                            <SidebarFolderIcon className="h-4 w-4" />
+                        </button>
+                    ) : null}
+                    <button
+                        type="button"
+                        onClick={props.onOpenBugReport}
+                        title={t('bugReport.title')}
+                        aria-label={t('bugReport.title')}
+                        className="flex h-9 w-9 items-center justify-center rounded-full text-[var(--app-hint)] transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)] split:h-8 split:w-8"
+                    >
+                        <BugReportIcon className="h-4 w-4" />
+                    </button>
+                </div>
+            </div>
+        </div>
     )
 }

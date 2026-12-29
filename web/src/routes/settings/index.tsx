@@ -1,5 +1,5 @@
 import { SettingsNav } from '@/components/settings/SettingsNav'
-import SettingsDisplayPage from './display'
+import SettingsGeneralPage from './general'
 
 export default function SettingsHubPage() {
     return (
@@ -10,7 +10,7 @@ export default function SettingsHubPage() {
                 </div>
             </div>
             <div className="hidden lg:block">
-                <SettingsDisplayPage />
+                <SettingsGeneralPage />
             </div>
         </>
     )

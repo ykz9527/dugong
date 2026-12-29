@@ -4,11 +4,10 @@ import { Button } from '@/components/ui/button'
 import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
-import { formatFileSize } from '@/lib/file-metadata'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
-export default function SettingsStoragePage() {
+export function StorageSettingsSection(props?: { showTitle?: boolean }) {
     const { api, token, isAdmin: ctxIsAdmin } = useAppContext()
     const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t } = useTranslation()
@@ -27,16 +26,17 @@ export default function SettingsStoragePage() {
 
     if (!isAdmin) {
         return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow label={t('console.users.adminOnly')} />
-                </SettingsSection>
-            </SettingsPageContent>
+            <SettingsSection>
+                <SettingsRow label={t('console.users.adminOnly')} />
+            </SettingsSection>
         )
     }
 
     return (
-        <SettingsPageContent>
+        <div className="space-y-4">
+            {props?.showTitle ? (
+                <h2 className="pw-eyebrow">{t('settings.storage.title')}</h2>
+            ) : null}
             {query.isLoading || query.error ? (
                 <SettingsSection>
                     {query.isLoading ? <SettingsRow label={t('settings.storage.loading')} /> : null}
@@ -78,6 +78,14 @@ export default function SettingsStoragePage() {
                     {query.isFetching ? t('settings.storage.refreshing') : t('settings.storage.refresh')}
                 </Button>
             </div>
+        </div>
+    )
+}
+
+export default function SettingsStoragePage() {
+    return (
+        <SettingsPageContent>
+            <StorageSettingsSection />
         </SettingsPageContent>
     )
 }

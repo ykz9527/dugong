@@ -11,7 +11,8 @@ import { SelectControl } from '@/components/ui/select-control'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useVoiceSettings } from './useVoiceSettings'
 
-export default function SettingsVoicePage() {
+/** Voice input and assistant playback settings, embedded inside Chat & Voice. */
+export function VoiceSettingsContent() {
     const { t } = useTranslation()
     const { api, token, isAdmin: ctxIsAdmin } = useAppContext()
     const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
@@ -40,7 +41,7 @@ export default function SettingsVoicePage() {
     }
 
     return (
-        <SettingsPageContent>
+        <div id="voice" className="scroll-mt-6 space-y-9">
             <SettingsSection title={t('settings.voice.inputMode.title')} description={t('settings.voice.inputMode.hint')}>
                 <SettingsChoiceGroup
                     hideLabel
@@ -158,6 +159,14 @@ export default function SettingsVoicePage() {
                     </SettingsSection>
                 </>
             ) : null}
+        </div>
+    )
+}
+
+export default function SettingsVoicePage() {
+    return (
+        <SettingsPageContent>
+            <VoiceSettingsContent />
         </SettingsPageContent>
     )
 }
