@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import type { TaskPullRequest, TaskSummary } from '@hapi/protocol'
-import { badgeForTask, countPilotAttentionTasks, formatTaskProgress, groupTasksIntoLanes, laneForTask, noteForTask } from './lanes'
+import { CREATABLE_AGENT_FLAVORS, type TaskPullRequest, type TaskSummary } from '@hapi/protocol'
+import {
+    SIDEBAR_TASK_LANES,
+    TASK_LANES,
+    badgeForTask,
+    countPilotAttentionTasks,
+    formatTaskProgress,
+    groupTasksIntoLanes,
+    laneForTask,
+    noteForTask
+} from './lanes'
 
 function task(overrides: Partial<TaskSummary> = {}): TaskSummary {
     return {
@@ -60,14 +69,35 @@ describe('lanes', () => {
         ], () => 0)
         expect(groups.map((group) => [group.lane, group.tasks.map((t) => t.id)])).toEqual([
             ['needs-you', ['block']],
+            ['in-review', ['merge']],
             ['working', ['run']],
-            ['mergeable', ['merge']],
             ['parked', ['later', 'ready']],
             ['done', ['done']]
         ])
     })
 
-    it('counts pilot attention tasks strictly from needs-you and in-review lanes', () => {
+    it('folds mergeable PRs to the top of in-review without emitting a standalone mergeable sidebar lane', () => {
+        expect(TASK_LANES).toContain('mergeable')
+        expect(SIDEBAR_TASK_LANES).toEqual(['needs-you', 'in-review', 'working', 'parked', 'done'])
+
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
+        const mergeOld = task({ id: 'merge-old', spawn: { flavor: defaultFlavor }, pullRequest: pull(), updatedAt: 10 })
+        const mergeNew = task({ id: 'merge-new', spawn: { flavor: defaultFlavor }, pullRequest: pull(), updatedAt: 30 })
+        const reviewOld = task({ id: 'review-old', spawn: { flavor: defaultFlavor }, updatedAt: 50 })
+        const reviewNew = task({ id: 'review-new', spawn: { flavor: defaultFlavor }, updatedAt: 100 })
+        const archivedMerge = task({ id: 'merge-archived', spawn: { flavor: defaultFlavor }, pullRequest: pull(), updatedAt: 200, archivedAt: 200 })
+
+        expect(laneForTask(mergeOld, 0)).toBe('mergeable')
+        expect(laneForTask(mergeNew, 0)).toBe('mergeable')
+        expect(laneForTask(reviewNew, 0)).toBe('in-review')
+
+        const groups = groupTasksIntoLanes([reviewOld, mergeOld, reviewNew, mergeNew, archivedMerge], () => 0)
+        expect(groups.map((group) => [group.lane, group.tasks.map((t) => t.id)])).toEqual([
+            ['in-review', ['merge-new', 'merge-old', 'review-new', 'review-old']]
+        ])
+    })
+
+    it('counts pilot attention tasks from needs-you, in-review, and mergeable lanes', () => {
         const items = [
             task({ id: 'perm', column: 'running', currentSessionId: 's-perm' }),
             task({ id: 'review-settled', column: 'review' }),
@@ -77,7 +107,7 @@ describe('lanes', () => {
             task({ id: 'archived-blocked', column: 'blocked', archivedAt: 100 })
         ]
         const pending = new Map([['s-perm', 1]])
-        expect(countPilotAttentionTasks(items, (t) => (t.currentSessionId ? pending.get(t.currentSessionId) ?? 0 : 0))).toBe(2)
+        expect(countPilotAttentionTasks(items, (t) => (t.currentSessionId ? pending.get(t.currentSessionId) ?? 0 : 0))).toBe(3)
     })
 
     it('surfaces auto-reviewing, awaiting-accept, mergeable-reviewed notes and evidence badges', () => {
@@ -159,13 +189,12 @@ describe('lanes', () => {
         expect(noteForTask(settledConv, 'in-review')).toBeNull()
         expect(laneForTask(workingConv, 0)).toBe('working')
         expect(laneForTask(mergeableConv, 0)).toBe('mergeable')
-        expect(countPilotAttentionTasks([settledConv, workingConv, mergeableConv], () => 0)).toBe(1)
+        expect(countPilotAttentionTasks([settledConv, workingConv, mergeableConv], () => 0)).toBe(2)
 
         const groups = groupTasksIntoLanes([workingConv, settledConv, mergeableConv], () => 0)
         expect(groups.map((group) => [group.lane, group.tasks.map((item) => item.id)])).toEqual([
-            ['in-review', ['conv-merged']],
-            ['working', ['conv-working']],
-            ['mergeable', ['conv-pr']]
+            ['in-review', ['conv-pr', 'conv-merged']],
+            ['working', ['conv-working']]
         ])
     })
 

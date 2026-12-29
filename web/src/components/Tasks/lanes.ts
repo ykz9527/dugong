@@ -6,10 +6,12 @@ import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
  *
  *  - needs-you: blocked, a permission request, or a PR problem (red CI, a
  *    conflict, a change request) that the agent is not working on;
- *  - in-review: settled `review` cards waiting on a person to review or accept;
+ *  - in-review: settled `review` cards waiting on a person to review or accept
+ *    (in the sidebar, `mergeable` PRs fold in here pinned at the top);
  *  - working: actively running, or waiting on CI checks / cross-model
  *    automatic review (nothing for a person to do yet);
- *  - mergeable: open PR, CI green, nothing standing in the way;
+ *  - mergeable: open PR, CI green, nothing standing in the way (returned by
+ *    `laneForTask` for inline tagging and console views);
  *  - parked: `ready` and `backlog` cards set aside for later (or sleeping
  *    between scheduled runs), kept out of `working` so active load stays clear;
  *  - done.
@@ -18,7 +20,10 @@ import type { TaskProgress, TaskPullRequest, TaskSummary } from '@hapi/protocol'
 export const TASK_LANES = ['needs-you', 'in-review', 'working', 'mergeable', 'parked', 'done'] as const
 export type TaskLane = typeof TASK_LANES[number]
 
-export type TaskLaneGroup = { lane: TaskLane; tasks: TaskSummary[] }
+export const SIDEBAR_TASK_LANES = ['needs-you', 'in-review', 'working', 'parked', 'done'] as const satisfies readonly TaskLane[]
+export type SidebarTaskLane = typeof SIDEBAR_TASK_LANES[number]
+
+export type TaskLaneGroup = { lane: SidebarTaskLane; tasks: TaskSummary[] }
 
 /** A short status beneath the title: what the card is doing about its PR or its self-reported progress. */
 export type TaskLaneNote =
@@ -88,7 +93,7 @@ export function noteForTask(task: TaskSummary, lane: TaskLane): TaskLaneNote | n
     return null
 }
 
-/** Attention count: non-archived tasks waiting on a human (`needs-you` or `in-review`). */
+/** Attention count: non-archived tasks waiting on a human (`needs-you`, `in-review`, or `mergeable`). */
 export function countPilotAttentionTasks(
     tasks: TaskSummary[],
     pendingFor: (task: TaskSummary) => number
@@ -97,7 +102,7 @@ export function countPilotAttentionTasks(
     for (const task of tasks) {
         if (task.archivedAt !== null) continue
         const lane = laneForTask(task, pendingFor(task))
-        if (lane === 'needs-you' || lane === 'in-review') count += 1
+        if (lane === 'needs-you' || lane === 'in-review' || lane === 'mergeable') count += 1
     }
     return count
 }
@@ -115,14 +120,31 @@ export function badgeForTask(task: TaskSummary, lane: TaskLane): TaskLaneBadge |
         : { key: 'lanes.badge.noEvidence' }
 }
 
-/** Lanes in `TASK_LANES` order, newest first inside each, empty lanes and archived cards left out. */
+/**
+ * Sidebar lanes in `SIDEBAR_TASK_LANES` order, empty lanes and archived cards
+ * left out. Mergeable PRs fold into `in-review` pinned ahead of ordinary
+ * review cards, with each tier sorted newest first by `updatedAt`.
+ */
 export function groupTasksIntoLanes(tasks: TaskSummary[], pendingFor: (task: TaskSummary) => number): TaskLaneGroup[] {
-    const byLane = new Map<TaskLane, TaskSummary[]>(TASK_LANES.map((lane) => [lane, []]))
+    const byLane = new Map<SidebarTaskLane, TaskSummary[]>(SIDEBAR_TASK_LANES.map((lane) => [lane, []]))
+    const mergeable: TaskSummary[] = []
     for (const task of tasks) {
         if (task.archivedAt !== null) continue
-        byLane.get(laneForTask(task, pendingFor(task)))?.push(task)
+        const lane = laneForTask(task, pendingFor(task))
+        if (lane === 'mergeable') {
+            mergeable.push(task)
+        } else {
+            byLane.get(lane)?.push(task)
+        }
     }
-    return TASK_LANES
-        .map((lane) => ({ lane, tasks: (byLane.get(lane) ?? []).sort((a, b) => b.updatedAt - a.updatedAt) }))
+    return SIDEBAR_TASK_LANES
+        .map((lane) => {
+            if (lane === 'in-review') {
+                mergeable.sort((a, b) => b.updatedAt - a.updatedAt)
+                const reviewTasks = (byLane.get('in-review') ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
+                return { lane, tasks: [...mergeable, ...reviewTasks] }
+            }
+            return { lane, tasks: (byLane.get(lane) ?? []).sort((a, b) => b.updatedAt - a.updatedAt) }
+        })
         .filter((group) => group.tasks.length > 0)
 }

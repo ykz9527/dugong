@@ -733,6 +733,7 @@ export default {
   'lanes.note.ciRunning': 'CI 运行中',
   'lanes.note.autoReviewing': '换模型审阅中',
   'lanes.note.awaitingAccept': '等你接受',
+  'lanes.badge.mergeable': '可合并',
   'lanes.badge.evidence': '{n} 证据',
   'lanes.badge.noEvidence': '无证据',
   'handoff.title': '交付单',
