@@ -260,7 +260,9 @@ describe('ComposerButtons adaptive & responsive toolbar', () => {
         const onExpandedToggle = vi.fn()
         const onTerminal = vi.fn()
         const onScratchlistToggle = vi.fn()
+        const settingsButtonRef = { current: null as HTMLButtonElement | null }
         renderToolbar({
+            settingsButtonRef,
             onSettingsToggle,
             onExpandedToggle,
             onTerminal,
@@ -273,6 +275,7 @@ describe('ComposerButtons adaptive & responsive toolbar', () => {
             'Attach file',
             'More tools',
         ])
+        expect(settingsButtonRef.current).toBe(screen.getByTestId('composer-more-tools-button'))
         expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()

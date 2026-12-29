@@ -46,6 +46,15 @@ function resolveAdaptiveComposerLayout(
     }
 }
 
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+    if (!ref) return
+    if (typeof ref === 'function') {
+        ref(value)
+    } else {
+        (ref as { current: T | null }).current = value
+    }
+}
+
 function MoreToolsIcon() {
     return (
         <svg
@@ -627,6 +636,7 @@ export function ComposerButtons(props: {
     canSend: boolean
     controlsDisabled: boolean
     showSettingsButton: boolean
+    settingsOpen?: boolean
     settingsButtonRef?: Ref<HTMLButtonElement>
     settingsDisabled?: boolean
     onSettingsToggle: () => void
@@ -849,6 +859,20 @@ export function ComposerButtons(props: {
 
     const showAttachmentInMoreTools = !visibleItems.has('attachment') && !props.hideAttachment
     const hasMoreTools = overflowMenuItems.length > 0 || showAttachmentInMoreTools
+    const settingsInMoreTools = !visibleItems.has('settings') && props.showSettingsButton
+
+    const setMoreToolsButtonRef = useCallback((node: HTMLButtonElement | null) => {
+        moreToolsButtonRef.current = node
+        if (settingsInMoreTools) {
+            assignRef(props.settingsButtonRef, node)
+        }
+    }, [props.settingsButtonRef, settingsInMoreTools])
+
+    useLayoutEffect(() => {
+        if (settingsInMoreTools) {
+            assignRef(props.settingsButtonRef, moreToolsButtonRef.current)
+        }
+    }, [props.settingsButtonRef, settingsInMoreTools, hasMoreTools])
 
     useEffect(() => {
         if (!hasMoreTools && moreToolsOpen) {
@@ -922,20 +946,24 @@ export function ComposerButtons(props: {
     const moreToolsButton = hasMoreTools ? (
         <div className="shrink-0">
             <button
-                ref={moreToolsButtonRef}
+                ref={setMoreToolsButtonRef}
                 type="button"
                 data-testid="composer-more-tools-button"
                 aria-label={t('composer.moreTools')}
                 title={t('composer.moreTools')}
                 aria-haspopup="menu"
-                aria-expanded={moreToolsOpen}
+                aria-expanded={moreToolsOpen || (settingsInMoreTools && Boolean(props.settingsOpen))}
                 aria-controls={moreToolsOpen ? moreToolsMenuId : undefined}
                 onClick={() => {
+                    if (settingsInMoreTools && props.settingsOpen) {
+                        props.onSettingsToggle()
+                        return
+                    }
                     if (showSchedulePicker) setShowSchedulePicker(false)
                     setMoreToolsOpen((open) => !open)
                 }}
                 className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
-                    moreToolsOpen
+                    moreToolsOpen || (settingsInMoreTools && props.settingsOpen)
                         ? 'bg-[var(--app-secondary-bg)] text-[var(--app-fg)]'
                         : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
                 }`}

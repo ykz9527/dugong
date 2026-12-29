@@ -299,8 +299,19 @@ describe('HappyComposer session settings sheet', () => {
         runtime.snapshot.thread.isRunning = false
     })
 
-    it('opens cleanly from More tools without immediately closing and closes on outside click', () => {
+    it('opens cleanly from More tools without immediately closing, toggles closed from the anchor button, and closes on outside click', () => {
         renderComposer('claude')
+        openSettingsFromMenu()
+        expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
+
+        // Pointer-down on the anchor button (More tools) must not prematurely dismiss before click toggles it closed.
+        fireEvent.pointerDown(moreToolsButton())
+        expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
+        fireEvent.click(moreToolsButton())
+        expect(screen.queryByTestId('session-settings-sheet')).toBeNull()
+        expect(screen.queryByTestId('composer-more-tools-menu')).toBeNull()
+
+        // Reopen from More tools and dismiss via outside click.
         openSettingsFromMenu()
         expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
         fireEvent.pointerDown(document.body)
