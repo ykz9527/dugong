@@ -40,24 +40,31 @@ describe('getSettingsBackTarget', () => {
 })
 
 describe('getSessionFilesBackSearch', () => {
-    it('preserves the directory tab and file search query', () => {
+    it('preserves the changes tab and file search query', () => {
         expect(getSessionFilesBackSearch({
             path: 'encoded-path',
             staged: false,
-            tab: 'directories',
+            tab: 'changes',
             query: '感',
         })).toEqual({
-            tab: 'directories',
+            tab: 'changes',
             query: '感',
         })
     })
 
-    it('drops unrelated and invalid search values', () => {
+    it('drops default directories tab, unrelated, and invalid search values', () => {
         expect(getSessionFilesBackSearch({
             path: 'encoded-path',
-            tab: 'changes',
+            tab: 'directories',
             query: '',
         })).toEqual({})
+        expect(getSessionFilesBackSearch({
+            path: 'encoded-path',
+            tab: 'directories',
+            query: '感',
+        })).toEqual({
+            query: '感',
+        })
         expect(getSessionFilesBackSearch(null)).toEqual({})
     })
 })
@@ -76,11 +83,11 @@ describe('useAppGoBack file preview navigation', () => {
         })
     })
 
-    it('keeps returning file-browser previews to their previous file context', () => {
+    it('keeps returning file-browser previews to their previous changes context', () => {
         routerMocks.pathname = '/sessions/session-1/file'
         routerMocks.search = {
             path: 'encoded-path',
-            tab: 'directories',
+            tab: 'changes',
             query: 'readme',
         }
         const { result } = renderHook(() => useAppGoBack())
@@ -90,7 +97,26 @@ describe('useAppGoBack file preview navigation', () => {
         expect(routerMocks.navigate).toHaveBeenCalledWith({
             to: '/sessions/session-1/files',
             search: {
-                tab: 'directories',
+                tab: 'changes',
+                query: 'readme',
+            },
+            resetScroll: false,
+        })
+    })
+
+    it('returns default directory previews to files without an explicit tab param', () => {
+        routerMocks.pathname = '/sessions/session-1/file'
+        routerMocks.search = {
+            path: 'encoded-path',
+            query: 'readme',
+        }
+        const { result } = renderHook(() => useAppGoBack())
+
+        act(() => result.current())
+
+        expect(routerMocks.navigate).toHaveBeenCalledWith({
+            to: '/sessions/session-1/files',
+            search: {
                 query: 'readme',
             },
             resetScroll: false,

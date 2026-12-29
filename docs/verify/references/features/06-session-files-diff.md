@@ -14,7 +14,7 @@ components:
 
 ## 子功能
 
-- `/sessions/$sessionId/files`：两个页签 `changes`（git 变更列表：已暂存 / 未暂存 / 未跟踪）与 `directories`（工作区目录树 + 搜索过滤 `?query=`）。
+- `/sessions/$sessionId/files`：两个页签 `directories`（默认，工作区目录树 + 搜索过滤 `?query=`）与 `changes`（git 变更列表：已暂存 / 未暂存 / 未跟踪）。
 - `/sessions/$sessionId/file`：按 `?path=&staged=&tab=&query=&origin=` 打开单文件源码或 Diff 视图（语法高亮、增删行对照、返回保留原页签与搜索词）。
 
 ## 怎么到达

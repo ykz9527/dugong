@@ -133,7 +133,7 @@ function DirectoryNode(props: {
                 title: t('files.directories.download.error.title'),
                 body: error instanceof Error ? error.message : t('files.directories.download.error.default'),
                 sessionId: props.sessionId,
-                url: `/sessions/${props.sessionId}/files?tab=directories`,
+                url: `/sessions/${props.sessionId}/files`,
             })
         } finally {
             setDownloadingPath(null)

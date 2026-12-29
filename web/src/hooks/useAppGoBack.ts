@@ -11,14 +11,14 @@ export function getSettingsBackTarget(pathname: string): string | null {
 }
 
 export function getSessionFilesBackSearch(search: unknown): {
-    tab?: 'directories'
+    tab?: 'changes'
     query?: string
 } {
     if (!search || typeof search !== 'object') return {}
 
     const currentSearch = search as { tab?: unknown; query?: unknown }
     return {
-        ...(currentSearch.tab === 'directories' ? { tab: 'directories' as const } : {}),
+        ...(currentSearch.tab === 'changes' ? { tab: 'changes' as const } : {}),
         ...(typeof currentSearch.query === 'string' && currentSearch.query.length > 0
             ? { query: currentSearch.query }
             : {}),
