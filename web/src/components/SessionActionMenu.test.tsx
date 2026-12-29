@@ -40,14 +40,107 @@ beforeEach(() => {
     vi.clearAllMocks()
 })
 
+function expandMoreTools() {
+    fireEvent.click(screen.getByTestId('session-menu-more-tools'))
+}
+
+describe('SessionActionMenu - Primary layout and More tools folding', () => {
+    it('shows only high-frequency actions at the top level and folds secondary tools until expanded', () => {
+        const onClose = vi.fn()
+        renderMenu({
+            sessionActive: true,
+            onClose,
+            onSetPinMode: vi.fn(),
+            onToggleOutline: vi.fn(),
+            onToggleTerminal: vi.fn(),
+            onMarkUnread: vi.fn(),
+            onHandOff: vi.fn(),
+            onExport: vi.fn(),
+            onReportBug: vi.fn(),
+        })
+
+        // Primary level for active session: Rename, Pin in project, Archive
+        expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual([
+            'Rename',
+            'Pin in project',
+            'Archive',
+        ])
+
+        const moreToolsToggle = screen.getByTestId('session-menu-more-tools')
+        expect(moreToolsToggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByRole('menuitem', { name: /Conversation outline/ })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: /Open terminal/ })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: /Copy reference/ })).toBeNull()
+        expect(screen.queryByRole('menuitem', { name: /Pin globally/ })).toBeNull()
+
+        fireEvent.click(moreToolsToggle)
+        expect(onClose).not.toHaveBeenCalled()
+        expect(moreToolsToggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByRole('menuitem', { name: /Conversation outline/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Open terminal/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Copy reference/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Mark as unread/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Pin globally/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Hand off to agent/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Export conversation/ })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: /Report a problem/ })).toBeInTheDocument()
+    })
+
+    it('invokes outline and terminal toggles from More tools and reflects active labels', () => {
+        const onToggleOutline = vi.fn()
+        const onToggleTerminal = vi.fn()
+        const onClose = vi.fn()
+        const { rerender } = renderMenu({
+            onToggleOutline,
+            outlineActive: false,
+            onToggleTerminal,
+            terminalActive: false,
+            onClose,
+        })
+
+        expandMoreTools()
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Conversation outline' }))
+        expect(onToggleOutline).toHaveBeenCalledOnce()
+        expect(onClose).toHaveBeenCalledTimes(1)
+
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open terminal' }))
+        expect(onToggleTerminal).toHaveBeenCalledOnce()
+        expect(onClose).toHaveBeenCalledTimes(2)
+
+        rerender(
+            <I18nProvider>
+                <SessionActionMenu
+                    isOpen={true}
+                    onClose={onClose}
+                    sessionId="sess-123"
+                    sessionTitle="Test session"
+                    sessionActive={true}
+                    onRename={vi.fn()}
+                    onArchive={vi.fn()}
+                    onDelete={vi.fn()}
+                    onToggleOutline={onToggleOutline}
+                    outlineActive={true}
+                    onToggleTerminal={onToggleTerminal}
+                    terminalActive={true}
+                    anchorPoint={{ x: 0, y: 0 }}
+                />
+            </I18nProvider>
+        )
+        expect(screen.getByRole('menuitem', { name: 'Close outline' })).toBeInTheDocument()
+        expect(screen.getByRole('menuitem', { name: 'Close terminal' })).toBeInTheDocument()
+    })
+})
+
 describe('SessionActionMenu - Pin action', () => {
-    it('renders project and global pin actions', () => {
+    it('keeps project pin at top level and folds global pin into More tools', () => {
         const onSetPinMode = vi.fn()
         const { rerender } = renderMenu({ onSetPinMode, sessionPinned: false, sessionGlobalPinned: false })
 
         fireEvent.click(screen.getByRole('menuitem', { name: 'Pin in project' }))
         expect(onSetPinMode).toHaveBeenCalledWith('project')
+        expect(screen.queryByRole('menuitem', { name: 'Pin globally' })).toBeNull()
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Pin globally' }))
         expect(onSetPinMode).toHaveBeenCalledWith('global')
 
@@ -80,6 +173,7 @@ describe('SessionActionMenu - Mark unread action', () => {
         const onClose = vi.fn()
         renderMenu({ onMarkUnread, onClose })
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: 'Mark as unread' }))
 
         expect(onMarkUnread).toHaveBeenCalledTimes(1)
@@ -89,6 +183,7 @@ describe('SessionActionMenu - Mark unread action', () => {
     it('does not render the action when no handler is provided', () => {
         renderMenu()
 
+        expandMoreTools()
         expect(screen.queryByRole('menuitem', { name: 'Mark as unread' })).toBeNull()
     })
 })
@@ -233,6 +328,7 @@ describe('SessionActionMenu - Codex sync action', () => {
     it('renders Sync Codex only when a handler is provided', () => {
         const { rerender } = renderMenu({ onSyncCodex: undefined })
 
+        expandMoreTools()
         expect(screen.queryByRole('menuitem', { name: /Sync Codex/ })).toBeNull()
 
         rerender(
@@ -262,6 +358,7 @@ describe('SessionActionMenu - Codex sync action', () => {
         const onClose = vi.fn()
         renderMenu({ onSyncCodex, onClose })
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: /Sync Codex/ }))
 
         expect(onSyncCodex).toHaveBeenCalledTimes(1)
@@ -275,6 +372,7 @@ describe('SessionActionMenu - Pi sync action', () => {
         const onClose = vi.fn()
         renderMenu({ onSyncPi, onClose })
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: /Sync Pi history/ }))
 
         expect(onSyncPi).toHaveBeenCalledOnce()
@@ -283,6 +381,7 @@ describe('SessionActionMenu - Pi sync action', () => {
 
     it('hides Sync Pi history when no handler is provided', () => {
         renderMenu({ onSyncPi: undefined })
+        expandMoreTools()
         expect(screen.queryByRole('menuitem', { name: /Sync Pi history/ })).toBeNull()
     })
 })
@@ -293,6 +392,7 @@ describe('SessionActionMenu - Hand off action', () => {
         const onClose = vi.fn()
         renderMenu({ onHandOff, onClose })
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: /Hand off to agent/ }))
 
         expect(onHandOff).toHaveBeenCalledOnce()
@@ -301,14 +401,17 @@ describe('SessionActionMenu - Hand off action', () => {
 
     it('hides Hand off to agent when no handler is provided', () => {
         renderMenu({ onHandOff: undefined })
+        expandMoreTools()
         expect(screen.queryByRole('menuitem', { name: /Hand off to agent/ })).toBeNull()
     })
 })
 
 describe('SessionActionMenu - Copy reference action', () => {
-    it('renders the Copy reference item', () => {
+    it('renders the Copy reference item inside More tools', () => {
         renderMenu()
 
+        expect(screen.queryByRole('menuitem', { name: /Copy reference/ })).toBeNull()
+        expandMoreTools()
         expect(screen.getByRole('menuitem', { name: /Copy reference/ })).toBeInTheDocument()
     })
 
@@ -326,6 +429,7 @@ describe('SessionActionMenu - Copy reference action', () => {
             onClose,
         })
 
+        expandMoreTools()
         fireEvent.click(screen.getByRole('menuitem', { name: /Copy reference/ }))
 
         expect(onClose).toHaveBeenCalledTimes(1)

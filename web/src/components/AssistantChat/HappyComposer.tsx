@@ -29,8 +29,6 @@ import {
     RichComposerInput,
     type RichComposerInputHandle,
 } from '@/components/AssistantChat/RichComposerInput'
-import { useFue } from '@/lib/use-fue'
-import { FueCallout, FueDot } from '@/components/Fue'
 import type { AgentState, CodexCollaborationMode, PermissionMode, PiModelSummary } from '@/types/api'
 import type { Suggestion } from '@/hooks/useActiveSuggestions'
 import type { ConversationStatus } from '@/realtime/types'
@@ -639,7 +637,6 @@ export function HappyComposer(props: {
 
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const richInputRef = useRef<RichComposerInputHandle>(null)
-    const richComposerFueAnchorRef = useRef<HTMLDivElement>(null)
     const settingsButtonRef = useRef<HTMLButtonElement>(null)
     const settingsOverlayRef = useRef<HTMLDivElement>(null)
     // `composer.text === ''` alone is not enough to identify the empty state
@@ -658,20 +655,7 @@ export function HappyComposer(props: {
     // Kill-switch only (?richMentions=0 / localStorage=0 / VITE=false). Mount-time
     // read — hard reload required, so no per-keystroke localStorage/URL parse.
     const [richMentionsEnabled] = useState(() => isRichComposerMentionsEnabled())
-    const {
-        status: richComposerFueStatus,
-        engage: engageRichComposerFue,
-        dismiss: dismissRichComposerFue,
-    } = useFue('rich-composer-mentions')
     const prevControlledByUser = useRef(controlledByUser)
-
-    // Composer itself is the affordance: open the FUE callout once the rich
-    // path is live. Relying on DOM focus alone is flaky (programmatic
-    // autofocus / Playwright headless often skip the focus event).
-    useEffect(() => {
-        if (!richMentionsEnabled) return
-        engageRichComposerFue()
-    }, [richMentionsEnabled, engageRichComposerFue])
 
     const recordUserEdit = useCallback(() => {
         userEditGenerationRef.current += 1
@@ -1360,14 +1344,6 @@ export function HappyComposer(props: {
         }
 
         if (key === 'Escape') {
-            // FUE callout also listens on window; dismiss it first so Escape
-            // does not also abort a running thread or collapse the editor.
-            if (richComposerFueStatus === 'engaging') {
-                e.preventDefault()
-                e.stopPropagation()
-                dismissRichComposerFue()
-                return
-            }
             const action = getComposerEscapeAction({
                 hasSuggestions: suggestions.length > 0,
                 threadIsRunning,
@@ -1407,8 +1383,6 @@ export function HappyComposer(props: {
         haptic,
         composerEnterBehavior,
         richMentionsEnabled,
-        richComposerFueStatus,
-        dismissRichComposerFue,
         flushAndSend,
         isExpanded,
         handleExpandedToggle,
@@ -2115,11 +2089,7 @@ export function HappyComposer(props: {
                             isExpanded ? 'min-h-0 flex-1 items-stretch' : 'items-center'
                         }`}>
                             {richMentionsEnabled ? (
-                                <div
-                                    ref={richComposerFueAnchorRef}
-                                    className="relative flex min-w-0 flex-1"
-                                    data-testid="rich-composer-fue-anchor"
-                                >
+                                <div className="relative flex min-w-0 flex-1">
                                     <RichComposerInput
                                         ref={richInputRef}
                                         value={composerText}
@@ -2133,17 +2103,10 @@ export function HappyComposer(props: {
                                         onMirrorChange={handleRichMirrorChange}
                                         onKeyDown={handleKeyDown}
                                         onPaste={handlePaste}
-                                        onFocus={() => engageRichComposerFue()}
                                         resolveSessionMentionTooltip={resolveSessionMentionTooltip}
                                         onEdit={handleRichEdit}
                                         className={editorClassName}
                                     />
-                                    {richComposerFueStatus !== 'acknowledged' ? (
-                                        <FueDot
-                                            pulsing={richComposerFueStatus === 'unseen'}
-                                            ariaLabel={t('fue.newFeatureDot')}
-                                        />
-                                    ) : null}
                                 </div>
                             ) : isExpanded ? (
                                 <ComposerPrimitive.Input
@@ -2186,23 +2149,13 @@ export function HappyComposer(props: {
                                 />
                             )}
                         </div>
-                        {richMentionsEnabled && richComposerFueStatus === 'engaging' ? (
-                            <FueCallout
-                                title={t('richComposer.fueTitle')}
-                                body={t('richComposer.fueBody')}
-                                onDismiss={dismissRichComposerFue}
-                                dismissLabel={t('fue.gotIt')}
-                                closeAriaLabel={t('fue.closeAriaLabel')}
-                                anchorRef={richComposerFueAnchorRef}
-                                width={288}
-                            />
-                        ) : null}
 
                         <ComposerButtons
                             hideAttachment={props.hideAttachment}
                             canSend={canSend}
                             controlsDisabled={controlsDisabled}
                             showSettingsButton={showSettingsButton}
+                            settingsOpen={showSettings}
                             settingsButtonRef={settingsButtonRef}
                             settingsDisabled={modelEffortControlsDisabled}
                             onSettingsToggle={handleSettingsToggle}

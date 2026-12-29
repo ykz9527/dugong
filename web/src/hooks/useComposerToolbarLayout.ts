@@ -25,12 +25,18 @@ export type ComposerToolbarLayout = {
 
 export const DEFAULT_COMPOSER_TOOLBAR_LAYOUT: ComposerToolbarLayout = {
     mode: 'left',
-    left: [
-        ...COMPOSER_TOOLBAR_ITEM_IDS.filter((item) => item !== 'abort'),
+    left: ['attachment'],
+    right: [],
+    hidden: [
+        'settings',
+        'expand',
+        'terminal',
+        'scratchlist',
+        'schedule',
+        'switch',
+        'voiceMic',
         'abort',
     ],
-    right: [],
-    hidden: [],
 }
 
 export function moveComposerToolbarItem(

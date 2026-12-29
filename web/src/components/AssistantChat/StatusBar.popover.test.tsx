@@ -1,28 +1,43 @@
-import { fireEvent, render, screen } from '@testing-library/react'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { I18nProvider } from '@/lib/i18n-context'
+import type { AgentState } from '@/types/api'
 import { StatusBar } from './StatusBar'
 
-describe('StatusBar context details popover', () => {
+describe('StatusBar adaptive presentation and context details popover', () => {
     beforeEach(() => {
         localStorage.clear()
     })
 
-    it('keeps stable connection labels in English and offsets the whole left status', () => {
-        localStorage.setItem('hapi-lang', 'zh-CN')
-        const { rerender } = render(
+    afterEach(() => {
+        cleanup()
+    })
+
+    it('stays silent when online idle without warnings, background work, or danger permissions', () => {
+        const { container } = render(
             <I18nProvider>
-                <StatusBar active thinking={false} agentState={null} />
+                <StatusBar
+                    active
+                    thinking={false}
+                    agentState={null}
+                    agentFlavor="codex"
+                    modelReasoningEffort="xhigh"
+                    effort="max"
+                    serviceTier="fast"
+                    collaborationMode="plan"
+                    permissionMode="auto"
+                    contextSize={90_000}
+                    contextWindow={258_000}
+                />
             </I18nProvider>
         )
 
-        const onlineLabel = screen.getByText('online')
-        expect(onlineLabel.className.split(' ')).not.toContain('top-px')
-        expect(onlineLabel.previousElementSibling?.className.split(' ')).not.toContain('top-px')
-        expect(onlineLabel.parentElement?.className.split(' ')).toContain('top-px')
-        expect(onlineLabel.parentElement?.className.split(' ')).toContain('sm:top-0.5')
+        expect(container.firstChild).toBeNull()
+    })
 
-        rerender(
+    it('renders offline, thinking, pending permission, and background status clearly', () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const { rerender } = render(
             <I18nProvider>
                 <StatusBar active={false} thinking={false} agentState={null} />
             </I18nProvider>
@@ -30,9 +45,7 @@ describe('StatusBar context details popover', () => {
 
         const offlineLabel = screen.getByText('offline')
         expect(offlineLabel.className.split(' ')).toContain('text-[var(--app-hint)]')
-        expect(offlineLabel.className.split(' ')).not.toContain('top-px')
         expect(offlineLabel.previousElementSibling?.className.split(' ')).toContain('bg-[var(--p-grey-3)]')
-        expect(offlineLabel.previousElementSibling?.className.split(' ')).not.toContain('top-px')
         expect(offlineLabel.parentElement?.className.split(' ')).toContain('top-px')
         expect(offlineLabel.parentElement?.className.split(' ')).toContain('sm:top-0.5')
 
@@ -43,82 +56,19 @@ describe('StatusBar context details popover', () => {
         )
 
         const thinkingLabel = screen.getByText(/…$/)
-        expect(thinkingLabel.className.split(' ')).not.toContain('top-px')
-        expect(thinkingLabel.previousElementSibling?.className.split(' ')).not.toContain('top-px')
         expect(thinkingLabel.parentElement?.className.split(' ')).toContain('top-px')
         expect(thinkingLabel.parentElement?.className.split(' ')).toContain('sm:top-0.5')
-    })
 
-    it('uses an effort-only reasoning label on mobile and the full label on desktop', () => {
-        render(
+        rerender(
             <I18nProvider>
                 <StatusBar
                     active
                     thinking={false}
-                    agentState={null}
-                    agentFlavor="codex"
-                    modelReasoningEffort="xhigh"
-                    effort="max"
+                    agentState={{ requests: { req1: { tool: 'Bash', arguments: {} } } } as unknown as AgentState}
                 />
             </I18nProvider>
         )
-
-        expect(screen.getByText('xhigh').className.split(' ')).toContain('sm:hidden')
-        const desktopLabel = screen.getByText('reasoning xhigh')
-        expect(desktopLabel.className.split(' ')).toContain('hidden')
-        expect(desktopLabel.className.split(' ')).toContain('sm:inline')
-    })
-
-    it('keeps the Codex default reasoning label when model effort is absent', () => {
-        render(
-            <I18nProvider>
-                <StatusBar
-                    active
-                    thinking={false}
-                    agentState={null}
-                    agentFlavor="codex"
-                    modelReasoningEffort={null}
-                />
-            </I18nProvider>
-        )
-
-        expect(screen.getByText('default').className.split(' ')).toContain('sm:hidden')
-        expect(screen.getByText('reasoning default').className.split(' ')).toContain('sm:inline')
-    })
-
-    it('uses Pi ordinary effort instead of model reasoning effort', () => {
-        render(
-            <I18nProvider>
-                <StatusBar
-                    active
-                    thinking={false}
-                    agentState={null}
-                    agentFlavor="pi"
-                    modelReasoningEffort="xhigh"
-                    effort="max"
-                />
-            </I18nProvider>
-        )
-
-        expect(screen.getByText('max').className.split(' ')).toContain('sm:hidden')
-        expect(screen.getByText('reasoning max').className.split(' ')).toContain('sm:inline')
-        expect(screen.queryByText('reasoning xhigh')).not.toBeInTheDocument()
-    })
-
-    it('hides Pi reasoning when effort is absent or blank', () => {
-        const { rerender } = render(
-            <I18nProvider>
-                <StatusBar
-                    active
-                    thinking={false}
-                    agentState={null}
-                    agentFlavor="pi"
-                />
-            </I18nProvider>
-        )
-
-        expect(screen.queryByText('reasoning default')).not.toBeInTheDocument()
-        expect(screen.queryByText('default')).not.toBeInTheDocument()
+        expect(screen.getByText('需要权限')).toBeInTheDocument()
 
         rerender(
             <I18nProvider>
@@ -126,31 +76,34 @@ describe('StatusBar context details popover', () => {
                     active
                     thinking={false}
                     agentState={null}
-                    agentFlavor="pi"
-                    effort="   "
+                    backgroundTaskCount={2}
+                    backgroundAgentCount={1}
                 />
             </I18nProvider>
         )
-
-        expect(screen.queryByText('reasoning default')).not.toBeInTheDocument()
-        expect(screen.queryByText('default')).not.toBeInTheDocument()
+        expect(screen.getByText('1 background agent running')).toBeInTheDocument()
     })
 
-    it('does not expose ordinary effort for Claude or unknown flavors', () => {
+    it('hides engineering mode badges while keeping high-risk danger permission warnings visible', () => {
         const { rerender } = render(
             <I18nProvider>
                 <StatusBar
                     active
-                    thinking={false}
+                    thinking
                     agentState={null}
-                    agentFlavor="claude"
-                    effort="max"
+                    agentFlavor="codex"
+                    modelReasoningEffort="xhigh"
+                    serviceTier="fast"
+                    collaborationMode="plan"
+                    permissionMode="auto"
                 />
             </I18nProvider>
         )
 
-        expect(screen.queryByText('reasoning max')).not.toBeInTheDocument()
-        expect(screen.queryByText('max')).not.toBeInTheDocument()
+        expect(screen.queryByText(/reasoning/i)).toBeNull()
+        expect(screen.queryByText('fast')).toBeNull()
+        expect(screen.queryByText(/Plan/)).toBeNull()
+        expect(screen.queryByText('Auto')).toBeNull()
 
         rerender(
             <I18nProvider>
@@ -158,70 +111,64 @@ describe('StatusBar context details popover', () => {
                     active
                     thinking={false}
                     agentState={null}
-                    agentFlavor="unknown"
-                    effort="max"
+                    agentFlavor="codex"
+                    permissionMode="yolo"
                 />
             </I18nProvider>
         )
 
-        expect(screen.queryByText('reasoning max')).not.toBeInTheDocument()
-        expect(screen.queryByText('max')).not.toBeInTheDocument()
+        const dangerLabel = screen.getByText('Yolo')
+        expect(dangerLabel.className).toContain('text-[var(--app-accent)]')
     })
 
-    it('opens from the mobile-accessible context trigger and keeps the requested detail order', async () => {
+    it('hides context usage below 70% and auto-emerges with details popover at 70% and above', async () => {
         localStorage.setItem('hapi-lang', 'zh-CN')
-        render(
+        const { rerender } = render(
             <I18nProvider>
                 <StatusBar
                     active
                     thinking={false}
                     agentState={null}
-                    contextSize={90_000}
+                    contextSize={180_000}
                     contextCacheRead={86_000}
                     contextWindow={258_000}
                 />
             </I18nProvider>
         )
 
-        const connectionLabel = screen.getByText('online')
-        const leftStatusGroup = connectionLabel.parentElement?.parentElement
-        const statusBar = leftStatusGroup?.parentElement
-        const rightStatusGroup = statusBar?.lastElementChild
-        expect(statusBar?.className.split(' ')).toContain('items-baseline')
-        expect(leftStatusGroup?.className.split(' ')).toContain('items-baseline')
-        expect(rightStatusGroup?.className.split(' ')).toContain('items-baseline')
-        expect(connectionLabel.className.split(' ')).not.toContain('top-px')
-        expect(connectionLabel.previousElementSibling?.className.split(' ')).not.toContain('top-px')
-        expect(connectionLabel.parentElement?.className.split(' ')).toContain('top-px')
-        expect(connectionLabel.parentElement?.className.split(' ')).toContain('sm:top-0.5')
-        expect(leftStatusGroup?.className.split(' ')).toContain('gap-2')
-        expect(leftStatusGroup?.className.split(' ')).not.toContain('sm:gap-3')
-        expect(rightStatusGroup?.className.split(' ')).toContain('gap-2')
+        // 180k / 258k = 69.77% < 70% -> stays hidden
+        expect(screen.queryByRole('button', { name: '上下文详情' })).toBeNull()
 
+        rerender(
+            <I18nProvider>
+                <StatusBar
+                    active
+                    thinking={false}
+                    agentState={null}
+                    contextSize={186_000}
+                    contextCacheRead={86_000}
+                    contextWindow={258_000}
+                />
+            </I18nProvider>
+        )
+
+        // 186k / 258k = 72% >= 70% -> auto-emerges in amber
         const trigger = screen.getByRole('button', { name: '上下文详情' })
-        expect(trigger.className.split(' ')).not.toContain('relative')
-        expect(trigger.className.split(' ')).not.toContain('-top-px')
-        expect(trigger.className.split(' ')).toContain('text-[10px]')
-        expect(trigger.className.split(' ')).toContain('leading-4')
-        expect(trigger.className.split(' ')).toContain('text-[var(--app-hint)]')
-        expect(trigger.textContent).toBe('ctx 258k (65% left)35% · 90k / 258k')
-        expect(trigger.className.split(' ')).not.toContain('hidden')
+        expect(trigger.className.split(' ')).toContain('text-amber-500')
+        expect(trigger.textContent).toBe('ctx 258k (28% left)72% · 186k / 258k')
         const progressTrack = trigger.querySelector('[aria-hidden="true"]')
-        expect((progressTrack?.firstElementChild as HTMLElement | null)?.style.width).toBe('35%')
+        expect((progressTrack?.firstElementChild as HTMLElement | null)?.style.width).toBe('72%')
 
         fireEvent.click(trigger)
 
         const cacheLine = await screen.findByText('缓存：86k')
         const details = cacheLine.parentElement
-        expect(details?.textContent).toBe('缓存：86k使用：90k（35%）剩余：168k（65%）')
-        expect(screen.queryByText('上下文详情')).toBeNull()
+        expect(details?.textContent).toBe('缓存：86k使用：186k（72%）剩余：72k（28%）')
     })
 
-    it('sizes a Claude Opus 5.5 context against its 1M window when no explicit window is known', () => {
-        // Session be6fe992 ran at ~214k without compacting; the old 200k guess
-        // put it over 100% and in the danger color.
+    it('uses the 1M fallback window so low-percentage usage stays hidden and >=70% surfaces', () => {
         localStorage.setItem('hapi-lang', 'en')
-        render(
+        const { rerender } = render(
             <I18nProvider>
                 <StatusBar
                     active
@@ -235,12 +182,30 @@ describe('StatusBar context details popover', () => {
             </I18nProvider>
         )
 
+        // 214k / 990k = 22% < 70% -> silently hidden
+        expect(screen.queryByRole('button', { name: 'Context details' })).toBeNull()
+
+        rerender(
+            <I18nProvider>
+                <StatusBar
+                    active
+                    thinking={false}
+                    agentState={null}
+                    agentFlavor="claude"
+                    contextSize={720_000}
+                    contextWindow={null}
+                    contextModel="claude-opus-5-5"
+                />
+            </I18nProvider>
+        )
+
+        // 720k / 990k = 73% >= 70% -> surfaces in amber
         const trigger = screen.getByRole('button', { name: 'Context details' })
-        expect(trigger.textContent).toBe('ctx 990k (78% left)22% · 214k / 990k')
-        expect(trigger.className.split(' ')).toContain('text-[var(--app-hint)]')
+        expect(trigger.textContent).toBe('ctx 990k (27% left)73% · 720k / 990k')
+        expect(trigger.className.split(' ')).toContain('text-amber-500')
     })
 
-    it('localizes the popover content without localizing the external left label', async () => {
+    it('localizes the popover content without localizing the external left label at warning threshold', async () => {
         localStorage.setItem('hapi-lang', 'en')
         render(
             <I18nProvider>
@@ -248,7 +213,7 @@ describe('StatusBar context details popover', () => {
                     active
                     thinking={false}
                     agentState={null}
-                    contextSize={90_000}
+                    contextSize={235_000}
                     contextCacheRead={86_000}
                     contextWindow={258_000}
                 />
@@ -256,11 +221,12 @@ describe('StatusBar context details popover', () => {
         )
 
         const trigger = screen.getByRole('button', { name: 'Context details' })
-        expect(trigger.textContent).toContain('ctx 258k (65% left)')
+        expect(trigger.className.split(' ')).toContain('text-red-500')
+        expect(trigger.textContent).toContain('ctx 258k (9% left)')
 
         fireEvent.click(trigger)
 
         const cacheLine = await screen.findByText('Cache: 86k')
-        expect(cacheLine.parentElement?.textContent).toBe('Cache: 86kUsed: 90k (35%)Remaining: 168k (65%)')
+        expect(cacheLine.parentElement?.textContent).toBe('Cache: 86kUsed: 235k (91%)Remaining: 23k (9%)')
     })
 })

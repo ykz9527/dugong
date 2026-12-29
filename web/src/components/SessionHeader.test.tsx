@@ -111,7 +111,7 @@ describe('SessionHeader', () => {
         expect(screen.queryByRole('menuitem', { name: /Sync Codex/ })).toBeNull()
     })
 
-    it('keeps manual Codex sync available for an inactive imported thread', () => {
+    it('keeps manual Codex sync available inside More tools for an inactive imported thread', () => {
         const api = {
             getMachines: vi.fn().mockResolvedValue({ machines: [] }),
             getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
@@ -124,6 +124,7 @@ describe('SessionHeader', () => {
         }), api)
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(screen.getByTestId('session-menu-more-tools'))
         expect(screen.getByRole('menuitem', { name: /Sync Codex/ })).toBeInTheDocument()
     })
 
@@ -189,6 +190,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByRole('button', { name: /More/ }))
+        fireEvent.click(screen.getByTestId('session-menu-more-tools'))
         fireEvent.click(screen.getByRole('menuitem', { name: /Sync Pi history/ }))
 
         await waitFor(() => expect(importPiSessions).toHaveBeenCalledWith({
@@ -225,17 +227,21 @@ describe('SessionHeader', () => {
         expect(screen.queryByRole('menuitem', { name: /Sync Pi history/ })).toBeNull()
     })
 
-    it('renders and toggles the agent terminal control', () => {
+    it('hides outline and terminal buttons in header when inactive and surfaces them when active', () => {
+        const onToggleOutline = vi.fn()
         const onToggleTerminal = vi.fn()
-        render(
+        const { rerender } = render(
             <QueryClientProvider client={new QueryClient()}>
                 <ToastProvider>
                     <I18nProvider>
                         <SessionHeader
                             session={baseSession({ metadata: { flavor: 'agy', path: '/repo', host: 'machine' } })}
                             onBack={vi.fn()}
+                            onToggleFiles={vi.fn()}
+                            onToggleOutline={onToggleOutline}
+                            outlineActive={false}
                             onToggleTerminal={onToggleTerminal}
-                            terminalActive
+                            terminalActive={false}
                             api={null}
                         />
                     </I18nProvider>
@@ -243,19 +249,165 @@ describe('SessionHeader', () => {
             </QueryClientProvider>
         )
 
-        const terminal = screen.getByRole('button', { name: 'Terminal' })
+        expect(screen.getByRole('button', { name: 'Files' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'More actions' })).toBeInTheDocument()
+        expect(screen.queryByRole('button', { name: /outline/i })).toBeNull()
+        expect(screen.queryByRole('button', { name: /terminal/i })).toBeNull()
+
+        // Both remain reachable via More -> More tools
+        fireEvent.click(screen.getByRole('button', { name: 'More actions' }))
+        fireEvent.click(screen.getByTestId('session-menu-more-tools'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Open terminal' }))
+        expect(onToggleTerminal).toHaveBeenCalledTimes(1)
+
+        // When active, both surface directly in the header for one-click return to chat
+        rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession({ metadata: { flavor: 'agy', path: '/repo', host: 'machine' } })}
+                            onBack={vi.fn()}
+                            onToggleFiles={vi.fn()}
+                            onToggleOutline={onToggleOutline}
+                            outlineActive={true}
+                            onToggleTerminal={onToggleTerminal}
+                            terminalActive={true}
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+
+        const outline = screen.getByRole('button', { name: 'Close outline' })
+        expect(outline).toHaveAttribute('aria-pressed', 'true')
+        fireEvent.click(outline)
+        expect(onToggleOutline).toHaveBeenCalledTimes(1)
+
+        const terminal = screen.getByRole('button', { name: 'Close terminal' })
         expect(terminal).toHaveAttribute('aria-pressed', 'true')
-        terminal.click()
-        expect(onToggleTerminal).toHaveBeenCalledOnce()
+        fireEvent.click(terminal)
+        expect(onToggleTerminal).toHaveBeenCalledTimes(2)
     })
 
-    it('shows an inherited catalog-default Fast tier', () => {
+    it('renders concise human-readable live statuses by default with zero engineering metadata noise', () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const { rerender } = renderHeader(baseSession({
+            active: true,
+            thinking: false,
+            model: 'model-a',
+            modelReasoningEffort: 'xhigh',
+            serviceTier: 'priority',
+            activeAt: Date.now() - 60_000,
+        }))
+
+        const status = screen.getByTestId('session-header-status')
+        expect(status).toHaveAttribute('data-status', 'online')
+        expect(status).toHaveTextContent('在线')
+        expect(screen.queryByTestId('session-header-machine')).toBeNull()
+        expect(screen.queryByTestId('session-header-age')).toBeNull()
+        expect(screen.queryByTestId('session-header-reasoning')).toBeNull()
+        expect(screen.queryByTestId('session-header-fast')).toBeNull()
+        expect(screen.queryByLabelText('新功能')).toBeNull()
+
+        rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession({ active: true, thinking: true })}
+                            onBack={vi.fn()}
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        expect(screen.getByTestId('session-header-status')).toHaveAttribute('data-status', 'thinking')
+        expect(screen.getByTestId('session-header-status')).toHaveTextContent('正在处理…')
+
+        rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession({
+                                active: true,
+                                thinking: true,
+                                agentState: { requests: { req1: { tool: 'Bash', arguments: {} } } } as Session['agentState'],
+                            })}
+                            onBack={vi.fn()}
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        expect(screen.getByTestId('session-header-status')).toHaveAttribute('data-status', 'attention')
+        expect(screen.getByTestId('session-header-status')).toHaveTextContent('等待你确认')
+
+        rerender(
+            <QueryClientProvider client={new QueryClient()}>
+                <ToastProvider>
+                    <I18nProvider>
+                        <SessionHeader
+                            session={baseSession({ active: false })}
+                            onBack={vi.fn()}
+                            api={null}
+                        />
+                    </I18nProvider>
+                </ToastProvider>
+            </QueryClientProvider>
+        )
+        expect(screen.getByTestId('session-header-status')).toHaveAttribute('data-status', 'offline')
+        expect(screen.getByTestId('session-header-status')).toHaveTextContent('离线 / 已结束')
+    })
+
+    it('displays switching model status while a model change mutation is in flight', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const queryClient = new QueryClient()
+        let resolveMutation!: () => void
+        const deferred = new Promise<void>((resolve) => { resolveMutation = resolve })
+        const mutationPromise = queryClient.getMutationCache().build(queryClient, {
+            mutationKey: ['session-model', 'session-1'],
+            mutationFn: () => deferred
+        }).execute(undefined)
+
+        try {
+            render(
+                <QueryClientProvider client={queryClient}>
+                    <ToastProvider>
+                        <I18nProvider>
+                            <SessionHeader
+                                session={baseSession({ active: true })}
+                                onBack={vi.fn()}
+                                api={null}
+                            />
+                        </I18nProvider>
+                    </ToastProvider>
+                </QueryClientProvider>
+            )
+
+            const status = screen.getByTestId('session-header-status')
+            expect(status).toHaveAttribute('data-status', 'modelChanging')
+            expect(status).toHaveTextContent('切换模型中…')
+            expect(screen.getByTestId('session-header-model-changing')).toBeInTheDocument()
+        } finally {
+            resolveMutation()
+            await mutationPromise
+        }
+    })
+
+    it('shows an inherited catalog-default Fast tier when fastMode metadata is explicitly enabled', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ fastMode: true }))
         renderHeader(baseSession(), { serviceTier: 'priority' })
-        expect(screen.getByText('fast')).toBeInTheDocument()
-        expect(screen.queryByText('reasoning default')).not.toBeInTheDocument()
+        expect(screen.getByTestId('session-header-fast')).toHaveTextContent('fast')
+        expect(screen.queryByTestId('session-header-reasoning')).not.toBeInTheDocument()
     })
 
-    it('shows Pi ordinary effort as reasoning metadata', () => {
+    it('shows Pi ordinary effort as reasoning metadata when reasoning metadata is explicitly enabled', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ reasoning: true }))
         renderHeader(baseSession({
             metadata: { flavor: 'pi', path: '/repo', host: 'machine' },
             modelReasoningEffort: null,
@@ -265,7 +417,8 @@ describe('SessionHeader', () => {
         expect(screen.getByTestId('session-header-reasoning')).toHaveTextContent('reasoning max')
     })
 
-    it('keeps model reasoning effort for Codex and hides ordinary effort for non-Pi flavors', () => {
+    it('keeps model reasoning effort for Codex and hides ordinary effort for non-Pi flavors when enabled', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ reasoning: true }))
         const { rerender } = renderHeader(baseSession({
             modelReasoningEffort: 'xhigh',
             effort: 'max'
@@ -304,7 +457,8 @@ describe('SessionHeader', () => {
         expect(screen.queryByTestId('session-header-reasoning')).not.toBeInTheDocument()
     })
 
-    it('shows machine label and relative last-active age in the meta row', () => {
+    it('shows machine label and relative last-active age when explicitly enabled in settings', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ machine: true, lastActive: true }))
         const fiveMinutesAgo = Date.now() - 5 * 60_000
         renderHeader(baseSession({
             activeAt: fiveMinutesAgo,
@@ -321,7 +475,8 @@ describe('SessionHeader', () => {
         expect(screen.getByTestId('session-header-age')).toHaveTextContent(/5m ago|5分钟前/)
     })
 
-    it('advances relative age on the minute tick without a session prop change', () => {
+    it('advances relative age on the minute tick without a session prop change when lastActive is enabled', () => {
+        localStorage.setItem('hapi-session-header-metadata', JSON.stringify({ lastActive: true }))
         vi.useFakeTimers()
         const now = new Date('2026-07-29T16:00:00.000Z')
         vi.setSystemTime(now)
@@ -409,6 +564,7 @@ describe('SessionHeader', () => {
         )
 
         fireEvent.click(screen.getByTitle('More actions'))
+        fireEvent.click(screen.getByTestId('session-menu-more-tools'))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Pin globally' }))
 
         await waitFor(() => expect(setSessionPinMode).toHaveBeenCalledWith('session-pin', 'global'))

@@ -223,6 +223,13 @@ export default {
   'session.title': 'Files',
   'session.view.returnToChat': 'Return to conversation',
   'session.more': 'More actions',
+  'session.header.status.waitingConfirmation': 'Waiting for confirmation',
+  'session.header.status.offline': 'Offline / Ended',
+  'session.header.status.changingModel': 'Switching model…',
+  'session.header.status.thinking': 'Processing…',
+  'session.header.status.online': 'Online',
+  'session.terminal.open': 'Open terminal',
+  'session.terminal.close': 'Close terminal',
   'session.outline.open': 'Conversation outline',
   'session.outline.close': 'Close outline',
   'session.outline.title': 'Outline',
@@ -235,6 +242,7 @@ export default {
 
   // Session actions
   'session.action.rename': 'Rename',
+  'session.action.moreTools': 'More tools',
   'session.action.pinProject': 'Pin in project',
   'session.action.unpinProject': 'Unpin from project',
   'session.action.pinGlobal': 'Pin globally',
@@ -669,6 +677,8 @@ export default {
   'toolGroup.codex.searchIn': '{query} in {path}',
 
   // Composer buttons
+  'composer.moreTools': 'More tools',
+  'composer.tools.settings': 'Model & permissions',
   'composer.settings': 'Settings',
   'composer.terminal': 'Terminal',
   'composer.abort': 'Abort',

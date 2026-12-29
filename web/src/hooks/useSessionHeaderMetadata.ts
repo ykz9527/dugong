@@ -16,15 +16,15 @@ export type SessionHeaderMetadataPreferences = Record<SessionHeaderMetadataKey, 
 
 export const DEFAULT_SESSION_HEADER_METADATA: SessionHeaderMetadataPreferences = {
     showLabels: true,
-    agent: true,
-    model: true,
-    reasoning: true,
-    fastMode: true,
-    machine: true,
-    lastActive: true,
+    agent: false,
+    model: false,
+    reasoning: false,
+    fastMode: false,
+    machine: false,
+    lastActive: false,
     createdAt: false,
     updatedAt: false,
-    worktree: true,
+    worktree: false,
 }
 
 const STORAGE_KEY = 'hapi-session-header-metadata'
