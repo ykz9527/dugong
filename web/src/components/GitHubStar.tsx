@@ -10,19 +10,27 @@ export const DUGONG_REPO_URL = 'https://github.com/ykz9527/dugong'
 export const STAR_INVITE_AFTER_MS = 7 * 24 * 60 * 60 * 1000
 
 /**
- * The star button in the sidebar header: `☆ Star │ 128`. The count comes from
+ * Shared hub-cached GitHub star count query so Settings -> About and the
+ * sidebar footer menu stay in sync without duplicate requests.
+ */
+export function useGithubStars(api: ApiClient | null): number | null {
+    const { data } = useQuery({
+        queryKey: queryKeys.githubStars,
+        queryFn: () => api!.getGithubStars(),
+        enabled: Boolean(api && typeof api.getGithubStars === 'function'),
+        staleTime: 60 * 60 * 1000,
+        retry: false,
+    })
+    return data?.stars ?? null
+}
+
+/**
+ * The star button in Settings -> About: `☆ Star │ 128`. The count comes from
  * the hub (which asks GitHub); without one the button is just `☆ Star`.
  */
 export function GitHubStarButton(props: { api: ApiClient | null; onClick?: () => void; className?: string }) {
     const { t } = useTranslation()
-    const { data } = useQuery({
-        queryKey: queryKeys.githubStars,
-        queryFn: () => props.api!.getGithubStars(),
-        enabled: Boolean(props.api),
-        staleTime: 60 * 60 * 1000,
-        retry: false,
-    })
-    const stars = data?.stars ?? null
+    const stars = useGithubStars(props.api)
 
     return (
         <a
@@ -40,6 +48,53 @@ export function GitHubStarButton(props: { api: ApiClient | null; onClick?: () =>
             {stars !== null ? (
                 <span className="flex min-w-[26px] items-center justify-center border-l border-current px-2 tabular-nums">
                     <CountUp value={stars} />
+                </span>
+            ) : null}
+        </a>
+    )
+}
+
+/**
+ * Compact monochrome menu row for the sidebar footer overflow menu:
+ * star glyph, label, and live hub-cached star count when available.
+ */
+export function GitHubStarMenuItem(props: {
+    api: ApiClient | null
+    onSelect?: () => void
+    className?: string
+}) {
+    const { t } = useTranslation()
+    const stars = useGithubStars(props.api)
+
+    return (
+        <a
+            role="menuitem"
+            href={DUGONG_REPO_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={props.onSelect}
+            data-testid="sidebar-footer-github-star"
+            className={props.className ?? 'pw-row-fill flex w-full cursor-pointer items-center gap-2 whitespace-nowrap px-3 py-2 text-left text-[13px] text-[var(--app-fg)] focus:bg-[var(--app-subtle-bg)] focus:outline-none'}
+        >
+            <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="h-4 w-4 shrink-0 text-[var(--app-hint)]"
+            >
+                <polygon points={STAR_POINTS} />
+            </svg>
+            <span className="min-w-0 flex-1 truncate">{t('sidebar.starOnGithub')}</span>
+            {stars !== null ? (
+                <span
+                    data-testid="sidebar-footer-github-star-count"
+                    className="shrink-0 text-xs font-medium tabular-nums text-[var(--app-hint)]"
+                >
+                    {stars.toLocaleString()}
                 </span>
             ) : null}
         </a>

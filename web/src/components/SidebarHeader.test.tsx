@@ -1,10 +1,15 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ApiClient } from '@/api/client'
+import { DUGONG_REPO_URL } from '@/components/GitHubStar'
 import { I18nProvider } from '@/lib/i18n-context'
+import { queryKeys } from '@/lib/query-keys'
 import { SidebarFooter, SidebarHeader } from './SidebarHeader'
 
 afterEach(() => {
     cleanup()
+    vi.restoreAllMocks()
 })
 
 function renderHeader(props: Partial<React.ComponentProps<typeof SidebarHeader>> = {}) {
@@ -15,18 +20,24 @@ function renderHeader(props: Partial<React.ComponentProps<typeof SidebarHeader>>
     )
 }
 
-function renderFooter(props: Partial<React.ComponentProps<typeof SidebarFooter>> = {}) {
+function renderFooter(
+    props: Partial<React.ComponentProps<typeof SidebarFooter>> = {},
+    queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
     render(
-        <I18nProvider>
-            <SidebarFooter
-                canBrowse={false}
-                onOpenSettings={vi.fn()}
-                onOpenBrowse={vi.fn()}
-                onOpenBugReport={vi.fn()}
-                {...props}
-            />
-        </I18nProvider>
+        <QueryClientProvider client={queryClient}>
+            <I18nProvider>
+                <SidebarFooter
+                    api={null}
+                    canBrowse={false}
+                    onOpenSettings={vi.fn()}
+                    onOpenBrowse={vi.fn()}
+                    {...props}
+                />
+            </I18nProvider>
+        </QueryClientProvider>
     )
+    return { queryClient }
 }
 
 describe('SidebarHeader', () => {
@@ -57,36 +68,103 @@ describe('SidebarHeader', () => {
 })
 
 describe('SidebarFooter', () => {
-    it('houses Settings and Problem feedback while hiding Browse when disabled', () => {
+    it('keeps Settings on the left, hides bare Browse and Bug buttons by default, and exposes a single more trigger', () => {
         const onOpenSettings = vi.fn()
-        const onOpenBugReport = vi.fn()
 
         renderFooter({
             accountName: 'Alice',
-            canBrowse: false,
-            onOpenSettings,
-            onOpenBugReport
+            canBrowse: true,
+            onOpenSettings
         })
 
         const settingsButton = screen.getByRole('button', { name: 'Settings' })
         expect(settingsButton).toBeTruthy()
         expect(screen.getByText('Alice')).toBeTruthy()
-        expect(screen.queryByRole('button', { name: 'Browse' })).toBeNull()
+
+        // Neither Browse nor Report a problem is laid out bare in the footer bar.
+        expect(screen.queryByRole('button', { name: /Browse/i })).toBeNull()
+        expect(screen.queryByRole('button', { name: /Report a problem/i })).toBeNull()
+        expect(screen.queryByTestId('sidebar-footer-menu')).toBeNull()
+
+        const moreButton = screen.getByTestId('sidebar-footer-more')
+        expect(moreButton).toHaveAttribute('aria-haspopup', 'menu')
+        expect(moreButton).toHaveAttribute('aria-expanded', 'false')
 
         fireEvent.click(settingsButton)
         expect(onOpenSettings).toHaveBeenCalledTimes(1)
-
-        fireEvent.click(screen.getByRole('button', { name: 'Report a problem' }))
-        expect(onOpenBugReport).toHaveBeenCalledTimes(1)
     })
 
-    it('shows the compact Browse action when workspace browsing is enabled', () => {
+    it('opens the upward monochrome overflow menu with GitHub Star and live count while omitting Browse when disabled', async () => {
+        const api = {
+            getGithubStars: vi.fn(async () => ({ stars: 128 }))
+        } as unknown as ApiClient
+
+        renderFooter({ api, canBrowse: false })
+
+        const moreButton = screen.getByTestId('sidebar-footer-more')
+        fireEvent.click(moreButton)
+        expect(moreButton).toHaveAttribute('aria-expanded', 'true')
+
+        const menu = screen.getByTestId('sidebar-footer-menu')
+        expect(menu).toHaveAttribute('role', 'menu')
+        expect(menu.className).toContain('rounded-none')
+        expect(menu.className).toContain('border-[var(--app-rule)]')
+        expect(menu.className).toContain('bg-[var(--app-bg)]')
+        expect(menu.className).toContain('pw-pop')
+        expect(within(menu).queryByTestId('sidebar-footer-browse')).toBeNull()
+
+        const starLink = within(menu).getByTestId('sidebar-footer-github-star') as HTMLAnchorElement
+        expect(starLink).toHaveAttribute('href', DUGONG_REPO_URL)
+        expect(starLink).toHaveAttribute('target', '_blank')
+        expect(starLink).toHaveAttribute('rel', 'noopener noreferrer')
+        expect(starLink).toHaveTextContent('Star on GitHub')
+
+        await waitFor(() => {
+            expect(within(starLink).getByTestId('sidebar-footer-github-star-count')).toHaveTextContent('128')
+        })
+
+        fireEvent.click(starLink)
+        expect(screen.queryByTestId('sidebar-footer-menu')).toBeNull()
+        expect(moreButton).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('shows Browse files when canBrowse is true, reuses cached GitHub stars immediately, and closes on action', () => {
         const onOpenBrowse = vi.fn()
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        queryClient.setQueryData(queryKeys.githubStars, { stars: 1024 })
 
-        renderFooter({ canBrowse: true, onOpenBrowse })
+        renderFooter({ canBrowse: true, onOpenBrowse }, queryClient)
 
-        const browseButton = screen.getByRole('button', { name: 'Browse' })
-        fireEvent.click(browseButton)
+        const moreButton = screen.getByTestId('sidebar-footer-more')
+        fireEvent.click(moreButton)
+
+        const menu = screen.getByTestId('sidebar-footer-menu')
+        expect(within(menu).getByTestId('sidebar-footer-github-star-count')).toHaveTextContent('1,024')
+
+        const browseItem = within(menu).getByTestId('sidebar-footer-browse')
+        expect(browseItem).toHaveTextContent('Browse files')
+        fireEvent.click(browseItem)
+
         expect(onOpenBrowse).toHaveBeenCalledTimes(1)
+        expect(screen.queryByTestId('sidebar-footer-menu')).toBeNull()
+        expect(moreButton).toHaveAttribute('aria-expanded', 'false')
+    })
+
+    it('closes the overflow menu on outside pointerdown and Escape key', () => {
+        renderFooter({ canBrowse: true })
+
+        const moreButton = screen.getByTestId('sidebar-footer-more')
+        fireEvent.click(moreButton)
+        expect(screen.getByTestId('sidebar-footer-menu')).toBeTruthy()
+
+        fireEvent.pointerDown(document.body)
+        expect(screen.queryByTestId('sidebar-footer-menu')).toBeNull()
+
+        fireEvent.click(moreButton)
+        expect(screen.getByTestId('sidebar-footer-menu')).toBeTruthy()
+
+        fireEvent.keyDown(document, { key: 'Escape' })
+        expect(screen.queryByTestId('sidebar-footer-menu')).toBeNull()
+        expect(moreButton).toHaveAttribute('aria-expanded', 'false')
     })
 })
