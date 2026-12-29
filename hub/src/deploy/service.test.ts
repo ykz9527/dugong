@@ -431,12 +431,31 @@ describe('one-tap deploys', () => {
         expect(await service.discover(false)).toMatchObject({ ok: false, status: 409 })
         expect(launched).toHaveLength(0)
 
-        // Manual check by admin drains the preserved queued PRs into one run.
+        // A new PR merged while auto-deploy is paused by rollback must also queue instead of bypassing the pause.
+        const mergedWhilePaused = await service.startCheckForPull({
+            url: 'https://github.com/ykz9527/dugong/pull/403',
+            number: 403,
+            mergeCommit: '4'.repeat(40)
+        })
+        expect(mergedWhilePaused).toMatchObject({
+            ok: true,
+            queued: true,
+            pendingCount: 3,
+            blockingRun: { id: active.id, status: 'rolled_back' }
+        })
+        if (!mergedWhilePaused.ok || !mergedWhilePaused.queued) throw new Error('expected queued while paused')
+        expect(mergedWhilePaused.message).toContain('回滚已暂停')
+        expect(mergedWhilePaused.message).toContain('已加入待部署队列')
+        expect(launched).toHaveLength(0)
+        expect(pushes.map((p) => p.title)).toEqual(['#400 已回滚'])
+        expect(store.deployRuns.listPendingPulls().map((p) => p.number)).toEqual([401, 402, 403])
+
+        // Manual check by admin drains all preserved queued PRs into one run.
         const manual = await service.discover(true)
         expect(manual.ok).toBe(true)
         if (!manual.ok) throw new Error(manual.error)
         expect(launched).toHaveLength(1)
-        expect(manual.run.pulls.map((p) => p.number)).toEqual([401, 402])
+        expect(manual.run.pulls.map((p) => p.number)).toEqual([401, 402, 403])
         expect(store.deployRuns.listPendingPulls()).toEqual([])
     })
 

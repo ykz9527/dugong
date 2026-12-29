@@ -124,6 +124,12 @@ function queuedDeployMessage(busy: StoredDeployRun, pendingCount: number): strin
     return `当前部署正在进行（${current}），已加入待部署队列${queueNote}，结束后将自动合并补查`
 }
 
+function pausedQueuedDeployMessage(rolledBack: StoredDeployRun, pendingCount: number): string {
+    const current = rolledBack.pulls.length > 0 ? `${pullsLabel(rolledBack)} 已回滚` : '上次部署已回滚'
+    const queueNote = pendingCount > 1 ? `（当前队列共 ${pendingCount} 个 PR）` : ''
+    return `自动部署因回滚已暂停（${current}），已加入待部署队列${queueNote}，待人工恢复检查后将一并打包`
+}
+
 function firstLine(text: string | null): string {
     return (text ?? '').split('\n')[0].slice(0, 120)
 }
@@ -211,9 +217,14 @@ export class DeployService {
         return this.deps.now?.() ?? Date.now()
     }
 
+    private pausedRun(): StoredDeployRun | null {
+        const latest = this.deps.store.deployRuns.listRecent(1)[0]
+        return latest?.status === 'rolled_back' ? latest : null
+    }
+
     /** A rollback pauses automatic checks until an admin starts one by hand. */
     paused(): boolean {
-        return this.deps.store.deployRuns.listRecent(1)[0]?.status === 'rolled_back'
+        return this.pausedRun() !== null
     }
 
     list(): DeployRunListResponse {
@@ -389,8 +400,18 @@ export class DeployService {
                 return { kind: 'queued' as const, blockingRun: busy, pendingCount, message }
             }
 
+            const enqueueWhilePaused = (rolledBack: StoredDeployRun) => {
+                store.deployRuns.enqueuePendingPull(pull, this.now())
+                const pendingCount = store.deployRuns.countPendingPulls()
+                const message = pausedQueuedDeployMessage(rolledBack, pendingCount)
+                console.log(`[deploy] Queued PR #${pull.number} while auto-deploy paused by rollback ${rolledBack.id}; pending=${pendingCount}`)
+                return { kind: 'queued' as const, blockingRun: rolledBack, pendingCount, message }
+            }
+
             const busy = this.busy()
             if (busy) return enqueueBehind(busy)
+            const rolledBack = this.pausedRun()
+            if (rolledBack) return enqueueWhilePaused(rolledBack)
 
             const existingPending = store.deployRuns.listPendingPulls()
             let combined: DeployPull[] = [pull]
@@ -402,6 +423,8 @@ export class DeployService {
                 }
                 const busyAfterFilter = this.busy()
                 if (busyAfterFilter) return enqueueBehind(busyAfterFilter)
+                const rolledBackAfterFilter = this.pausedRun()
+                if (rolledBackAfterFilter) return enqueueWhilePaused(rolledBackAfterFilter)
                 const byUrl = new Map<string, DeployPull>()
                 for (const entry of toDeploy) byUrl.set(entry.url, entry)
                 const prev = byUrl.get(pull.url)
