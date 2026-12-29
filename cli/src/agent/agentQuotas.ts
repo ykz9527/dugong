@@ -30,8 +30,11 @@ import { getAgentLaunchCommand } from './agentLaunchCommand'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
+// Cold-starting `codex --no-daemon app-server` and completing initialize + account/rateLimits
+// reads can take 7-8 s on slow disks or loaded hosts. Stay under the hub's 30 s machine-RPC deadline.
+export const CODEX_PROBE_TIMEOUT_MS = 15_000
 // `agy -p /usage` starts a full headless agy; 7 s is normal on a loaded host.
-// Stay under the hub's 20 s machine-RPC deadline.
+// Stay under the hub's 30 s machine-RPC deadline.
 const AGY_PROBE_TIMEOUT_MS = 15_000
 const CLAUDE_PROBE_TIMEOUT_MS = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
 const CLAUDE_INIT_REQ_ID = 'dugong-claude-quota-init'
@@ -502,7 +505,7 @@ export function recordAgyTier(tierName: string | null | undefined, env: NodeJS.P
 
 export async function probeCodexQuota(
     env: NodeJS.ProcessEnv = process.env,
-    timeoutMs: number = DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
+    timeoutMs: number = CODEX_PROBE_TIMEOUT_MS
 ): Promise<AgentQuotaAccount> {
     const updatedAt = Date.now()
     const availability = getAgentAvailability('codex', env)
@@ -1229,7 +1232,7 @@ export async function getAgentQuotasResponse(options?: {
 }): Promise<AgentQuotasResponse> {
     const refresh = options?.refresh === true
     const env = options?.env ?? process.env
-    const probeTimeoutMs = options?.probeTimeoutMs ?? DEFAULT_PROVIDER_PROBE_TIMEOUT_MS
+    const codexProbeTimeoutMs = options?.probeTimeoutMs ?? CODEX_PROBE_TIMEOUT_MS
     const now = Date.now()
     const latestLiveUpdateAt = getLatestLiveQuotaUpdateAt(env)
 
@@ -1249,7 +1252,7 @@ export async function getAgentQuotasResponse(options?: {
     const startedAt = Date.now()
     const promise = (async (): Promise<AgentQuotasResponse> => {
         const accounts = await Promise.all([
-            probeCodexQuota(env, probeTimeoutMs),
+            probeCodexQuota(env, codexProbeTimeoutMs),
             probeAgyQuota(env),
             probeClaudeQuota(env)
         ])

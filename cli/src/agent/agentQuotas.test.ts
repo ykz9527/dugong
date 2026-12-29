@@ -8,6 +8,7 @@ import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import {
     _resetAgentQuotasCacheForTests,
     _setClaudeStatusProbeForTests,
+    CODEX_PROBE_TIMEOUT_MS,
     extractClaudeUsageBuckets,
     extractCodexQuotaBuckets,
     getAgentQuotasResponse,
@@ -908,5 +909,123 @@ describe('agentQuotas parsers and probes', () => {
         expect(bothFailed.status).toBe('error')
         expect(bothFailed.buckets).toEqual([])
         expect(bothFailed.note).toBe('RateLimits RPC failed')
+    })
+
+    it('defaults Codex probe timeout to 15s and succeeds when a cold start returns between 5s and 15s', async () => {
+        expect(CODEX_PROBE_TIMEOUT_MS).toBe(15_000)
+        vi.useFakeTimers()
+        try {
+            vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
+                agent,
+                available: agent === 'codex'
+            }))
+            vi.spyOn(CodexAppServerClient.prototype, 'connect').mockResolvedValue(undefined)
+            vi.spyOn(CodexAppServerClient.prototype, 'initialize').mockImplementation(
+                () => new Promise((resolve) => {
+                    setTimeout(() => resolve({} as never), 4_200)
+                })
+            )
+            vi.spyOn(CodexAppServerClient.prototype, 'readRateLimits').mockImplementation(
+                () => new Promise((resolve) => {
+                    setTimeout(() => resolve({
+                        rateLimits: {
+                            limitId: 'codex',
+                            primary: {
+                                usedPercent: 25,
+                                windowDurationMins: 300,
+                                resetsAt: 1794900000
+                            }
+                        }
+                    }), 1_600)
+                })
+            )
+            vi.spyOn(CodexAppServerClient.prototype, 'readAccount').mockImplementation(
+                () => new Promise((resolve) => {
+                    setTimeout(() => resolve({
+                        account: {
+                            type: 'chatgpt',
+                            email: 'slow-disk@example.com',
+                            planType: 'pro'
+                        }
+                    }), 3_100)
+                })
+            )
+            vi.spyOn(CodexAppServerClient.prototype, 'disconnect').mockResolvedValue(undefined)
+
+            let settled = false
+            const responsePromise = getAgentQuotasResponse({ env: {}, refresh: true }).then((res) => {
+                settled = true
+                return res
+            })
+
+            // Still running past the old 5s timeout without failing
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(settled).toBe(false)
+
+            // Completes at 7.3s (4.2s initialize + 3.1s readAccount)
+            await vi.advanceTimersByTimeAsync(2_300)
+            const response = await responsePromise
+            expect(settled).toBe(true)
+
+            const codex = response.accounts.find((account) => account.agent === 'codex')
+            expect(codex?.status).toBe('ok')
+            expect(codex?.accountLabel).toBe('slow-disk@example.com')
+            expect(codex?.planLabel).toBe('Pro')
+            expect(codex?.buckets).toHaveLength(1)
+            expect(codex?.buckets[0]?.remainingPercent).toBe(75)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('times out stalled Codex probes at 15s by default in both probeCodexQuota and getAgentQuotasResponse', async () => {
+        vi.useFakeTimers()
+        try {
+            vi.spyOn(agentAvailability, 'getAgentAvailability').mockImplementation((agent) => ({
+                agent,
+                available: agent === 'codex'
+            }))
+            vi.spyOn(CodexAppServerClient.prototype, 'connect').mockResolvedValue(undefined)
+            vi.spyOn(CodexAppServerClient.prototype, 'initialize').mockImplementation(
+                () => new Promise(() => { /* never resolves */ })
+            )
+            vi.spyOn(CodexAppServerClient.prototype, 'disconnect').mockResolvedValue(undefined)
+
+            // 1. Direct probeCodexQuota() default timeout is 15s
+            let directSettled = false
+            const directPromise = probeCodexQuota({}).then((res) => {
+                directSettled = true
+                return res
+            })
+
+            await vi.advanceTimersByTimeAsync(14_999)
+            expect(directSettled).toBe(false)
+
+            await vi.advanceTimersByTimeAsync(1)
+            const directResult = await directPromise
+            expect(directSettled).toBe(true)
+            expect(directResult.status).toBe('error')
+            expect(directResult.note).toBe('Codex quota probe timed out')
+
+            // 2. getAgentQuotasResponse() without explicit probeTimeoutMs also defaults Codex probe to 15s
+            _resetAgentQuotasCacheForTests()
+            let responseSettled = false
+            const responsePromise = getAgentQuotasResponse({ env: {}, refresh: true }).then((res) => {
+                responseSettled = true
+                return res
+            })
+
+            await vi.advanceTimersByTimeAsync(14_999)
+            expect(responseSettled).toBe(false)
+
+            await vi.advanceTimersByTimeAsync(1)
+            const response = await responsePromise
+            expect(responseSettled).toBe(true)
+            const codex = response.accounts.find((account) => account.agent === 'codex')
+            expect(codex?.status).toBe('error')
+            expect(codex?.note).toBe('Codex quota probe timed out')
+        } finally {
+            vi.useRealTimers()
+        }
     })
 })

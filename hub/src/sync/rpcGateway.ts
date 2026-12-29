@@ -59,6 +59,9 @@ import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
+// Allow headroom over the 15 s Codex/agy CLI quota probes (including cold start and disconnect cleanup)
+// while staying well below the HTTP server's 50 s idleTimeout.
+export const AGENT_QUOTAS_RPC_TIMEOUT_MS = 30_000
 const MODEL_LIST_RPC_TIMEOUT_MS = 120_000
 const UPLOAD_CHUNK_RPC_TIMEOUT_MS = 60_000
 
@@ -398,7 +401,7 @@ export class RpcGateway {
 
     async getAgentQuotas(machineId: string, options?: { refresh?: boolean }): Promise<AgentQuotasResponse> {
         const params = options?.refresh ? { refresh: true } : {}
-        const result = await this.machineRpc(machineId, RPC_METHODS.AgentQuotas, params, 20_000)
+        const result = await this.machineRpc(machineId, RPC_METHODS.AgentQuotas, params, AGENT_QUOTAS_RPC_TIMEOUT_MS)
         return AgentQuotasResponseSchema.parse(result)
     }
 
