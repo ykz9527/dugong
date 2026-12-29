@@ -14,6 +14,8 @@ import {
 } from '@/hooks/useChatSurfaceColors'
 import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsSection, SettingsSwitch, settingsColorInputClass, settingsRowClass, settingsSwatchClass } from '@/components/settings/SettingsPrimitives'
 import { ComposerToolbarLayoutControl } from '@/components/settings/ComposerToolbarLayoutControl'
+import { VoiceSettingsContent } from './voice'
+import { useSettingsHashScroll } from './useSettingsHashScroll'
 
 function ChatSurfaceColorControl(props: {
     label: string
@@ -53,6 +55,8 @@ export default function SettingsChatPage() {
     const { codexExplorationCollapsed, setCodexExplorationCollapsed } = useCodexExplorationCollapse()
     const { reasoningCollapsed, setReasoningCollapsed } = useReasoningCollapse()
     const { toolGroupBackground, userMessageBackground, setToolGroupBackground, setUserMessageBackground } = useChatSurfaceColors()
+    useSettingsHashScroll(true)
+
     return (
         <SettingsPageContent>
             <SettingsSection title={t('settings.chat.input')}>
@@ -62,8 +66,8 @@ export default function SettingsChatPage() {
                     options={getComposerEnterBehaviorOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
                     onChange={setComposerEnterBehavior}
                 />
-                <ComposerToolbarLayoutControl />
             </SettingsSection>
+
             <SettingsSection title={t('settings.chat.tools')}>
                 <SettingsChoiceGroup
                     label={t('settings.chat.terminalToolDisplay')}
@@ -84,9 +88,45 @@ export default function SettingsChatPage() {
                     onChange={setReasoningCollapsed}
                 />
             </SettingsSection>
-            <SettingsSection title={t('settings.chat.colors')}>
-                <ChatSurfaceColorControl label={t('settings.chat.groupedToolBackground')} preference={toolGroupBackground} onPresetChange={(preset) => setToolGroupBackground(toPresetChatSurfaceColorPreference(preset))} onCustomChange={(value) => setToolGroupBackground(toCustomChatSurfaceColorPreference(value))} />
-                <ChatSurfaceColorControl label={t('settings.chat.userMessageBackground')} preference={userMessageBackground} onPresetChange={(preset) => setUserMessageBackground(toPresetChatSurfaceColorPreference(preset))} onCustomChange={(value) => setUserMessageBackground(toCustomChatSurfaceColorPreference(value))} />
+
+            <VoiceSettingsContent />
+
+            <SettingsSection>
+                <details className={`group ${settingsRowClass}`} data-testid="chat-advanced-options">
+                    <summary className="flex cursor-pointer list-none items-center justify-between gap-4 [&::-webkit-details-marker]:hidden">
+                        <span className="min-w-0">
+                            <span className="block text-[15px] text-[var(--app-fg)]">{t('settings.advanced.title')}</span>
+                            <span className="mt-0.5 block text-[13px] leading-snug text-[var(--app-hint)]">{t('settings.chat.advanced.description')}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-3 text-[13px] text-[var(--app-hint)]">
+                            <span className="pw-plus text-[var(--app-fg)]" aria-hidden="true" />
+                        </span>
+                    </summary>
+
+                    <div className="mt-4 space-y-6 border-t border-[var(--app-border)] pt-4">
+                        <div className="border-b border-[var(--app-border)]">
+                            <ComposerToolbarLayoutControl />
+                        </div>
+
+                        <div>
+                            <h3 className="pw-eyebrow mb-2 text-[var(--app-hint)]">{t('settings.chat.colors')}</h3>
+                            <div className="border-b border-[var(--app-border)]">
+                                <ChatSurfaceColorControl
+                                    label={t('settings.chat.groupedToolBackground')}
+                                    preference={toolGroupBackground}
+                                    onPresetChange={(preset) => setToolGroupBackground(toPresetChatSurfaceColorPreference(preset))}
+                                    onCustomChange={(value) => setToolGroupBackground(toCustomChatSurfaceColorPreference(value))}
+                                />
+                                <ChatSurfaceColorControl
+                                    label={t('settings.chat.userMessageBackground')}
+                                    preference={userMessageBackground}
+                                    onPresetChange={(preset) => setUserMessageBackground(toPresetChatSurfaceColorPreference(preset))}
+                                    onCustomChange={(value) => setUserMessageBackground(toCustomChatSurfaceColorPreference(value))}
+                                />
+                            </div>
+                        </div>
+                    </div>
+                </details>
             </SettingsSection>
         </SettingsPageContent>
     )

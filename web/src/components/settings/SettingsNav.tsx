@@ -4,10 +4,14 @@ import { useAppearance } from '@/hooks/useTheme'
 import { useFontScale } from '@/hooks/useFontScale'
 import { useComposerEnterBehavior } from '@/hooks/useComposerEnterBehavior'
 import { useAppContext } from '@/lib/app-context'
-import { settingsCategories, type SettingsCategory, type SettingsCategoryGroup } from '@/routes/settings/categories'
+import {
+    getSettingsCategoryTitleKey,
+    settingsCategories,
+    type SettingsCategory,
+    type SettingsCategoryGroup
+} from '@/routes/settings/categories'
 import { ArrowRightIcon } from './SettingsPrimitives'
 
-const ADMIN_ONLY_CATEGORIES = new Set(['users', 'git-host', 'storage'])
 const GROUP_ORDER: readonly SettingsCategoryGroup[] = ['preferences', 'system']
 
 export function getNamespaceFromToken(token: string): string | null {
@@ -44,28 +48,17 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
     const { fontScale } = useFontScale()
     const { composerEnterBehavior } = useComposerEnterBehavior()
 
-    const summaries: Record<string, string> = {
-        general: locale === 'zh-CN' ? '简体中文' : 'English',
-        display: `${t(`settings.display.appearance.${appearance}`)} · ${Math.round(fontScale * 100)}%`,
-        chat: t(`settings.chat.enterBehavior.${composerEnterBehavior}`),
-        voice: t('settings.hub.voice.summary'),
-        weixin: t('settings.weixin.summary'),
-        users: t('settings.users.summary'),
-        'git-host': t('settings.gitHost.description'),
-        storage: t('settings.storage.summary'),
+    const summaries: Record<SettingsCategory['id'], string> = {
+        general: `${locale === 'zh-CN' ? '简体中文' : 'English'} · ${t(`settings.display.appearance.${appearance}`)} · ${Math.round(fontScale * 100)}%`,
+        chat: `${t(`settings.chat.enterBehavior.${composerEnterBehavior}`)} · ${t('settings.voice.title')}`,
+        connections: isAdmin ? t('settings.connections.summaryAdmin') : t('settings.connections.summaryMember'),
         about: `v${__APP_VERSION__}`,
     }
-    const visibleCategories = settingsCategories.filter((category) => {
-        if (ADMIN_ONLY_CATEGORIES.has(category.id) && !isAdmin) {
-            return false
-        }
-        return true
-    })
 
     const grouped = GROUP_ORDER
         .map((group) => ({
             group,
-            items: visibleCategories.filter((category): category is SettingsCategory => category.group === group)
+            items: settingsCategories.filter((category): category is SettingsCategory => category.group === group)
         }))
         .filter((section) => section.items.length > 0)
 
@@ -82,6 +75,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
                         const active = props.activeId === category.id
                         const index = rowIndex
                         rowIndex += 1
+                        const titleKey = getSettingsCategoryTitleKey(category, isAdmin)
                         return (
                             <button
                                 key={category.id}
@@ -95,7 +89,7 @@ export function SettingsNav(props: { activeId?: string; mobile?: boolean }) {
                             >
                                 <span className="min-w-0 flex-1">
                                     <span className={props.mobile ? 'text-[15px] text-[var(--app-fg)]' : ''}>
-                                        {t(category.titleKey)}
+                                        {t(titleKey)}
                                     </span>
                                     {props.mobile ? <span className="mt-0.5 block truncate text-[13px] text-[var(--app-hint)]">{summaries[category.id]}</span> : null}
                                 </span>

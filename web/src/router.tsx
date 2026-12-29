@@ -19,13 +19,13 @@ import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { App } from '@/App'
 import { SessionView, loadSessionChat } from '@/components/SessionView'
-import { SidebarHeader } from '@/components/SidebarHeader'
+import { SidebarFooter, SidebarHeader } from '@/components/SidebarHeader'
 import { RouteErrorFallback } from '@/components/RouteErrorFallback'
 import { recordClientEvent } from '@/lib/errorRing'
-import { GitHubStarButton, GitHubStarIcon } from '@/components/GitHubStar'
 import { BugReportIcon } from '@/components/BugReport/BugReportIcon'
 import { countAttentionDeployRuns, summarizeAdminBugReports } from '@/components/BugReport/bugReportStatus'
 import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
+import { FirstRunLaunchpad } from '@/components/Tasks/FirstRunLaunchpad'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useNewTaskDialog } from '@/components/Tasks/useNewTaskDialog'
 import { LoadingState } from '@/components/LoadingState'
@@ -79,6 +79,7 @@ const SettingsHubPage = lazyRouteComponent(() => import('@/routes/settings'))
 const SettingsGeneralPage = lazyRouteComponent(() => import('@/routes/settings/general'))
 const SettingsDisplayPage = lazyRouteComponent(() => import('@/routes/settings/display'))
 const SettingsChatPage = lazyRouteComponent(() => import('@/routes/settings/chat'))
+const SettingsConnectionsPage = lazyRouteComponent(() => import('@/routes/settings/connections'))
 const SettingsVoicePage = lazyRouteComponent(() => import('@/routes/settings/voice'))
 const SettingsVoiceVoicesPage = lazyRouteComponent(() => import('@/routes/settings/voice-voices'))
 const SettingsVoiceAdvancedPage = lazyRouteComponent(() => import('@/routes/settings/voice-advanced'))
@@ -183,28 +184,8 @@ function ConsoleIcon(props: { className?: string }) {
     )
 }
 
-function SettingsIcon(props: { className?: string }) {
-    return (
-        <svg
-            xmlns="http://www.w3.org/2000/svg"
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className={props.className}
-        >
-            <circle cx="12" cy="12" r="3" />
-            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
-        </svg>
-    )
-}
-
 function SessionsPage() {
-    const { api, baseUrl } = useAppContext()
+    const { api, baseUrl, authUser } = useAppContext()
     usePrefetchSessionChat()
     const navigate = useNavigate()
     const pathname = useLocation({ select: location => location.pathname })
@@ -317,17 +298,6 @@ function SessionsPage() {
     )
     const sidebarActions = (
         <div className="pw-sidebar-actions ml-auto flex shrink-0 items-center gap-1">
-            {browseButton}
-            {/* Full pill only with generous width; icon in the mid tier; hidden
-                below 380px (still reachable in Settings -> About) so the core
-                actions and `+` never cross the sidebar divider at 300-379px. */}
-            <GitHubStarButton api={api} className="hidden @[450px]/sidebar:flex" />
-            <GitHubStarIcon
-                className="p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors hidden @[380px]/sidebar:inline-flex @[450px]/sidebar:hidden"
-            />
-            {/* The phone's list has the floating button instead. */}
-            {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
-            {bugReportButton}
             <button
                 type="button"
                 onClick={() => {
@@ -348,14 +318,8 @@ function SessionsPage() {
                     </span>
                 ) : null}
             </button>
-            <button
-                type="button"
-                onClick={() => navigate({ to: '/settings' })}
-                className="p-1 rounded-full text-[var(--app-hint)] hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)] transition-colors"
-                title={t('settings.title')}
-            >
-                <SettingsIcon className="h-5 w-5" />
-            </button>
+            {/* The phone's list has the floating button instead. */}
+            {split ? <AssistantHeaderButton className={sidebarToggleClass} iconClassName="h-5 w-5" /> : null}
             {newTaskButton}
         </div>
     )
@@ -407,6 +371,13 @@ function SessionsPage() {
                             }
                         }}
                     />
+                    <SidebarFooter
+                        accountName={authUser?.name ?? activeUser?.name ?? null}
+                        canBrowse={canBrowse}
+                        onOpenSettings={() => { void navigate({ to: '/settings' }) }}
+                        onOpenBrowse={() => { void navigate({ to: '/browse' }) }}
+                        onOpenBugReport={() => { openBugReport({ sessionId: focusedSessionId }) }}
+                    />
                 </div>
             </div>
 
@@ -439,7 +410,7 @@ function SessionsPage() {
 }
 
 function SessionsIndexPage() {
-    return null
+    return <FirstRunLaunchpad />
 }
 
 function SessionPage() {
@@ -973,6 +944,9 @@ const settingsGeneralRoute = createRoute({
 const settingsDisplayRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'display',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/general', hash: 'appearance', replace: true })
+    },
     component: SettingsDisplayPage,
 })
 
@@ -982,9 +956,18 @@ const settingsChatRoute = createRoute({
     component: SettingsChatPage,
 })
 
+const settingsConnectionsRoute = createRoute({
+    getParentRoute: () => settingsRoute,
+    path: 'connections',
+    component: SettingsConnectionsPage,
+})
+
 const settingsVoiceRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'voice',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/chat', hash: 'voice', replace: true })
+    },
     component: SettingsVoicePage,
 })
 
@@ -1018,24 +1001,36 @@ const settingsAboutRoute = createRoute({
 const settingsUsersRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'users',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/connections', hash: 'users', replace: true })
+    },
     component: SettingsUsersPage,
 })
 
 const settingsGitHostRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'git-host',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/connections', hash: 'git-host', replace: true })
+    },
     component: SettingsGitHostPage,
 })
 
 const settingsWeixinRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'weixin',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/connections', hash: 'weixin', replace: true })
+    },
     component: SettingsWeixinPage,
 })
 
 const settingsStorageRoute = createRoute({
     getParentRoute: () => settingsRoute,
     path: 'storage',
+    beforeLoad: () => {
+        throw redirect({ to: '/settings/connections', hash: 'storage', replace: true })
+    },
     component: SettingsStoragePage,
 })
 
@@ -1119,6 +1114,7 @@ export const routeTree = rootRoute.addChildren([
         settingsGeneralRoute,
         settingsDisplayRoute,
         settingsChatRoute,
+        settingsConnectionsRoute,
         settingsVoiceRoute,
         settingsVoiceVoicesRoute,
         settingsVoiceAdvancedRoute,

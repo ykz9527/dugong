@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Navigate } from '@tanstack/react-router'
 import { useTranslation } from '@/lib/use-translation'
 import { getAppearanceOptions, useAppearance } from '@/hooks/useTheme'
 import { getColorThemeOptions, getColorThemePreview, useColorTheme, type ColorThemePreset } from '@/hooks/useColorTheme'
@@ -10,7 +11,7 @@ import { usePinInProgressSessions } from '@/hooks/usePinInProgressSessions'
 import { MAX_SESSION_PREVIEW_LIMIT, MIN_SESSION_PREVIEW_LIMIT, normalizeSessionPreviewLimit, useSessionPreviewLimit } from '@/hooks/useSessionPreviewLimit'
 import { useThemeColors, type ThemeColorKeyId } from '@/hooks/useThemeColors'
 import { useSessionHeaderMetadata, type SessionHeaderMetadataKey } from '@/hooks/useSessionHeaderMetadata'
-import { SettingsChoiceGroup, SettingsFieldLabel, SettingsPageContent, SettingsRow, SettingsSection, SettingsSwitch, settingsColorInputClass, settingsRowClass, settingsSwatchClass } from '@/components/settings/SettingsPrimitives'
+import { SettingsChoiceGroup, SettingsFieldLabel, SettingsRow, SettingsSection, SettingsSwitch, settingsColorInputClass, settingsRowClass, settingsSwatchClass } from '@/components/settings/SettingsPrimitives'
 
 function MinusIcon() {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" className="h-4 w-4" aria-hidden="true"><path d="M5 12h14" /></svg>
@@ -173,17 +174,14 @@ function SessionHeaderMetadataControls() {
     )
 }
 
-export default function SettingsDisplayPage() {
+/** Everyday display settings surfaced directly in General & Appearance. */
+export function DisplayBasicSection() {
     const { t } = useTranslation()
     const { appearance, setAppearance } = useAppearance()
     const { fontScale, setFontScale } = useFontScale()
-    const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
-    const { sessionListStatusMode, setSessionListStatusMode } = useSessionListStatusMode()
-    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
-    const { pinInProgressSessions, setPinInProgressSessions } = usePinInProgressSessions()
 
     return (
-        <SettingsPageContent>
+        <div id="appearance" className="scroll-mt-6">
             <SettingsSection title={t('settings.display.appearance')}>
                 <SettingsChoiceGroup
                     label={t('settings.display.appearanceMode')}
@@ -192,30 +190,74 @@ export default function SettingsDisplayPage() {
                     onChange={setAppearance}
                 />
                 <ColorThemePicker />
-                <ThemeColorControls />
-            </SettingsSection>
-
-            <SettingsSection title={t('settings.display.typography')}>
-                <SettingsChoiceGroup label={t('settings.display.fontSize')} value={fontScale} options={getFontScaleOptions()} onChange={setFontScale} />
-                <SettingsChoiceGroup label={t('settings.display.terminalFontSize')} value={terminalFontSize} options={getTerminalFontSizeOptions()} onChange={setTerminalFontSize} />
-            </SettingsSection>
-
-            <SettingsSection title={t('settings.display.sessions')}>
-                <SessionPreviewLimitControl />
-                <SettingsSwitch label={t('settings.display.activeSessionsOnly')} description={t('settings.display.activeSessionsOnly.desc')} checked={showActiveSessionsOnly} onChange={setShowActiveSessionsOnly} />
-                <SettingsSwitch label={t('settings.display.pinInProgressSessions')} description={t('settings.display.pinInProgressSessions.desc')} checked={pinInProgressSessions} onChange={setPinInProgressSessions} />
                 <SettingsChoiceGroup
-                    label={t('settings.display.sessionListStatus')}
-                    description={t('settings.display.sessionListStatus.detailedDescription')}
-                    value={sessionListStatusMode}
-                    options={getSessionListStatusModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
-                    onChange={setSessionListStatusMode}
+                    label={t('settings.display.fontSize')}
+                    value={fontScale}
+                    options={getFontScaleOptions()}
+                    onChange={setFontScale}
                 />
             </SettingsSection>
-
-            <SettingsSection title={t('settings.display.sessionHeader')}>
-                <SessionHeaderMetadataControls />
-            </SettingsSection>
-        </SettingsPageContent>
+        </div>
     )
+}
+
+/** Low-frequency display fine-tuning folded into General's Advanced options. */
+export function DisplayAdvancedControls() {
+    const { t } = useTranslation()
+    const { terminalFontSize, setTerminalFontSize } = useTerminalFontSize()
+    const { sessionListStatusMode, setSessionListStatusMode } = useSessionListStatusMode()
+    const { showActiveSessionsOnly, setShowActiveSessionsOnly } = useShowActiveSessionsOnly()
+    const { pinInProgressSessions, setPinInProgressSessions } = usePinInProgressSessions()
+
+    return (
+        <div className="space-y-6">
+            <div className="border-b border-[var(--app-border)]">
+                <SettingsChoiceGroup
+                    label={t('settings.display.terminalFontSize')}
+                    value={terminalFontSize}
+                    options={getTerminalFontSizeOptions()}
+                    onChange={setTerminalFontSize}
+                />
+                <ThemeColorControls />
+            </div>
+
+            <div>
+                <h3 className="pw-eyebrow mb-2 text-[var(--app-hint)]">{t('settings.display.sessions')}</h3>
+                <div className="border-b border-[var(--app-border)]">
+                    <SessionPreviewLimitControl />
+                    <SettingsSwitch
+                        label={t('settings.display.activeSessionsOnly')}
+                        description={t('settings.display.activeSessionsOnly.desc')}
+                        checked={showActiveSessionsOnly}
+                        onChange={setShowActiveSessionsOnly}
+                    />
+                    <SettingsSwitch
+                        label={t('settings.display.pinInProgressSessions')}
+                        description={t('settings.display.pinInProgressSessions.desc')}
+                        checked={pinInProgressSessions}
+                        onChange={setPinInProgressSessions}
+                    />
+                    <SettingsChoiceGroup
+                        label={t('settings.display.sessionListStatus')}
+                        description={t('settings.display.sessionListStatus.detailedDescription')}
+                        value={sessionListStatusMode}
+                        options={getSessionListStatusModeOptions().map((option) => ({ value: option.value, label: t(option.labelKey) }))}
+                        onChange={setSessionListStatusMode}
+                    />
+                </div>
+            </div>
+
+            <div>
+                <h3 className="pw-eyebrow mb-2 text-[var(--app-hint)]">{t('settings.display.sessionHeader')}</h3>
+                <div className="border-b border-[var(--app-border)]">
+                    <SessionHeaderMetadataControls />
+                </div>
+            </div>
+        </div>
+    )
+}
+
+/** Legacy `/settings/display` route redirects into General & Appearance. */
+export default function SettingsDisplayPage() {
+    return <Navigate to="/settings/general" hash="appearance" replace />
 }

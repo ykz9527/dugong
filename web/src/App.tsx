@@ -584,8 +584,8 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
                 isAdmin,
                 logout: handleLogout,
                 updateAuthUser,
-                openUserManagement: () => { void router.navigate({ to: '/settings/users' }) },
-                openAccountSettings: () => { void router.navigate({ to: '/settings/general' }) },
+                openUserManagement: () => { void router.navigate({ to: '/settings/connections', hash: 'users' }) },
+                openAccountSettings: () => { void router.navigate({ to: '/settings/general', hash: 'account' }) },
                 titleSuggestionAvailable
             }}
         >

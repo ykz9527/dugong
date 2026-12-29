@@ -1,24 +1,38 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory } from '@tanstack/react-router'
 import type { AuthUser } from '@hapi/protocol'
 import { I18nProvider } from '@/lib/i18n-context'
+import { SettingsNav } from '@/components/settings/SettingsNav'
+import { getSettingsCategory, settingsCategories } from './categories'
 import SettingsHubPage from './index'
 import SettingsGeneralPage from './general'
-import SettingsDisplayPage from './display'
 import SettingsChatPage from './chat'
+import SettingsConnectionsPage from './connections'
 import SettingsAboutPage from './about'
-import SettingsVoicePage from './voice'
 import SettingsVoiceVoicesPage from './voice-voices'
 import SettingsVoiceAdvancedPage from './voice-advanced'
 
-const { context, navigate, setAppearance, setColorTheme, setFontScale, setTerminalFontSize, setComposerEnterBehavior, setCodexExplorationCollapsed, setVoice } = vi.hoisted(() => ({
+const {
+    context,
+    navigate,
+    openBugReport,
+    setAppearance,
+    setColorTheme,
+    setFontScale,
+    setTerminalFontSize,
+    setComposerEnterBehavior,
+    setCodexExplorationCollapsed,
+    setVoice,
+} = vi.hoisted(() => ({
     context: {
         token: '',
         authUser: null as AuthUser | null,
         isAdmin: undefined as boolean | undefined,
     },
     navigate: vi.fn(),
+    openBugReport: vi.fn(),
     setAppearance: vi.fn(),
     setColorTheme: vi.fn(),
     setFontScale: vi.fn(),
@@ -35,6 +49,19 @@ const updateWorkspaceUser = vi.fn().mockResolvedValue({
     workspaceUser: { id: 'u-lee', namespace: 'default', name: 'lee', paths: ['/home/lee', '/data/exp'], createdAt: 1, updatedAt: 2 }
 })
 const getMachines = vi.fn().mockResolvedValue({ machines: [], offline: [] })
+const listAdminUsers = vi.fn().mockResolvedValue({ users: [] })
+const getGitHostTokens = vi.fn().mockResolvedValue({ tokens: [] })
+const getSqliteStorageUsage = vi.fn().mockResolvedValue({
+    path: '/var/lib/dugong/dugong.db',
+    databaseBytes: 10,
+    walBytes: 2,
+    shmBytes: 1,
+    totalBytes: 13
+})
+
+vi.mock('@/lib/bugReportOpener', () => ({
+    openBugReport,
+}))
 
 vi.mock('@/hooks/useColorTheme', () => ({
     useColorTheme: () => ({ colorTheme: 'default', setColorTheme }),
@@ -47,9 +74,17 @@ vi.mock('@/hooks/useColorTheme', () => ({
         : { light: '#ffffff', dark: '#1c1c1e', accent: '#111827' },
 }))
 
-vi.mock('@tanstack/react-router', () => ({
-    useNavigate: () => navigate,
-}))
+vi.mock('@tanstack/react-router', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@tanstack/react-router')>()
+    return {
+        ...actual,
+        useNavigate: () => navigate,
+        useLocation: ({ select }: { select?: (loc: { pathname: string; hash: string }) => unknown } = {}) => {
+            const loc = { pathname: '/settings/general', hash: '' }
+            return select ? select(loc) : loc
+        },
+    }
+})
 
 vi.mock('@hapi/protocol', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@hapi/protocol')>()
@@ -119,12 +154,13 @@ vi.mock('@/hooks/useSessionHeaderMetadata', () => ({
     }),
 }))
 
-vi.mock('@/hooks/useSessionPreviewLimit', () => ({
-    MIN_SESSION_PREVIEW_LIMIT: 1,
-    MAX_SESSION_PREVIEW_LIMIT: 99,
-    normalizeSessionPreviewLimit: (value: number) => Math.max(1, Math.min(99, Math.round(value))),
-    useSessionPreviewLimit: () => ({ sessionPreviewLimit: 8, setSessionPreviewLimit: vi.fn() }),
-}))
+vi.mock('@/hooks/useSessionPreviewLimit', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/hooks/useSessionPreviewLimit')>()
+    return {
+        ...actual,
+        useSessionPreviewLimit: () => ({ sessionPreviewLimit: 8, setSessionPreviewLimit: vi.fn() }),
+    }
+})
 
 vi.mock('@/hooks/useThemeColors', () => ({
     useThemeColors: () => ({
@@ -176,7 +212,16 @@ vi.mock('@/hooks/useChatSurfaceColors', () => ({
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: { getHubSettings, updateHubSettings, getWorkspaceUsers, updateWorkspaceUser, getMachines },
+        api: {
+            getHubSettings,
+            updateHubSettings,
+            getWorkspaceUsers,
+            updateWorkspaceUser,
+            getMachines,
+            listAdminUsers,
+            getGitHostTokens,
+            getSqliteStorageUsage,
+        },
         baseUrl: 'http://127.0.0.1:3006',
         token: context.token,
         authUser: context.authUser,
@@ -216,6 +261,8 @@ vi.mock('./useVoiceSettings', () => ({
         voiceLanguages: [{ code: null, name: 'Auto-detect' }, { code: 'en', name: 'English' }],
         playingVoiceId: null,
         previewVoice: vi.fn(),
+        refreshProviders: vi.fn(),
+        refreshBackends: vi.fn(),
     }),
 }))
 
@@ -228,7 +275,11 @@ function renderPage(page: React.ReactElement) {
     )
 }
 
-describe('responsive settings pages', () => {
+afterEach(() => {
+    cleanup()
+})
+
+describe('consolidated 4-category settings', () => {
     beforeEach(() => {
         vi.clearAllMocks()
         localStorage.clear()
@@ -236,53 +287,85 @@ describe('responsive settings pages', () => {
         updateHubSettings.mockResolvedValue({ sessionSummaryContract: true, sessionSummaryInChat: false })
         getWorkspaceUsers.mockResolvedValue({ workspaceUsers: [] })
         getMachines.mockResolvedValue({ machines: [], offline: [] })
+        listAdminUsers.mockResolvedValue({ users: [] })
+        getGitHostTokens.mockResolvedValue({ tokens: [] })
+        getSqliteStorageUsage.mockResolvedValue({
+            path: '/var/lib/dugong/dugong.db',
+            databaseBytes: 10,
+            walBytes: 2,
+            shmBytes: 1,
+            totalBytes: 13
+        })
         context.token = `x.${btoa(JSON.stringify({ ns: 'default' }))}.x`
         context.authUser = null
         context.isAdmin = undefined
     })
 
-    it('renders the mobile hub categories with current summaries', () => {
-        renderPage(<SettingsHubPage />)
-        expect(screen.getByText('General')).toBeInTheDocument()
-        expect(screen.getAllByText('Display').length).toBeGreaterThan(0)
-        expect(screen.getByText('Dictation and voice assistant')).toBeInTheDocument()
-        expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
+    it('exposes exactly 4 categories and maps voice subpages to chat', () => {
+        expect(settingsCategories.map((c) => c.id)).toEqual(['general', 'chat', 'connections', 'about'])
+        expect(getSettingsCategory('/settings/voice/voices')?.id).toBe('chat')
+        expect(getSettingsCategory('/settings/voice/advanced')?.id).toBe('chat')
+        expect(getSettingsCategory('/settings/connections')?.id).toBe('connections')
     })
 
-    it('navigates from the hub to a category route and to Console', () => {
+    it('renders the 4 mobile hub categories with current summaries and Console entry', () => {
         renderPage(<SettingsHubPage />)
         expect(screen.getByText('Preferences')).toBeInTheDocument()
         expect(screen.getByText('System & connections')).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('button', { name: /General/ }))
+        expect(screen.getByText('General & Appearance')).toBeInTheDocument()
+        expect(screen.getByText('Chat & Voice')).toBeInTheDocument()
+        expect(screen.getByText('Connections & System')).toBeInTheDocument()
+        expect(screen.getByText('About')).toBeInTheDocument()
+        expect(screen.getByText('WeChat, users, Git hosts & storage')).toBeInTheDocument()
+        expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: /General & Appearance/ }))
         expect(navigate).toHaveBeenCalledWith({ to: '/settings/general' })
+        fireEvent.click(screen.getByRole('button', { name: /Connections & System/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/connections' })
         fireEvent.click(screen.getByRole('button', { name: /Open Console/ }))
         expect(navigate).toHaveBeenCalledWith({ to: '/console' })
     })
 
-    it('hides Hub storage from tenant namespaces', () => {
+    it('adapts Connections title and summary for non-admin members in SettingsNav', () => {
         context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
-        renderPage(<SettingsHubPage />)
-        expect(screen.queryByText('Hub database usage')).not.toBeInTheDocument()
+        context.isAdmin = false
+        renderPage(<SettingsNav mobile />)
+        expect(screen.getByText('Connections')).toBeInTheDocument()
+        expect(screen.queryByText('Connections & System')).not.toBeInTheDocument()
+        expect(screen.getByText('WeChat assistant & notifications')).toBeInTheDocument()
+        expect(screen.queryByText('WeChat, users, Git hosts & storage')).not.toBeInTheDocument()
     })
 
-    it('changes the application language inline and collapses admin agent output contract by default', async () => {
+    it('merges General and Appearance with everyday controls top-level and engineering fine-tuning collapsed under Advanced options', async () => {
         renderPage(<SettingsGeneralPage />)
-        const details = await screen.findByTestId('general-agent-contract-advanced') as HTMLDetailsElement
-        expect(details.open).toBe(false)
-        expect(screen.getByText('Advanced: agent output contract')).toBeInTheDocument()
-        expect(screen.getByText('Off')).toBeInTheDocument()
 
-        const contractToggle = screen.getByRole('checkbox', { name: 'Ask agents to emit session status summary' })
-        expect(contractToggle).toBeInTheDocument()
-        expect(screen.getByRole('checkbox', { name: 'Show session status summary in chat' })).toBeInTheDocument()
-        fireEvent.click(contractToggle)
-        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryContract: true }))
+        // Top-level appearance + font scale + language
+        expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
+        fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
+        expect(setColorTheme).toHaveBeenCalledWith('nord')
+        expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('radio', { name: '简体中文' }))
         expect(localStorage.getItem('hapi-lang')).toBe('zh-CN')
+
+        // Advanced options collapsed by default
+        const advanced = screen.getByTestId('general-advanced-options') as HTMLDetailsElement
+        expect(advanced.open).toBe(false)
+
+        // Low-frequency controls stay intact inside Advanced options
+        expect(screen.getByRole('spinbutton', { name: /Sessions before folding|会话折叠阈值/ })).toHaveValue(8)
+        const headerDetails = screen.getByTestId('display-session-header-advanced') as HTMLDetailsElement
+        expect(headerDetails.open).toBe(false)
+
+        const agentDetails = await screen.findByTestId('general-agent-contract-advanced') as HTMLDetailsElement
+        expect(agentDetails.open).toBe(false)
+        const contractToggle = screen.getByRole('checkbox', { name: /Ask agents to emit session status summary|要求智能体输出会话状态摘要/ })
+        fireEvent.click(contractToggle)
+        await waitFor(() => expect(updateHubSettings).toHaveBeenCalledWith({ sessionSummaryContract: true }))
     })
 
-    it('lets non-admin members view, add, and remove their own workspace directories in General settings', async () => {
+    it('lets non-admin members manage their own workspace directories without seeing admin agent contract', async () => {
         context.authUser = {
             id: 'u-lee',
             username: 'lee',
@@ -304,7 +387,6 @@ describe('responsive settings pages', () => {
 
         expect(await screen.findByText('/home/lee')).toBeInTheDocument()
         expect(screen.queryByTestId('general-agent-contract-advanced')).not.toBeInTheDocument()
-        expect(screen.queryByRole('checkbox', { name: 'Ask agents to emit session status summary' })).not.toBeInTheDocument()
         expect(getHubSettings).not.toHaveBeenCalled()
 
         const pathInput = screen.getByLabelText('My workspace directories')
@@ -321,82 +403,106 @@ describe('responsive settings pages', () => {
         })
     })
 
-    it('renders compact display controls and folds session header metadata switches with count summary', () => {
-        renderPage(<SettingsDisplayPage />)
-        expect(screen.getByRole('radio', { name: 'OLED Black' })).toBeInTheDocument()
-        fireEvent.click(screen.getByRole('radio', { name: 'Nord' }))
-        expect(setColorTheme).toHaveBeenCalledWith('nord')
-        expect(screen.getByRole('radio', { name: '120%' })).toBeInTheDocument()
-        expect(screen.getByRole('spinbutton', { name: 'Sessions before folding' })).toHaveValue(8)
-
-        const headerDetails = screen.getByTestId('display-session-header-advanced') as HTMLDetailsElement
-        expect(headerDetails.open).toBe(false)
-        expect(screen.getByText('Advanced: header metadata')).toBeInTheDocument()
-        expect(screen.getByText('8/10 enabled')).toBeInTheDocument()
-        expect(screen.getByRole('checkbox', { name: 'Show field labels' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Reasoning effort' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Machine' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Active time' })).toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Created time' })).not.toBeChecked()
-        expect(screen.getByRole('checkbox', { name: 'Updated time' })).not.toBeChecked()
-        expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
-    })
-
-    it('keeps the session status description visible with its choice group', () => {
-        renderPage(<SettingsDisplayPage />)
-
-        const description = screen.getByText('Basic: run state. Extended: also permission, input, background-task, new-activity and scheduled-message (clock icon) hints.')
-        const choices = screen.getByRole('radiogroup', { name: 'Session list status hints' })
-        expect(screen.getByRole('radio', { name: 'Basic' })).toBeInTheDocument()
-        expect(screen.getByRole('radio', { name: 'Extended' })).toBeInTheDocument()
-        expect(description.parentElement?.parentElement).toBe(choices.parentElement)
-        expect(description.compareDocumentPosition(choices) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    })
-
-    it('keeps chat enum choices inline', () => {
+    it('merges Chat and Voice with voice subpages reachable and toolbar/colors folded under Advanced options', () => {
         renderPage(<SettingsChatPage />)
+
         fireEvent.click(screen.getByRole('radio', { name: 'Insert newline' }))
         expect(setComposerEnterBehavior).toHaveBeenCalledWith('newline')
-        expect(screen.getByText('Tool group background')).toBeInTheDocument()
-    })
 
-    it('renders the default-collapse switch for tool activity groups', () => {
-        renderPage(<SettingsChatPage />)
         const toggle = screen.getByRole('checkbox', { name: 'Collapse tool activity by default' })
         expect(toggle).toBeChecked()
         fireEvent.click(toggle)
         expect(setCodexExplorationCollapsed).toHaveBeenCalledWith(false)
+
+        // Voice subpages remain directly reachable from Chat & Voice
+        fireEvent.click(screen.getByRole('button', { name: /Voice\s+Auto-detect/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/voices' })
+        fireEvent.click(screen.getByRole('button', { name: /Advanced voice settings/ }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/advanced' })
+
+        // Toolbar layout and chat surface colors folded into Advanced options
+        const advanced = screen.getByTestId('chat-advanced-options') as HTMLDetailsElement
+        expect(advanced.open).toBe(false)
+        expect(screen.getByText('Tool group background')).toBeInTheDocument()
     })
 
-    it('renders About metadata on its own route page', () => {
+    it('strictly isolates admin sections in Connections & System for non-admin members', async () => {
+        context.isAdmin = false
+        context.token = `x.${btoa(JSON.stringify({ ns: 'tenant' }))}.x`
+
+        renderPage(<SettingsConnectionsPage />)
+
+        expect(screen.getByText('Weixin channel')).toBeInTheDocument()
+        expect(screen.queryByText('System administration')).not.toBeInTheDocument()
+        expect(screen.queryByText('Configured hosts')).not.toBeInTheDocument()
+        expect(screen.queryByText('Storage')).not.toBeInTheDocument()
+        expect(listAdminUsers).not.toHaveBeenCalled()
+        expect(getGitHostTokens).not.toHaveBeenCalled()
+        expect(getSqliteStorageUsage).not.toHaveBeenCalled()
+    })
+
+    it('shows WeChat plus grouped Users, Git hosts, and Storage for admins in Connections & System', async () => {
+        context.isAdmin = true
+        renderPage(<SettingsConnectionsPage />)
+
+        expect(screen.getByText('Weixin channel')).toBeInTheDocument()
+        expect(screen.getByText('System administration')).toBeInTheDocument()
+        expect(screen.getByText('Configured hosts')).toBeInTheDocument()
+        expect(screen.getByText('Storage')).toBeInTheDocument()
+
+        await waitFor(() => {
+            expect(listAdminUsers).toHaveBeenCalledTimes(1)
+            expect(getGitHostTokens).toHaveBeenCalledTimes(1)
+            expect(getSqliteStorageUsage).toHaveBeenCalledTimes(1)
+        })
+    })
+
+    it('renders About metadata with problem feedback shortcut', () => {
         renderPage(<SettingsAboutPage />)
-        expect(screen.queryByText('Companion')).not.toBeInTheDocument()
         expect(screen.getByText('App Version')).toBeInTheDocument()
         expect(screen.getByText(String(__APP_VERSION__))).toBeInTheDocument()
         expect(screen.getByText('Protocol Version')).toBeInTheDocument()
         const repoLink = screen.getByRole('link', { name: 'github.com/ykz9527/dugong' })
         expect(repoLink).toHaveAttribute('href', 'https://github.com/ykz9527/dugong')
         expect(repoLink).toHaveAttribute('rel', 'noopener noreferrer')
+
+        fireEvent.click(screen.getByRole('button', { name: /Report a problem/ }))
+        expect(openBugReport).toHaveBeenCalledTimes(1)
     })
 
-    it('links common voice settings to full-page voices and advanced pages', () => {
-        renderPage(<SettingsVoicePage />)
-        fireEvent.click(screen.getByRole('button', { name: /Voice/ }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/voices' })
-        fireEvent.click(screen.getByRole('button', { name: /Advanced voice settings/ }))
-        expect(navigate).toHaveBeenCalledWith({ to: '/settings/voice/advanced' })
-    })
-
-    it('selects a voice from the full-page picker', () => {
+    it('keeps /settings/voice/voices and /settings/voice/advanced directly usable', () => {
         renderPage(<SettingsVoiceVoicesPage />)
         fireEvent.click(screen.getByRole('radio', { name: /Jessica/ }))
         expect(setVoice).toHaveBeenCalledWith('voice-1')
-    })
 
-    it('keeps persona, tuning, and diagnostics on the advanced route page', () => {
+        cleanup()
         renderPage(<SettingsVoiceAdvancedPage />)
         expect(screen.getByText('Persona controls')).toBeInTheDocument()
         expect(screen.getByText('Sound controls')).toBeInTheDocument()
         expect(screen.getByText('Diagnostics controls')).toBeInTheDocument()
     })
+
+    it('redirects all legacy settings routes to the 4 consolidated categories while preserving voice subpages', async () => {
+        const { createAppRouter } = await import('@/router')
+        const cases: ReadonlyArray<readonly [string, string, string]> = [
+            ['/settings/display', '/settings/general', 'appearance'],
+            ['/settings/voice', '/settings/chat', 'voice'],
+            ['/settings/weixin', '/settings/connections', 'weixin'],
+            ['/settings/users', '/settings/connections', 'users'],
+            ['/settings/git-host', '/settings/connections', 'git-host'],
+            ['/settings/storage', '/settings/connections', 'storage'],
+        ]
+
+        const router = createAppRouter(createMemoryHistory({ initialEntries: ['/settings/general'] }))
+        for (const [from, expectedPath, expectedHash] of cases) {
+            await router.navigate({ to: from as never })
+            expect(router.state.location.pathname).toBe(expectedPath)
+            expect(router.state.location.hash).toBe(expectedHash)
+        }
+
+        for (const subpage of ['/settings/voice/voices', '/settings/voice/advanced']) {
+            await router.navigate({ to: subpage as never })
+            expect(router.state.location.pathname).toBe(subpage)
+        }
+    }, 15_000)
 })

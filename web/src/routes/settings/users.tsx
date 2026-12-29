@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { SelectControl } from '@/components/ui/select-control'
 import { useMachines } from '@/hooks/queries/useMachines'
+import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { queryKeys } from '@/lib/query-keys'
@@ -161,11 +162,12 @@ function PathsEditor(props: {
     )
 }
 
-export default function SettingsUsersPage() {
-    const { api, authUser, isAdmin } = useAppContext()
+export function UsersSettingsSection() {
+    const { api, authUser, token, isAdmin: ctxIsAdmin } = useAppContext()
+    const isAdmin = resolveIsAdmin(ctxIsAdmin, token)
     const { t } = useTranslation()
     const queryClient = useQueryClient()
-    const { machines } = useMachines(api, true)
+    const { machines } = useMachines(isAdmin ? api : null, true)
 
     const [bannerLink, setBannerLink] = useState<{ label: string; url: string } | null>(null)
     const [copied, setCopied] = useState(false)
@@ -316,14 +318,12 @@ export default function SettingsUsersPage() {
 
     if (!isAdmin) {
         return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow
-                        label={t('console.users.adminOnly')}
-                        description={t('settings.users.adminOnlyHint')}
-                    />
-                </SettingsSection>
-            </SettingsPageContent>
+            <SettingsSection>
+                <SettingsRow
+                    label={t('console.users.adminOnly')}
+                    description={t('settings.users.adminOnlyHint')}
+                />
+            </SettingsSection>
         )
     }
 
@@ -331,7 +331,7 @@ export default function SettingsUsersPage() {
     const isEditorPending = createMutation.isPending || updateMutation.isPending
 
     return (
-        <SettingsPageContent>
+        <>
             {bannerLink ? (
                 <div className="border border-[var(--app-rule)] p-4 space-y-2.5">
                     <div className="flex items-center justify-between gap-3">
@@ -720,6 +720,14 @@ export default function SettingsUsersPage() {
                     </form>
                 </DialogContent>
             </Dialog>
+        </>
+    )
+}
+
+export default function SettingsUsersPage() {
+    return (
+        <SettingsPageContent>
+            <UsersSettingsSection />
         </SettingsPageContent>
     )
 }
