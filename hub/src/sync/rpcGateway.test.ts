@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'bun:test'
 import type { Server } from 'socket.io'
 import type { RpcRegistry } from '../socket/rpcRegistry'
-import { RpcGateway, RpcTargetMissingError, SideQuestionFailedError } from './rpcGateway'
+import {
+    AGENT_QUOTAS_RPC_TIMEOUT_MS,
+    RpcGateway,
+    RpcTargetMissingError,
+    SideQuestionFailedError
+} from './rpcGateway'
 
 function createGateway() {
     const timeouts: number[] = []
@@ -14,6 +19,9 @@ function createGateway() {
                     calls.push(payload)
                     if (payload.method.endsWith(':cursor-chat-store-status')) {
                         return JSON.stringify({ onDisk: false, store: null })
+                    }
+                    if (payload.method.endsWith(':agent-quotas')) {
+                        return JSON.stringify({ accounts: [], fetchedAt: 1_700_000_000_000 })
                     }
                     return JSON.stringify({
                         success: true,
@@ -91,6 +99,20 @@ describe('RpcGateway RPC timeouts', () => {
         await gateway.listCopilotModelsForSession('session-1')
 
         expect(timeouts).toEqual([120_000, 120_000])
+    })
+
+    it('uses sufficient RPC timeout headroom when querying machine agent quotas', async () => {
+        const { gateway, calls, timeouts } = createGateway()
+
+        await gateway.getAgentQuotas('machine-1', { refresh: true })
+
+        expect(calls).toEqual([{
+            method: 'machine-1:agent-quotas',
+            params: JSON.stringify({ refresh: true })
+        }])
+        expect(timeouts).toEqual([AGENT_QUOTAS_RPC_TIMEOUT_MS])
+        expect(AGENT_QUOTAS_RPC_TIMEOUT_MS).toBe(30_000)
+        expect(timeouts[0]).toBeGreaterThan(15_000)
     })
 
     it('forwards the recorded session owner home to the Cursor store probe', async () => {
