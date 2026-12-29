@@ -425,7 +425,8 @@ export const DRY_RUN_CLEARED_TABLES: readonly string[] = [
     'task_schedules',
     'task_goal_events',
     'weixin_pending_alerts',
-    'weixin_active_turns'
+    'weixin_active_turns',
+    'deploy_pending_pulls'
 ]
 
 export function sanitizeDryRunDatabase(db: Database): string[] {

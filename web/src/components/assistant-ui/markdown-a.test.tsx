@@ -372,14 +372,14 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
     })
 
     it('routes in-workspace POSIX hapi-file-candidate (from file://) to FilePathAnchor including CJK and .svg', () => {
-        const storyPath = '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md'
+        const storyPath = '/home/user/ytest/pppt/代码数字孪生-整体故事.md'
         renderA(
             {
                 href: 'hapi-file-candidate:' + encodeURIComponent(storyPath),
                 children: '代码数字孪生-整体故事.md',
             },
             chatContext({
-                metadata: { path: '/home/fdse/ytest/pppt', host: 'local' },
+                metadata: { path: '/home/user/ytest/pppt', host: 'local' },
             })
         )
         const link = document.querySelector('a')

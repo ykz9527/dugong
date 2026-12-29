@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { GOAL_EVENT_MARKER, TASK_GOAL_DAILY_WAKES, encodeTaskError, formatTaskErrorText, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { goalWakeDay } from '../store/taskGoalStore'
-import { GoalLead, cardWorkingDir, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
+import { GoalLead, cardWorkingDir, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, shouldCloseDeployAsk, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
 
 const dirs: string[] = []
 const db = (store: Store) => (store as unknown as { db: Database }).db
@@ -611,7 +611,7 @@ describe('GoalLead', () => {
         ctx.lead.stop()
     })
 
-    it('auto-closes open deploy asks for terminal or missing deploy runs on onDeploysChanged while keeping ready asks', async () => {
+    it('auto-closes open deploy asks once a deploy run leaves ready (deploying, watching, terminal, or missing) while keeping ready asks', async () => {
         const publishedGoals: string[] = []
         let runs: Array<{ id: string; status: string; pulls: Array<{ url: string; number: number }> }> = [
             { id: 'run-done', status: 'done', pulls: [{ url: 'https://github.com/o/r/pull/1', number: 1 }] },
@@ -620,7 +620,8 @@ describe('GoalLead', () => {
             { id: 'run-rolled-back', status: 'rolled_back', pulls: [{ url: 'https://github.com/o/r/pull/4', number: 4 }] },
             { id: 'run-cancelled', status: 'cancelled', pulls: [{ url: 'https://github.com/o/r/pull/5', number: 5 }] },
             { id: 'run-ready', status: 'ready', pulls: [{ url: 'https://github.com/o/r/pull/6', number: 6 }] },
-            { id: 'run-watching', status: 'watching', pulls: [{ url: 'https://github.com/o/r/pull/7', number: 7 }] }
+            { id: 'run-deploying', status: 'deploying', pulls: [{ url: 'https://github.com/o/r/pull/7', number: 7 }] },
+            { id: 'run-watching', status: 'watching', pulls: [{ url: 'https://github.com/o/r/pull/8', number: 8 }] }
         ]
         const ctx = setup({
             publishGoal: (goal) => { publishedGoals.push(goal.id) },
@@ -633,7 +634,7 @@ describe('GoalLead', () => {
             })
         })
         const goal = await confirmedGoal(ctx)
-        for (const runId of ['run-done', 'run-failed', 'run-superseded', 'run-rolled-back', 'run-cancelled', 'run-missing', 'run-ready', 'run-watching']) {
+        for (const runId of ['run-done', 'run-failed', 'run-superseded', 'run-rolled-back', 'run-cancelled', 'run-missing', 'run-ready', 'run-deploying', 'run-watching']) {
             ctx.store.taskGoals.addAsk(goal.id, { kind: 'deploy', title: `部署 ${runId}`, detail: '检查都过了', runId })
         }
         ctx.store.taskGoals.addAsk(goal.id, { kind: 'ask', title: '确认方案', detail: '请看一眼' })
@@ -642,27 +643,34 @@ describe('GoalLead', () => {
         ctx.lead.onDeploysChanged()
 
         const remaining = ctx.store.taskGoals.get(goal.id)!.asks
-        expect(remaining.filter((ask) => ask.kind === 'deploy').map((ask) => ask.runId)).toEqual(['run-ready', 'run-watching'])
+        expect(remaining.filter((ask) => ask.kind === 'deploy').map((ask) => ask.runId)).toEqual(['run-ready'])
         expect(remaining.filter((ask) => ask.kind === 'ask')).toHaveLength(1)
         expect(publishedGoals).toContain(goal.id)
 
-        // When run-watching later finishes, onDeploysChanged closes it too.
+        // When run-ready transitions to deploying (e.g. confirmed from the deploy page), onDeploysChanged closes its ask immediately.
         publishedGoals.length = 0
-        runs = runs.map((entry) => entry.id === 'run-watching' ? { ...entry, status: 'done' } : entry)
+        runs = runs.map((entry) => entry.id === 'run-ready' ? { ...entry, status: 'deploying' } : entry)
         ctx.lead.onDeploysChanged()
-        expect(ctx.store.taskGoals.get(goal.id)!.asks.filter((ask) => ask.kind === 'deploy').map((ask) => ask.runId)).toEqual(['run-ready'])
+        expect(ctx.store.taskGoals.get(goal.id)!.asks.filter((ask) => ask.kind === 'deploy')).toEqual([])
+        expect(publishedGoals).toContain(goal.id)
+
+        // On hub startup, GoalLead.start() also sweeps any leftover deploying/watching deploy asks.
+        ctx.store.taskGoals.addAsk(goal.id, { kind: 'deploy', title: '部署 run-watching', detail: '检查都过了', runId: 'run-watching' })
+        publishedGoals.length = 0
+        ctx.lead.start()
+        expect(ctx.store.taskGoals.get(goal.id)!.asks.filter((ask) => ask.kind === 'deploy')).toEqual([])
         expect(publishedGoals).toContain(goal.id)
         ctx.lead.stop()
     })
 
-    it('returns clear Chinese messages for non-ready deploy runs and auto-cleans terminal asks on click', async () => {
+    it('returns clear Chinese messages for non-ready deploy runs and auto-cleans stale asks on click (including deploying/watching)', async () => {
         const publishedGoals: string[] = []
         let runs: Array<{ id: string; status: string; pulls: Array<{ url: string; number: number }> }> = []
         const ctx = setup({
             publishGoal: (goal) => { publishedGoals.push(goal.id) },
             getDeployer: () => ({
                 matchesPullUrl: () => true,
-                startCheckForPull: async () => ({ ok: true, run: { id: 'run-1' } }),
+                startCheckForPull: async () => ({ ok: true, queued: true, message: '当前部署正在进行（#36，上线观测中），已加入待部署队列，结束后将自动合并补查' }),
                 confirm: async () => ({ ok: true }),
                 listRuns: () => runs as never,
                 commitsBetween: () => null
@@ -672,8 +680,18 @@ describe('GoalLead', () => {
         const card = await ctx.lead.createCard(goal, { title: 'Card', prompt: 'p' })
         if (!card.ok) throw new Error(card.error)
         const prUrl = 'https://github.com/o/r/pull/42'
+        ctx.store.tasks.setPullRequest(card.value.taskId, 'default', { ...pull(42), url: prUrl, state: 'open', checks: 'passing' })
+
+        // Merging when deploy channel is busy reports queued status cleanly instead of "no deploy check".
+        const merged = await ctx.lead.mergeCard(ctx.store.taskGoals.get(goal.id)!, card.value.taskId, 'owner')
+        expect(merged.ok).toBe(true)
+        if (!merged.ok) throw new Error(merged.error)
+        expect(merged.value.deploy).toContain('deploy check queued:')
+        expect(merged.value.deploy).toContain('已加入待部署队列')
+
         ctx.store.tasks.setPullRequest(card.value.taskId, 'default', { ...pull(42), url: prUrl, state: 'merged', mergeCommitSha: 'a'.repeat(40) })
 
+        expect(shouldCloseDeployAsk('ready')).toBe(false)
         const expectedCases: Array<{ status: string; terminal: boolean; snippet: string }> = [
             { status: 'checking', terminal: false, snippet: '检查中' },
             { status: 'deploying', terminal: false, snippet: '部署中' },
@@ -687,6 +705,7 @@ describe('GoalLead', () => {
 
         for (const testCase of expectedCases) {
             expect(isTerminalDeployRunStatus(testCase.status)).toBe(testCase.terminal)
+            expect(shouldCloseDeployAsk(testCase.status)).toBe(true)
             expect(formatNonReadyDeployRunMessage(testCase.status)).toContain(testCase.snippet)
 
             const runId = `run-${testCase.status}`
@@ -703,16 +722,23 @@ describe('GoalLead', () => {
             }
 
             const openRunIds = ctx.store.taskGoals.get(goal.id)!.asks.map((entry) => entry.runId)
-            if (testCase.terminal) {
-                expect(openRunIds).not.toContain(runId)
-                expect(publishedGoals).toContain(goal.id)
-            } else {
-                expect(openRunIds).toContain(runId)
-                ctx.store.taskGoals.resolveAsk(goal.id, ask.id)
-            }
+            expect(openRunIds).not.toContain(runId)
+            expect(publishedGoals).toContain(goal.id)
         }
 
-        // Direct deploy() call on a terminal run also returns Chinese and cleans up its stale ask.
+        // Direct deploy() call on a watching or terminal run also returns Chinese and cleans up its stale ask.
+        runs = [{ id: 'run-direct-watching', status: 'watching', pulls: [{ url: prUrl, number: 42 }] }]
+        ctx.store.taskGoals.addAsk(goal.id, { kind: 'deploy', title: '部署 #42', detail: '', runId: 'run-direct-watching' })
+        publishedGoals.length = 0
+        const directWatching = await ctx.lead.deploy(ctx.store.taskGoals.get(goal.id)!, 'run-direct-watching', 'lead')
+        expect(directWatching.ok).toBe(false)
+        if (!directWatching.ok) {
+            expect(directWatching.status).toBe(409)
+            expect(directWatching.error).toContain('上线观测中')
+        }
+        expect(ctx.store.taskGoals.get(goal.id)!.asks).toEqual([])
+        expect(publishedGoals).toContain(goal.id)
+
         runs = [{ id: 'run-direct-done', status: 'done', pulls: [{ url: prUrl, number: 42 }] }]
         ctx.store.taskGoals.addAsk(goal.id, { kind: 'deploy', title: '部署 #42', detail: '', runId: 'run-direct-done' })
         publishedGoals.length = 0

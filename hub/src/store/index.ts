@@ -25,7 +25,7 @@ import { renameLegacyAssistantGrants } from './assistant'
 import { AssistantStore } from './assistantStore'
 import { BugReportStore, BUG_REPORT_FORWARDING_INDEX_SQL, BUG_REPORT_SCHEMA_SQL, BUG_REPORT_TRIAGE_INDEX_SQL, BUG_REPORT_FIX_INDEX_SQL } from './bugReportStore'
 import { TaskFeedbackStore, TASK_FEEDBACK_SCHEMA_SQL } from './taskFeedbackStore'
-import { DeployRunStore, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
+import { DeployRunStore, DEPLOY_PENDING_PULLS_SCHEMA_SQL, DEPLOY_RUN_SCHEMA_SQL } from './deployRunStore'
 import { TaskAutoReviewStore, TASK_AUTO_REVIEW_SCHEMA_SQL } from './taskAutoReviewStore'
 import { TaskHandoffStore, TASK_HANDOFF_SCHEMA_SQL } from './taskHandoffStore'
 import { TaskGoalStore, TASK_GOAL_SCHEMA_SQL } from './taskGoalStore'
@@ -108,7 +108,7 @@ export {
     type StoredWeixinPendingAlert
 } from './weixinStore'
 
-export const SCHEMA_VERSION: number = 56
+export const SCHEMA_VERSION: number = 57
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -135,6 +135,7 @@ const REQUIRED_TABLES = [
     'bug_report_events',
     'task_feedback',
     'deploy_runs',
+    'deploy_pending_pulls',
     'task_auto_reviews',
     'task_handoffs',
     'skill_repos',
@@ -729,6 +730,7 @@ export class Store {
             53: () => this.migrateFromV53ToV54(),
             54: () => this.migrateFromV54ToV55(),
             55: () => this.migrateFromV55ToV56(),
+            56: () => this.migrateFromV56ToV57(),
         })
 
         if (currentVersion === 0) {
@@ -1017,6 +1019,7 @@ export class Store {
         this.db.exec(WEIXIN_SCHEMA_SQL)
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
+        this.db.exec(DEPLOY_PENDING_PULLS_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1634,6 +1637,11 @@ export class Store {
     /** v55->v56: cross-device per-user preferences JSON storage, cascading on workspace_users delete. */
     private migrateFromV55ToV56(): void {
         this.db.exec(WORKSPACE_USER_PREFERENCES_SCHEMA_SQL)
+    }
+
+    /** v56->v57: durable pending merged-PR queue for automatic batched deploy checks after busy runs finish. */
+    private migrateFromV56ToV57(): void {
+        this.db.exec(DEPLOY_PENDING_PULLS_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

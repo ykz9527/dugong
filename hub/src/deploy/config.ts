@@ -55,7 +55,7 @@ export const DeployConfigSchema = z.object({
     /** Minutes to watch after the swap: web-only changes, everything else. */
     watchMinutes: z.object({
         web: z.number().positive().default(15),
-        other: z.number().positive().default(30)
+        other: z.number().positive().default(15)
     }).prefault({}),
     /** How the hub starts the deploy process; default: this executable. */
     command: z.array(z.string().min(1)).min(1).optional()

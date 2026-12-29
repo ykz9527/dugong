@@ -93,7 +93,7 @@ describe('MarkdownRenderer', () => {
     })
 
     it('previews in-workspace file:// links (CJK, percent-encoded, .svg, #L10-L20, localhost) and renders out-of-workspace/invalid links as inert', () => {
-        const workspace = '/home/fdse/ytest/pppt'
+        const workspace = '/home/user/ytest/pppt'
         const storyPath = `${workspace}/代码数字孪生-整体故事.md`
         const svgPath = `${workspace}/ppt-work/goal-4slide/svg_output/03_project_understanding.svg`
         const notesPath = `${workspace}/notes.md`
@@ -185,17 +185,17 @@ describe('MarkdownRenderer', () => {
     })
 
     it('handles bare file:/// autolinks, spaces, literal %, and sibling-prefix workspace boundaries', () => {
-        const workspace = '/home/fdse/My Docs'
+        const workspace = '/home/user/My Docs'
         const spacedPath = `${workspace}/代码 数字.md`
         const percentPath = `${workspace}/report 50%.md`
         const barePath = `${workspace}/notes.md`
-        const siblingPath = '/home/fdse/My Docs-other/leak.md'
+        const siblingPath = '/home/user/My Docs-other/leak.md'
 
         const content = [
             `[空格文档](<file://${spacedPath}>)`,
-            `[百分比文档](file:///home/fdse/My%20Docs/report%2050%25.md)`,
+            `[百分比文档](file:///home/user/My%20Docs/report%2050%25.md)`,
             `[兄弟目录](file://${encodeURI(siblingPath)})`,
-            `详见 file:///home/fdse/My%20Docs/notes.md#L10-L20。`,
+            `详见 file:///home/user/My%20Docs/notes.md#L10-L20。`,
         ].join('\n\n')
 
         render(
@@ -210,7 +210,7 @@ describe('MarkdownRenderer', () => {
         expect(anchors.map((a) => a.textContent)).toEqual([
             '空格文档',
             '百分比文档',
-            'file:///home/fdse/My%20Docs/notes.md#L10-L20',
+            'file:///home/user/My%20Docs/notes.md#L10-L20',
         ])
         const decodedTargets = anchors.map((a) => {
             const parsed = new URL(a.getAttribute('href')!, 'https://dugong.example')
@@ -231,7 +231,7 @@ describe('MarkdownRenderer', () => {
             <I18nProvider>
                 <MarkdownRenderer
                     standalone
-                    content="[代码数字孪生-整体故事.md](file:///home/fdse/ytest/pppt/代码数字孪生-整体故事.md)"
+                    content="[代码数字孪生-整体故事.md](file:///home/user/ytest/pppt/代码数字孪生-整体故事.md)"
                 />
             </I18nProvider>
         )

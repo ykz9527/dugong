@@ -157,13 +157,14 @@ function renderBanner(options: {
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const onOpenDeploys = vi.fn()
+    const onSettled = vi.fn()
     let latestToasts: Toast[] = []
     const result = render(
         <QueryClientProvider client={client}>
             <I18nProvider>
                 <ToastProvider>
                     <ToastRecorder onChange={(next) => { latestToasts = next }} />
-                    <TaskHandoffBanner api={api} sessionId="s-1" onOpenDeploys={onOpenDeploys} />
+                    <TaskHandoffBanner api={api} sessionId="s-1" onOpenDeploys={onOpenDeploys} onSettled={onSettled} />
                 </ToastProvider>
             </I18nProvider>
         </QueryClientProvider>
@@ -177,6 +178,7 @@ function renderBanner(options: {
         unarchiveTask,
         finishTaskWorktree,
         onOpenDeploys,
+        onSettled,
         getToasts: () => latestToasts
     }
 }
@@ -495,6 +497,42 @@ describe('TaskHandoffBanner', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
         expect(screen.queryByTestId('task-handoff-merge-notice')).toBeNull()
+    })
+
+    it('shows a non-error queued toast and notice when deploy check is queued behind a busy deploy', async () => {
+        let currentTask = makeTask({ column: 'review' })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const mergeTaskPullRequest = vi.fn(async () => {
+            currentTask = makeTask({ column: 'done', archivedAt: 500 })
+            return {
+                task: currentTask,
+                pullRequest: { ...PULL, state: 'merged' as const, mergeCommitSha: 'deadbeef' },
+                handoff: { ...HANDOFF_V2, decision: 'merged' as const },
+                deploy: { started: false, queued: true, message: 'Deploy #36 is watching; queued for auto follow-up' },
+                autoArchived: true
+            }
+        })
+
+        const { onSettled, getToasts } = renderBanner({
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                mergeTaskPullRequest: mergeTaskPullRequest as unknown as ApiClient['mergeTaskPullRequest']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Merge & deploy' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Merge & deploy' }))
+
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        expect(screen.getByText('Merged & archived. Deploy #36 is watching; queued for auto follow-up')).toBeTruthy()
+        expect(getToasts()).toEqual([
+            expect.objectContaining({
+                title: 'Merged — queued for deploy',
+                body: 'Deploy #36 is watching; queued for auto follow-up. Click to view deploy progress.',
+                url: '/console/deploy'
+            })
+        ])
+        expect(onSettled).toHaveBeenCalledTimes(1)
     })
 
     it('collapses a conversation card handoff banner into the post-merge notice bar while staying in review', async () => {

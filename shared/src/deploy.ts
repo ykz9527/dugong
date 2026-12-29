@@ -81,6 +81,8 @@ export type DeployRunListResponse = {
     /** A rollback paused automatic checks until an admin starts one. */
     paused: boolean
     runs: DeployRun[]
+    /** Merged PRs queued while another deploy run was active or awaiting confirmation. */
+    pendingPulls?: DeployPull[]
 }
 
 export type DeployRunResponse = { run: DeployRun }

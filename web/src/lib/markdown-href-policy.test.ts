@@ -232,41 +232,41 @@ describe('classifyNoSchemeHref — fail-closed (#1452)', () => {
     })
 
     it('supports Chinese, percent-encoded Chinese, .svg, and #L10-L20 / :line:col paths inside workspace', () => {
-        const pppt = '/home/fdse/ytest/pppt'
+        const pppt = '/home/user/ytest/pppt'
         expect(
             classifyNoSchemeHref(
-                '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md#L10-L20',
+                '/home/user/ytest/pppt/代码数字孪生-整体故事.md#L10-L20',
                 { workspacePath: pppt }
             )
         ).toEqual({
             action: 'file',
-            path: '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+            path: '/home/user/ytest/pppt/代码数字孪生-整体故事.md',
         })
         expect(
             classifyNoSchemeHref(
-                '/home/fdse/ytest/pppt/%E4%BB%A3%E7%A0%81%E6%95%B0%E5%AD%97%E5%AD%AA%E7%94%9F-%E6%95%B4%E4%BD%93%E6%95%85%E4%BA%8B.md#L10-L20',
+                '/home/user/ytest/pppt/%E4%BB%A3%E7%A0%81%E6%95%B0%E5%AD%97%E5%AD%AA%E7%94%9F-%E6%95%B4%E4%BD%93%E6%95%85%E4%BA%8B.md#L10-L20',
                 { workspacePath: pppt }
             )
         ).toEqual({
             action: 'file',
-            path: '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md',
+            path: '/home/user/ytest/pppt/代码数字孪生-整体故事.md',
         })
         expect(
             classifyNoSchemeHref(
-                '/home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+                '/home/user/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
                 { workspacePath: pppt }
             )
         ).toEqual({
             action: 'file',
-            path: '/home/fdse/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
+            path: '/home/user/ytest/pppt/ppt-work/goal-4slide/svg_output/03_project_understanding.svg',
         })
         expect(
-            classifyNoSchemeHref('/home/fdse/ytest/pppt/src/app.ts:10:2', {
+            classifyNoSchemeHref('/home/user/ytest/pppt/src/app.ts:10:2', {
                 workspacePath: pppt,
             })
         ).toEqual({
             action: 'file',
-            path: '/home/fdse/ytest/pppt/src/app.ts',
+            path: '/home/user/ytest/pppt/src/app.ts',
         })
     })
 
