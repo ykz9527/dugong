@@ -7,7 +7,8 @@ import {
     ListPiSessionsRpcResponseSchema,
     MessagesQuerySchema,
     parseSkillRepoInput,
-    SendMessageRequestSchema
+    SendMessageRequestSchema,
+    WorkspaceUserPreferencesSchema
 } from './apiTypes'
 
 describe('ListCodexSessionsRpcResponseSchema', () => {
@@ -196,5 +197,20 @@ describe('parseSkillRepoInput', () => {
         expect(parsed.repoUrl).toBe('obra/superpowers')
         expect(parsed.name).toBeUndefined()
         expect(parsed.branch).toBeUndefined()
+    })
+})
+
+describe('WorkspaceUserPreferencesSchema defaultGoalGrantLevel', () => {
+    it('accepts valid grant levels 1, 2, 3 and leaves the field optional', () => {
+        expect(WorkspaceUserPreferencesSchema.parse({}).defaultGoalGrantLevel).toBeUndefined()
+        for (const level of [1, 2, 3] as const) {
+            expect(WorkspaceUserPreferencesSchema.parse({ defaultGoalGrantLevel: level }).defaultGoalGrantLevel).toBe(level)
+        }
+    })
+
+    it('rejects out-of-range or non-numeric grant levels', () => {
+        for (const invalid of [0, 4, 1.5, '2', null]) {
+            expect(WorkspaceUserPreferencesSchema.safeParse({ defaultGoalGrantLevel: invalid }).success).toBe(false)
+        }
     })
 })

@@ -18,6 +18,7 @@ import { SessionView } from '@/components/SessionView'
 import { Button } from '@/components/ui/button'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
+import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
@@ -51,10 +52,25 @@ function writeStoredCollapsed(key: string, collapsed: boolean): void {
     }
 }
 
+function clearStoredCollapsed(key: string): void {
+    try {
+        window.sessionStorage.removeItem(key)
+    } catch {
+        // Ignore storage errors in restricted contexts.
+    }
+}
+
+function resolveDefaultGrant(
+    isolation: GoalView['goal']['isolation'],
+    remembered?: TaskGoalGrantLevel
+): TaskGoalGrantLevel {
+    if (isolation === 'simple') return 1
+    return remembered ?? DEFAULT_TASK_GOAL_GRANT
+}
+
 /**
  * A goal: its progress strip on top (what waits for the owner, the cards,
- * the grant, the brief), the lead conversation below. Layout B of the
- * 12-24 demo; the same on a phone, where the strip scrolls on its own.
+ * the grant, the brief), the lead conversation below.
  */
 export default function GoalPage() {
     const { t } = useTranslation()
@@ -62,6 +78,8 @@ export default function GoalPage() {
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { goalId } = useParams({ from: '/sessions/goals/$goalId' })
+    const { activeUser } = useActiveWorkspaceUser(api)
+    const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
     const { goals, enabled, isLoading } = useTaskGoals(api)
     const { tasks } = useTasks(api, { includeArchived: false })
     const goal = goals.find((candidate) => candidate.id === goalId) ?? null
@@ -72,31 +90,87 @@ export default function GoalPage() {
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [finishing, setFinishing] = useState(false)
+    const prefSaveSeqRef = useRef(0)
 
     const storageKey = `dugong.goalStripCollapsed.${goalId}`
     const [storedCollapsed, setStoredCollapsed] = useState<boolean | null>(() => readStoredCollapsed(storageKey))
+    const [autoCollapsedAfterConfirm, setAutoCollapsedAfterConfirm] = useState(false)
 
     useEffect(() => {
         setStoredCollapsed(readStoredCollapsed(storageKey))
         setFinishing(false)
+        setAutoCollapsedAfterConfirm(false)
     }, [storageKey])
 
     const confirming = Boolean(
         goal && ((goal.status === 'aligning' && goal.brief !== null) || goal.pendingBrief !== null)
     )
-    const prevConfirmingRef = useRef(confirming)
+    const needsAttention = Boolean(
+        goal && (confirming || goal.asks.length > 0 || goal.status === 'paused' || goal.status === 'review')
+    )
+    const attentionKey = goal
+        ? [
+            goal.status === 'aligning' && goal.brief !== null ? 'confirm-brief' : '',
+            goal.pendingBrief !== null ? 'pending-brief' : '',
+            goal.status === 'paused' ? 'paused' : '',
+            goal.status === 'review' ? 'review' : '',
+            ...goal.asks.map((ask) => `ask:${ask.id}`)
+        ].filter(Boolean).join('|')
+        : ''
+
+    const prevAttentionRef = useRef<{ goalId: string; loaded: boolean; key: string }>({
+        goalId,
+        loaded: Boolean(goal),
+        key: attentionKey
+    })
     useEffect(() => {
-        if (confirming && !prevConfirmingRef.current) {
-            setStoredCollapsed(false)
-            writeStoredCollapsed(storageKey, false)
+        const prev = prevAttentionRef.current
+        if (prev.goalId !== goalId || !prev.loaded) {
+            prevAttentionRef.current = goal
+                ? { goalId, loaded: true, key: attentionKey }
+                : { goalId, loaded: false, key: '' }
+            return
         }
-        prevConfirmingRef.current = confirming
-    }, [confirming, storageKey])
+        if (!goal) return
+        if (attentionKey !== prev.key) {
+            setAutoCollapsedAfterConfirm(false)
+            if (needsAttention) {
+                const prevTokens = new Set(prev.key.split('|').filter(Boolean))
+                const nextTokens = attentionKey.split('|').filter(Boolean)
+                const hasNewAttention = nextTokens.some((token) => !prevTokens.has(token))
+                if (hasNewAttention) {
+                    setStoredCollapsed((current) => {
+                        if (current === true) {
+                            clearStoredCollapsed(storageKey)
+                            return null
+                        }
+                        return current
+                    })
+                }
+            }
+        }
+        prevAttentionRef.current = { goalId, loaded: true, key: attentionKey }
+    }, [attentionKey, goal, goalId, needsAttention, storageKey])
 
     if (!enabled || (!isLoading && !goal)) {
         return <div className="px-6 py-10 text-[14px] text-[var(--app-hint)]">{t('goals.notFound')}</div>
     }
     if (!goal || !view) return null
+
+    const saveDefaultGrantPreference = (grantLevel: TaskGoalGrantLevel) => {
+        if (!api || !activeUser || typeof api.updateWorkspaceUserPreferences !== 'function') return
+        const seq = ++prefSaveSeqRef.current
+        const userId = activeUser.id
+        void api.updateWorkspaceUserPreferences(userId, { defaultGoalGrantLevel: grantLevel })
+            .then((updated) => {
+                if (updated && prefSaveSeqRef.current === seq) {
+                    queryClient.setQueryData(queryKeys.workspaceUserPreferences(userId), updated)
+                }
+            })
+            .catch(() => {
+                // Preference sync is best-effort and must never interrupt goal actions.
+            })
+    }
 
     const run = async (work: () => Promise<unknown>) => {
         setBusy(true)
@@ -115,6 +189,28 @@ export default function GoalPage() {
         run(async () => { await api!.taskGoalAction(goal.id, action, payload) })
     const answer = (ask: TaskGoalAsk, action: 'approve' | 'dismiss') =>
         run(async () => { await api!.answerTaskGoalAsk(goal.id, ask.id, action) })
+    const confirmBrief = (grantLevel: TaskGoalGrantLevel, explicit: boolean) =>
+        run(async () => {
+            await api!.taskGoalAction(goal.id, 'confirm', { grantLevel })
+            if (goal.isolation !== 'simple' || explicit) {
+                saveDefaultGrantPreference(grantLevel)
+            }
+            if (storedCollapsed !== false && goal.asks.length === 0) {
+                setAutoCollapsedAfterConfirm(true)
+            }
+        })
+    const confirmPendingBrief = () =>
+        run(async () => {
+            await api!.taskGoalAction(goal.id, 'confirm')
+            if (storedCollapsed !== false && goal.asks.length === 0) {
+                setAutoCollapsedAfterConfirm(true)
+            }
+        })
+    const changeGrant = (grantLevel: TaskGoalGrantLevel) =>
+        run(async () => {
+            await api!.taskGoalAction(goal.id, 'grant', { grantLevel })
+            saveDefaultGrantPreference(grantLevel)
+        })
 
     const leadSessionId = view.lead?.currentSessionId ?? null
     const repo = goal.workdir.split('/').filter(Boolean).pop() ?? goal.workdir
@@ -122,11 +218,22 @@ export default function GoalPage() {
         ? `${getFlavorLabel(view.lead.spawn.flavor)}${view.lead.spawn.model ? ` · ${view.lead.spawn.model}` : ''}`
         : null
 
-    const hasPendingAttention = confirming || goal.asks.length > 0
-    const defaultCollapsed = !(hasPendingAttention || goal.status === 'paused' || (goal.status === 'aligning' && !goal.brief))
-    const collapsed = finishing ? false : (storedCollapsed ?? defaultCollapsed)
+    const live = goal.status !== 'done'
+    const atBudget = goal.taskIds.length >= goal.cardBudget
+    const nearCardBudget = live && (atBudget || goal.taskIds.length >= goal.cardBudget - 1)
+    const nearWakesLimit = live && goal.wakesToday >= TASK_GOAL_DAILY_WAKES - 5
+    const showLimitAlert = nearCardBudget || nearWakesLimit
+
+    const defaultCollapsed = !needsAttention
+    const collapsed = finishing
+        ? false
+        : storedCollapsed !== null
+            ? storedCollapsed
+            : (autoCollapsedAfterConfirm ? true : defaultCollapsed)
     const toggleCollapsed = () => {
         const next = !collapsed
+        if (next) setFinishing(false)
+        setAutoCollapsedAfterConfirm(false)
         setStoredCollapsed(next)
         writeStoredCollapsed(storageKey, next)
     }
@@ -139,19 +246,13 @@ export default function GoalPage() {
                 </Link>
                 <div className="min-w-0 flex-1">
                     <h1 className="truncate text-[16px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{goal.title}</h1>
-                    <p className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}>
+                    <p
+                        data-testid="goal-header-subtitle"
+                        className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}
+                    >
                         <GoalIcon className="h-3 w-3 shrink-0" />
                         <span>{t(view.note.key, view.note.params)}</span>
                         <span className="text-[var(--app-hint)]">· {repo}</span>
-                        {goal.isolation === 'simple' ? (
-                            <span className="text-[var(--app-hint)]">· {t('goals.isolation.simple')}</span>
-                        ) : null}
-                        {leadAgent ? (
-                            <span className="text-[var(--app-hint)]">· {leadAgent}</span>
-                        ) : null}
-                        {collapsed ? (
-                            <span className="tabular-nums text-[var(--app-hint)]">· {t('goals.meter.cards', { n: goal.taskIds.length, budget: goal.cardBudget })}</span>
-                        ) : null}
                     </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -172,7 +273,7 @@ export default function GoalPage() {
                         onClick={toggleCollapsed}
                         className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
                     >
-                        {collapsed && hasPendingAttention ? (
+                        {collapsed && needsAttention ? (
                             <span className="h-1.5 w-1.5 rounded-full bg-[var(--app-accent)]" aria-hidden="true" />
                         ) : null}
                         <span>{collapsed ? `${t('goals.strip.expand')} ⌄` : `${t('goals.strip.collapse')} ⌃`}</span>
@@ -182,17 +283,45 @@ export default function GoalPage() {
 
             {!collapsed ? (
                 <GoalStrip
+                    key={goal.id}
                     view={view}
+                    leadAgent={leadAgent}
+                    rememberedGrant={preferences?.defaultGoalGrantLevel}
+                    nearCardBudget={nearCardBudget}
+                    atBudget={atBudget}
+                    nearWakesLimit={nearWakesLimit}
                     busy={busy}
                     error={error}
                     finishing={finishing}
                     onSetFinishing={setFinishing}
+                    onConfirmBrief={confirmBrief}
+                    onConfirmPendingBrief={confirmPendingBrief}
+                    onChangeGrant={changeGrant}
+                    onSaveDefaultGrant={saveDefaultGrantPreference}
                     onAct={act}
                     onAnswer={answer}
                 />
-            ) : error ? (
-                <p role="alert" className="border-b border-[var(--app-border)] px-4 py-2 text-[13px] text-[var(--app-accent)] sm:px-5">{error}</p>
-            ) : null}
+            ) : (
+                <>
+                    {showLimitAlert ? (
+                        <div className="border-b border-[var(--app-border)] px-4 py-2 sm:px-5">
+                            <GoalLimitAlert
+                                cardCount={goal.taskIds.length}
+                                cardBudget={goal.cardBudget}
+                                wakesToday={goal.wakesToday}
+                                nearCardBudget={nearCardBudget}
+                                atBudget={atBudget}
+                                nearWakesLimit={nearWakesLimit}
+                                busy={busy}
+                                onAddCards={() => act('budget')}
+                            />
+                        </div>
+                    ) : null}
+                    {error ? (
+                        <p role="alert" className="border-b border-[var(--app-border)] px-4 py-2 text-[13px] text-[var(--app-accent)] sm:px-5">{error}</p>
+                    ) : null}
+                </>
+            )}
 
             <div className="relative min-h-0 flex-1 overflow-hidden">
                 {leadSessionId ? (
@@ -213,25 +342,49 @@ export default function GoalPage() {
 
 function GoalStrip(props: {
     view: GoalView
+    leadAgent: string | null
+    rememberedGrant?: TaskGoalGrantLevel
+    nearCardBudget: boolean
+    atBudget: boolean
+    nearWakesLimit: boolean
     busy: boolean
     error: string | null
     finishing: boolean
     onSetFinishing: (value: boolean) => void
+    onConfirmBrief: (grantLevel: TaskGoalGrantLevel, explicit: boolean) => void
+    onConfirmPendingBrief: () => void
+    onChangeGrant: (grantLevel: TaskGoalGrantLevel) => void
+    onSaveDefaultGrant: (grantLevel: TaskGoalGrantLevel) => void
     onAct: (action: 'confirm' | 'reject-brief' | 'grant' | 'budget' | 'pause' | 'resume' | 'finish' | 'reopen', payload?: Record<string, unknown>) => void
     onAnswer: (ask: TaskGoalAsk, action: 'approve' | 'dismiss') => void
 }) {
     const { t } = useTranslation()
-    const { view, busy, finishing, onSetFinishing } = props
+    const { view, busy, finishing, onSetFinishing, nearCardBudget, atBudget, nearWakesLimit } = props
     const { goal } = view
-    const [grant, setGrant] = useState<TaskGoalGrantLevel>(() => goal.isolation === 'simple' ? 1 : DEFAULT_TASK_GOAL_GRANT)
+    const defaultGrant = resolveDefaultGrant(goal.isolation, props.rememberedGrant)
+    const [grant, setGrant] = useState<TaskGoalGrantLevel>(defaultGrant)
+    const [grantTouched, setGrantTouched] = useState(false)
+    const [grantPickerOpen, setGrantPickerOpen] = useState(false)
     const [briefOpen, setBriefOpen] = useState(false)
+    const [detailsOpen, setDetailsOpen] = useState(false)
     const [stopOpen, setStopOpen] = useState(true)
     const confirmed = goal.briefConfirmedAt !== null
     const live = goal.status !== 'done'
     const open = openCards(view)
-    const atBudget = goal.taskIds.length >= goal.cardBudget
     // Agreeing the brief is the one moment the strip matters more than the chat.
     const confirming = (goal.status === 'aligning' && goal.brief !== null) || goal.pendingBrief !== null
+
+    useEffect(() => {
+        if (!grantTouched) {
+            setGrant(defaultGrant)
+        }
+    }, [defaultGrant, grantTouched])
+
+    const handlePickGrant = (level: TaskGoalGrantLevel) => {
+        setGrant(level)
+        setGrantTouched(true)
+        props.onSaveDefaultGrant(level)
+    }
 
     return (
         <section
@@ -246,31 +399,51 @@ function GoalStrip(props: {
                 <div className="py-3">
                     <h2 className="pw-eyebrow text-[var(--app-accent)]">{t('goals.brief.toConfirm')}</h2>
                     <BriefBlock brief={goal.brief} />
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <span className="pw-eyebrow text-[var(--app-hint)]">{t('goals.grant.label')}</span>
-                        <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t('goals.grant.label')}>
-                            {TASK_GOAL_GRANT_LEVELS.map((level) => (
-                                <button
-                                    key={level}
-                                    type="button"
-                                    role="radio"
-                                    aria-checked={grant === level}
-                                    onClick={() => setGrant(level)}
-                                    className={`whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-semibold transition-colors ${
-                                        grant === level
-                                            ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                            : 'border-[var(--app-border)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
-                                    }`}
-                                >
-                                    {t(`goals.grant.${level}`)}{level === DEFAULT_TASK_GOAL_GRANT ? t('goals.grant.recommended') : ''}
-                                </button>
-                            ))}
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs" data-testid="goal-grant-summary">
+                            <span className="text-[var(--app-hint)]">{t('goals.grant.current')}</span>
+                            <span className="font-semibold text-[var(--app-fg)]">{t(`goals.grant.${grant}`)}</span>
+                            <span className="text-[var(--app-hint)]" aria-hidden="true">·</span>
+                            <button
+                                type="button"
+                                data-testid="goal-grant-edit"
+                                aria-expanded={grantPickerOpen}
+                                onClick={() => setGrantPickerOpen((prev) => !prev)}
+                                className="cursor-pointer font-semibold text-[var(--app-hint)] underline underline-offset-2 transition-colors hover:text-[var(--app-fg)]"
+                            >
+                                {t(grantPickerOpen ? 'goals.grant.collapse' : 'goals.grant.change')}
+                            </button>
                         </div>
+                        <Button size="sm" disabled={busy} onClick={() => props.onConfirmBrief(grant, grantTouched)}>
+                            {t('goals.brief.confirm')}
+                        </Button>
                     </div>
-                    <p className="mt-1.5 text-xs text-[var(--app-hint)]">{t(`goals.grant.hint.${grant}`)} {t('goals.brief.changeInChat')}</p>
-                    <div className="mt-2 flex justify-end">
-                        <Button size="sm" disabled={busy} onClick={() => props.onAct('confirm', { grantLevel: grant })}>{t('goals.brief.confirm')}</Button>
-                    </div>
+                    {grantPickerOpen ? (
+                        <div className="mt-2 border border-[var(--app-border)] px-3 py-2" data-testid="goal-grant-picker">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('goals.grant.label')}</span>
+                                <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t('goals.grant.label')}>
+                                    {TASK_GOAL_GRANT_LEVELS.map((level) => (
+                                        <button
+                                            key={level}
+                                            type="button"
+                                            role="radio"
+                                            aria-checked={grant === level}
+                                            onClick={() => handlePickGrant(level)}
+                                            className={`whitespace-nowrap rounded-full border px-3 py-1 text-[12.5px] font-semibold transition-colors ${
+                                                grant === level
+                                                    ? 'border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                    : 'border-[var(--app-border)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
+                                            }`}
+                                        >
+                                            {t(`goals.grant.${level}`)}{level === DEFAULT_TASK_GOAL_GRANT ? t('goals.grant.recommended') : ''}
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
+                            <p className="mt-1.5 text-xs text-[var(--app-hint)]">{t(`goals.grant.hint.${grant}`)} {t('goals.brief.changeInChat')}</p>
+                        </div>
+                    ) : null}
                 </div>
             ) : null}
 
@@ -280,7 +453,7 @@ function GoalStrip(props: {
                     <BriefBlock brief={goal.pendingBrief} />
                     <div className="mt-2 flex justify-end gap-2">
                         <button type="button" className={ghostButton} disabled={busy} onClick={() => props.onAct('reject-brief')}>{t('goals.brief.reject')}</button>
-                        <Button size="sm" disabled={busy} onClick={() => props.onAct('confirm')}>{t('goals.brief.keep')}</Button>
+                        <Button size="sm" disabled={busy} onClick={() => props.onConfirmPendingBrief()}>{t('goals.brief.keep')}</Button>
                     </div>
                 </div>
             ) : null}
@@ -350,19 +523,6 @@ function GoalStrip(props: {
                         <span className="text-[13px] text-[var(--app-hint)]">{t('goals.cards.none')}</span>
                     ) : view.cards.map((card) => <CardChip key={card.task.id} card={card} />)}
                 </div>
-                {live && confirmed ? (
-                    <label className="flex items-center gap-1.5 text-[13px]">
-                        <span className="pw-eyebrow text-[var(--app-hint)]">{t('goals.grant.label')}</span>
-                        <select
-                            value={goal.grantLevel}
-                            disabled={busy}
-                            onChange={(event) => props.onAct('grant', { grantLevel: Number(event.target.value) })}
-                            className="rounded-none border-0 border-b border-[var(--app-rule)] bg-transparent py-0.5 text-[13px] text-[var(--app-fg)]"
-                        >
-                            {TASK_GOAL_GRANT_LEVELS.map((level) => <option key={level} value={level}>{t(`goals.grant.${level}`)}</option>)}
-                        </select>
-                    </label>
-                ) : null}
                 {live && goal.status !== 'paused' ? (
                     <button type="button" className={ghostButton} disabled={busy} onClick={() => props.onAct('pause')}>{t('goals.action.pause')}</button>
                 ) : null}
@@ -401,17 +561,116 @@ function GoalStrip(props: {
                 </div>
             ) : null}
 
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pb-2 text-xs font-semibold tabular-nums text-[var(--app-hint)]">
-                <span>{t('goals.meter.cards', { n: goal.taskIds.length, budget: goal.cardBudget })}</span>
-                <span>{t('goals.meter.wakes', { n: goal.wakesToday, max: TASK_GOAL_DAILY_WAKES })}</span>
-                {live && atBudget ? (
-                    <button type="button" className="text-[var(--app-fg)] underline" disabled={busy} onClick={() => props.onAct('budget')}>
-                        {t('goals.action.moreCards', { n: TASK_GOAL_CARD_BUDGET })}
-                    </button>
+            {nearCardBudget || nearWakesLimit ? (
+                <div className="border-t border-[var(--app-border)] py-2">
+                    <GoalLimitAlert
+                        cardCount={goal.taskIds.length}
+                        cardBudget={goal.cardBudget}
+                        wakesToday={goal.wakesToday}
+                        nearCardBudget={nearCardBudget}
+                        atBudget={atBudget}
+                        nearWakesLimit={nearWakesLimit}
+                        busy={busy}
+                        onAddCards={() => props.onAct('budget')}
+                    />
+                </div>
+            ) : null}
+
+            <div className="border-t border-[var(--app-border)] py-1.5">
+                <button
+                    type="button"
+                    data-testid="goal-details-toggle"
+                    aria-expanded={detailsOpen}
+                    onClick={() => setDetailsOpen((prev) => !prev)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-semibold text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)]"
+                >
+                    <span>{t('goals.details.toggle')}</span>
+                    <span aria-hidden="true">{detailsOpen ? '⌃' : '⌄'}</span>
+                </button>
+                {detailsOpen ? (
+                    <div
+                        data-testid="goal-details"
+                        className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 pb-1 text-xs text-[var(--app-hint)]"
+                    >
+                        <span className="font-semibold tabular-nums">
+                            {t('goals.meter.cards', { n: goal.taskIds.length, budget: goal.cardBudget })}
+                        </span>
+                        <span className="font-semibold tabular-nums">
+                            {t('goals.meter.wakes', { n: goal.wakesToday, max: TASK_GOAL_DAILY_WAKES })}
+                        </span>
+                        <span>
+                            {t('goals.details.isolation')}:{' '}
+                            <span className="font-semibold text-[var(--app-fg)]">{t(`goals.isolation.${goal.isolation}`)}</span>
+                        </span>
+                        {props.leadAgent ? (
+                            <span>
+                                {t('goals.details.lead')}:{' '}
+                                <span className="font-semibold text-[var(--app-fg)]">{props.leadAgent}</span>
+                            </span>
+                        ) : null}
+                        {live && confirmed ? (
+                            <label className="flex items-center gap-1.5 text-xs">
+                                <span className="pw-eyebrow text-[var(--app-hint)]">{t('goals.grant.label')}</span>
+                                <select
+                                    data-testid="goal-details-grant-select"
+                                    value={goal.grantLevel}
+                                    disabled={busy}
+                                    onChange={(event) => props.onChangeGrant(Number(event.target.value) as TaskGoalGrantLevel)}
+                                    className="rounded-none border-0 border-b border-[var(--app-rule)] bg-transparent py-0.5 text-xs font-semibold text-[var(--app-fg)]"
+                                >
+                                    {TASK_GOAL_GRANT_LEVELS.map((level) => (
+                                        <option key={level} value={level}>{t(`goals.grant.${level}`)}</option>
+                                    ))}
+                                </select>
+                            </label>
+                        ) : null}
+                    </div>
                 ) : null}
             </div>
             {props.error ? <p role="alert" className="pb-3 text-[13px] text-[var(--app-accent)]">{props.error}</p> : null}
         </section>
+    )
+}
+
+function GoalLimitAlert(props: {
+    cardCount: number
+    cardBudget: number
+    wakesToday: number
+    nearCardBudget: boolean
+    atBudget: boolean
+    nearWakesLimit: boolean
+    busy: boolean
+    onAddCards: () => void
+}) {
+    const { t } = useTranslation()
+    return (
+        <div
+            data-testid="goal-limit-alert"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs font-semibold tabular-nums text-[var(--app-accent)]"
+        >
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--app-accent)]" aria-hidden="true" />
+            {props.nearCardBudget ? (
+                <span>
+                    {t(props.atBudget ? 'goals.limit.cardsReached' : 'goals.limit.cardsNear', {
+                        n: props.cardCount,
+                        budget: props.cardBudget
+                    })}
+                </span>
+            ) : null}
+            {props.nearWakesLimit ? (
+                <span>
+                    {t(props.wakesToday >= TASK_GOAL_DAILY_WAKES ? 'goals.limit.wakesReached' : 'goals.limit.wakesNear', {
+                        n: props.wakesToday,
+                        max: TASK_GOAL_DAILY_WAKES
+                    })}
+                </span>
+            ) : null}
+            {props.nearCardBudget ? (
+                <Button size="sm" variant="outline" disabled={props.busy} onClick={props.onAddCards}>
+                    {t('goals.action.moreCards', { n: TASK_GOAL_CARD_BUDGET })}
+                </Button>
+            ) : null}
+        </div>
     )
 }
 
