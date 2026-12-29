@@ -17,6 +17,7 @@ import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/que
 import { useTaskActions, type AdoptTaskInput } from '@/hooks/mutations/useTaskActions'
 import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
 import { queryKeys } from '@/lib/query-keys'
+import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { NewTaskDialog, type NewGoalInput, type NewTaskSubmitMeta } from './NewTaskDialog'
 
 /** Where a composer opened from a folder starts. */
@@ -48,8 +49,9 @@ export function useNewTaskDialog(
     const [startFailure, setStartFailure] = useState<string | null>(null)
     const { machines } = useMachines(api, true)
     const { tasks: existingTasks } = useTasks(api, { includeArchived: false })
-    const { activeUser } = useActiveWorkspaceUser(api)
-    const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
+    const { activeId, activeUser, isLoading: activeUserLoading } = useActiveWorkspaceUser(api)
+    const { preferences, isLoading: preferencesLoading } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
+    const isUserContextLoading = Boolean((activeId && activeUserLoading) || preferencesLoading)
     // Its own mutation set, so a create that failed is reported inside the
     // dialog and nowhere else — the host's error line stays about the host's
     // own actions.
@@ -98,6 +100,16 @@ export function useNewTaskDialog(
             }
             setIsOpen(false)
             options?.onCreated?.()
+            const sessionId = created.start?.outcome === 'started'
+                ? (created.task?.currentSessionId ?? created.start.sessionId)
+                : null
+            if (sessionId) {
+                void navigate({
+                    to: '/sessions/$sessionId',
+                    params: { sessionId },
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL
+                })
+            }
         } catch {
             // Kept open so the operator does not lose the prompt they typed;
             // the reason is rendered inside the dialog.
@@ -134,7 +146,7 @@ export function useNewTaskDialog(
     const handleAdopt = async (input: AdoptTaskInput, workdir: string, meta: NewTaskSubmitMeta) => {
         try {
             await claimWorkdir(workdir)
-            await actions.adoptTask(input)
+            const adopted = await actions.adoptTask(input)
             if (workdir || meta.machineExplicitlyChanged) {
                 savePreferences({
                     ...(workdir ? {
@@ -146,6 +158,14 @@ export function useNewTaskDialog(
             }
             setIsOpen(false)
             options?.onCreated?.()
+            const sessionId = adopted?.task?.currentSessionId
+            if (sessionId) {
+                void navigate({
+                    to: '/sessions/$sessionId',
+                    params: { sessionId },
+                    ...PRESERVE_SESSION_SIDEBAR_SCROLL
+                })
+            }
         } catch {
             // Same as create: the dialog stays open and renders the reason,
             // rather than dropping the session the operator just picked.
@@ -169,6 +189,7 @@ export function useNewTaskDialog(
                 initialMachineId={initial?.machineId}
                 activeUser={activeUser}
                 preferences={preferences}
+                isUserContextLoading={isUserContextLoading}
                 isPending={actions.isPending || userActions.isPending || goalPending}
                 error={actions.error ?? userActions.error ?? goalError}
                 startFailure={startFailure}

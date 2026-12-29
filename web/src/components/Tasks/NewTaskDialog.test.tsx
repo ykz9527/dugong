@@ -10,15 +10,17 @@ import { useNewTaskDialog } from './useNewTaskDialog'
 
 // The composer's adopt picker links to sessions; a full router is more
 // machinery than these assertions need.
+const mockNavigate = vi.fn()
 vi.mock('@tanstack/react-router', () => ({
     Link: ({ children, ...rest }: { children: React.ReactNode }) => <a {...rest}>{children}</a>,
-    useNavigate: () => () => undefined
+    useNavigate: () => mockNavigate
 }))
 
 afterEach(() => {
     cleanup()
     localStorage.clear()
     vi.restoreAllMocks()
+    mockNavigate.mockReset()
     setActiveWorkspaceUserId(null)
 })
 
@@ -79,8 +81,8 @@ function makeApi(tasks: Task[], overrides: Partial<Record<keyof ApiClient, unkno
     } as unknown as ApiClient
 }
 
-function Composer(props: { api: ApiClient }) {
-    const newTask = useNewTaskDialog(props.api)
+function Composer(props: { api: ApiClient; onCreated?: () => void }) {
+    const newTask = useNewTaskDialog(props.api, props.onCreated ? { onCreated: props.onCreated } : undefined)
     return (
         <>
             <button type="button" onClick={() => newTask.open()}>New task</button>
@@ -89,12 +91,12 @@ function Composer(props: { api: ApiClient }) {
     )
 }
 
-function renderComposer(api: ApiClient) {
+function renderComposer(api: ApiClient, options?: { onCreated?: () => void }) {
     return render(
         <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
             <AppContextProvider value={{ api, token: 't', baseUrl: 'http://localhost' }}>
                 <I18nProvider>
-                    <Composer api={api} />
+                    <Composer api={api} onCreated={options?.onCreated} />
                 </I18nProvider>
             </AppContextProvider>
         </QueryClientProvider>
@@ -121,16 +123,19 @@ function openMoreOptions() {
 }
 
 describe('New task composer', () => {
-    it('creates and starts immediately by default (with auto machine) and offers Save to backlog', async () => {
+    it('renders minimalist default view with single Start button and moves Save to backlog into Advanced options', async () => {
         const api = makeApi([])
         renderComposer(api)
 
         await composeWithDirectory('Rewrite the tokenizer')
-        // Summary strip shows auto machine, agent, auto isolation, and permission; advanced options stay folded.
-        expect(screen.getByTestId('new-task-summary').textContent).toContain('Workstation (auto)')
+        // Default view has no engineering summary strip, no top mode pills, and only a single Start action.
+        expect(screen.queryByTestId('new-task-summary')).toBeNull()
+        expect(screen.queryByTestId('new-mode-task')).toBeNull()
+        expect(screen.queryByTestId('new-mode-goal')).toBeNull()
         expect(screen.queryByTestId('new-task-advanced')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Save to backlog' })).toBeNull()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             prompt: 'Rewrite the tokenizer',
@@ -141,15 +146,17 @@ describe('New task composer', () => {
             start: true
         })))
 
-        // Secondary action saves directly to backlog without starting.
+        // Expanding Advanced options exposes Save to backlog without starting.
         await composeWithDirectory('Backlog item')
-        fireEvent.click(screen.getByRole('button', { name: 'Save to backlog' }))
+        openMoreOptions()
+        fireEvent.click(screen.getByTestId('new-task-save-backlog'))
 
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             prompt: 'Backlog item',
             workdir: '/srv/repo',
             start: false
         })))
+        expect(mockNavigate).not.toHaveBeenCalled()
     })
 
     it('submits immediately on Cmd/Ctrl + Enter inside the prompt box', async () => {
@@ -167,6 +174,147 @@ describe('New task composer', () => {
             workdir: '/srv/repo',
             start: true
         })))
+    })
+
+    it('auto-preselects single bound user directory, falls back to recent workdirs or single root, and never overwrites manual selection', async () => {
+        setActiveWorkspaceUserId('u1')
+        const api = makeApi([], {
+            getWorkspaceUsers: vi.fn(async () => ({
+                workspaceUsers: [{
+                    id: 'u1',
+                    namespace: 'default',
+                    name: 'kzz',
+                    paths: ['/srv/only-mine', '/srv/offline-only'],
+                    pilot: false,
+                    createdAt: 0,
+                    updatedAt: 0
+                }]
+            })),
+            checkMachinePathsExists: vi.fn(async (_machineId: string, paths: string[]) => ({
+                exists: Object.fromEntries(paths.map((path) => [path, path === '/srv/only-mine']))
+            }))
+        })
+        renderComposer(api)
+
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        // Only 1 bound path exists on the online machine -> auto-selected without touching Browse.
+        await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv/only-mine'))
+
+        // Manually pick a different directory via Browse; smart pre-selection must not overwrite it.
+        fireEvent.click(screen.getByRole('button', { name: 'Browse…' }))
+        await waitFor(() => expect(api.listMachineDirectory).toHaveBeenCalledWith('box-1', '/srv/only-mine'))
+        fireEvent.click(await screen.findByRole('button', { name: '← Up one level' }))
+        fireEvent.click(await screen.findByRole('button', { name: /^repo/ }))
+        fireEvent.click(await screen.findByRole('button', { name: 'Use this directory' }))
+        expect(screen.getByRole('status').textContent).toBe('/srv/repo')
+    })
+
+    it('falls back to most recent workdir and then single machine root when user has no single bound path', async () => {
+        const recentTask = {
+            id: 't-recent',
+            namespace: 'default',
+            title: 'Recent',
+            column: 'done',
+            machineId: 'box-1',
+            workdir: '/srv/recent-proj',
+            isolation: 'simple',
+            archivedAt: null
+        } as unknown as Task
+        const apiWithRecent = makeApi([recentTask], {
+            getMachines: vi.fn(async () => ({
+                machines: [{
+                    id: 'box-1',
+                    active: true,
+                    metadata: { displayName: 'Workstation', workspaceRoots: ['/srv', '/opt'] }
+                }]
+            }))
+        })
+        renderComposer(apiWithRecent)
+
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv/recent-proj'))
+
+        cleanup()
+        // When no userPaths and no recentWorkdirs exist, a single workspace root is auto-selected.
+        const apiWithSingleRoot = makeApi([])
+        renderComposer(apiWithSingleRoot)
+
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv'))
+    })
+
+    it('auto-navigates to the started session with preserved sidebar scroll after creation and adoption', async () => {
+        const onCreated = vi.fn()
+        const api = makeApi([], {
+            createTask: vi.fn(async () => ({
+                task: { id: 'task-started', currentSessionId: 'sess-created' },
+                start: { outcome: 'started', runId: 'run-1', sessionId: 'sess-fallback' }
+            }))
+        })
+        renderComposer(api, { onCreated })
+
+        await composeWithDirectory('Start and jump')
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId',
+            params: { sessionId: 'sess-created' },
+            resetScroll: false
+        }))
+        expect(onCreated).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+        // Falls back to start.sessionId when task.currentSessionId is absent.
+        mockNavigate.mockReset()
+        ;(api.createTask as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+            task: { id: 'task-started-2', currentSessionId: null },
+            start: { outcome: 'started', runId: 'run-2', sessionId: 'sess-from-start' }
+        })
+        await composeWithDirectory('Fallback session id')
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
+
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId',
+            params: { sessionId: 'sess-from-start' },
+            resetScroll: false
+        }))
+    })
+
+    it('auto-navigates to the adopted session and triggers onCreated after adopting a session', async () => {
+        const onCreated = vi.fn()
+        const api = makeApi([], {
+            getClaudeSessions: vi.fn(async () => ({
+                success: true,
+                sessions: [{
+                    id: 'native-1',
+                    title: 'Existing investigation',
+                    cwd: '/srv/repo',
+                    messageCount: 4,
+                    modifiedAt: Date.now()
+                }]
+            })),
+            importClaudeSessions: vi.fn(async () => ({
+                results: [{ sessionId: 'native-1', hapiSessionId: 'sess-adopted' }]
+            })),
+            adoptTask: vi.fn(async () => ({
+                task: { id: 'task-adopted', currentSessionId: 'sess-adopted' }
+            }))
+        })
+        renderComposer(api, { onCreated })
+
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        openMoreOptions()
+        fireEvent.click(screen.getByRole('button', { name: 'Adopt a session' }))
+        fireEvent.click(await screen.findByText('Existing investigation'))
+        fireEvent.click(screen.getByRole('button', { name: 'Create' }))
+
+        await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId',
+            params: { sessionId: 'sess-adopted' },
+            resetScroll: false
+        }))
+        expect(onCreated).toHaveBeenCalledTimes(1)
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
 
     it('prefills last workdir, recent project quick pills, flavor, and goal preferences from server and persists updates asynchronously', async () => {
@@ -192,14 +340,16 @@ describe('New task composer', () => {
         fireEvent.click(screen.getByRole('button', { name: 'New task' }))
         // Prefilled from preferences without touching the directory picker.
         await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv/repo'))
-        expect(screen.getByTestId('new-task-summary').textContent).toContain('Codex')
+        expect(screen.queryByTestId('new-task-summary')).toBeNull()
+        // Pilot user also sees clean default view without top Task/Goal pills until expanding Advanced options.
+        expect(screen.queryByTestId('new-mode-goal')).toBeNull()
 
         // One-click recent project pill switches workdir immediately.
         fireEvent.click(screen.getByRole('button', { name: 'notes' }))
         expect(screen.getByRole('status').textContent).toBe('/srv/notes')
 
         fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Run nightly check' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             prompt: 'Run nightly check',
@@ -252,22 +402,20 @@ describe('New task composer', () => {
         renderComposer(api)
 
         fireEvent.click(await screen.findByRole('button', { name: 'New task' }))
-        // Auto mode probes both machines and live-displays 37.2 (auto) because /srv/repo exists on box-2.
-        await waitFor(() => expect(screen.getByTestId('new-task-summary').textContent).toContain('37.2 (auto)'))
-        // Browse is usable immediately without manually picking a machine first.
+        // Default view stays free of engineering summary text; Browse is usable immediately.
+        expect(screen.queryByTestId('new-task-summary')).toBeNull()
         await waitFor(() =>
             expect((screen.getByRole('button', { name: 'Browse…' }) as HTMLButtonElement).disabled).toBe(false)
         )
 
-        // Expand More options and explicitly pin box-2.
+        // Expand Advanced options: Auto option shows 37.2 because /srv/repo exists on box-2.
         openMoreOptions()
+        await waitFor(() => expect(screen.getByRole('option', { name: 'Auto (37.2)' })).toBeTruthy())
         expect((screen.getByLabelText('Machine') as HTMLSelectElement).value).toBe('')
         fireEvent.change(screen.getByLabelText('Machine'), { target: { value: 'box-2' } })
-        expect(screen.getByTestId('new-task-summary').textContent).not.toContain('(auto)')
-        expect(screen.getByTestId('new-task-summary').textContent).toContain('37.2')
 
         fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Pin machine test' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             machineId: 'box-2',
@@ -282,7 +430,7 @@ describe('New task composer', () => {
         openMoreOptions()
         fireEvent.change(screen.getByLabelText('Machine'), { target: { value: '' } })
         fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Return to auto' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.createTask).toHaveBeenLastCalledWith(expect.objectContaining({
             machineId: undefined,
@@ -293,14 +441,14 @@ describe('New task composer', () => {
         })))
     })
 
-    it('defaults agy tasks to always-proceed and direct-directory isolation when switched in More options', async () => {
+    it('defaults agy tasks to always-proceed and direct-directory isolation when switched in Advanced options', async () => {
         const api = makeApi([])
         renderComposer(api)
 
         await composeWithDirectory('Run evaluation script')
         openMoreOptions()
         fireEvent.change(screen.getByLabelText('Agent'), { target: { value: 'agy' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             prompt: 'Run evaluation script',
@@ -338,7 +486,10 @@ describe('New task composer', () => {
         const api = makeApi([runningInRepo])
         renderComposer(api)
 
-        await composeWithDirectory('Inspect logs')
+        // `/srv/repo` is already smart-preselected from the active task's recent workdirs.
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv/repo'))
+        fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Inspect logs' } })
         openMoreOptions()
         await waitFor(() =>
             expect((screen.getByLabelText('Isolation') as HTMLSelectElement).value).toBe('worktree')
@@ -346,13 +497,15 @@ describe('New task composer', () => {
         expect(screen.getByText('Another active task is in this repo — picked Git worktree to avoid conflicts.')).toBeTruthy()
 
         fireEvent.change(screen.getByLabelText('Isolation'), { target: { value: 'simple' } })
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
         await waitFor(() => expect(api.createTask).toHaveBeenCalledWith(expect.objectContaining({
             workdir: '/srv/repo',
             isolation: 'simple'
         })))
 
-        await composeWithDirectory('Fix timeout and open PR')
+        fireEvent.click(screen.getByRole('button', { name: 'New task' }))
+        await waitFor(() => expect(screen.getByRole('status').textContent).toBe('/srv/repo'))
+        fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'Fix timeout and open PR' } })
         openMoreOptions()
         await waitFor(() =>
             expect((screen.getByLabelText('Isolation') as HTMLSelectElement).value).toBe('simple')
@@ -360,26 +513,39 @@ describe('New task composer', () => {
         expect(screen.getByText('Remembered from your last task in this directory.')).toBeTruthy()
     })
 
-    it('keeps Create & start disabled until prompt and directory are both set', async () => {
-        renderComposer(makeApi([]))
+    it('keeps Start disabled until prompt and directory are both set', async () => {
+        const api = makeApi([], {
+            getMachines: vi.fn(async () => ({
+                machines: [{
+                    id: 'box-1',
+                    active: true,
+                    metadata: { displayName: 'Workstation', workspaceRoots: ['/srv', '/opt'], homeDir: '/home/dev' }
+                }]
+            }))
+        })
+        renderComposer(api)
 
         fireEvent.click(await screen.findByRole('button', { name: 'New task' }))
-        await waitFor(() => expect(screen.getByRole('button', { name: 'Create & start' })).toBeTruthy())
-        expect((screen.getByRole('button', { name: 'Create & start' }) as HTMLButtonElement).disabled).toBe(true)
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy())
+        expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true)
 
         fireEvent.change(screen.getByPlaceholderText('What should the agent do?'), { target: { value: 'x' } })
-        expect((screen.getByRole('button', { name: 'Create & start' }) as HTMLButtonElement).disabled).toBe(true)
+        expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true)
     })
 
-    it('falls back to Save to backlog and names the real blocker when no runner is connected', async () => {
+    it('falls back to Save to backlog and explains why when no online machine is connected', async () => {
         const api = makeApi([], { getMachines: vi.fn(async () => ({ machines: [] })) })
         renderComposer(api)
 
         fireEvent.click(await screen.findByRole('button', { name: 'New task' }))
         expect((screen.getByRole('button', { name: 'Browse…' }) as HTMLButtonElement).disabled).toBe(true)
-        expect(screen.getByText('No machine connected. Start a runner on the machine with your code.')).toBeTruthy()
-        expect(screen.queryByRole('button', { name: 'Create & start' })).toBeNull()
+        expect(screen.getByText('No machine is online right now. You can save this task to backlog and start it once a machine connects.')).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
         expect(screen.getByRole('button', { name: 'Save to backlog' })).toBeTruthy()
+
+        // Expanding Advanced options must not duplicate the Save to backlog action when offline.
+        openMoreOptions()
+        expect(screen.queryByTestId('new-task-save-backlog')).toBeNull()
     })
 
     it('browses from the machine workspace root and marks git repos', async () => {
@@ -439,13 +605,13 @@ describe('New task composer', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^repo/ }))
         fireEvent.click(await screen.findByRole('button', { name: 'Use this directory' }))
         expect(await screen.findByText("Will be added to kzz's directories")).toBeTruthy()
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         await waitFor(() => expect(api.updateWorkspaceUser).toHaveBeenCalledWith('u1', { paths: ['/srv/notes', '/srv/repo'] }))
         await waitFor(() => expect(api.createTask).toHaveBeenCalled())
     })
 
-    it('creates a goal with auto machine for a pilot user and saves goal preferences', async () => {
+    it('moves Goal mode into Advanced options for pilot users and updates dialog title and submit button', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([], {
             getWorkspaceUsers: vi.fn(async () => ({
@@ -456,7 +622,11 @@ describe('New task composer', () => {
         renderComposer(api)
 
         await composeWithDirectory('Ship the tokenizer')
-        fireEvent.click(await screen.findByRole('button', { name: 'Goal' }))
+        // Mode toggle is hidden in the default header and lives inside Advanced options.
+        expect(screen.queryByTestId('new-mode-goal')).toBeNull()
+        openMoreOptions()
+        fireEvent.click(await screen.findByTestId('new-mode-goal'))
+        expect(screen.getByRole('dialog', { name: 'New goal' })).toBeTruthy()
         fireEvent.click(screen.getByRole('button', { name: 'Create goal' }))
 
         await waitFor(() => expect(api.createTaskGoal).toHaveBeenCalledWith(expect.objectContaining({
@@ -494,7 +664,8 @@ describe('New task composer', () => {
         renderComposer(api)
 
         fireEvent.click(screen.getByRole('button', { name: 'New task' }))
-        fireEvent.click(await screen.findByRole('button', { name: 'Goal' }))
+        openMoreOptions()
+        fireEvent.click(await screen.findByTestId('new-mode-goal'))
         fireEvent.change(
             screen.getByPlaceholderText('In your own words: how far it should go and what not to touch. The lead conversation agrees it with you first.'),
             { target: { value: 'Build launch PPT in parallel tracks' } }
@@ -506,7 +677,6 @@ describe('New task composer', () => {
         fireEvent.click(await screen.findByRole('button', { name: /^notes/ }))
         fireEvent.click(await screen.findByRole('button', { name: 'Use this directory' }))
 
-        openMoreOptions()
         await waitFor(() =>
             expect((screen.getByLabelText('Card isolation') as HTMLSelectElement).value).toBe('simple')
         )
@@ -551,7 +721,7 @@ describe('New task composer', () => {
         expect(screen.getByText('No directory chosen')).toBeTruthy()
     })
 
-    it('says so when the task was created but did not start, and does not offer Create again', async () => {
+    it('says so when the task was created but did not start, and does not offer Start again or navigate', async () => {
         const api = makeApi([], {
             createTask: vi.fn(async () => ({
                 task: { id: 'task-1' },
@@ -561,11 +731,12 @@ describe('New task composer', () => {
         renderComposer(api)
 
         await composeWithDirectory('Rewrite the tokenizer')
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
 
         expect((await screen.findByRole('alert')).textContent)
             .toBe('Task created, but it did not start: runner offline')
-        expect(screen.queryByRole('button', { name: 'Create & start' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Start' })).toBeNull()
+        expect(mockNavigate).not.toHaveBeenCalled()
         fireEvent.click(screen.getByRole('button', { name: 'Close' }))
         await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
@@ -580,7 +751,7 @@ describe('New task composer', () => {
         renderComposer(api)
 
         await composeWithDirectory('Rewrite the tokenizer')
-        fireEvent.click(screen.getByRole('button', { name: 'Create & start' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Start' }))
         expect((await screen.findByRole('alert')).textContent).toBe('Directory is outside the workspace roots')
 
         fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' })
@@ -590,15 +761,18 @@ describe('New task composer', () => {
         expect(screen.queryByRole('alert')).toBeNull()
     })
 
-    it('keeps base ref, title, kind, and adopt session accessible under More options', async () => {
+    it('keeps base ref, title, kind, save to backlog, and adopt session accessible under Advanced options (and hides Goal toggle when unavailable)', async () => {
         renderComposer(makeApi([]))
         fireEvent.click(await screen.findByRole('button', { name: 'New task' }))
 
         // Folded by default
         expect(screen.queryByLabelText('Isolation')).toBeNull()
         expect(screen.queryByLabelText('Title (optional)')).toBeNull()
+        expect(screen.queryByTestId('new-task-save-backlog')).toBeNull()
 
         openMoreOptions()
+        expect(screen.queryByTestId('new-mode-goal')).toBeNull()
+        expect(screen.getByTestId('new-task-save-backlog')).toBeTruthy()
         expect(screen.queryByLabelText('Base ref')).toBeNull()
         fireEvent.change(screen.getByLabelText('Isolation'), { target: { value: 'worktree' } })
         expect(screen.getByLabelText('Base ref')).toBeTruthy()
