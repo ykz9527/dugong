@@ -279,7 +279,7 @@ export function FirstRunLaunchpad() {
 
     const flavor: AgentFlavor = isCreatableFlavor(preferences?.lastFlavor)
         ? preferences.lastFlavor
-        : 'claude'
+        : CREATABLE_AGENT_FLAVORS[0]
     const permissionMode = getDefaultPermissionModeForFlavor(flavor)
 
     const isPending = actions.isPending || userActions.isPending

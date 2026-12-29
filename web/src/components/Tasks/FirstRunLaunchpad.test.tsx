@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import type { Machine, TaskSummary, WorkspaceUser, WorkspaceUserPreferences } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type Machine, type TaskSummary, type WorkspaceUser, type WorkspaceUserPreferences } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -222,7 +222,7 @@ describe('FirstRunLaunchpad', () => {
                 workdir: '/workspace/solo',
                 machineId: 'm-fast',
                 start: true,
-                spawn: expect.objectContaining({ flavor: 'claude' })
+                spawn: expect.objectContaining({ flavor: CREATABLE_AGENT_FLAVORS[0] })
             }))
         })
 
@@ -235,7 +235,7 @@ describe('FirstRunLaunchpad', () => {
 
         expect(updateWorkspaceUserPreferences).toHaveBeenCalledWith(
             'u-1',
-            expect.objectContaining({ lastWorkdir: '/workspace/solo', lastFlavor: 'claude' })
+            expect.objectContaining({ lastWorkdir: '/workspace/solo', lastFlavor: CREATABLE_AGENT_FLAVORS[0] })
         )
     })
 
