@@ -739,6 +739,7 @@ export default {
   'lanes.note.ciRunning': 'CI running',
   'lanes.note.autoReviewing': 'Reviewing',
   'lanes.note.awaitingAccept': 'Ready to accept',
+  'lanes.badge.mergeable': 'Mergeable',
   'lanes.badge.evidence': '{n} evidence',
   'lanes.badge.noEvidence': 'No evidence',
   'handoff.title': 'Handoff',

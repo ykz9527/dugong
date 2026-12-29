@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Task } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type Task } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -173,14 +173,21 @@ describe('dugong 2.0 lanes', () => {
         }))
         renderSwitcher(api)
 
-        await screen.findByText('Deck milestone')
+        const doneSectionToggle = await screen.findByRole('button', { name: /Done/ })
+        expect(doneSectionToggle).toHaveAttribute('aria-expanded', 'false')
+        expect(headings()).toEqual(['Done2▸'])
+        expect(screen.queryByText('Deck milestone')).toBeNull()
+        expect(screen.queryByText('Plain finished card')).toBeNull()
+
+        fireEvent.click(doneSectionToggle)
+        expect(doneSectionToggle).toHaveAttribute('aria-expanded', 'true')
+        expect(headings()).toEqual(['Done2▾'])
         expect(screen.getByTestId('done-goal-row-goal-done-1')).toBeTruthy()
         expect(screen.getByText('2 cards')).toBeTruthy()
         expect(screen.getByText('Plain finished card')).toBeTruthy()
         expect(screen.queryByText('Finished goal lead')).toBeNull()
         expect(screen.queryByText('Finished child 1')).toBeNull()
         expect(screen.queryByText('Finished child 2')).toBeNull()
-        expect(headings()).toEqual(['Done2'])
 
         // Clicking the card-count toggle expands the associated child cards in place.
         const doneToggle = screen.getByTestId('done-goal-toggle-goal-done-1')
@@ -252,6 +259,115 @@ describe('dugong 2.0 lanes', () => {
         expect(await screen.findByText('Open parked card')).toBeTruthy()
     })
 
+    it('auto-expands Done when the currently open session lives in it and lets the user collapse it again', async () => {
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
+        const api = makeApi([
+            makeTask({
+                id: 'done-open',
+                column: 'done',
+                title: 'Open done card',
+                currentSessionId: 's-done',
+                spawn: { flavor: defaultFlavor }
+            })
+        ])
+        renderSwitcher(api, 's-done')
+
+        expect(await screen.findByText('Open done card')).toBeTruthy()
+        const toggle = screen.getByRole('button', { name: /Done/ })
+        expect(toggle).toHaveAttribute('aria-expanded', 'true')
+
+        fireEvent.click(toggle)
+        expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(screen.queryByText('Open done card')).toBeNull()
+    })
+
+    it('pins mergeable PRs at the top of In review with an inline badge, orders main lanes, hides empty Parked, and collapses Done by default', async () => {
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
+        const api = makeApi([
+            makeTask({
+                id: 'done-1',
+                column: 'done',
+                title: 'Shipped fix',
+                spawn: { flavor: defaultFlavor },
+                updatedAt: 5
+            }),
+            makeTask({
+                id: 'work-1',
+                column: 'running',
+                title: 'Active run',
+                spawn: { flavor: defaultFlavor },
+                updatedAt: 300
+            }),
+            makeTask({
+                id: 'review-newer',
+                column: 'review',
+                title: 'Regular review card',
+                spawn: { flavor: defaultFlavor },
+                handoffSummary: { version: 1, evidenceCount: 1, questionCount: 0, decision: null },
+                updatedAt: 200
+            }),
+            makeTask({
+                id: 'mergeable-older',
+                column: 'review',
+                title: 'Green PR ready',
+                spawn: { flavor: defaultFlavor },
+                pullRequest: {
+                    url: 'https://github.com/a/b/pull/42',
+                    number: 42,
+                    state: 'open',
+                    title: 'Green PR',
+                    headBranch: 'feat/green',
+                    baseBranch: 'main',
+                    isDraft: false,
+                    mergeable: true,
+                    checks: 'passing',
+                    checkedAt: 10,
+                    mergeState: 'clean'
+                },
+                autoReviewSummary: { headSha: 'abc', outcome: 'ok', majors: 0, minors: 0, pending: false },
+                handoffSummary: { version: 2, evidenceCount: 2, questionCount: 0, decision: 'accepted' },
+                updatedAt: 50
+            }),
+            makeTask({
+                id: 'need-1',
+                column: 'blocked',
+                title: 'Blocked item',
+                spawn: { flavor: defaultFlavor },
+                updatedAt: 10
+            })
+        ])
+
+        renderSwitcher(api)
+
+        await screen.findByText('Green PR ready')
+        expect(headings()).toEqual(['Needs you1', 'In review2', 'Working1', 'Done1▸'])
+        expect(screen.queryByRole('heading', { name: /Ready to merge|Mergeable/i })).toBeNull()
+        expect(screen.queryByRole('heading', { name: /Parked/ })).toBeNull()
+
+        const inReviewSection = screen.getByRole('heading', { name: /In review/ }).closest('section') as HTMLElement
+        const inReviewTaskIds = Array.from(inReviewSection.querySelectorAll('[data-task-id]'))
+            .map((node) => node.getAttribute('data-task-id'))
+        expect(inReviewTaskIds).toEqual(['mergeable-older', 'review-newer'])
+
+        const mergeableRow = await findRow('Green PR ready')
+        const mergeableMeta = within(mergeableRow).getByTestId('task-row-meta')
+        expect(within(mergeableMeta).getByTestId('task-row-mergeable-tag')).toHaveTextContent('Mergeable')
+        expect(within(mergeableMeta).getByText('2 evidence')).toBeTruthy()
+        expect(within(mergeableMeta).getByText('CI passed · reviewed')).toBeTruthy()
+
+        const regularRow = await findRow('Regular review card')
+        expect(within(regularRow).queryByTestId('task-row-mergeable-tag')).toBeNull()
+        expect(within(regularRow).getByText('Ready to accept')).toBeTruthy()
+
+        // Done stays collapsed until toggled open.
+        expect(screen.queryByText('Shipped fix')).toBeNull()
+        const doneToggle = screen.getByRole('button', { name: /Done/ })
+        expect(doneToggle).toHaveAttribute('aria-expanded', 'false')
+        fireEvent.click(doneToggle)
+        expect(doneToggle).toHaveAttribute('aria-expanded', 'true')
+        expect(screen.getByText('Shipped fix')).toBeTruthy()
+    })
+
     it('renders progress on a second line and hides inline column select in pilot lanes', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([
@@ -321,13 +437,33 @@ describe('collectArchivedTasks', () => {
 })
 
 describe('countAttentionTasks', () => {
-    it('counts needs-you and in-review lanes uniformly for all users regardless of pilot flag', () => {
+    it('counts needs-you, in-review, and mergeable lanes uniformly for all users regardless of pilot flag', () => {
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
         const items = [
-            makeTask({ id: 'perm', column: 'running', currentSessionId: 's-1' }),
-            makeTask({ id: 'settled', column: 'review' }),
+            makeTask({ id: 'perm', column: 'running', currentSessionId: 's-1', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'settled', column: 'review', spawn: { flavor: defaultFlavor } }),
+            makeTask({
+                id: 'mergeable',
+                column: 'review',
+                spawn: { flavor: defaultFlavor },
+                pullRequest: {
+                    url: 'https://github.com/a/b/pull/2',
+                    number: 2,
+                    state: 'open',
+                    title: 'ready',
+                    headBranch: 'h2',
+                    baseBranch: 'main',
+                    isDraft: false,
+                    mergeable: true,
+                    checks: 'passing',
+                    checkedAt: 1,
+                    mergeState: 'clean'
+                }
+            }),
             makeTask({
                 id: 'ci-wait',
                 column: 'review',
+                spawn: { flavor: defaultFlavor },
                 pullRequest: {
                     url: 'https://github.com/a/b/pull/1',
                     number: 1,
@@ -342,19 +478,19 @@ describe('countAttentionTasks', () => {
                     mergeState: 'unknown'
                 }
             }),
-            makeTask({ id: 'parked', column: 'backlog' }),
-            makeTask({ id: 'done', column: 'done' })
+            makeTask({ id: 'parked', column: 'backlog', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'done', column: 'done', spawn: { flavor: defaultFlavor } })
         ]
         const pendingBySession = new Map([['s-1', 1]])
 
-        expect(countAttentionTasks(items, { pilot: false, pendingBySession })).toBe(2)
-        expect(countAttentionTasks(items, { pilot: true, pendingBySession })).toBe(2)
-        expect(countAttentionTasks(items, { pendingBySession })).toBe(2)
+        expect(countAttentionTasks(items, { pilot: false, pendingBySession })).toBe(3)
+        expect(countAttentionTasks(items, { pilot: true, pendingBySession })).toBe(3)
+        expect(countAttentionTasks(items, { pendingBySession })).toBe(3)
         expect(countAttentionTasks([
-            makeTask({ id: 'a', column: 'blocked' }),
-            makeTask({ id: 'b', column: 'review' }),
-            makeTask({ id: 'c', column: 'running' }),
-            makeTask({ id: 'd', column: 'done' })
+            makeTask({ id: 'a', column: 'blocked', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'b', column: 'review', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'c', column: 'running', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'd', column: 'done', spawn: { flavor: defaultFlavor } })
         ])).toBe(2)
     })
 })
@@ -460,6 +596,7 @@ describe('TaskSwitcher', () => {
         const api = makeApi([makeTask({ id: 'a', title: 'Parser work', column: 'done', currentSessionId: 'sess-a' })])
         renderSwitcher(api)
 
+        fireEvent.click(await screen.findByRole('button', { name: /Done/ }))
         fireEvent.click(within(await findRow('Parser work')).getByRole('button', { name: 'Details' }))
         const panel = await screen.findByRole('dialog')
         expect(within(panel).queryByRole('button', { name: 'Archive' })).toBeNull()

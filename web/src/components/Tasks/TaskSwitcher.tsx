@@ -92,8 +92,9 @@ export function collectArchivedTasks(tasks: TaskSummary[]): TaskSummary[] {
 }
 
 /** Cards that are waiting on a human — what the tab badge counts. Follows the
- *  smart intent lanes (`needs-you` + `in-review`) for all users, so a running
- *  card waiting on permission counts while a review card waiting on CI stays quiet. */
+ *  smart intent lanes (`needs-you`, `in-review`, and `mergeable`) for all users,
+ *  so a running card waiting on permission or a ready-to-merge PR counts while
+ *  a review card waiting on CI stays quiet. */
 export function countAttentionTasks(
     tasks: TaskSummary[],
     options?: {
@@ -128,6 +129,11 @@ export function TaskSwitcher(props: {
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
         [sessions]
     )
+    const pendingFor = useMemo(
+        () => (task: TaskSummary) =>
+            task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0,
+        [pendingBySession]
+    )
     const scheduleByTask = useTaskSchedules(props.api)
     const { activeUser } = useActiveWorkspaceUser(props.api)
     const reporterId = useBugReporterId()
@@ -159,8 +165,6 @@ export function TaskSwitcher(props: {
         ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
         : null
     const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane: TaskLane }> => {
-        const pendingFor = (task: TaskSummary) =>
-            task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0
         return groupTasksIntoLanes(tasks.filter((task) => !heldByGoals.has(task.id)), pendingFor).map((group) => ({
             key: group.lane,
             label: t(`lanes.${group.lane}`),
@@ -168,15 +172,15 @@ export function TaskSwitcher(props: {
             tasks: group.tasks,
             lane: group.lane
         }))
-    }, [tasks, pendingBySession, heldByGoals, t])
+    }, [tasks, pendingFor, heldByGoals, t])
     const archived = useMemo(() => collectArchivedTasks(tasks), [tasks])
     const lifecycle = useTaskLifecycle(props.api)
     const { actions } = lifecycle
-    // Out of the way by default, one press back — the session list treats its
-    // finished rows the same way. Parked cards (`ready`/`backlog` in pilot view)
-    // follow the same quiet default so active lanes stay scannable.
+    // Out of the way by default, one press back — archived, parked, and done
+    // sections stay collapsed until expanded so active lanes stay scannable.
     const [showArchived, setShowArchived] = useState(false)
     const [showParked, setShowParked] = useState(false)
+    const [showDone, setShowDone] = useState(false)
     const [detailTaskId, setDetailTaskId] = useState<string | null>(null)
     const [selectedReportId, setSelectedReportId] = useState<string | null>(null)
     const detailReportId = selectedReportId ?? props.openReportId ?? null
@@ -212,34 +216,54 @@ export function TaskSwitcher(props: {
         setClickedSessionId(null)
     }, [props.selectedSessionId])
     const selectedSessionId = clickedSessionId ?? props.selectedSessionId
-    const lastAutoExpandedSessionRef = useRef<string | null>(null)
+    const lastAutoExpandedTargetRef = useRef<string | null>(null)
     useEffect(() => {
-        if (!selectedSessionId || lastAutoExpandedSessionRef.current === selectedSessionId) return
-        const inParked = groups.some(
+        const targetKey = selectedSessionId
+            ? `session:${selectedSessionId}`
+            : selectedGoalId
+                ? `goal:${selectedGoalId}`
+                : null
+        if (!targetKey) {
+            lastAutoExpandedTargetRef.current = null
+            return
+        }
+        if (lastAutoExpandedTargetRef.current === targetKey) return
+        lastAutoExpandedTargetRef.current = null
+
+        const inParked = Boolean(selectedSessionId) && groups.some(
             (group) => group.lane === 'parked' && group.tasks.some((task) => task.currentSessionId === selectedSessionId)
         )
         if (inParked) {
-            lastAutoExpandedSessionRef.current = selectedSessionId
+            lastAutoExpandedTargetRef.current = targetKey
             setShowParked(true)
+            return
         }
-    }, [groups, selectedSessionId])
+        const inDoneTasks = Boolean(selectedSessionId) && groups.some(
+            (group) => group.lane === 'done' && group.tasks.some((task) => task.currentSessionId === selectedSessionId)
+        )
+        const inDoneGoals = doneGoalViews.some((view) =>
+            view.goal.id === selectedGoalId
+            || (selectedSessionId !== null && view.cards.some((card) => card.task.currentSessionId === selectedSessionId))
+        )
+        if (inDoneTasks || inDoneGoals) {
+            lastAutoExpandedTargetRef.current = targetKey
+            setShowDone(true)
+        }
+    }, [groups, doneGoalViews, selectedSessionId, selectedGoalId])
 
-    const renderRow = (task: TaskSummary, index: number, lane?: TaskLane) => (
+    const renderRow = (task: TaskSummary, index: number, taskLane?: TaskLane) => (
         <TaskSwitcherRow
             key={task.id}
             index={index}
             task={task}
-            note={lane ? noteForTask(task, lane) : null}
-            badge={lane ? badgeForTask(task, lane) : null}
+            mergeable={taskLane === 'mergeable'}
+            note={taskLane ? noteForTask(task, taskLane) : null}
+            badge={taskLane ? badgeForTask(task, taskLane) : null}
             selected={
                 task.currentSessionId !== null
                 && task.currentSessionId === selectedSessionId
             }
-            pendingCount={
-                task.currentSessionId
-                    ? pendingBySession.get(task.currentSessionId) ?? 0
-                    : 0
-            }
+            pendingCount={pendingFor(task)}
             schedule={scheduleByTask.get(task.id)}
             onOpenDetail={setDetailTaskId}
             onNavigate={() => {
@@ -314,7 +338,7 @@ export function TaskSwitcher(props: {
                         renderTask={(task, index) => renderRow(
                             task,
                             index,
-                            laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)
+                            laneForTask(task, pendingFor(task))
                         )}
                     />
 
@@ -326,7 +350,7 @@ export function TaskSwitcher(props: {
                                 <span>{group.label}</span>
                                 <span className="tabular-nums text-[var(--app-hint)]">{group.tasks.length}</span>
                             </h3>
-                            {group.tasks.map((task, index) => renderRow(task, index, group.lane))}
+                            {group.tasks.map((task, index) => renderRow(task, index, laneForTask(task, pendingFor(task))))}
                         </section>
                     ))}
 
@@ -338,31 +362,26 @@ export function TaskSwitcher(props: {
                     ) : null}
 
                     {quietTaskGroups.map((group) => {
-                        const collapsible = group.lane === 'parked'
-                        const expanded = !collapsible || showParked
                         const isDoneSection = group.key === 'done'
+                        const expanded = isDoneSection ? showDone : showParked
+                        const toggleExpanded = isDoneSection
+                            ? () => setShowDone((prev) => !prev)
+                            : () => setShowParked((prev) => !prev)
                         const sectionCount = group.tasks.length + (isDoneSection ? doneGoalViews.length : 0)
                         return (
                             <section key={group.key} className="flex flex-col">
-                                {collapsible ? (
-                                    <h3 className={`pw-eyebrow px-3 pb-2 pt-5 ${group.textClass}`}>
-                                        <button
-                                            type="button"
-                                            onClick={() => setShowParked((prev) => !prev)}
-                                            aria-expanded={showParked}
-                                            className="flex w-full items-baseline gap-2 text-left transition-colors duration-300 hover:text-[var(--app-fg)] focus:outline-none focus-visible:text-[var(--app-fg)]"
-                                        >
-                                            <span>{group.label}</span>
-                                            <span className="tabular-nums text-[var(--app-hint)]">{sectionCount}</span>
-                                            <span aria-hidden="true" className="text-[10px] text-[var(--app-hint)]">{showParked ? '▾' : '▸'}</span>
-                                        </button>
-                                    </h3>
-                                ) : (
-                                    <h3 className={`pw-eyebrow flex items-baseline gap-2 px-3 pb-2 pt-5 ${group.textClass}`}>
+                                <h3 className={`pw-eyebrow px-3 pb-2 pt-5 ${group.textClass}`}>
+                                    <button
+                                        type="button"
+                                        onClick={toggleExpanded}
+                                        aria-expanded={expanded}
+                                        className="flex w-full items-baseline gap-2 text-left transition-colors duration-300 hover:text-[var(--app-fg)] focus:outline-none focus-visible:text-[var(--app-fg)]"
+                                    >
                                         <span>{group.label}</span>
                                         <span className="tabular-nums text-[var(--app-hint)]">{sectionCount}</span>
-                                    </h3>
-                                )}
+                                        <span aria-hidden="true" className="text-[10px] text-[var(--app-hint)]">{expanded ? '▾' : '▸'}</span>
+                                    </button>
+                                </h3>
                                 {expanded && isDoneSection ? doneGoalViews.map((view) => (
                                     <GoalDoneRow
                                         key={view.goal.id}
@@ -373,11 +392,11 @@ export function TaskSwitcher(props: {
                                         renderTask={(task, index) => renderRow(
                                             task,
                                             index,
-                                            laneForTask(task, task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0)
+                                            laneForTask(task, pendingFor(task))
                                         )}
                                     />
                                 )) : null}
-                                {expanded ? group.tasks.map((task, index) => renderRow(task, index, group.lane)) : null}
+                                {expanded ? group.tasks.map((task, index) => renderRow(task, index, laneForTask(task, pendingFor(task)))) : null}
                             </section>
                         )
                     })}
@@ -437,6 +456,8 @@ export function TaskSwitcher(props: {
 function TaskSwitcherRow(props: {
     index: number
     task: TaskSummary
+    /** True when the task's real lane is `mergeable` (pinned at the top of `in-review`). */
+    mergeable?: boolean
     /** Short status beneath the title: PR feedback or self-reported progress. */
     note?: TaskLaneNote | null
     /** Compact evidence count pill in review/mergeable lanes. */
@@ -450,7 +471,7 @@ function TaskSwitcherRow(props: {
     const { t } = useTranslation()
     const { task } = props
     const isArchived = task.archivedAt !== null
-    const hasMetaRow = Boolean(props.badge || props.note)
+    const hasMetaRow = Boolean(props.mergeable || props.badge || props.note)
 
     // Ledger rows: a hairline above each, a grey wash rising on hover. The open
     // task is the one solid black bar in the list, drawn by the gliding
@@ -512,8 +533,20 @@ function TaskSwitcherRow(props: {
             {hasMetaRow ? (
                 <span
                     data-testid="task-row-meta"
-                    className="flex min-w-0 items-center gap-2 pl-4 text-xs leading-4"
+                    className="flex min-w-0 items-center gap-1.5 pl-4 text-xs leading-4"
                 >
+                    {props.mergeable ? (
+                        <span
+                            data-testid="task-row-mergeable-tag"
+                            className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
+                                props.selected
+                                    ? 'border-current opacity-90'
+                                    : 'border-[var(--app-badge-success-border)] bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+                            }`}
+                        >
+                            {t('lanes.badge.mergeable')}
+                        </span>
+                    ) : null}
                     {props.badge ? (
                         <span className={`shrink-0 rounded-full border px-1.5 py-0 text-[10px] font-semibold leading-4 ${
                             props.selected
