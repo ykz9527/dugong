@@ -15,6 +15,7 @@ import React from 'react'
 import { defaultComponents, classifyScheme, denyOnlyTransform, UriConfirmProvider } from '@/components/assistant-ui/markdown-text'
 import { HappyChatProvider, type HappyChatContextValue } from '@/components/AssistantChat/context'
 import { I18nProvider } from '@/lib/i18n-context'
+import { encodeBase64 } from '@/lib/utils'
 import type { ApiClient } from '@/api/client'
 
 const navigate = vi.fn()
@@ -86,7 +87,15 @@ describe('classifyScheme — IANA schemes', () => {
 })
 
 describe('classifyScheme — deny schemes', () => {
-    it.each(['javascript:alert(1)', 'data:text/html,<h1>xss</h1>', 'vbscript:msgbox(1)', 'file:///tmp/test.txt'])(
+    it.each([
+        'javascript:alert(1)',
+        'data:text/html,<h1>xss</h1>',
+        'vbscript:msgbox(1)',
+        'file:///tmp/test.txt',
+        'FILE:///home/ada/coding/hapi/docs/a.md',
+        'file://localhost/home/ada/coding/hapi/docs/a.md',
+        'file%3A///etc/passwd',
+    ])(
         'classifies %s as deny',
         (url) => expect(classifyScheme(url)).toBe('deny')
     )
@@ -172,17 +181,18 @@ describe('localStorage roundtrip via A component', () => {
         expect(document.querySelector('a')!.getAttribute('href')).toBe('obsidian://open?vault=V&file=F')
     })
 
-    it('isAllowed returns false for deny scheme even if tampered into localStorage', () => {
+    it('isAllowed returns false for deny scheme even if tampered into localStorage (renders inert, no <a>)', () => {
+        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
         // Tamper: put javascript into allowed list
         localStorage.setItem(STORAGE_KEY, JSON.stringify(['javascript']))
-        // The A component should still not treat javascript as allowed (it classifies to 'deny')
+        // The A component must still fail closed to InertMarkdownHref (never paint <a>)
         renderA({ href: 'javascript:alert(1)', children: 'evil' })
-        // href="" comes from denyOnlyTransform; onclick should preventDefault
-        const link = document.querySelector('a')!
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true })
-        const preventSpy = vi.spyOn(clickEvent, 'preventDefault')
-        link.dispatchEvent(clickEvent)
-        expect(preventSpy).toHaveBeenCalled()
+        expect(document.querySelector('a')).toBeNull()
+        const inert = document.querySelector('.aui-md-a-inert')
+        expect(inert?.textContent).toBe('evil')
+        fireEvent.click(inert!)
+        expect(openSpy).not.toHaveBeenCalled()
+        openSpy.mockRestore()
     })
 })
 
@@ -209,23 +219,31 @@ describe('cross-tab sync via storage event', () => {
     })
 })
 
-// ── <A> component — click handler ────────────────────────────────────────────
+// ── <A> component — click handler & deny-scheme inert rendering ──────────────
 
 describe('markdown <A> component — click handler', () => {
-    it('prevents default when href is empty string (deny-scheme link)', () => {
+    it('renders empty href (deny-scheme stripped by denyOnlyTransform) as inert text instead of underlined <a>', () => {
+        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
         renderA({ href: '', children: 'deny' })
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true })
-        const preventSpy = vi.spyOn(clickEvent, 'preventDefault')
-        document.querySelector('a')!.dispatchEvent(clickEvent)
-        expect(preventSpy).toHaveBeenCalled()
+        expect(document.querySelector('a')).toBeNull()
+        const inert = document.querySelector('.aui-md-a-inert')
+        expect(inert?.textContent).toBe('deny')
+        expect(inert?.getAttribute('title')).toBeNull()
+        fireEvent.click(inert!)
+        expect(openSpy).not.toHaveBeenCalled()
+        openSpy.mockRestore()
     })
 
-    it('prevents default when href is undefined', () => {
+    it('renders undefined href as inert text instead of underlined <a>', () => {
         renderA({ children: 'no href' })
-        const clickEvent = new MouseEvent('click', { bubbles: true, cancelable: true })
-        const preventSpy = vi.spyOn(clickEvent, 'preventDefault')
-        document.querySelector('a')!.dispatchEvent(clickEvent)
-        expect(preventSpy).toHaveBeenCalled()
+        expect(document.querySelector('a')).toBeNull()
+        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('no href')
+    })
+
+    it('renders direct native file:// href as inert text (never emits file:// in DOM <a>)', () => {
+        renderA({ href: 'file:///home/ada/coding/hapi/docs/a.md', children: 'native file' }, chatContext())
+        expect(document.querySelector('a')).toBeNull()
+        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('native file')
     })
 
     it('renders href="#" for an unallowed custom scheme (no middle-click bypass)', () => {
@@ -236,14 +254,6 @@ describe('markdown <A> component — click handler', () => {
     it('renders the real href for an IANA scheme (https)', () => {
         renderA({ href: 'https://example.com', children: 'link' })
         expect(document.querySelector('a')!.getAttribute('href')).toBe('https://example.com')
-    })
-
-    it('does not navigate for a deny scheme (href="")', () => {
-        const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
-        renderA({ href: '', children: 'evil' })
-        fireEvent.click(document.querySelector('a')!)
-        expect(openSpy).not.toHaveBeenCalled()
-        openSpy.mockRestore()
     })
 })
 
@@ -361,16 +371,72 @@ describe('markdown <A> component — fail-closed path-like hrefs (#1452)', () =>
         expect(link!.getAttribute('href')).toContain('/sessions/session-1/file?')
     })
 
-    it('renders non-Windows hapi-file-candidate payloads as inert (no SPA navigate bypass)', () => {
+    it('routes in-workspace POSIX hapi-file-candidate (from file://) to FilePathAnchor including CJK and .svg', () => {
+        const storyPath = '/home/fdse/ytest/pppt/代码数字孪生-整体故事.md'
         renderA(
             {
-                href: 'hapi-file-candidate:' + encodeURIComponent('/settings'),
-                children: 'spoof',
+                href: 'hapi-file-candidate:' + encodeURIComponent(storyPath),
+                children: '代码数字孪生-整体故事.md',
+            },
+            chatContext({
+                metadata: { path: '/home/fdse/ytest/pppt', host: 'local' },
+            })
+        )
+        const link = document.querySelector('a')
+        expect(link).not.toBeNull()
+        const href = new URL(link!.getAttribute('href')!, 'https://dugong.example')
+        expect(href.pathname).toBe('/sessions/session-1/file')
+        expect(href.searchParams.get('path')).toBe(encodeBase64(storyPath))
+        expect(href.searchParams.get('origin')).toBe('chat')
+
+        fireEvent.click(link!)
+        expect(navigate).toHaveBeenCalledWith({
+            to: '/sessions/$sessionId/file',
+            params: { sessionId: 'session-1' },
+            search: { path: encodeBase64(storyPath), origin: 'chat' },
+            resetScroll: false,
+        })
+    })
+
+    it('renders outside-workspace and contextless POSIX hapi-file-candidate as inert', () => {
+        renderA(
+            {
+                href: 'hapi-file-candidate:' + encodeURIComponent('/etc/passwd.sh'),
+                children: 'outside',
             },
             chatContext()
         )
         expect(document.querySelector('a')).toBeNull()
-        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('spoof')
+        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('outside')
+
+        cleanup()
+        renderA({
+            href: 'hapi-file-candidate:' + encodeURIComponent('/home/ada/coding/hapi/docs/a.md'),
+            children: 'standalone',
+        })
+        expect(document.querySelector('a')).toBeNull()
+        expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('standalone')
+    })
+
+    it('renders non-file hapi-file-candidate payloads as inert (no SPA navigate or protocol-relative bypass)', () => {
+        for (const payload of [
+            '/settings',
+            '//evil.example/phish.md',
+            'docs/foo.md',
+            '/home/ada/coding/hapi/../../etc/passwd.sh',
+            '/home/ada/coding/hapi/docs/../a.md',
+        ]) {
+            renderA(
+                {
+                    href: 'hapi-file-candidate:' + encodeURIComponent(payload),
+                    children: 'spoof',
+                },
+                chatContext()
+            )
+            expect(document.querySelector('a')).toBeNull()
+            expect(document.querySelector('.aui-md-a-inert')?.textContent).toBe('spoof')
+            cleanup()
+        }
     })
 
     it('renders empty hapi-file-candidate payload as inert (no custom-scheme confirm)', () => {
