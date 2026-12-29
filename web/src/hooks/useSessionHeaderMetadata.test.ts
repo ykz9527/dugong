@@ -4,27 +4,27 @@ import { DEFAULT_SESSION_HEADER_METADATA, parseSessionHeaderMetadata } from './u
 describe('parseSessionHeaderMetadata', () => {
     beforeEach(() => localStorage.clear())
 
-    it('preserves the existing header display by default', () => {
+    it('hides engineering metadata by default while keeping label formatting enabled', () => {
         expect(parseSessionHeaderMetadata(null)).toEqual(DEFAULT_SESSION_HEADER_METADATA)
         expect(DEFAULT_SESSION_HEADER_METADATA).toMatchObject({
             showLabels: true,
-            agent: true,
-            model: true,
-            reasoning: true,
-            fastMode: true,
-            machine: true,
-            lastActive: true,
+            agent: false,
+            model: false,
+            reasoning: false,
+            fastMode: false,
+            machine: false,
+            lastActive: false,
             createdAt: false,
             updatedAt: false,
-            worktree: true,
+            worktree: false,
         })
     })
 
     it('merges stored booleans with defaults for forward compatibility', () => {
-        expect(parseSessionHeaderMetadata(JSON.stringify({ showLabels: false, reasoning: false, createdAt: true, model: 'nope' }))).toEqual({
+        expect(parseSessionHeaderMetadata(JSON.stringify({ showLabels: false, reasoning: true, createdAt: true, model: 'nope' }))).toEqual({
             ...DEFAULT_SESSION_HEADER_METADATA,
             showLabels: false,
-            reasoning: false,
+            reasoning: true,
             createdAt: true,
         })
     })

@@ -206,16 +206,19 @@ describe('ComposerExpandButton', () => {
     })
 })
 
-describe('ComposerButtons responsive toolbar', () => {
-    afterEach(cleanup)
+describe('ComposerButtons adaptive & responsive toolbar', () => {
+    afterEach(() => {
+        cleanup()
+        localStorage.clear()
+    })
 
-    it('keeps toolbar actions non-shrinking inside a horizontal scroll area', () => {
+    function renderToolbar(overrides: Partial<ComponentProps<typeof ComposerButtons>> = {}) {
         const noop = () => {}
-        render(
+        return render(
             <RuntimeProviders>
                 <div style={{ width: 320 }}>
                     <ComposerButtons
-                        canSend
+                        canSend={false}
                         controlsDisabled={false}
                         showSettingsButton
                         onSettingsToggle={noop}
@@ -224,26 +227,194 @@ describe('ComposerButtons responsive toolbar', () => {
                         showTerminalButton
                         terminalDisabled={false}
                         terminalLabel="Terminal"
+                        terminalActive={false}
                         onTerminal={noop}
                         showAbortButton
-                        abortDisabled={false}
+                        abortDisabled
                         isAborting={false}
                         onAbort={noop}
-                        showSwitchButton
-                        switchDisabled={false}
+                        showSwitchButton={false}
+                        switchDisabled
                         isSwitching={false}
                         onSwitch={noop}
                         voiceEnabled
-                        dictationEnabled
+                        dictationEnabled={false}
                         voiceStatus="disconnected"
                         onVoiceToggle={noop}
+                        onVoiceMicToggle={noop}
                         onSend={noop}
                         onSchedule={noop}
+                        onClearSchedule={noop}
                         onScratchlistToggle={noop}
+                        scratchlistMode={false}
+                        scratchlistCount={0}
+                        {...overrides}
                     />
                 </div>
             </RuntimeProviders>,
         )
+    }
+
+    it('shows only attachment and More tools in the toolbar when idle, with all advanced tools reachable from More tools', () => {
+        const onSettingsToggle = vi.fn()
+        const onExpandedToggle = vi.fn()
+        const onTerminal = vi.fn()
+        const onScratchlistToggle = vi.fn()
+        renderToolbar({
+            onSettingsToggle,
+            onExpandedToggle,
+            onTerminal,
+            onScratchlistToggle,
+        })
+
+        const toolbar = screen.getByTestId('composer-toolbar-items')
+        const toolbarButtons = within(toolbar).getAllByRole('button')
+        expect(toolbarButtons.map((button) => button.getAttribute('aria-label'))).toEqual([
+            'Attach file',
+            'More tools',
+        ])
+        expect(screen.queryByRole('button', { name: 'Abort' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Terminal' })).toBeNull()
+        expect(screen.queryByLabelText('New feature')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('composer-more-tools-button'))
+        const menu = screen.getByTestId('composer-more-tools-menu')
+        expect(within(menu).getByRole('menuitem', { name: 'Model & permissions' })).toBeInTheDocument()
+        expect(within(menu).getByRole('menuitem', { name: 'Expand message editor' })).toBeInTheDocument()
+        expect(within(menu).getByRole('menuitem', { name: 'Terminal' })).toBeInTheDocument()
+        expect(within(menu).getByRole('menuitem', { name: 'Scratchlist' })).toBeInTheDocument()
+        expect(within(menu).getByRole('menuitem', { name: 'Schedule send' })).toBeInTheDocument()
+
+        fireEvent.click(within(menu).getByRole('menuitem', { name: 'Model & permissions' }))
+        expect(onSettingsToggle).toHaveBeenCalledOnce()
+        expect(screen.queryByTestId('composer-more-tools-menu')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('composer-more-tools-button'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Expand message editor' }))
+        expect(onExpandedToggle).toHaveBeenCalledOnce()
+
+        fireEvent.click(screen.getByTestId('composer-more-tools-button'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Terminal' }))
+        expect(onTerminal).toHaveBeenCalledOnce()
+
+        fireEvent.click(screen.getByTestId('composer-more-tools-button'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Scratchlist' }))
+        expect(onScratchlistToggle).toHaveBeenCalledOnce()
+    })
+
+    it('auto-emerges contextual tools when needed and hides them once idle', () => {
+        const onAbort = vi.fn()
+        const onSwitch = vi.fn()
+        const onVoiceMicToggle = vi.fn()
+
+        const { rerender } = renderToolbar({
+            abortDisabled: false,
+            onAbort,
+            showSwitchButton: true,
+            switchDisabled: false,
+            onSwitch,
+            voiceStatus: 'connected',
+            onVoiceMicToggle,
+            scratchlistCount: 3,
+            pendingSchedule: { type: 'preset', preset: '+5m' },
+            terminalActive: true,
+        })
+
+        const toolbar = screen.getByTestId('composer-toolbar-items')
+        const labels = within(toolbar).getAllByRole('button').map((button) => button.getAttribute('aria-label'))
+        expect(labels).toContain('Attach file')
+        expect(labels).toContain('Abort')
+        expect(labels).toContain('Switch to remote mode')
+        expect(labels).toContain('Mute')
+        expect(labels).toContain('Scratchlist drawer')
+        expect(labels).toContain('Schedule send')
+        expect(labels).toContain('Terminal')
+        expect(labels).toContain('More tools')
+
+        // Scratchlist displays clean entry counter with no FUE dot or callout
+        expect(within(toolbar).getByText('3')).toBeInTheDocument()
+        expect(screen.queryByLabelText('New feature')).toBeNull()
+        expect(screen.queryByText('Got it')).toBeNull()
+
+        fireEvent.click(within(toolbar).getByRole('button', { name: 'Abort' }))
+        expect(onAbort).toHaveBeenCalledOnce()
+        fireEvent.click(within(toolbar).getByRole('button', { name: 'Switch to remote mode' }))
+        expect(onSwitch).toHaveBeenCalledOnce()
+        fireEvent.click(within(toolbar).getByRole('button', { name: 'Mute' }))
+        expect(onVoiceMicToggle).toHaveBeenCalledOnce()
+
+        // Returns to minimal idle bar when contextual conditions clear
+        rerender(
+            <RuntimeProviders>
+                <div style={{ width: 320 }}>
+                    <ComposerButtons
+                        canSend={false}
+                        controlsDisabled={false}
+                        showSettingsButton
+                        onSettingsToggle={() => {}}
+                        expanded={false}
+                        onExpandedToggle={() => {}}
+                        showTerminalButton
+                        terminalDisabled={false}
+                        terminalLabel="Terminal"
+                        terminalActive={false}
+                        onTerminal={() => {}}
+                        showAbortButton
+                        abortDisabled
+                        isAborting={false}
+                        onAbort={() => {}}
+                        showSwitchButton={false}
+                        switchDisabled
+                        isSwitching={false}
+                        onSwitch={() => {}}
+                        voiceEnabled
+                        voiceStatus="disconnected"
+                        onVoiceToggle={() => {}}
+                        onVoiceMicToggle={() => {}}
+                        onSend={() => {}}
+                        onSchedule={() => {}}
+                        pendingSchedule={null}
+                        onScratchlistToggle={() => {}}
+                        scratchlistMode={false}
+                        scratchlistCount={0}
+                    />
+                </div>
+            </RuntimeProviders>,
+        )
+
+        expect(within(screen.getByTestId('composer-toolbar-items')).getAllByRole('button').map((b) => b.getAttribute('aria-label'))).toEqual([
+            'Attach file',
+            'More tools',
+        ])
+    })
+
+    it('opens the schedule picker from More tools when schedule is hidden in the toolbar', () => {
+        const onSchedule = vi.fn()
+        renderToolbar({ onSchedule })
+
+        fireEvent.click(screen.getByTestId('composer-more-tools-button'))
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Schedule send' }))
+
+        const dialog = screen.getByRole('dialog', { name: 'Schedule send' })
+        fireEvent.click(within(dialog).getByRole('button', { name: '+5m' }))
+        expect(onSchedule).toHaveBeenCalledWith({ type: 'preset', preset: '+5m' })
+    })
+
+    it('keeps toolbar actions non-shrinking inside a horizontal scroll area when customized', () => {
+        localStorage.setItem('hapi-composer-toolbar-layout', JSON.stringify({
+            mode: 'left',
+            left: ['attachment', 'settings', 'expand', 'terminal', 'switch', 'voiceMic', 'scratchlist', 'schedule', 'abort'],
+            right: [],
+            hidden: [],
+        }))
+        renderToolbar({
+            canSend: true,
+            abortDisabled: false,
+            showSwitchButton: true,
+            switchDisabled: false,
+            dictationEnabled: true,
+        })
 
         const toolbar = screen.getByTestId('composer-toolbar-items')
         expect(toolbar.className).toContain('overflow-x-auto')

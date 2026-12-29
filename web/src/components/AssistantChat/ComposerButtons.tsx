@@ -4,17 +4,73 @@ import { useTranslation } from '@/lib/use-translation'
 import { ScheduleIcon } from '@/components/icons'
 import { ScheduleTimePicker } from './ScheduleTimePicker'
 import type { PendingSchedule } from './ScheduleTimePicker'
-import { useFue } from '@/lib/use-fue'
-import { FueCallout, FueDot } from '@/components/Fue'
-import { Children, isValidElement, useRef, useState, type ReactElement, type ReactNode, type Ref } from 'react'
+import {
+    Children,
+    isValidElement,
+    useCallback,
+    useEffect,
+    useId,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState,
+    type ReactElement,
+    type ReactNode,
+    type Ref,
+} from 'react'
 import { useComposerToolbarLayout, type ComposerToolbarItemId, type ComposerToolbarLayout } from '@/hooks/useComposerToolbarLayout'
 import type { ComposerSendIntent } from '@/lib/messageDelivery'
+
+const CONTEXTUAL_EMERGE_ORDER: readonly ComposerToolbarItemId[] = [
+    'terminal',
+    'scratchlist',
+    'schedule',
+    'switch',
+    'voiceMic',
+    'abort',
+]
+
+function resolveAdaptiveComposerLayout(
+    layout: ComposerToolbarLayout,
+    emerged: ReadonlySet<ComposerToolbarItemId>,
+): ComposerToolbarLayout {
+    const extra = CONTEXTUAL_EMERGE_ORDER.filter(
+        (item) => layout.hidden.includes(item) && emerged.has(item),
+    )
+    if (extra.length === 0) return layout
+    const extraSet = new Set(extra)
+    return {
+        ...layout,
+        left: [...layout.left, ...extra],
+        hidden: layout.hidden.filter((item) => !extraSet.has(item)),
+    }
+}
+
+function MoreToolsIcon() {
+    return (
+        <svg
+            xmlns="http://www.w3.org/2000/svg"
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+        >
+            <circle cx="5" cy="12" r="1.75" />
+            <circle cx="12" cy="12" r="1.75" />
+            <circle cx="19" cy="12" r="1.75" />
+        </svg>
+    )
+}
 
 function ToolbarItemSlot(props: { item: ComposerToolbarItemId; children: ReactNode }) {
     return <>{props.children}</>
 }
 
-function OrderedToolbarItems(props: { layout: ComposerToolbarLayout; children: ReactNode }) {
+function OrderedToolbarItems(props: {
+    layout: ComposerToolbarLayout
+    trailingLeft?: ReactNode
+    children: ReactNode
+}) {
     const slots = Children.toArray(props.children).filter(
         (child): child is ReactElement<{ item: ComposerToolbarItemId; children: ReactNode }> => isValidElement(child),
     )
@@ -26,9 +82,21 @@ function OrderedToolbarItems(props: { layout: ComposerToolbarLayout; children: R
     })
 
     if (props.layout.mode === 'split') {
-        return <>{renderItems(props.layout.left)}<span className="flex-1" aria-hidden="true" />{renderItems(props.layout.right)}</>
+        return (
+            <>
+                {renderItems(props.layout.left)}
+                {props.trailingLeft}
+                <span className="flex-1" aria-hidden="true" />
+                {renderItems(props.layout.right)}
+            </>
+        )
     }
-    return <>{renderItems([...props.layout.left, ...props.layout.right])}</>
+    return (
+        <>
+            {renderItems([...props.layout.left, ...props.layout.right])}
+            {props.trailingLeft}
+        </>
+    )
 }
 
 export function getComposerToolbarJustifyContent(
@@ -354,15 +422,8 @@ export function ComposerSendButtonPreview() {
 }
 
 /**
- * ScratchlistToggleButton — composer affordance for toggling scratchlist mode,
- * wrapped in the generic FUE (First-User Experience) primitive so a new
- * operator sees a pulsing dot + a one-time explainer popover the first time
- * they encounter the feature; once they engage with it, the dot disappears
- * for good and the entry counter takes over.
- *
- * The FUE wiring here is the canonical example for future features: the
- * pattern is "wrap the affordance in useFue + FueDot, conditionally render
- * FueCallout while engaging". See web/src/lib/use-fue.ts for the contract.
+ * ScratchlistToggleButton — composer affordance for toggling scratchlist mode.
+ * Displays an entry counter badge only when entries exist (>0).
  */
 function ScratchlistToggleButton(props: {
     scratchlistMode: boolean
@@ -371,61 +432,32 @@ function ScratchlistToggleButton(props: {
     controlsDisabled?: boolean
 }) {
     const { t } = useTranslation()
-    const fue = useFue('scratchlist-toggle')
-    const buttonRef = useRef<HTMLButtonElement>(null)
-
-    const showFueDot = fue.status !== 'acknowledged'
-    // Counter and FUE dot are mutually exclusive (see FueDot doc comment).
-    // Onboarding signal beats inventory signal: the user can't read the
-    // counter as "you have N items" until they understand the feature.
-    const showCounter = !showFueDot && props.scratchlistCount > 0
+    const showCounter = props.scratchlistCount > 0
 
     return (
-        <>
-            <button
-                ref={buttonRef}
-                type="button"
-                aria-label={t('scratchlist.toggleAriaLabel')}
-                title={t('scratchlist.toggleTooltip')}
-                aria-pressed={props.scratchlistMode ? true : false}
-                disabled={props.controlsDisabled}
-                onClick={() => {
-                    fue.engage()
-                    props.onScratchlistToggle()
-                }}
-                className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
-                    props.scratchlistMode
-                        ? 'bg-[var(--app-accent)] text-white hover:bg-[var(--app-accent-strong)]'
-                        : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
-                }`}
-            >
-                <ScratchlistToggleIcon />
-                {showFueDot ? (
-                    <FueDot
-                        pulsing={fue.status === 'unseen'}
-                        ariaLabel={t('fue.newFeatureDot')}
-                    />
-                ) : null}
-                {showCounter ? (
-                    <span
-                        aria-hidden="true"
-                        className="absolute -top-0.5 -right-0.5 min-w-[12px] h-3 px-[3px] flex items-center justify-center rounded-full bg-[var(--app-accent)] text-white text-[9px] font-semibold leading-none tabular-nums"
-                    >
-                        {props.scratchlistCount > 99 ? '99+' : props.scratchlistCount}
-                    </span>
-                ) : null}
-            </button>
-            {fue.status === 'engaging' ? (
-                <FueCallout
-                    title={t('scratchlist.fueTitle')}
-                    body={t('scratchlist.fueBody')}
-                    onDismiss={fue.dismiss}
-                    dismissLabel={t('fue.gotIt')}
-                    closeAriaLabel={t('fue.closeAriaLabel')}
-                    anchorRef={buttonRef}
-                />
+        <button
+            type="button"
+            aria-label={t('scratchlist.toggleAriaLabel')}
+            title={t('scratchlist.toggleTooltip')}
+            aria-pressed={props.scratchlistMode ? true : false}
+            disabled={props.controlsDisabled}
+            onClick={props.onScratchlistToggle}
+            className={`relative flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                props.scratchlistMode
+                    ? 'bg-[var(--app-accent)] text-white hover:bg-[var(--app-accent-strong)]'
+                    : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+            }`}
+        >
+            <ScratchlistToggleIcon />
+            {showCounter ? (
+                <span
+                    aria-hidden="true"
+                    className="absolute -top-0.5 -right-0.5 min-w-[12px] h-3 px-[3px] flex items-center justify-center rounded-full bg-[var(--app-accent)] text-white text-[9px] font-semibold leading-none tabular-nums"
+                >
+                    {props.scratchlistCount > 99 ? '99+' : props.scratchlistCount}
+                </span>
             ) : null}
-        </>
+        </button>
     )
 }
 
@@ -638,22 +670,282 @@ export function ComposerButtons(props: {
 }) {
     const { t } = useTranslation()
     const { layout } = useComposerToolbarLayout()
-    // The gear is the only way to change model, effort and permission mode, so
-    // it stays visible even when a persisted layout hides it.
-    const effectiveLayout: ComposerToolbarLayout = layout.hidden.includes('settings')
-        ? {
-            ...layout,
-            hidden: layout.hidden.filter((item) => item !== 'settings'),
-            left: [...layout.left, 'settings'],
-        }
-        : layout
     const isVoiceConnected = props.voiceStatus === 'connected'
     const [showSchedulePicker, setShowSchedulePicker] = useState(false)
+    const [moreToolsOpen, setMoreToolsOpen] = useState(false)
+    const [moreToolsPosition, setMoreToolsPosition] = useState<{ top: number; left: number } | null>(null)
     const scheduleButtonRef = useRef<HTMLButtonElement>(null)
+    const moreToolsButtonRef = useRef<HTMLButtonElement>(null)
+    const moreToolsMenuRef = useRef<HTMLDivElement>(null)
+    const activeScheduleAnchorRef = useRef<HTMLButtonElement | null>(null)
+    const moreToolsMenuId = useId()
 
     const hasSchedule = props.pendingSchedule != null
     const hasAttachments = props.hasAttachments ?? false
+    const scratchlistCount = props.scratchlistCount ?? 0
+
+    const emergedItems = useMemo(() => {
+        const next = new Set<ComposerToolbarItemId>()
+        if (props.showAbortButton && (!props.abortDisabled || props.isAborting)) {
+            next.add('abort')
+        }
+        if (props.showSwitchButton && !props.switchDisabled) {
+            next.add('switch')
+        }
+        if (isVoiceConnected && Boolean(props.onVoiceMicToggle)) {
+            next.add('voiceMic')
+        }
+        if (Boolean(props.onScratchlistToggle) && (Boolean(props.scratchlistMode) || scratchlistCount > 0)) {
+            next.add('scratchlist')
+        }
+        if (Boolean(props.onSchedule) && hasSchedule) {
+            next.add('schedule')
+        }
+        if (props.showTerminalButton && Boolean(props.terminalActive)) {
+            next.add('terminal')
+        }
+        return next
+    }, [
+        props.showAbortButton,
+        props.abortDisabled,
+        props.isAborting,
+        props.showSwitchButton,
+        props.switchDisabled,
+        isVoiceConnected,
+        props.onVoiceMicToggle,
+        props.onScratchlistToggle,
+        props.scratchlistMode,
+        scratchlistCount,
+        props.onSchedule,
+        hasSchedule,
+        props.showTerminalButton,
+        props.terminalActive,
+    ])
+
+    const effectiveLayout = useMemo(
+        () => resolveAdaptiveComposerLayout(layout, emergedItems),
+        [layout, emergedItems],
+    )
+    const visibleItems = useMemo(
+        () => new Set<ComposerToolbarItemId>([...effectiveLayout.left, ...effectiveLayout.right]),
+        [effectiveLayout],
+    )
+
+    const overflowMenuItems = useMemo(() => {
+        const items: Array<{
+            id: ComposerToolbarItemId
+            label: string
+            icon: ReactNode
+            disabled: boolean
+            onSelect: () => void
+        }> = []
+
+        if (!visibleItems.has('settings') && props.showSettingsButton) {
+            items.push({
+                id: 'settings',
+                label: t('composer.tools.settings'),
+                icon: <SettingsIcon />,
+                disabled: Boolean(props.settingsDisabled ?? props.controlsDisabled),
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    props.onSettingsToggle()
+                },
+            })
+        }
+
+        if (!visibleItems.has('expand')) {
+            items.push({
+                id: 'expand',
+                label: props.expanded ? t('composer.collapse') : t('composer.expand'),
+                icon: <ComposerExpandIcon expanded={props.expanded} />,
+                disabled: false,
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    props.onExpandedToggle()
+                },
+            })
+        }
+
+        if (!visibleItems.has('terminal') && props.showTerminalButton) {
+            items.push({
+                id: 'terminal',
+                label: props.terminalLabel,
+                icon: <TerminalIcon />,
+                disabled: props.terminalDisabled,
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    props.onTerminal()
+                },
+            })
+        }
+
+        if (!visibleItems.has('scratchlist') && props.onScratchlistToggle) {
+            items.push({
+                id: 'scratchlist',
+                label: t('scratchlist.title'),
+                icon: <ScratchlistToggleIcon />,
+                disabled: props.controlsDisabled,
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    props.onScratchlistToggle?.()
+                },
+            })
+        }
+
+        if (!visibleItems.has('schedule') && props.onSchedule) {
+            items.push({
+                id: 'schedule',
+                label: t('composer.scheduleSend'),
+                icon: <ScheduleIcon className="h-[18px] w-[18px]" />,
+                disabled: props.controlsDisabled || hasAttachments,
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    if (hasSchedule && props.onClearSchedule) {
+                        props.onClearSchedule()
+                    } else {
+                        activeScheduleAnchorRef.current = moreToolsButtonRef.current
+                        setShowSchedulePicker(true)
+                    }
+                },
+            })
+        }
+
+        if (!visibleItems.has('switch') && props.showSwitchButton) {
+            items.push({
+                id: 'switch',
+                label: t('composer.switchRemote'),
+                icon: <SwitchToRemoteIcon />,
+                disabled: props.switchDisabled,
+                onSelect: () => {
+                    setMoreToolsOpen(false)
+                    props.onSwitch()
+                },
+            })
+        }
+
+        return items
+    }, [
+        visibleItems,
+        props.showSettingsButton,
+        props.settingsDisabled,
+        props.controlsDisabled,
+        props.onSettingsToggle,
+        props.expanded,
+        props.onExpandedToggle,
+        props.showTerminalButton,
+        props.terminalLabel,
+        props.terminalDisabled,
+        props.onTerminal,
+        props.onScratchlistToggle,
+        props.onSchedule,
+        hasAttachments,
+        hasSchedule,
+        props.onClearSchedule,
+        props.showSwitchButton,
+        props.switchDisabled,
+        props.onSwitch,
+        t,
+    ])
+
+    const showAttachmentInMoreTools = !visibleItems.has('attachment') && !props.hideAttachment
+    const hasMoreTools = overflowMenuItems.length > 0 || showAttachmentInMoreTools
+
+    useEffect(() => {
+        if (!hasMoreTools && moreToolsOpen) {
+            setMoreToolsOpen(false)
+        }
+    }, [hasMoreTools, moreToolsOpen])
+
+    const updateMoreToolsPosition = useCallback(() => {
+        const buttonEl = moreToolsButtonRef.current
+        const menuEl = moreToolsMenuRef.current
+        if (!buttonEl || !menuEl) return
+        const anchorRect = buttonEl.getBoundingClientRect()
+        const menuRect = menuEl.getBoundingClientRect()
+        const viewportWidth = window.innerWidth
+        const viewportHeight = window.innerHeight
+        const padding = 8
+        const gap = 8
+        const menuWidth = menuRect.width || 220
+        const menuHeight = menuRect.height || 180
+
+        const spaceAbove = anchorRect.top - gap - padding
+        const spaceBelow = viewportHeight - anchorRect.bottom - gap - padding
+        const openAbove = spaceAbove >= menuHeight || spaceAbove >= spaceBelow
+        const rawTop = openAbove
+            ? anchorRect.top - menuHeight - gap
+            : anchorRect.bottom + gap
+        const top = Math.min(Math.max(rawTop, padding), Math.max(padding, viewportHeight - menuHeight - padding))
+        const left = Math.min(Math.max(anchorRect.left, padding), Math.max(padding, viewportWidth - menuWidth - padding))
+        setMoreToolsPosition({ top, left })
+    }, [])
+
+    useLayoutEffect(() => {
+        if (!moreToolsOpen) {
+            setMoreToolsPosition(null)
+            return
+        }
+        updateMoreToolsPosition()
+    }, [moreToolsOpen, overflowMenuItems.length, showAttachmentInMoreTools, updateMoreToolsPosition])
+
+    useEffect(() => {
+        if (!moreToolsOpen) return
+
+        const handlePointerDown = (event: PointerEvent) => {
+            const target = event.target as Node
+            if (moreToolsMenuRef.current?.contains(target)) return
+            if (moreToolsButtonRef.current?.contains(target)) return
+            setMoreToolsOpen(false)
+        }
+
+        const handleKeyDown = (event: KeyboardEvent) => {
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            setMoreToolsOpen(false)
+        }
+
+        document.addEventListener('pointerdown', handlePointerDown, true)
+        document.addEventListener('keydown', handleKeyDown, true)
+        window.addEventListener('resize', updateMoreToolsPosition)
+        window.addEventListener('scroll', updateMoreToolsPosition, true)
+        return () => {
+            document.removeEventListener('pointerdown', handlePointerDown, true)
+            document.removeEventListener('keydown', handleKeyDown, true)
+            window.removeEventListener('resize', updateMoreToolsPosition)
+            window.removeEventListener('scroll', updateMoreToolsPosition, true)
+        }
+    }, [moreToolsOpen, updateMoreToolsPosition])
+
     const toolbarJustifyContent = getComposerToolbarJustifyContent(layout.mode)
+
+    const moreToolsButton = hasMoreTools ? (
+        <div className="shrink-0">
+            <button
+                ref={moreToolsButtonRef}
+                type="button"
+                data-testid="composer-more-tools-button"
+                aria-label={t('composer.moreTools')}
+                title={t('composer.moreTools')}
+                aria-haspopup="menu"
+                aria-expanded={moreToolsOpen}
+                aria-controls={moreToolsOpen ? moreToolsMenuId : undefined}
+                onClick={() => {
+                    if (showSchedulePicker) setShowSchedulePicker(false)
+                    setMoreToolsOpen((open) => !open)
+                }}
+                className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors ${
+                    moreToolsOpen
+                        ? 'bg-[var(--app-secondary-bg)] text-[var(--app-fg)]'
+                        : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-subtle-bg)] hover:text-[var(--app-fg)]'
+                }`}
+            >
+                <MoreToolsIcon />
+            </button>
+        </div>
+    ) : null
+
+    const abortActive = !props.abortDisabled || props.isAborting
 
     return (
         <div className="flex shrink-0 items-center gap-1 px-2 pb-2">
@@ -662,7 +954,7 @@ export function ComposerButtons(props: {
                 className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
                 style={{ justifyContent: toolbarJustifyContent }}
             >
-                <OrderedToolbarItems layout={effectiveLayout}>
+                <OrderedToolbarItems layout={effectiveLayout} trailingLeft={moreToolsButton}>
                 {props.hideAttachment ? null : <ToolbarItemSlot item="attachment">
                 <ComposerPrimitive.AddAttachment
                     aria-label={t('composer.attach')}
@@ -724,7 +1016,11 @@ export function ComposerButtons(props: {
                         aria-label={t('composer.abort')}
                         title={t('composer.abort')}
                         disabled={props.abortDisabled}
-                        className="flex h-8 w-8 items-center justify-center rounded-full text-[var(--app-fg)]/60 transition-colors hover:bg-[var(--app-subtle-bg)] hover:text-red-500 disabled:cursor-not-allowed disabled:opacity-50"
+                        className={`flex h-8 w-8 items-center justify-center rounded-full transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                            abortActive
+                                ? 'bg-[var(--app-accent-soft)] text-[var(--app-accent)] hover:bg-[var(--app-accent)] hover:text-white'
+                                : 'text-[var(--app-fg)]/60 hover:bg-[var(--app-subtle-bg)] hover:text-red-500'
+                        }`}
                         onClick={props.onAbort}
                     >
                         <AbortIcon spinning={props.isAborting} />
@@ -765,23 +1061,12 @@ export function ComposerButtons(props: {
                 ) : null}
                 </ToolbarItemSlot>
 
-                {/*
-                 * Scratchlist toggle - prototype of the composer-controlled
-                 * drawer (replaces the always-visible orange band). Counter
-                 * shown only when entries exist (>0); empty-state shows just
-                 * the icon to avoid the "you have 0 things" guilt UI.
-                 *
-                 * Clicking enters scratchlist mode: the send button repaints
-                 * red and SessionChat's wrapped onSend routes the next
-                 * submission to addScratchlistEntry() instead of the chat.
-                 * Mode is sticky - operator clicks the icon again to exit.
-                 */}
                 <ToolbarItemSlot item="scratchlist">
                 {props.onScratchlistToggle ? (
                     <div>
                         <ScratchlistToggleButton
                             scratchlistMode={props.scratchlistMode ?? false}
-                            scratchlistCount={props.scratchlistCount ?? 0}
+                            scratchlistCount={scratchlistCount}
                             onScratchlistToggle={props.onScratchlistToggle}
                             controlsDisabled={props.controlsDisabled}
                         />
@@ -803,6 +1088,7 @@ export function ComposerButtons(props: {
                                 if (hasSchedule && props.onClearSchedule) {
                                     props.onClearSchedule()
                                 } else {
+                                    activeScheduleAnchorRef.current = scheduleButtonRef.current
                                     setShowSchedulePicker((v) => !v)
                                 }
                             }}
@@ -814,22 +1100,68 @@ export function ComposerButtons(props: {
                         >
                             <ScheduleIcon className="h-[18px] w-[18px]" />
                         </button>
-                        {showSchedulePicker && (
-                            <ScheduleTimePicker
-                                anchorRef={scheduleButtonRef}
-                                onSchedule={(pending) => {
-                                    props.onSchedule!(pending)
-                                    setShowSchedulePicker(false)
-                                }}
-                                onClose={() => setShowSchedulePicker(false)}
-                                pendingSchedule={props.pendingSchedule}
-                            />
-                        )}
                     </div>
                 ) : null}
                 </ToolbarItemSlot>
                 </OrderedToolbarItems>
             </div>
+
+            {moreToolsOpen && hasMoreTools ? (
+                <div
+                    ref={moreToolsMenuRef}
+                    id={moreToolsMenuId}
+                    role="menu"
+                    aria-label={t('composer.moreTools')}
+                    data-testid="composer-more-tools-menu"
+                    style={
+                        moreToolsPosition
+                            ? { top: moreToolsPosition.top, left: moreToolsPosition.left }
+                            : { top: 0, left: 0, visibility: 'hidden' }
+                    }
+                    className="fixed z-50 box-border flex max-h-[calc(100vh-16px)] w-max min-w-[11rem] max-w-[calc(100vw-16px)] flex-col overflow-y-auto border border-[var(--app-rule)] bg-[var(--app-bg)] text-[var(--app-fg)] shadow-lg animate-menu-pop"
+                >
+                    {showAttachmentInMoreTools ? (
+                        <ComposerPrimitive.AddAttachment
+                            role="menuitem"
+                            disabled={props.controlsDisabled || hasSchedule}
+                            onClick={() => setMoreToolsOpen(false)}
+                            className="pw-row-fill flex w-full items-center gap-3 border-t border-[var(--app-border)] px-3 py-2.5 text-left text-[14px] first:border-t-0 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            <span className="shrink-0 text-[var(--app-hint)]" aria-hidden="true">
+                                <AttachmentIcon />
+                            </span>
+                            <span>{t('composer.attach')}</span>
+                        </ComposerPrimitive.AddAttachment>
+                    ) : null}
+                    {overflowMenuItems.map((item) => (
+                        <button
+                            key={item.id}
+                            type="button"
+                            role="menuitem"
+                            disabled={item.disabled}
+                            onClick={item.onSelect}
+                            className="pw-row-fill flex w-full items-center gap-3 border-t border-[var(--app-border)] px-3 py-2.5 text-left text-[14px] first:border-t-0 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                            <span className="shrink-0 text-[var(--app-hint)]" aria-hidden="true">
+                                {item.icon}
+                            </span>
+                            <span>{item.label}</span>
+                        </button>
+                    ))}
+                </div>
+            ) : null}
+
+            {showSchedulePicker && props.onSchedule ? (
+                <ScheduleTimePicker
+                    anchorRef={activeScheduleAnchorRef}
+                    onSchedule={(pending) => {
+                        props.onSchedule!(pending)
+                        setShowSchedulePicker(false)
+                    }}
+                    onClose={() => setShowSchedulePicker(false)}
+                    pendingSchedule={props.pendingSchedule}
+                />
+            ) : null}
 
             <DictationButton
                 enabled={props.dictationEnabled ?? false}

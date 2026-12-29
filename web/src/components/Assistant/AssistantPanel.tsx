@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { useNavigate } from '@tanstack/react-router'
 import { ASSISTANT_AGENTS, getFlavorLabel, type AssistantAgent, type TaskSummary, type WeixinBindingSummary } from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
-import { FueCallout, FueDot } from '@/components/Fue'
 import { StatusDot, taskColumnTone } from '@/components/Tasks/StatusDot'
 import { CloseIcon } from '@/components/icons'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
@@ -19,7 +18,6 @@ import {
 } from '@/hooks/queries/useAssistant'
 import { useWeixinBinding } from '@/hooks/queries/useWeixin'
 import { useTasks } from '@/hooks/queries/useTasks'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 import { assistantRepoKey, isAssistantMemoryInContext } from '@hapi/protocol'
 import { AssistantChat } from './AssistantChat'
@@ -159,8 +157,6 @@ function PanelHeader(props: {
     weixin?: { binding: WeixinBindingSummary | null; onOpen: () => void }
 }) {
     const { t } = useTranslation()
-    const weixinFue = useFue('weixin-assistant-channel')
-    const weixinBtnRef = useRef<HTMLButtonElement>(null)
     const tabClass = (active: boolean) =>
         `relative -mb-px flex items-baseline gap-1 border-b-2 py-2 text-[13px] font-semibold transition-colors duration-300 ${active ? 'border-[var(--app-fg)] text-[var(--app-fg)]' : 'border-transparent text-[var(--app-hint)] hover:text-[var(--app-fg)]'}`
     const count = (value: number) => value > 0
@@ -170,50 +166,30 @@ function PanelHeader(props: {
     const weixinNeedsAttention = Boolean(
         weixinBinding && (weixinBinding.status !== 'active' || weixinBinding.windowState !== 'active')
     )
-    const showWeixinFueDot = Boolean(props.weixin && !weixinBinding && weixinFue.status !== 'acknowledged')
     return (
         <div className="border-b border-[var(--app-rule)] px-4">
             <div className="flex items-center gap-2 pt-3">
                 <span id={props.titleId} className="min-w-0 flex-1 truncate text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{t('assistant.title')}</span>
                 {props.weixin ? (
-                    <>
-                        <button
-                            ref={weixinBtnRef}
-                            type="button"
-                            onClick={() => {
-                                weixinFue.engage()
-                                props.weixin?.onOpen()
-                            }}
-                            title={t('weixin.entry.hint')}
-                            aria-label={t('weixin.entry.hint')}
-                            className="pw-ghost-sweep relative inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--app-rule)] px-2.5 py-0.5 text-xs font-semibold text-[var(--app-fg)]"
-                        >
-                            {!showWeixinFueDot ? (
-                                <span
-                                    aria-hidden="true"
-                                    className={`h-1.5 w-1.5 rounded-full ${
-                                        weixinNeedsAttention
-                                            ? 'bg-[var(--app-accent)]'
-                                            : weixinBinding
-                                                ? 'bg-[var(--app-fg)]'
-                                                : 'bg-[var(--p-grey-3)]'
-                                    }`}
-                                />
-                            ) : null}
-                            <span>{weixinBinding ? t('weixin.entry.connected') : t('weixin.entry.connect')}</span>
-                            {showWeixinFueDot ? <FueDot pulsing={weixinFue.status === 'unseen'} /> : null}
-                        </button>
-                        {weixinFue.status === 'engaging' ? (
-                            <FueCallout
-                                title={t('weixin.fue.title')}
-                                body={t('weixin.fue.body')}
-                                onDismiss={weixinFue.dismiss}
-                                dismissLabel={t('fue.gotIt')}
-                                closeAriaLabel={t('fue.closeAriaLabel')}
-                                anchorRef={weixinBtnRef}
-                            />
-                        ) : null}
-                    </>
+                    <button
+                        type="button"
+                        onClick={() => props.weixin?.onOpen()}
+                        title={t('weixin.entry.hint')}
+                        aria-label={t('weixin.entry.hint')}
+                        className="pw-ghost-sweep relative inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--app-rule)] px-2.5 py-0.5 text-xs font-semibold text-[var(--app-fg)]"
+                    >
+                        <span
+                            aria-hidden="true"
+                            className={`h-1.5 w-1.5 rounded-full ${
+                                weixinNeedsAttention
+                                    ? 'bg-[var(--app-accent)]'
+                                    : weixinBinding
+                                        ? 'bg-[var(--app-fg)]'
+                                        : 'bg-[var(--p-grey-3)]'
+                            }`}
+                        />
+                        <span>{weixinBinding ? t('weixin.entry.connected') : t('weixin.entry.connect')}</span>
+                    </button>
                 ) : null}
                 {props.agent ? (
                     <select

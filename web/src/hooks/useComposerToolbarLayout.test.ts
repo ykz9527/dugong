@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
+    COMPOSER_TOOLBAR_ITEM_IDS,
     DEFAULT_COMPOSER_TOOLBAR_LAYOUT,
     moveComposerToolbarItem,
     moveComposerToolbarItemInSingleLayout,
@@ -7,19 +8,19 @@ import {
 } from './useComposerToolbarLayout'
 
 describe('DEFAULT_COMPOSER_TOOLBAR_LAYOUT', () => {
-    it('keeps abort last in the default order', () => {
-        expect(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.left).toEqual([
-            'attachment',
+    it('keeps only attachment visible by default and folds advanced tools into hidden', () => {
+        expect(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.left).toEqual(['attachment'])
+        expect(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.right).toEqual([])
+        expect(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.hidden).toEqual([
             'settings',
             'expand',
             'terminal',
-            'switch',
-            'voiceMic',
             'scratchlist',
             'schedule',
+            'switch',
+            'voiceMic',
             'abort',
         ])
-        expect(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.hidden).toEqual([])
     })
 })
 
@@ -40,7 +41,7 @@ describe('normalizeComposerToolbarLayout', () => {
         expect(result.mode).toBe('split')
         expect(result.left.slice(0, 2)).toEqual(['settings', 'attachment'])
         expect(result.right).toEqual(['abort', 'schedule'])
-        expect([...result.left, ...result.right, ...result.hidden]).toHaveLength(DEFAULT_COMPOSER_TOOLBAR_LAYOUT.left.length)
+        expect([...result.left, ...result.right, ...result.hidden]).toHaveLength(COMPOSER_TOOLBAR_ITEM_IDS.length)
     })
 
     it('preserves hidden tools and keeps newly introduced tools visible', () => {
@@ -57,13 +58,13 @@ describe('normalizeComposerToolbarLayout', () => {
     })
 
     it('moves tools between visible and hidden groups without duplication', () => {
-        const hidden = moveComposerToolbarItem(DEFAULT_COMPOSER_TOOLBAR_LAYOUT, 'terminal', 'hidden', 0)
-        expect(hidden.hidden).toEqual(['terminal'])
-        expect(hidden.left).not.toContain('terminal')
-
-        const visible = moveComposerToolbarItem(hidden, 'terminal', 'right', 0)
-        expect(visible.hidden).toEqual([])
+        const visible = moveComposerToolbarItem(DEFAULT_COMPOSER_TOOLBAR_LAYOUT, 'terminal', 'right', 0)
+        expect(visible.hidden).not.toContain('terminal')
         expect(visible.right).toEqual(['terminal'])
+
+        const hiddenAgain = moveComposerToolbarItem(visible, 'terminal', 'hidden', 0)
+        expect(hiddenAgain.hidden[0]).toBe('terminal')
+        expect(hiddenAgain.right).toEqual([])
     })
 
     it('reorders across a hidden split boundary in single-column modes', () => {

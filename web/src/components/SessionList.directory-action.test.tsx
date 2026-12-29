@@ -347,6 +347,7 @@ describe('SessionList action menu parity', () => {
         )
 
         fireEvent.contextMenu(screen.getByRole('button', { name: new RegExp(active ? 'Running session' : 'Closed session') }))
+        fireEvent.click(screen.getByTestId('session-menu-more-tools'))
         fireEvent.click(screen.getByRole('menuitem', { name: 'Export conversation' }))
 
         expect(screen.getByRole('dialog')).toBeInTheDocument()

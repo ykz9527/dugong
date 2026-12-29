@@ -136,7 +136,13 @@ function renderComposer(agentFlavor: string, overrides: Partial<Parameters<typeo
     )
 }
 
-const gear = () => screen.getByRole('button', { name: 'Settings' })
+const moreToolsButton = () => screen.getByTestId('composer-more-tools-button')
+const openSettingsFromMenu = () => {
+    fireEvent.click(moreToolsButton())
+    const item = screen.getByRole('menuitem', { name: 'Model & permissions' })
+    fireEvent.pointerDown(item)
+    fireEvent.click(item)
+}
 const choice = (name: string) => screen.getByRole('button', { name })
 const isSelected = (name: string) => choice(name).getAttribute('aria-pressed') === 'true'
 
@@ -150,19 +156,23 @@ describe('HappyComposer session settings sheet', () => {
         runtime.sentIntents = []
     })
 
-    it.each([false, true])('offers only the gear in the toolbar (narrow=%s)', (narrow) => {
+    it.each([false, true])('folds settings into More tools by default without standalone gear or FUE callout (narrow=%s)', (narrow) => {
         runtime.narrowViewport = narrow
         renderComposer('claude')
-        expect(gear()).toBeTruthy()
-        // No separate model / effort / permission buttons next to the gear.
+        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+        expect(moreToolsButton()).toBeTruthy()
+        // No separate model / effort / permission buttons next to the composer.
         expect(screen.queryByRole('button', { name: 'Sonnet 4' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'High' })).toBeNull()
         expect(screen.queryByRole('button', { name: /Permissions/ })).toBeNull()
+        // No disruptive rich-composer FUE dot or callout on mount.
+        expect(screen.queryByLabelText('New feature')).toBeNull()
+        expect(screen.queryByText('Got it')).toBeNull()
     })
 
     it('shows model, effort and permission together, in that order', () => {
         renderComposer('claude')
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         const model = screen.getByText('Model')
         const effort = screen.getByText('Effort')
         const permission = screen.getByText('Permission Mode')
@@ -177,7 +187,7 @@ describe('HappyComposer session settings sheet', () => {
         [null, null]
     ])('notes the resolved model beside the model title only when reported (%s)', (resolvedModel, note) => {
         renderComposer('claude', { resolvedModel })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         const group = screen.getByRole('group', { name: 'Model' })
         if (note) expect(within(group).getByText(note)).toBeTruthy()
         else expect(within(group).queryByText(/^Now:/)).toBeNull()
@@ -193,7 +203,7 @@ describe('HappyComposer session settings sheet', () => {
 
         it('offers what Claude Code on the machine lists, under its names', () => {
             renderComposer('claude', { model: null, availableModelOptions: undefined, claudeModels })
-            fireEvent.click(gear())
+            openSettingsFromMenu()
             const group = screen.getByRole('group', { name: 'Model' })
             expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
                 'Default · Opus 5.5', 'Opus 5.5', 'Opus 5.5 1M', 'Sonnet 5.5', 'Sonnet 5.5 1M', 'Haiku 5.5'
@@ -203,7 +213,7 @@ describe('HappyComposer session settings sheet', () => {
         it('greys out a current model the machine lacks and says what runs instead', () => {
             const onModelChange = vi.fn()
             renderComposer('claude', { model: 'fable', availableModelOptions: undefined, claudeModels, onModelChange })
-            fireEvent.click(gear())
+            openSettingsFromMenu()
             const group = screen.getByRole('group', { name: 'Model' })
             const fable = within(group).getByRole('button', { name: 'Fable' }) as HTMLButtonElement
             expect(fable.disabled).toBe(true)
@@ -216,11 +226,11 @@ describe('HappyComposer session settings sheet', () => {
 
         it('notes the reported model only when it is not what the choice names', () => {
             renderComposer('claude', { model: 'fable', availableModelOptions: undefined, claudeModels, resolvedModel: 'claude-opus-5-5' })
-            fireEvent.click(gear())
+            openSettingsFromMenu()
             expect(within(screen.getByRole('group', { name: 'Model' })).getByText('Now: claude-opus-5-5')).toBeTruthy()
             cleanup()
             renderComposer('claude', { model: 'opus', availableModelOptions: undefined, claudeModels, resolvedModel: 'claude-opus-5-5' })
-            fireEvent.click(gear())
+            openSettingsFromMenu()
             expect(within(screen.getByRole('group', { name: 'Model' })).queryByText(/^Now:/)).toBeNull()
         })
     })
@@ -237,7 +247,7 @@ describe('HappyComposer session settings sheet', () => {
                 { value: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
             ],
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         const group = screen.getByRole('group', { name: 'Model' })
         expect(within(group).getAllByRole('button').map((button) => button.textContent)).toEqual([
             'Gemini 4 Carbon (Medium)', 'Gemini 4 Carbon (High)', 'Gemini 4 Hydrogen (High)',
@@ -257,7 +267,7 @@ describe('HappyComposer session settings sheet', () => {
             onModelChange,
             availableModelOptions: [{ value: 'gemini-4-carbon-high', label: 'Gemini 4 Carbon (High)' }, { value: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' }],
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         expect(screen.getByText('Session stopped. Send a message to resume it, then switch.')).toBeTruthy()
         expect((choice('Gemini 4 Neon (High)') as HTMLButtonElement).disabled).toBe(true)
         fireEvent.click(choice('Gemini 4 Neon (High)'))
@@ -269,7 +279,7 @@ describe('HappyComposer session settings sheet', () => {
         const onEffortChange = vi.fn()
         const onPermissionModeChange = vi.fn()
         renderComposer('claude', { onModelChange, onEffortChange, onPermissionModeChange })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         fireEvent.click(within(screen.getByRole('group', { name: 'Model' })).getByRole('button', { name: 'Default' }))
         fireEvent.click(choice('Low'))
         fireEvent.click(within(screen.getByRole('group', { name: 'Permission Mode' })).getByRole('button', { name: 'Accept Edits' }))
@@ -282,24 +292,37 @@ describe('HappyComposer session settings sheet', () => {
     it('closes on Escape without aborting the running turn', () => {
         runtime.snapshot.thread.isRunning = true
         renderComposer('claude')
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Escape' })
         expect(screen.queryByText('Model')).toBeNull()
         expect(runtime.cancelRuns).toBe(0)
         runtime.snapshot.thread.isRunning = false
     })
 
-    it('closes from the gear and from a click outside', () => {
+    it('opens cleanly from More tools without immediately closing and closes on outside click', () => {
         renderComposer('claude')
-        fireEvent.click(gear())
-        fireEvent.click(gear())
-        expect(screen.queryByText('Model')).toBeNull()
-        fireEvent.click(gear())
+        openSettingsFromMenu()
+        expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
         fireEvent.pointerDown(document.body)
-        expect(screen.queryByText('Model')).toBeNull()
+        expect(screen.queryByTestId('session-settings-sheet')).toBeNull()
     })
 
-    it('keeps the gear visible even when a saved toolbar layout hides it', () => {
+    it('respects a customized toolbar layout that pins settings directly in the bar', () => {
+        runtime.toolbarLayout = {
+            mode: 'left',
+            left: ['attachment', 'settings'],
+            right: [],
+            hidden: ['expand', 'terminal', 'scratchlist', 'schedule', 'switch', 'voiceMic', 'abort'],
+        }
+        renderComposer('claude')
+        const gear = screen.getByRole('button', { name: 'Settings' })
+        fireEvent.click(gear)
+        expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
+        fireEvent.click(gear)
+        expect(screen.queryByTestId('session-settings-sheet')).toBeNull()
+    })
+
+    it('keeps settings reachable through More tools when a saved toolbar layout hides it', () => {
         runtime.toolbarLayout = {
             mode: 'left',
             left: ['attachment', 'expand', 'terminal'],
@@ -307,7 +330,9 @@ describe('HappyComposer session settings sheet', () => {
             hidden: ['settings', 'abort'],
         }
         renderComposer('claude')
-        expect(gear()).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+        openSettingsFromMenu()
+        expect(screen.getByTestId('session-settings-sheet')).toBeTruthy()
     })
 
     it('groups Pi models by provider and marks only the selected provider', () => {
@@ -318,7 +343,7 @@ describe('HappyComposer session settings sheet', () => {
             ],
             piSelectedModel: { provider: 'vertex', modelId: 'gemini-2.5-pro' },
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         expect(screen.getByText('Model')).toBeTruthy()
         expect(isSelected('Gemini 2.5 Pro')).toBe(false)
         expect(isSelected('Vertex Gemini 2.5 Pro')).toBe(true)
@@ -333,13 +358,15 @@ describe('HappyComposer session settings sheet', () => {
             ],
             piSelectedModel: { provider: 'gemini', modelId: 'gemini-2.5-pro' },
         })
-        // The gear must stay clickable while a Pi turn is running (#1442).
-        expect(gear()).not.toBeDisabled()
-        fireEvent.click(gear())
+        // Settings entry stays enabled while a Pi turn is running (#1442).
+        fireEvent.click(moreToolsButton())
+        const settingsItem = screen.getByRole('menuitem', { name: 'Model & permissions' })
+        expect(settingsItem).not.toBeDisabled()
+        fireEvent.click(settingsItem)
         expect(choice('Gemini 2.5 Pro')).not.toBeDisabled()
     })
 
-    it('has no gear while the Pi catalog is unresolved', () => {
+    it('has no settings entry while the Pi catalog is unresolved', () => {
         // Without a resolved catalog there are no model or effort settings at
         // all, so no provider-less model id can be posted.
         runtime.snapshot.thread.isDisabled = true
@@ -349,7 +376,8 @@ describe('HappyComposer session settings sheet', () => {
             piSelectedModel: null,
             onPermissionModeChange: undefined,
         })
-        expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
+        fireEvent.click(moreToolsButton())
+        expect(screen.queryByRole('menuitem', { name: 'Model & permissions' })).toBeNull()
         expect(screen.queryByText('Model')).toBeNull()
     })
 
@@ -363,7 +391,7 @@ describe('HappyComposer session settings sheet', () => {
             piSelectedModel: { provider: 'gemini', modelId: 'gemini-2.5-pro' },
             onEffortChange: (level) => effortChanges.push(level),
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         fireEvent.click(choice('High'))
         expect(effortChanges).toEqual([null])
     })
@@ -388,7 +416,7 @@ describe('HappyComposer session settings sheet', () => {
                 <HappyComposer {...common} active={true} />
             </I18nProvider>
         )
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         expect(choice('Gemini 2.5 Pro')).not.toBeDisabled()
         rerender(
             <I18nProvider>
@@ -416,7 +444,7 @@ describe('HappyComposer session settings sheet', () => {
                 ]
                 : [],
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         fireEvent.click(choice('Composer 2.5'))
         expect(screen.queryByText('Model')).toBeNull()
         expect(screen.getByText('← Models')).toBeTruthy()
@@ -441,11 +469,12 @@ describe('HappyComposer session settings sheet', () => {
                 ]
                 : [],
         })
-        fireEvent.click(gear())
+        openSettingsFromMenu()
         fireEvent.click(choice('Composer 2.5'))
         expect(screen.getByText('← Models')).toBeTruthy()
-        fireEvent.click(gear())
-        fireEvent.click(gear())
+        fireEvent.pointerDown(document.body)
+        expect(screen.queryByTestId('session-settings-sheet')).toBeNull()
+        openSettingsFromMenu()
         expect(screen.queryByText('← Models')).toBeNull()
         expect(screen.getByText('Model')).toBeTruthy()
     })

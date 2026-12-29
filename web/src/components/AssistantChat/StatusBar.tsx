@@ -1,8 +1,6 @@
 import { TurnProgress } from '@/components/AssistantChat/TurnProgress'
 import {
     backgroundAgentCountOf,
-    getCodexCollaborationModeLabel,
-    getCopilotAgentModeLabel,
     getPermissionModeLabel,
     getPermissionModeTone,
     isPermissionModeAllowedForFlavor
@@ -13,15 +11,8 @@ import { useMemo } from 'react'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
-import {
-    formatReasoningLabel,
-    formatCompactReasoningLabel,
-    getReasoningEffortForFlavor,
-    shouldShowReasoningStatusLabel
-} from '@/lib/codexStatusLabels'
 import { isFastServiceTier } from './codexFastMode'
 import { useTranslation } from '@/lib/use-translation'
-import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 
 // Vibing messages for thinking state
 const VIBING_MESSAGES = [
@@ -250,7 +241,18 @@ export function StatusBar(props: {
     voiceStatus?: ConversationStatus
 }) {
     const { t } = useTranslation()
-    const { preferences: headerMetadata } = useSessionHeaderMetadata()
+    const backgroundAgentCount = backgroundAgentCountOf(props)
+    const backgroundTaskCount = props.backgroundTaskCount ?? 0
+    const processCount = Math.max(0, backgroundTaskCount - backgroundAgentCount)
+    const hasPermissions = Boolean(props.agentState?.requests && Object.keys(props.agentState.requests).length > 0)
+    const isCalmOnline = props.active
+        && !props.thinking
+        && !(props.resuming ?? false)
+        && props.voiceStatus !== 'connecting'
+        && !hasPermissions
+        && backgroundAgentCount === 0
+        && processCount === 0
+
     const connectionStatus = useMemo(
         () => getConnectionStatus(
             props.resuming ?? false,
@@ -258,85 +260,67 @@ export function StatusBar(props: {
             props.thinking,
             props.agentState,
             props.voiceStatus,
-            props.backgroundTaskCount ?? 0,
-            backgroundAgentCountOf(props),
+            backgroundTaskCount,
+            backgroundAgentCount,
             t
         ),
-        [props.resuming, props.active, props.thinking, props.agentState, props.voiceStatus, props.backgroundTaskCount, props.backgroundAgentCount, t]
+        [props.resuming, props.active, props.thinking, props.agentState, props.voiceStatus, backgroundTaskCount, backgroundAgentCount, t]
     )
 
     const contextHeuristicModel = props.contextModel ?? props.model
+    const maxContextSize = useMemo(() => {
+        if (props.contextSize === undefined) return null
+        return props.contextWindow ?? getContextBudgetTokens(contextHeuristicModel, props.agentFlavor)
+    }, [props.contextSize, props.contextWindow, contextHeuristicModel, props.agentFlavor])
+
+    const contextPercentUsed = useMemo(() => {
+        if (props.contextSize === undefined || !maxContextSize || maxContextSize <= 0) return null
+        return (props.contextSize / maxContextSize) * 100
+    }, [props.contextSize, maxContextSize])
+
+    const showContextWarning = contextPercentUsed !== null && contextPercentUsed >= CONTEXT_WARNING_THRESHOLD_PERCENT
+
     const contextWarning = useMemo(
         () => {
-            if (props.contextSize === undefined) return null
-            const maxContextSize = props.contextWindow ?? getContextBudgetTokens(contextHeuristicModel, props.agentFlavor)
-            if (!maxContextSize) return null
+            if (!showContextWarning || props.contextSize === undefined || !maxContextSize) return null
             return getContextWarning(props.contextSize, maxContextSize)
         },
-        [props.contextSize, props.contextWindow, contextHeuristicModel, props.agentFlavor]
+        [showContextWarning, props.contextSize, maxContextSize]
     )
     const contextUsageLabel = useMemo(() => {
-        if (props.contextSize === undefined) return null
-        const maxContextSize = props.contextWindow ?? getContextBudgetTokens(contextHeuristicModel, props.agentFlavor)
+        if (!showContextWarning || props.contextSize === undefined) return null
         return formatContextUsageLabel(props.contextSize, maxContextSize)
-    }, [props.contextSize, props.contextWindow, contextHeuristicModel, props.agentFlavor])
+    }, [showContextWarning, props.contextSize, maxContextSize])
     const compactContextUsageLabel = useMemo(() => {
-        if (props.contextSize === undefined) return null
-        const maxContextSize = props.contextWindow ?? getContextBudgetTokens(contextHeuristicModel, props.agentFlavor)
+        if (!showContextWarning || props.contextSize === undefined) return null
         return formatCompactContextUsageLabel(props.contextSize, maxContextSize)
-    }, [props.contextSize, props.contextWindow, contextHeuristicModel, props.agentFlavor])
+    }, [showContextWarning, props.contextSize, maxContextSize])
     const contextUsageDetails = useMemo(() => {
-        if (props.contextSize === undefined) return null
-        const maxContextSize = props.contextWindow ?? getContextBudgetTokens(contextHeuristicModel, props.agentFlavor)
+        if (!showContextWarning || props.contextSize === undefined) return null
         return getContextUsageDetails(props.contextSize, maxContextSize, props.contextCacheRead)
-    }, [props.contextSize, props.contextCacheRead, props.contextWindow, contextHeuristicModel, props.agentFlavor])
+    }, [showContextWarning, props.contextSize, props.contextCacheRead, maxContextSize])
     const contextUsedPercentage = contextUsageDetails?.usedPercentage ?? null
 
     const permissionMode = props.permissionMode
-    // Copilot always shows permission (including Default) so model=auto sessions
-    // still surface the bottom-right mode chip. Other flavors keep Codex-style
-    // "hide default" parity.
     const displayPermissionMode = permissionMode
         && isPermissionModeAllowedForFlavor(permissionMode, props.agentFlavor)
-        && (permissionMode !== 'default' || props.agentFlavor === 'copilot')
+        && getPermissionModeTone(permissionMode) === 'danger'
         ? permissionMode
         : null
 
     const permissionModeLabel = displayPermissionMode ? getPermissionModeLabel(displayPermissionMode) : null
     const permissionModeTone = displayPermissionMode ? getPermissionModeTone(displayPermissionMode) : null
     const permissionModeColor = permissionModeTone ? PERMISSION_TONE_CLASSES[permissionModeTone] : 'text-[var(--app-hint)]'
-    const displayCollaborationMode = props.agentFlavor === 'codex' && props.collaborationMode === 'plan'
-        ? props.collaborationMode
-        : null
-    const collaborationModeLabel = displayCollaborationMode
-        ? getCodexCollaborationModeLabel(displayCollaborationMode)
-        : null
-    const displayCopilotAgentMode = props.agentFlavor === 'copilot'
-        && props.copilotAgentMode
-        && props.copilotAgentMode !== 'interactive'
-        ? props.copilotAgentMode
-        : null
-    const copilotAgentModeLabel = displayCopilotAgentMode
-        ? getCopilotAgentModeLabel(displayCopilotAgentMode)
-        : null
-    const reasoningEffort = getReasoningEffortForFlavor(
-        props.agentFlavor,
-        props.modelReasoningEffort,
-        props.effort
-    )
-    const displaysReasoning = shouldShowReasoningStatusLabel(props.agentFlavor, reasoningEffort)
-    const reasoningLabel = displaysReasoning
-        ? formatReasoningLabel(reasoningEffort, headerMetadata.showLabels)
-        : null
-    const compactReasoningLabel = displaysReasoning
-        ? formatCompactReasoningLabel(reasoningEffort)
-        : null
-    const codexFastMode = shouldShowCodexFastBadge(props.agentFlavor, props.serviceTier)
     const showTurnProgress = props.active && props.thinking && Boolean(props.sessionId)
 
     // The agent is working on its own (not waiting on a permission answer):
     // the turn line replaces the filler word and the running rule moves.
     const agentWorking = showTurnProgress && Boolean(connectionStatus.filler)
+    const showConnectionStatus = !isCalmOnline
+
+    if (!showConnectionStatus && !contextUsageLabel && !displayPermissionMode) {
+        return null
+    }
 
     return (
         <div className="relative flex min-w-0 items-baseline justify-between gap-2 px-2 pb-1">
@@ -344,14 +328,16 @@ export function StatusBar(props: {
                 <span aria-hidden="true" data-testid="running-rule" className="pw-running-rule pointer-events-none absolute inset-x-0 -top-1.5" />
             ) : null}
             <div className="flex min-w-0 items-baseline gap-2">
-                <div className="relative top-px sm:top-0.5 flex shrink-0 items-center gap-1.5">
-                    <span
-                        className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
-                    />
-                    <span className={`whitespace-nowrap text-xs ${connectionStatus.color} ${agentWorking ? 'hidden' : ''}`}>
-                        {connectionStatus.text}
-                    </span>
-                </div>
+                {showConnectionStatus ? (
+                    <div className="relative top-px sm:top-0.5 flex shrink-0 items-center gap-1.5">
+                        <span
+                            className={`h-2 w-2 rounded-full ${connectionStatus.dotColor} ${connectionStatus.isPulsing ? 'animate-pulse' : ''}`}
+                        />
+                        <span className={`whitespace-nowrap text-xs ${connectionStatus.color} ${agentWorking ? 'hidden' : ''}`}>
+                            {connectionStatus.text}
+                        </span>
+                    </div>
+                ) : null}
                 {showTurnProgress ? (
                     <TurnProgress sessionId={props.sessionId ?? ''} turnStartedAt={props.activeTurnStartedAt ?? null} />
                 ) : null}
@@ -417,34 +403,13 @@ export function StatusBar(props: {
                 ) : null}
             </div>
 
-            <div className="flex min-w-0 shrink-0 items-baseline gap-2">
-                {reasoningLabel ? (
-                    <span className="whitespace-nowrap text-xs text-[var(--app-hint)]">
-                        <span className="sm:hidden">{compactReasoningLabel}</span>
-                        <span className="hidden sm:inline">{reasoningLabel}</span>
-                    </span>
-                ) : null}
-                {codexFastMode ? (
-                    <span className="whitespace-nowrap text-xs font-semibold text-[var(--app-fg)]">
-                        fast
-                    </span>
-                ) : null}
-                {collaborationModeLabel ? (
-                    <span className="whitespace-nowrap text-xs font-semibold text-[var(--app-fg)]">
-                        {collaborationModeLabel}
-                    </span>
-                ) : null}
-                {copilotAgentModeLabel ? (
-                    <span className="whitespace-nowrap text-xs font-semibold text-[var(--app-fg)]">
-                        {copilotAgentModeLabel}
-                    </span>
-                ) : null}
-                {displayPermissionMode ? (
-                    <span className={`whitespace-nowrap text-xs ${permissionModeColor}`}>
+            {displayPermissionMode ? (
+                <div className="flex min-w-0 shrink-0 items-baseline gap-2">
+                    <span className={`whitespace-nowrap text-xs font-medium ${permissionModeColor}`}>
                         {permissionModeLabel}
                     </span>
-                ) : null}
-            </div>
+                </div>
+            ) : null}
         </div>
     )
 }

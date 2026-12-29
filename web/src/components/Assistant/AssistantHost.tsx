@@ -1,10 +1,8 @@
-import { Suspense, lazy, useEffect, useRef, useSyncExternalStore } from 'react'
-import type { Task, TaskSummary } from '@hapi/protocol'
+import { Suspense, lazy, useEffect, useSyncExternalStore } from 'react'
+import type { TaskSummary } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
-import { FueCallout, FueDot } from '@/components/Fue'
 import { useSidebarResize, type SidebarResizeOptions } from '@/hooks/useSidebarResize'
 import { setAssistantPanelOpen, toggleAssistantPanel, useAssistantPanelOpen } from '@/lib/assistantPanel'
-import { useFue } from '@/lib/use-fue'
 import { useTranslation } from '@/lib/use-translation'
 import { AssistantIcon } from './icons'
 
@@ -99,27 +97,15 @@ export function AssistantHost(props: {
 
 function AssistantFab() {
     const { t } = useTranslation()
-    const fue = useFue('task-assistant')
-    const buttonRef = useRef<HTMLButtonElement>(null)
     return (
-        <>
-            <button
-                ref={buttonRef}
-                type="button"
-                onClick={() => {
-                    fue.engage()
-                    setAssistantPanelOpen(true)
-                }}
-                className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-5 z-40 flex items-center gap-1.5 rounded-full bg-[var(--app-button)] px-4 py-3 text-sm font-semibold text-[var(--app-button-text)]"
-            >
-                <AssistantIcon className="h-4 w-4" />
-                {t('assistant.title')}
-                {fue.status !== 'acknowledged' ? <FueDot pulsing={fue.status === 'unseen'} /> : null}
-            </button>
-            {fue.status === 'engaging' ? (
-                <FueCallout title={t('assistant.fue.title')} body={t('assistant.fue.body')} onDismiss={fue.dismiss} dismissLabel={t('fue.gotIt')} closeAriaLabel={t('fue.closeAriaLabel')} anchorRef={buttonRef} />
-            ) : null}
-        </>
+        <button
+            type="button"
+            onClick={() => setAssistantPanelOpen(true)}
+            className="fixed bottom-[calc(1.25rem+env(safe-area-inset-bottom))] right-5 z-40 flex items-center gap-1.5 rounded-full bg-[var(--app-button)] px-4 py-3 text-sm font-semibold text-[var(--app-button-text)]"
+        >
+            <AssistantIcon className="h-4 w-4" />
+            {t('assistant.title')}
+        </button>
     )
 }
 
@@ -127,28 +113,16 @@ function AssistantFab() {
 export function AssistantHeaderButton(props: { className: (active: boolean) => string; iconClassName?: string }) {
     const { t } = useTranslation()
     const open = useAssistantPanelOpen()
-    const fue = useFue('task-assistant')
-    const buttonRef = useRef<HTMLButtonElement>(null)
     return (
-        <>
-            <button
-                ref={buttonRef}
-                type="button"
-                onClick={() => {
-                    fue.engage()
-                    toggleAssistantPanel()
-                }}
-                className={`relative ${props.className(open)}`}
-                title={t('assistant.toggle')}
-                aria-label={t('assistant.toggle')}
-                aria-pressed={open}
-            >
-                <AssistantIcon className={props.iconClassName ?? 'h-[18px] w-[18px]'} />
-                {fue.status !== 'acknowledged' ? <FueDot pulsing={fue.status === 'unseen'} className="absolute -right-0.5 -top-0.5" /> : null}
-            </button>
-            {fue.status === 'engaging' ? (
-                <FueCallout title={t('assistant.fue.title')} body={t('assistant.fue.body')} onDismiss={fue.dismiss} dismissLabel={t('fue.gotIt')} closeAriaLabel={t('fue.closeAriaLabel')} anchorRef={buttonRef} />
-            ) : null}
-        </>
+        <button
+            type="button"
+            onClick={() => toggleAssistantPanel()}
+            className={`relative ${props.className(open)}`}
+            title={t('assistant.toggle')}
+            aria-label={t('assistant.toggle')}
+            aria-pressed={open}
+        >
+            <AssistantIcon className={props.iconClassName ?? 'h-[18px] w-[18px]'} />
+        </button>
     )
 }

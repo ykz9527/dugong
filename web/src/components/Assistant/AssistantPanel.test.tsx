@@ -8,6 +8,7 @@ import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { getDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { getDraft } from '@/lib/composer-drafts'
+import { AssistantHeaderButton } from './AssistantHost'
 import { AssistantPanel } from './AssistantPanel'
 
 vi.mock('@tanstack/react-router', () => ({
@@ -234,5 +235,30 @@ describe('AssistantPanel', () => {
 
         expect(await screen.findByText('37-1 does not have /srv. The assistant cannot see these directories there.')).toBeTruthy()
         expect(checkMachinePathsExists).toHaveBeenCalledWith('m-71', ['/srv'])
+    })
+
+    it('keeps the WeChat entry accessible without disruptive FUE dots or callouts', async () => {
+        renderPanel(makeApi())
+
+        const weixinButton = await screen.findByRole('button', { name: /WeChat|Weixin/i })
+        expect(weixinButton).toBeInTheDocument()
+        expect(screen.queryByLabelText('New feature')).toBeNull()
+        expect(screen.queryByText('Got it')).toBeNull()
+
+        fireEvent.click(weixinButton)
+        expect(screen.queryByText('Got it')).toBeNull()
+    })
+
+    it('renders AssistantHeaderButton without FUE dot or callout', () => {
+        render(
+            <I18nProvider>
+                <AssistantHeaderButton className={() => 'btn'} />
+            </I18nProvider>
+        )
+
+        const toggle = screen.getByRole('button', { name: /Assistant/i })
+        expect(screen.queryByLabelText('New feature')).toBeNull()
+        fireEvent.click(toggle)
+        expect(screen.queryByText('Got it')).toBeNull()
     })
 })

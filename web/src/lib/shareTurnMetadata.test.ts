@@ -15,9 +15,15 @@ describe('selectShareTurnMetadata', () => {
         worktree: { text: 'Worktree: feat/example' },
     }
 
-    it('uses the desktop session-header order and default visibility', () => {
-        expect(selectShareTurnMetadata(DEFAULT_SESSION_HEADER_METADATA, available).map((item) => item.key)).toEqual([
-            'agent', 'machine', 'lastActive', 'model', 'reasoning', 'fastMode', 'worktree',
+    it('omits engineering metadata by default and preserves desktop session-header order when enabled', () => {
+        expect(selectShareTurnMetadata(DEFAULT_SESSION_HEADER_METADATA, available)).toEqual([])
+
+        const allEnabled = Object.fromEntries(
+            Object.keys(DEFAULT_SESSION_HEADER_METADATA).map((key) => [key, true])
+        ) as typeof DEFAULT_SESSION_HEADER_METADATA
+
+        expect(selectShareTurnMetadata(allEnabled, available).map((item) => item.key)).toEqual([
+            'agent', 'machine', 'lastActive', 'model', 'reasoning', 'fastMode', 'createdAt', 'updatedAt', 'worktree',
         ])
     })
 

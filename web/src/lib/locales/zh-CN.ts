@@ -223,6 +223,13 @@ export default {
   'session.title': '文件',
   'session.view.returnToChat': '返回会话',
   'session.more': '更多操作',
+  'session.header.status.waitingConfirmation': '等待你确认',
+  'session.header.status.offline': '离线 / 已结束',
+  'session.header.status.changingModel': '切换模型中…',
+  'session.header.status.thinking': '正在处理…',
+  'session.header.status.online': '在线',
+  'session.terminal.open': '打开终端',
+  'session.terminal.close': '关闭终端',
   'session.outline.open': '会话大纲',
   'session.outline.close': '关闭大纲',
   'session.outline.title': '大纲',
@@ -235,6 +242,7 @@ export default {
 
   // Session actions
   'session.action.rename': '重命名',
+  'session.action.moreTools': '更多工具',
   'session.action.pinProject': '项目置顶',
   'session.action.unpinProject': '取消项目置顶',
   'session.action.pinGlobal': '全局置顶',
@@ -673,6 +681,8 @@ export default {
   'toolGroup.codex.searchIn': '在 {path} 中搜索 {query}',
 
   // Composer buttons
+  'composer.moreTools': '更多工具',
+  'composer.tools.settings': '模型与权限设置',
   'composer.settings': '设置',
   'composer.terminal': '终端',
   'composer.abort': '中止',
