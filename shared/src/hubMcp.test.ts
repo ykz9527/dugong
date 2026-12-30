@@ -33,6 +33,6 @@ describe('hub MCP tool ids', () => {
 
         expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix login redirect' }).success).toBe(true)
         expect(AssistantToolTaskCreateSchema.safeParse({ prompt: '   ' }).success).toBe(false)
-        expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix', flavor: 'gemini' }).success).toBe(false)
+        expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix', flavor: 'invalid-flavor' }).success).toBe(false)
     })
 })

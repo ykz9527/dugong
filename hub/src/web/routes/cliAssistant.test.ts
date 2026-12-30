@@ -432,13 +432,13 @@ describe('task_create assistant tool route', () => {
         })
         expect(badMode.status).toBe(400)
 
-        const sunsetFlavor = await post('/tasks', {
+        const invalidFlavor = await post('/tasks', {
             sessionId,
             prompt: 'Run tests',
             workdir: '/home/user/app-a',
-            flavor: 'gemini'
+            flavor: 'invalid-flavor'
         })
-        expect(sunsetFlavor.status).toBe(400)
+        expect(invalidFlavor.status).toBe(400)
     })
 
     it('fails cleanly with 400 when start is true and no online machine is available', async () => {
