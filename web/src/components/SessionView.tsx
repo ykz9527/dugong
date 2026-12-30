@@ -29,11 +29,14 @@ import { inactiveSessionCanResume, resolveCursorReopenGate } from '@/lib/session
 import { clearCodexImportedSession } from '@/lib/codexImportedSessions'
 import { migrateSuppressedSendError } from '@/lib/suppressed-send-error'
 import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
+import { createChunkLoader } from '@/lib/chunkReload'
 
 // The chat view (thread, tool cards, composer, markdown) is most of the app's
 // code. It loads beside the task list rather than before it: idle time after
 // the list renders, or the moment a session route mounts, whichever is first.
-export const loadSessionChat = () => import('@/components/SessionChat')
+const sessionChatChunk = createChunkLoader(() => import('@/components/SessionChat'))
+export const loadSessionChat = sessionChatChunk.load
+export const prefetchSessionChat = sessionChatChunk.prefetch
 const SessionChat = lazy(() => loadSessionChat().then((m) => ({ default: m.SessionChat })))
 
 /**
@@ -84,7 +87,7 @@ export function SessionView(props: {
 }) {
     const { sessionId, onBack, onSessionChange, onSettled } = props
     // Start the chat chunk with the session's data requests, not after them.
-    void loadSessionChat()
+    prefetchSessionChat()
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const queryClient = useQueryClient()

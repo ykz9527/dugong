@@ -114,6 +114,7 @@ async function runServer(): Promise<void> {
     const page: Page = await context.newPage()
     let workspaceUserInitSeq = 0
     let parking = false
+    let onTransientGotoInterruption: (() => void) | null = null
 
     const networkLog: NetworkLogEntry[] = []
     const consoleLog: ConsoleLogEntry[] = []
@@ -131,6 +132,13 @@ async function runServer(): Promise<void> {
         appendJsonl(paths.console, entry)
     }
 
+    const rewriteJsonl = (filePath: string, entries: readonly unknown[]): void => {
+        const content = entries.length > 0
+            ? `${entries.map((entry) => JSON.stringify(entry)).join('\n')}\n`
+            : ''
+        writeFileSync(filePath, content, 'utf8')
+    }
+
     const recordStep = (step: StepRecord): void => {
         appendJsonl(paths.steps, step)
     }
@@ -142,6 +150,9 @@ async function runServer(): Promise<void> {
     page.on('response', (response) => {
         const request = response.request()
         const started = requestStartedAt.get(request)
+        if (response.status() === 504 && /\/\.vite\/deps\//.test(response.url())) {
+            onTransientGotoInterruption?.()
+        }
         pushNetwork({
             at: new Date().toISOString(),
             method: request.method(),
@@ -158,6 +169,13 @@ async function runServer(): Promise<void> {
         const failureText = request.failure()?.errorText ?? 'requestfailed'
         if (parking && /ERR_ABORTED/i.test(failureText)) {
             return
+        }
+        if (
+            /ERR_NETWORK_CHANGED/i.test(failureText)
+            && (request.url() === webOrigin || request.url().startsWith(`${webOrigin}/`))
+            && (request.resourceType() === 'document' || request.resourceType() === 'script')
+        ) {
+            onTransientGotoInterruption?.()
         }
         const started = requestStartedAt.get(request)
         pushNetwork({
@@ -410,12 +428,53 @@ async function runServer(): Promise<void> {
                             }
                         }
 
-                        const response = await page.goto(resolvedUrl, { waitUntil, timeout: timeoutMs })
-                        if (typeof body.waitText === 'string' && body.waitText.length > 0) {
-                            await page.getByText(body.waitText, { exact: false }).first().waitFor({ timeout: timeoutMs })
-                        }
-                        if (typeof body.waitSelector === 'string' && body.waitSelector.length > 0) {
-                            await page.locator(body.waitSelector).first().waitFor({ timeout: timeoutMs })
+                        let response: Awaited<ReturnType<Page['goto']>> = null
+                        for (let attempt = 0; attempt < 3; attempt += 1) {
+                            const netMark = networkLog.length
+                            const conMark = consoleLog.length
+                            let transientInterrupted = false
+                            let graceTimer: ReturnType<typeof setTimeout> | null = null
+                            let abortWait: ((error: Error) => void) | null = null
+                            const interruptionPromise = new Promise<never>((_resolve, reject) => {
+                                abortWait = reject
+                            })
+                            interruptionPromise.catch(() => {})
+                            onTransientGotoInterruption = attempt < 2
+                                ? () => {
+                                    transientInterrupted = true
+                                    if (graceTimer) return
+                                    graceTimer = setTimeout(() => {
+                                        abortWait?.(new Error('Transient navigation interruption (ERR_NETWORK_CHANGED or Vite 504)'))
+                                    }, 1_200)
+                                }
+                                : null
+                            try {
+                                response = await page.goto(resolvedUrl, { waitUntil, timeout: timeoutMs })
+                                const waitForReady = async () => {
+                                    if (typeof body.waitText === 'string' && body.waitText.length > 0) {
+                                        await page.getByText(body.waitText, { exact: false }).first().waitFor({ timeout: timeoutMs })
+                                    }
+                                    if (typeof body.waitSelector === 'string' && body.waitSelector.length > 0) {
+                                        await page.locator(body.waitSelector).first().waitFor({ timeout: timeoutMs })
+                                    }
+                                }
+                                const waitPromise = waitForReady()
+                                waitPromise.catch(() => {})
+                                await Promise.race([waitPromise, interruptionPromise])
+                                break
+                            } catch (error) {
+                                const message = error instanceof Error ? error.message : String(error)
+                                const shouldRetry = attempt < 2 && (transientInterrupted || /ERR_NETWORK_CHANGED/i.test(message))
+                                if (!shouldRetry) throw error
+                                networkLog.splice(netMark)
+                                consoleLog.splice(conMark)
+                                rewriteJsonl(paths.network, networkLog)
+                                rewriteJsonl(paths.console, consoleLog)
+                                await new Promise((r) => setTimeout(r, 150))
+                            } finally {
+                                if (graceTimer) clearTimeout(graceTimer)
+                                onTransientGotoInterruption = null
+                            }
                         }
 
                         const result = {

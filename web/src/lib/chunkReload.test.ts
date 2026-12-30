@@ -3,6 +3,7 @@ import {
     CHUNK_RELOAD_COOLDOWN_MS,
     CHUNK_RELOAD_STORAGE_KEY,
     CHUNK_RELOAD_SW_ACTIVATE_TIMEOUT_MS,
+    createChunkLoader,
     isChunkLoadError,
     resetChunkReloadPendingForTests,
     triggerChunkReload,
@@ -232,5 +233,63 @@ describe('triggerChunkReload', () => {
 
         expect(waiting.postMessage).toHaveBeenCalledWith({ type: 'SKIP_WAITING' })
         expect(reloadPage).toHaveBeenCalledTimes(1)
+    })
+})
+
+describe('createChunkLoader', () => {
+    it('deduplicates concurrent prefetches and skips after loaded', async () => {
+        let resolveImport!: (value: { ok: true }) => void
+        const importer = vi.fn(() => new Promise<{ ok: true }>((resolve) => {
+            resolveImport = resolve
+        }))
+        const loader = createChunkLoader(importer)
+
+        loader.prefetch()
+        loader.prefetch()
+        const p = loader.load()
+        expect(importer).toHaveBeenCalledTimes(1)
+
+        resolveImport({ ok: true })
+        await expect(p).resolves.toEqual({ ok: true })
+
+        loader.prefetch()
+        await expect(loader.load()).resolves.toEqual({ ok: true })
+        expect(importer).toHaveBeenCalledTimes(1)
+    })
+
+    it('swallows speculative prefetch rejections and retries cleanly on next load', async () => {
+        let rejectFirst!: (reason: unknown) => void
+        const importer = vi.fn<() => Promise<{ ok: true }>>()
+            .mockImplementationOnce(() => new Promise((_resolve, reject) => {
+                rejectFirst = reject
+            }))
+            .mockResolvedValueOnce({ ok: true })
+
+        const unhandled: unknown[] = []
+        const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+        process.on('unhandledRejection', onUnhandled)
+        try {
+            const loader = createChunkLoader(importer)
+            loader.prefetch()
+            loader.prefetch()
+            rejectFirst(new TypeError('Failed to fetch dynamically imported module'))
+            await new Promise((r) => setTimeout(r, 10))
+            expect(unhandled).toEqual([])
+
+            await expect(loader.load()).resolves.toEqual({ ok: true })
+            expect(importer).toHaveBeenCalledTimes(2)
+        } finally {
+            process.off('unhandledRejection', onUnhandled)
+        }
+    })
+
+    it('still surfaces rejections to explicit load() callers', async () => {
+        const err = new TypeError('Failed to fetch dynamically imported module')
+        const importer = vi.fn().mockRejectedValueOnce(err).mockResolvedValueOnce({ ok: true })
+        const loader = createChunkLoader(importer)
+
+        await expect(loader.load()).rejects.toThrow(err.message)
+        await expect(loader.load()).resolves.toEqual({ ok: true })
+        expect(importer).toHaveBeenCalledTimes(2)
     })
 })

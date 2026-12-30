@@ -363,9 +363,25 @@ async function createAuthedSession(
     const serverErrors: string[] = []
     let retryingNavigation = false
     let navigating = false
+    let onTransientNavInterruption: (() => void) | null = null
     page.on('response', (res) => {
         if (res.status() >= 500) {
+            if (retryingNavigation && res.status() === 504 && /\/\.vite\/deps\//.test(res.url())) {
+                onTransientNavInterruption?.()
+                return
+            }
             serverErrors.push(`${res.status()} ${res.request().method()} ${res.url()}`)
+        }
+    })
+    page.on('requestfailed', (req) => {
+        const failureText = req.failure()?.errorText ?? ''
+        if (
+            retryingNavigation
+            && /ERR_NETWORK_CHANGED/i.test(failureText)
+            && (req.url() === webOrigin || req.url().startsWith(`${webOrigin}/`))
+            && (req.resourceType() === 'document' || req.resourceType() === 'script')
+        ) {
+            onTransientNavInterruption?.()
         }
     })
     page.on('pageerror', (err) => {
@@ -400,51 +416,70 @@ async function createAuthedSession(
         )
     }
 
-    // In Vite dev mode with `hmr: false`, the first hit to a lazy route can trigger
-    // dependency re-optimization (`504 Outdated Optimize Dep`). Retry cleanly.
-    const gotoReady = async (url: string, readySelector: string): Promise<void> => {
+    // In Vite dev mode with `hmr: false`, lazy routes can trigger `504 Outdated Optimize Dep`
+    // and Linux hosts with virtual/container interfaces can emit `net::ERR_NETWORK_CHANGED`
+    // mid-module-graph load. Abort stalled broken attempts promptly and retry cleanly.
+    const navigateAndWait = async (
+        url: string,
+        waitFn: (attempt: number) => Promise<void>
+    ): Promise<void> => {
         for (let attempt = 0; attempt < 3; attempt += 1) {
             retryingNavigation = attempt < 2
             navigating = true
+            let graceTimer: ReturnType<typeof setTimeout> | null = null
+            let abortWait: ((error: Error) => void) | null = null
+            const interruptionPromise = new Promise<never>((_resolve, reject) => {
+                abortWait = reject
+            })
+            // Prevent unhandled rejection if waitFn settles before or simultaneously with interruption.
+            interruptionPromise.catch(() => {})
+            onTransientNavInterruption = attempt < 2
+                ? () => {
+                    if (graceTimer) return
+                    graceTimer = setTimeout(() => {
+                        abortWait?.(new Error('Transient navigation interruption (ERR_NETWORK_CHANGED or Vite 504)'))
+                    }, 1_200)
+                }
+                : null
             try {
                 await page.goto(url, { waitUntil: 'domcontentloaded' })
                 navigating = false
-                await page.locator(readySelector).waitFor({
-                    state: 'visible',
-                    timeout: attempt === 0 ? 12_000 : 20_000
-                })
+                const waitPromise = waitFn(attempt)
+                waitPromise.catch(() => {})
+                await Promise.race([waitPromise, interruptionPromise])
                 return
             } catch (error) {
-                if (attempt < 2) continue
+                if (attempt < 2) {
+                    await new Promise((r) => setTimeout(r, 150))
+                    continue
+                }
                 throw error
             } finally {
+                if (graceTimer) clearTimeout(graceTimer)
+                onTransientNavInterruption = null
                 navigating = false
                 retryingNavigation = false
             }
         }
     }
 
+    const gotoReady = async (url: string, readySelector: string): Promise<void> => {
+        await navigateAndWait(url, async (attempt) => {
+            await page.locator(readySelector).waitFor({
+                state: 'visible',
+                timeout: attempt === 0 ? 12_000 : 20_000
+            })
+        })
+    }
+
     const gotoRedirect = async (url: string, expectedPathAndHash: string): Promise<void> => {
-        for (let attempt = 0; attempt < 3; attempt += 1) {
-            retryingNavigation = attempt < 2
-            navigating = true
-            try {
-                await page.goto(url, { waitUntil: 'domcontentloaded' })
-                navigating = false
-                await page.waitForFunction(
-                    (target: string) => `${window.location.pathname}${window.location.hash}` === target,
-                    expectedPathAndHash,
-                    { timeout: attempt === 0 ? 10_000 : 15_000 }
-                )
-                return
-            } catch (error) {
-                if (attempt < 2) continue
-                throw error
-            } finally {
-                navigating = false
-                retryingNavigation = false
-            }
-        }
+        await navigateAndWait(url, async (attempt) => {
+            await page.waitForFunction(
+                (target: string) => `${window.location.pathname}${window.location.hash}` === target,
+                expectedPathAndHash,
+                { timeout: attempt === 0 ? 10_000 : 15_000 }
+            )
+        })
     }
 
     return { context, page, pageErrors, consoleErrors, serverErrors, setAuth, gotoReady, gotoRedirect }

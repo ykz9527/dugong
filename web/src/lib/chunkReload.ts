@@ -237,3 +237,42 @@ export function triggerChunkReload(options: ChunkReloadOptions = {}): {
     inFlightReload = run
     return { started: true, done: run }
 }
+
+/**
+ * Wraps a lazy dynamic import with deduplicated in-flight loading and a safe
+ * best-effort `prefetch()` that never emits unhandled promise rejections when
+ * interrupted by navigation or transient network changes.
+ */
+export function createChunkLoader<T>(importer: () => Promise<T>): {
+    load: () => Promise<T>
+    prefetch: () => void
+} {
+    let inFlight: Promise<T> | null = null
+    let loaded = false
+
+    const load = (): Promise<T> => {
+        if (inFlight) return inFlight
+        const promise = importer()
+            .then((mod) => {
+                loaded = true
+                return mod
+            })
+            .catch((error) => {
+                if (inFlight === promise) {
+                    inFlight = null
+                }
+                throw error
+            })
+        inFlight = promise
+        return promise
+    }
+
+    const prefetch = (): void => {
+        if (loaded || inFlight) return
+        void load().catch(() => {
+            // Speculative preload is best-effort; React.lazy + RouteErrorFallback handle real render failures.
+        })
+    }
+
+    return { load, prefetch }
+}
