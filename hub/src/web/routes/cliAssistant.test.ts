@@ -1,18 +1,22 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { encodeTaskError, formatTaskErrorText } from '@hapi/protocol'
+import { encodeTaskError, formatTaskErrorText, type Machine } from '@hapi/protocol'
 import { Hono } from 'hono'
 import { createConfiguration } from '../../configuration'
 import { Store } from '../../store'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
+import type { StartTaskResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { CliEnv } from './cli'
 import { createCliAssistantRoutes } from './cliAssistant'
 
 let store: Store
 let app: Hono<CliEnv>
 let sessions: Map<string, Session>
+let machines: Map<string, Machine>
 let events: SyncEvent[]
 let approvals: Array<{ sessionId: string; requestId: string }>
 let denials: Array<{ sessionId: string; requestId: string; decision?: string }>
+let startedTasks: Array<{ taskId: string; namespace: string }>
+let orchestrator: TaskOrchestrator | null
 let kaiId: string
 
 const headers = { authorization: 'Bearer cli-secret', 'content-type': 'application/json' }
@@ -23,6 +27,24 @@ function session(id: string, metadata: Record<string, unknown>, extra: Partial<S
     return s
 }
 
+function addMachine(id: string, namespace = 'default', active = true): Machine {
+    const m = {
+        id,
+        namespace,
+        active,
+        activeAt: Date.now(),
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        seq: 1,
+        metadata: { host: id, platform: 'linux' },
+        metadataVersion: 1,
+        runnerState: null,
+        runnerStateVersion: 1
+    } as unknown as Machine
+    machines.set(id, m)
+    return m
+}
+
 beforeAll(async () => {
     const config = await createConfiguration()
     config._setCliApiToken('cli-secret', 'env', false)
@@ -31,9 +53,12 @@ beforeAll(async () => {
 beforeEach(() => {
     store = new Store(':memory:')
     sessions = new Map()
+    machines = new Map()
     events = []
     approvals = []
     denials = []
+    startedTasks = []
+    orchestrator = null
     kaiId = store.workspaceUsers.create({ namespace: 'default', name: 'Kai', paths: ['/home/kai'] }).id
     session('assistant', { path: '/hapi/assistant/kai', host: 'h', role: 'assistant', workspaceUserId: kaiId })
     store.assistant.setSessionId(kaiId, 'default', 'assistant')
@@ -43,6 +68,9 @@ beforeEach(() => {
             const s = sessions.get(id)
             return s && s.namespace === ns ? s : undefined
         },
+        getMachine: (id: string) => machines.get(id),
+        getOnlineMachinesByNamespace: (ns: string) =>
+            [...machines.values()].filter((m) => m.namespace === ns && m.active),
         approvePermission: async (sessionId: string, requestId: string) => { approvals.push({ sessionId, requestId }) },
         denyPermission: async (sessionId: string, requestId: string, decision?: string) => {
             denials.push({ sessionId, requestId, decision })
@@ -52,7 +80,7 @@ beforeEach(() => {
     app.route('/cli', createCliAssistantRoutes({
         store,
         getSyncEngine: () => engine,
-        getTaskOrchestrator: () => null,
+        getTaskOrchestrator: () => orchestrator,
         publish: (event) => events.push(event)
     }))
 })
@@ -233,5 +261,193 @@ describe('questions for later', () => {
         expect((await post('/questions/withdraw', { sessionId: 'assistant', id })).status).toBe(409)
         const after = await app.request('/cli/assistant/tools/questions?sessionId=assistant', { headers })
         expect((await after.json() as { questions: unknown[] }).questions).toEqual([])
+    })
+})
+
+describe('task_create assistant tool route', () => {
+    function setupUser(paths: string[]) {
+        const userId = store.workspaceUsers.create({ namespace: 'default', name: 'Alice', paths }).id
+        const sessionId = `assistant-${userId}`
+        session(sessionId, { path: `/dugong/assistant/${userId}`, host: 'h', role: 'assistant', workspaceUserId: userId })
+        store.assistant.setSessionId(userId, 'default', sessionId)
+        return { userId, sessionId }
+    }
+
+    function installMockOrchestrator(sessionIdToReturn = 'sess-new-1') {
+        orchestrator = {
+            startTask: async (taskId: string, namespace: string): Promise<StartTaskResult> => {
+                startedTasks.push({ taskId, namespace })
+                const existing = store.tasks.getByNamespace(taskId, namespace)
+                if (!existing) return { outcome: 'task-not-found' }
+                store.sessions.getOrCreateSession(
+                    sessionIdToReturn,
+                    { path: existing.workdir },
+                    {},
+                    namespace,
+                    undefined,
+                    undefined,
+                    undefined,
+                    sessionIdToReturn
+                )
+                const started = store.tasks.startRun({ taskId, namespace, origin: 'user', sessionId: sessionIdToReturn })
+                if (started.outcome !== 'started') {
+                    return { outcome: 'already-running', task: existing }
+                }
+                const updated = store.tasks.get(taskId) ?? started.task
+                return { outcome: 'started', task: updated, runId: started.run.id, sessionId: sessionIdToReturn }
+            }
+        } as unknown as TaskOrchestrator
+    }
+
+    it('creates and auto-starts a task with smart defaults (single bound dir, derived title, auto machine)', async () => {
+        const { userId, sessionId } = setupUser(['/home/user/project'])
+        store.workspaceUsers.patchPreferences(userId, 'default', { lastFlavor: 'codex' })
+        addMachine('machine-1')
+        installMockOrchestrator('sess-auto-1')
+
+        const res = await post('/tasks', {
+            sessionId,
+            prompt: 'Fix the flaky test in auth middleware\nAdd regression coverage too'
+        })
+        expect(res.status).toBe(201)
+        const body = await res.json() as {
+            task: {
+                id: string
+                title: string
+                column: string
+                workdir: string
+                machineId: string | null
+                isolation: string
+                flavor: string
+                currentSessionId: string | null
+                sessionPath: string | null
+            }
+            start?: { outcome: string; sessionId: string }
+        }
+        expect(body.task).toMatchObject({
+            title: 'Fix the flaky test in auth middleware',
+            column: 'running',
+            workdir: '/home/user/project',
+            machineId: 'machine-1',
+            isolation: 'simple',
+            flavor: 'codex',
+            currentSessionId: 'sess-auto-1',
+            sessionPath: '/sessions/sess-auto-1'
+        })
+        expect(body.start).toMatchObject({ outcome: 'started', sessionId: 'sess-auto-1' })
+        expect(startedTasks).toEqual([{ taskId: body.task.id, namespace: 'default' }])
+
+        const stored = store.tasks.get(body.task.id)
+        expect(stored?.spawn).toEqual({ flavor: 'codex', permissionMode: 'auto' })
+    })
+
+    it('creates a backlog task without starting when start is false', async () => {
+        const { sessionId } = setupUser(['/home/user/project'])
+        installMockOrchestrator('sess-should-not-run')
+
+        const res = await post('/tasks', {
+            sessionId,
+            prompt: 'Draft release notes',
+            workdir: '/home/user/project/docs',
+            title: 'Release notes',
+            isolation: 'worktree',
+            flavor: 'claude',
+            model: 'sonnet',
+            permissionMode: 'plan',
+            start: false
+        })
+        expect(res.status).toBe(201)
+        const body = await res.json() as {
+            task: {
+                id: string
+                title: string
+                column: string
+                workdir: string
+                isolation: string
+                flavor: string
+                currentSessionId: string | null
+                sessionPath: string | null
+            }
+            start?: unknown
+        }
+        expect(body.task).toMatchObject({
+            title: 'Release notes',
+            column: 'backlog',
+            workdir: '/home/user/project/docs',
+            isolation: 'worktree',
+            flavor: 'claude',
+            currentSessionId: null,
+            sessionPath: null
+        })
+        expect(body.start).toBeUndefined()
+        expect(startedTasks).toHaveLength(0)
+        expect(events.some((e) => e.type === 'task-updated')).toBe(true)
+
+        const stored = store.tasks.get(body.task.id)
+        expect(stored?.spawn).toEqual({ flavor: 'claude', model: 'sonnet', permissionMode: 'plan' })
+    })
+
+    it('enforces multi-user directory isolation and rejects unauthorized or invalid paths', async () => {
+        const { sessionId } = setupUser(['/home/user/project'])
+        addMachine('machine-1')
+        installMockOrchestrator()
+
+        const forbiddenDirs = [
+            '/home/bob/project',
+            '/home/user/project/../../etc/passwd',
+            '/home/user/project-other',
+            '/etc'
+        ]
+        for (const workdir of forbiddenDirs) {
+            const res = await post('/tasks', { sessionId, prompt: 'Read secrets', workdir })
+            expect(res.status).toBe(403)
+        }
+
+        const relativeRes = await post('/tasks', { sessionId, prompt: 'Bad path', workdir: '../project' })
+        expect(relativeRes.status).toBe(400)
+
+        const impostorRes = await post('/tasks', { sessionId: 'plain', prompt: 'Sneak in', workdir: '/home/user/project' })
+        expect(impostorRes.status).toBe(403)
+
+        expect(store.tasks.list('default')).toHaveLength(0)
+    })
+
+    it('requires explicit workdir when user has multiple bound directories and rejects invalid flavor/permission combos', async () => {
+        const { sessionId } = setupUser(['/home/user/app-a', '/home/user/app-b'])
+        addMachine('machine-1')
+        installMockOrchestrator()
+
+        const ambiguous = await post('/tasks', { sessionId, prompt: 'Run tests' })
+        expect(ambiguous.status).toBe(400)
+        expect(await ambiguous.json()).toMatchObject({
+            allowedPaths: ['/home/user/app-a', '/home/user/app-b']
+        })
+
+        const badMode = await post('/tasks', {
+            sessionId,
+            prompt: 'Run tests',
+            workdir: '/home/user/app-a',
+            flavor: 'claude',
+            permissionMode: 'yolo'
+        })
+        expect(badMode.status).toBe(400)
+
+        const sunsetFlavor = await post('/tasks', {
+            sessionId,
+            prompt: 'Run tests',
+            workdir: '/home/user/app-a',
+            flavor: 'gemini'
+        })
+        expect(sunsetFlavor.status).toBe(400)
+    })
+
+    it('fails cleanly with 400 when start is true and no online machine is available', async () => {
+        const { sessionId } = setupUser(['/home/user/project'])
+        installMockOrchestrator()
+
+        const res = await post('/tasks', { sessionId, prompt: 'Run tests' })
+        expect(res.status).toBe(400)
+        expect(await res.json()).toMatchObject({ code: 'no_online_machine' })
+        expect(store.tasks.list('default')).toHaveLength(0)
     })
 })

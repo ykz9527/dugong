@@ -243,6 +243,34 @@ describe('CodexPermissionHandler', () => {
             });
         });
 
+        it('gates task_create by standing grant and returns denied cleanly on refusal', async () => {
+            setAssistantRole({ workspaceUserId: 'alice', addDirs: ['/home/user/proj'] });
+            vi.mocked(hasAssistantGrant).mockResolvedValueOnce(true);
+            const { handler, rpcHandlers, getAgentState } = createHarness('default');
+
+            await expect(handler.handleToolCall('create-granted', 'task_create', {
+                serverName: 'dugong',
+                toolParams: { prompt: 'Run tests' }
+            })).resolves.toEqual({ decision: 'approved' });
+
+            vi.mocked(hasAssistantGrant).mockResolvedValueOnce(false);
+            const pending = handler.handleToolCall('create-ask', 'task_create', {
+                serverName: 'dugong',
+                toolParams: { prompt: 'Run tests', workdir: '/home/user/proj' }
+            });
+            await Promise.resolve();
+            await Promise.resolve();
+
+            expect(getAgentState().requests).toMatchObject({ 'create-ask': { tool: 'task_create' } });
+            await rpcHandlers.get('permission')?.({
+                id: 'create-ask',
+                approved: false,
+                decision: 'denied',
+                reason: 'later'
+            });
+            await expect(pending).resolves.toEqual({ decision: 'denied', reason: 'later' });
+        });
+
         it('asks every time for peer_respond, even in yolo with a grant row', async () => {
             setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
             vi.mocked(hasAssistantGrant).mockClear();

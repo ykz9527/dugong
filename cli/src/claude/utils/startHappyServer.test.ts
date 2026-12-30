@@ -397,6 +397,7 @@ describe('startHappyServer skill_lookup', () => {
             'memory_delete',
             'task_list',
             'task_get',
+            'task_create',
             'task_move',
             'task_start',
             'task_cancel',
@@ -408,6 +409,18 @@ describe('startHappyServer skill_lookup', () => {
             'question_withdraw'
         ]
 
+        const expectedTaskCreateProperties = [
+            'prompt',
+            'workdir',
+            'title',
+            'machineId',
+            'isolation',
+            'flavor',
+            'model',
+            'permissionMode',
+            'start'
+        ]
+
         // 1. Direct HTTP MCP server (Claude)
         const httpClient = new Client({ name: 'hapi-assistant-http-test', version: '1.0.0' })
         client = httpClient
@@ -415,6 +428,11 @@ describe('startHappyServer skill_lookup', () => {
         const httpTools = await httpClient.listTools()
         expect(httpTools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedTools))
         expect(httpTools.tools.find((tool) => tool.name === 'peer_respond')?.inputSchema.properties).toHaveProperty('answers')
+        const httpTaskCreate = httpTools.tools.find((tool) => tool.name === 'task_create')
+        expect(httpTaskCreate?.inputSchema.required).toContain('prompt')
+        for (const prop of expectedTaskCreateProperties) {
+            expect(httpTaskCreate?.inputSchema.properties).toHaveProperty(prop)
+        }
 
         // 2. STDIO MCP bridge (agy / Codex)
         const [bridgeClientTransport, bridgeServerTransport] = InMemoryTransport.createLinkedPair()
@@ -428,6 +446,11 @@ describe('startHappyServer skill_lookup', () => {
             const bridgeTools = await bridgeClient.listTools()
             expect(bridgeTools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedTools))
             expect(bridgeTools.tools.find((tool) => tool.name === 'peer_respond')?.inputSchema.properties).toHaveProperty('answers')
+            const bridgeTaskCreate = bridgeTools.tools.find((tool) => tool.name === 'task_create')
+            expect(bridgeTaskCreate?.inputSchema.required).toContain('prompt')
+            for (const prop of expectedTaskCreateProperties) {
+                expect(bridgeTaskCreate?.inputSchema.properties).toHaveProperty(prop)
+            }
         } finally {
             await bridgeClient.close()
         }
@@ -460,7 +483,7 @@ describe('toClaudeAllowedHapiMcpTools', () => {
     it('lets a task assistant look at sessions freely but asks before it acts on other work', () => {
         const allowed = toClaudeAllowedHapiMcpTools([
             'inspect_peer', 'list_peers', 'memory_list', 'memory_read', 'memory_write', 'memory_delete',
-            'task_list', 'task_get', 'ping_peer', 'task_move', 'task_start', 'task_cancel', 'peer_respond'
+            'task_list', 'task_get', 'ping_peer', 'task_create', 'task_move', 'task_start', 'task_cancel', 'peer_respond'
         ], { assistant: true })
         expect(allowed).toEqual([
             'mcp__dugong__inspect_peer', 'mcp__dugong__list_peers',

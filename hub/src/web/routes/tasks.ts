@@ -12,7 +12,6 @@ import {
     TaskSpawnConfigSchema,
     TASK_RUN_ORIGINS,
     UpdateTaskRequestSchema,
-    deriveTaskTitle,
     getTaskKind,
     isPermissionModeAllowedForFlavor,
     isTaskColumn,
@@ -36,9 +35,9 @@ import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
 import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
 import type { Pilot } from '../../pilot'
+import { createAndStartTask } from '../../tasks/createAndStartTask'
 import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../tasks/taskMemories'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
-import { selectMachineForHub } from '../../sync/machineSelection'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
 import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from '../../sync/taskReview'
@@ -537,77 +536,43 @@ export function createTasksRoutes(options: {
         const workdirDenied = assertWorkdirAccess(c, store, body.workdir)
         if (workdirDenied) return workdirDenied
 
-        let resolvedMachineId = body.machineId
-        if (resolvedMachineId) {
-            const denied = checkMachineAccess(c, getSyncEngine, resolvedMachineId)
-            if (denied) return denied
-        }
-
-        const title = body.title ?? deriveTaskTitle(body.prompt)
-        if (!title) {
-            return c.json({ error: 'Could not derive a title from the prompt; supply one' }, 400)
-        }
-
-        // Checked before creating: a 503 must not leave a task behind.
-        const orchestrator = body.start ? requireOrchestrator(c, getTaskOrchestrator) : null
-        if (orchestrator instanceof Response) return orchestrator
-
-        if (body.start && !resolvedMachineId) {
-            const engine = requireSyncEngine(c, getSyncEngine)
-            if (engine instanceof Response) return engine
-            const selected = await selectMachineForHub({
-                engine,
-                store,
+        const created = await createAndStartTask(
+            { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish },
+            {
                 namespace: c.get('namespace'),
+                prompt: body.prompt,
                 workdir: body.workdir,
+                spawn: body.spawn,
+                title: body.title,
+                machineId: body.machineId,
+                column: body.column,
+                isolation: body.isolation,
+                worktreeName: body.worktreeName,
+                baseRef: body.baseRef,
+                start: body.start,
                 workspaceUserId: getAuthUser(c)?.workspaceUserId ?? null
-            })
-            if (!selected) {
-                return c.json({
-                    error: 'No online machine available to start this task',
-                    code: 'no_online_machine'
-                }, 400)
             }
-            resolvedMachineId = selected.id
+        )
+        if (!created.ok) {
+            return c.json(
+                created.code ? { error: created.error, code: created.code } : { error: created.error },
+                created.status
+            )
         }
 
-        const row = store.tasks.create({
-            namespace: c.get('namespace'),
-            title,
-            prompt: body.prompt,
-            workdir: body.workdir,
-            spawn: body.spawn,
-            column: body.column,
-            machineId: resolvedMachineId,
-            isolation: body.isolation,
-            worktreeName: body.worktreeName,
-            baseRef: body.baseRef
-        })
-
-        if (!orchestrator) {
-            publish?.(buildHydratedTaskUpdatedEvent(store, row, isReviewing))
-            const created = toTask(row)
-            return created ? c.json({ task: hydrateSingleTask(store, created, isReviewing) }, 201) : c.json({ error: 'Task row is not readable' }, 500)
-        }
-
-        const started = await orchestrator.startTask(row.id, c.get('namespace'))
-        const refreshed = store.tasks.get(row.id)
-        if (refreshed && started.outcome !== 'started' && started.outcome !== 'spawn-failed' && started.outcome !== 'prompt-failed') {
-            publish?.(buildHydratedTaskUpdatedEvent(store, refreshed, isReviewing))
-        }
-        const task = refreshed ? toTask(refreshed) : null
+        const task = toTask(created.row)
         if (!task) {
             return c.json({ error: 'Task row is not readable' }, 500)
         }
 
         // The task exists either way - a failed start is reported alongside it
         // rather than as an error, so the client keeps the task it just made.
-        return c.json({
-            task: hydrateSingleTask(store, task, isReviewing),
-            start: started.outcome === 'started'
-                ? { outcome: started.outcome, runId: started.runId, sessionId: started.sessionId }
-                : { outcome: started.outcome, message: 'message' in started ? started.message : undefined }
-        }, 201)
+        return c.json(
+            created.start
+                ? { task: hydrateSingleTask(store, task, isReviewing), start: created.start }
+                : { task: hydrateSingleTask(store, task, isReviewing) },
+            201
+        )
     })
 
     /**

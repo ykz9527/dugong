@@ -65,6 +65,23 @@ describe('createAssistantToolGate', () => {
         expect(denied.run).not.toHaveBeenCalled()
     })
 
+    it('gates task_create with confirmation, standing grant, and clean refusal', async () => {
+        const granted = setup({ granted: true })
+        expect(await granted.gate('task_create', { prompt: 'Fix lint' }, granted.run)).toEqual(done('moved'))
+        expect(granted.asked).toEqual([])
+
+        const asked = setup()
+        const pending = asked.gate('task_create', { prompt: 'Fix lint', workdir: '/home/user/proj' }, asked.run)
+        await vi.waitFor(() => expect(asked.asked).toEqual([
+            { toolId: 'mcp__dugong__task_create', input: { prompt: 'Fix lint', workdir: '/home/user/proj' } }
+        ]))
+        asked.answer({ status: 'denied', reason: 'wrong repo' })
+        const refused = await pending
+        expect(refused.isError).toBe(true)
+        expect(refused.content[0].text).toContain('declined task_create. Their reason: wrong repo')
+        expect(asked.run).not.toHaveBeenCalled()
+    })
+
     it('returns before agy gives up, then reports a later answer as a message', async () => {
         const s = setup({ holdMs: 20 })
         const result = await s.gate('ping_peer', {}, s.run)

@@ -6,6 +6,7 @@ import {
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
     AssistantToolQuestionAddSchema,
+    AssistantToolTaskCreateSchema,
     MoveTaskRequestSchema,
     TaskColumnSchema,
     isAssistantGrantableTool
@@ -30,6 +31,7 @@ export const ASSISTANT_TOOL_NAMES = [
     'memory_delete',
     'task_list',
     'task_get',
+    'task_create',
     'task_move',
     'task_start',
     'task_cancel',
@@ -172,6 +174,14 @@ export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: s
         'One task in full, with its recent runs. For what the agent actually did, inspect its session with inspect_peer.',
         taskIdSchema,
         async (args) => await get(`/tasks/${encodeURIComponent(args.taskId)}`)
+    )
+
+    register(
+        'task_create',
+        'Create task',
+        'Create a new task (and start its agent session by default) inside one of the person\'s bound workspace directories. Omit workdir only when they have a single bound directory; set start=false to add it to backlog without starting. Asks the person first unless they granted it.',
+        AssistantToolTaskCreateSchema,
+        async (args) => await post('/tasks', args)
     )
 
     register(

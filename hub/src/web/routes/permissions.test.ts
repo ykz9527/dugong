@@ -94,6 +94,27 @@ describe('permission approval on a task assistant session', () => {
         expect(approvals[0]?.decision).toBe('approved')
     })
 
+    it('records task_create standing grants for both Claude and Codex assistants', async () => {
+        addSession('claude-assistant', { path: '/home/user/repo', host: 'h', role: 'assistant', workspaceUserId: 'alice' }, {
+            tool: 'mcp__dugong__task_create', arguments: { prompt: 'Run tests' }
+        })
+        addSession('codex-assistant', { path: '/home/user/repo', host: 'h', flavor: 'codex', role: 'assistant', workspaceUserId: 'alice' }, {
+            tool: 'task_create', arguments: { serverName: 'dugong', toolParams: { prompt: 'Run tests' } }
+        })
+
+        const claudeRes = await approve('claude-assistant', { allowTools: ['mcp__dugong__task_create'] })
+        const codexRes = await approve('codex-assistant', { decision: 'approved_for_session' })
+
+        expect(claudeRes.status).toBe(200)
+        expect(codexRes.status).toBe(200)
+        expect(grants).toEqual([
+            { workspaceUserId: 'alice', tools: ['mcp__dugong__task_create'] },
+            { workspaceUserId: 'alice', tools: ['mcp__dugong__task_create'] }
+        ])
+        expect(approvals[0]?.allowTools).toEqual([])
+        expect(approvals[1]?.decision).toBe('approved')
+    })
+
     it('records nothing for a tool that is not grantable, or a session that is not an assistant', async () => {
         addSession('codex-assistant', { path: '/a', host: 'h', flavor: 'codex', role: 'assistant', workspaceUserId: 'alice' }, {
             tool: 'memory_read', arguments: { serverName: 'dugong' }
