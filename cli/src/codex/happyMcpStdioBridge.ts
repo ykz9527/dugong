@@ -15,6 +15,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { z } from 'zod';
 import { DISPLAY_IMAGE_PROMPT_CURSOR, DISPLAY_MEDIA_PROMPT_CURSOR, DISPLAY_VIDEO_PROMPT_CURSOR } from '@/modules/common/displayImagePrompt';
 import {
@@ -48,7 +49,10 @@ function parseArgs(argv: string[]): { url: string | null; toolNames: Set<string>
   return { url, toolNames };
 }
 
-export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
+export async function runHappyMcpStdioBridge(
+  argv: string[],
+  options?: { transport?: Transport }
+): Promise<void> {
   try {
     // Resolve target HTTP MCP URL
     const { url: urlFromArgs, toolNames } = parseArgs(argv);
@@ -481,9 +485,9 @@ export async function runHappyMcpStdioBridge(argv: string[]): Promise<void> {
       registerTaskProgressTools(forwarding, '');
     }
 
-    // Start STDIO transport
-    const stdio = new StdioServerTransport();
-    await server.connect(stdio);
+    // Start STDIO transport (or caller-supplied transport for tests)
+    const transport = options?.transport ?? new StdioServerTransport();
+    await server.connect(transport);
   } catch (err) {
     try {
       process.stderr.write(`[dugong-mcp] Fatal: ${err instanceof Error ? err.message : String(err)}\n`);
