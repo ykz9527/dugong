@@ -18,6 +18,7 @@ function ToastRecorder(props: { onChange: (toasts: Toast[]) => void }) {
 afterEach(() => {
     cleanup()
     setActiveWorkspaceUserId(null)
+    localStorage.removeItem('hapi-lang')
 })
 
 const PULL: TaskPullRequest = {
@@ -383,6 +384,8 @@ describe('TaskHandoffBanner', () => {
         const byFlag = renderBanner({
             task: makeTask({
                 column: 'review',
+                isolation: 'simple',
+                workdir: '/home/user/dugong',
                 isGoalLead: true,
                 pullRequest: null,
                 handoffSummary: null,
@@ -448,9 +451,11 @@ describe('TaskHandoffBanner', () => {
         expect(running.queryByTestId('task-handoff-banner')).toBeNull()
     })
 
-    it('renders a concise binary review bar for ordinary review tasks even without handoff or PR, while hiding plain conversation cards', async () => {
+    it('renders a concise binary review bar for ordinary worktree review tasks even without handoff or PR, while hiding plain conversation cards', async () => {
         const plainTask = makeTask({
             column: 'review',
+            isolation: 'worktree',
+            workdir: '/home/user/dugong',
             pullRequest: null,
             handoffSummary: null,
             autoReviewSummary: null
@@ -483,6 +488,8 @@ describe('TaskHandoffBanner', () => {
             pilot: false,
             task: makeTask({
                 column: 'review',
+                isolation: 'simple',
+                workdir: '/home/user/dugong',
                 spawn: { flavor: CREATABLE_AGENT_FLAVORS[0], kind: 'conversation' },
                 pullRequest: null,
                 handoffSummary: null,
@@ -494,6 +501,181 @@ describe('TaskHandoffBanner', () => {
         })
         await new Promise((r) => setTimeout(r, 30))
         expect(plainConv.queryByTestId('task-handoff-banner')).toBeNull()
+    })
+
+    it('renders a lightweight non-approval wrap-up bar for simple review tasks without handoff, PR, or auto-review', async () => {
+        let currentTask = makeTask({
+            column: 'review',
+            isolation: 'simple',
+            workdir: '/home/user/dugong',
+            branch: null,
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const acceptTaskHandoff = vi.fn(async (_taskId: string, body?: { autoClose?: boolean }) => {
+            if (body?.autoClose === false) {
+                return { task: { ...currentTask, column: 'done' as const, archivedAt: null }, handoff: null, autoArchived: false }
+            }
+            currentTask = { ...currentTask, column: 'done', archivedAt: 12345 }
+            return { task: currentTask, handoff: null, autoArchived: true }
+        })
+        const unarchiveTask = vi.fn(async () => {
+            currentTask = { ...currentTask, archivedAt: null }
+            return { task: currentTask }
+        })
+
+        const enView = renderBanner({
+            pilot: false,
+            task: currentTask,
+            handoffs: [],
+            deployAvailable: false,
+            reviews: [],
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                acceptTaskHandoff: acceptTaskHandoff as unknown as ApiClient['acceptTaskHandoff'],
+                unarchiveTask: unarchiveTask as unknown as ApiClient['unarchiveTask']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByText('Done for now')).toBeTruthy()
+        expect(screen.queryByText('Ready for review')).toBeNull()
+        expect(screen.getByRole('button', { name: 'Finish & archive' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Accept' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Send back…' })).toBeNull()
+
+        // Secondary dropdown uses lightweight "Mark done only" copy and passes autoClose: false.
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        expect(screen.queryByRole('button', { name: 'Accept only (no archive)' })).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Mark done only' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: false }))
+
+        // Primary Finish & archive triggers one-click closure (autoClose: true) and supports Undo archive.
+        fireEvent.click(screen.getByRole('button', { name: 'Finish & archive' }))
+        await waitFor(() => expect(acceptTaskHandoff).toHaveBeenCalledWith('t-1', { autoClose: true }))
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
+        expect(screen.getByText('Finished and archived.')).toBeTruthy()
+        fireEvent.click(screen.getByTestId('task-handoff-undo-archive'))
+        await waitFor(() => expect(unarchiveTask).toHaveBeenCalledWith('t-1'))
+        enView.unmount()
+
+        // Verify zh-CN copy stays free of approval wording ("待验收" / "通过" / "打回修改").
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        currentTask = makeTask({
+            column: 'review',
+            isolation: 'simple',
+            workdir: '/home/user/dugong',
+            branch: null,
+            pullRequest: null,
+            handoffSummary: null,
+            autoReviewSummary: null
+        })
+        const zhAccept = vi.fn(async () => {
+            currentTask = { ...currentTask, column: 'done', archivedAt: 23456 }
+            return { task: currentTask, handoff: null, autoArchived: true }
+        })
+        renderBanner({
+            pilot: false,
+            task: currentTask,
+            handoffs: [],
+            deployAvailable: false,
+            reviews: [],
+            overrides: {
+                getTasks: vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } })) as unknown as ApiClient['getTasks'],
+                acceptTaskHandoff: zhAccept as unknown as ApiClient['acceptTaskHandoff']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        expect(screen.getByText('本轮已完成')).toBeTruthy()
+        expect(screen.queryByText('待验收')).toBeNull()
+        expect(screen.getByRole('button', { name: '完成并归档' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: '通过' })).toBeNull()
+        expect(screen.queryByRole('button', { name: '打回修改' })).toBeNull()
+
+        fireEvent.click(screen.getByTestId('handoff-more-actions-button'))
+        expect(screen.getByRole('button', { name: '仅标为完成' })).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: '完成并归档' }))
+        await waitFor(() => expect(zhAccept).toHaveBeenCalledWith('t-1', { autoClose: true }))
+        await waitFor(() => expect(screen.getByText('已完成并归档')).toBeTruthy())
+        expect(screen.getByRole('button', { name: '撤销归档' })).toBeTruthy()
+    })
+
+    it('keeps the formal review banner for simple tasks that have a submitted handoff, an open PR, or pending auto-review', async () => {
+        // 1. Simple task with a formal submitted handoff (including while handoffs query is still loading).
+        let resolveHandoffs!: (value: { handoffs: TaskHandoff[]; deployAvailable: boolean }) => void
+        const handoffsPromise = new Promise<{ handoffs: TaskHandoff[]; deployAvailable: boolean }>((resolve) => {
+            resolveHandoffs = resolve
+        })
+        const withHandoff = renderBanner({
+            task: makeTask({
+                column: 'review',
+                isolation: 'simple',
+                workdir: '/home/user/dugong',
+                branch: null,
+                pullRequest: null,
+                handoffSummary: { version: 2, evidenceCount: 1, questionCount: 1, decision: null },
+                autoReviewSummary: null
+            }),
+            reviews: [],
+            overrides: {
+                getTaskHandoffs: vi.fn(() => handoffsPromise) as unknown as ApiClient['getTaskHandoffs']
+            }
+        })
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        // While handoff detail is loading, never flash lightweight copy.
+        expect(screen.queryByText('Done for now')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Finish & archive' })).toBeNull()
+
+        resolveHandoffs({ handoffs: [HANDOFF_V2], deployAvailable: false })
+        await waitFor(() => expect(screen.getByText(/Handoff v2/)).toBeTruthy())
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        expect(screen.queryByRole('button', { name: 'Finish & archive' })).toBeNull()
+        withHandoff.unmount()
+
+        // 2. Simple task with an Open PR (no handoff).
+        const withOpenPr = renderBanner({
+            task: makeTask({
+                column: 'review',
+                isolation: 'simple',
+                workdir: '/home/user/dugong',
+                pullRequest: PULL,
+                handoffSummary: null,
+                autoReviewSummary: null
+            }),
+            handoffs: [],
+            deployAvailable: false,
+            reviews: []
+        })
+        await waitFor(() => expect(screen.getByRole('link', { name: /PR #42/ })).toBeTruthy())
+        expect(screen.getByRole('button', { name: 'Accept & merge' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        expect(screen.queryByText('Done for now')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Finish & archive' })).toBeNull()
+        withOpenPr.unmount()
+
+        // 3. Simple task with pending auto-review (no handoff, no open PR).
+        renderBanner({
+            task: makeTask({
+                column: 'review',
+                isolation: 'simple',
+                workdir: '/home/user/dugong',
+                pullRequest: null,
+                handoffSummary: null,
+                autoReviewSummary: { headSha: 'aaaaaaa1111', outcome: null, majors: 0, minors: 0, pending: true }
+            }),
+            handoffs: [],
+            deployAvailable: false,
+            reviews: []
+        })
+        await waitFor(() => expect(screen.getByText('Reviewing with another model…')).toBeTruthy())
+        expect(screen.getByRole('button', { name: 'Accept' })).toBeTruthy()
+        expect(screen.getByRole('button', { name: 'Send back…' })).toBeTruthy()
+        expect(screen.queryByText('Done for now')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Finish & archive' })).toBeNull()
     })
 
     it('keeps the undo-archive notice visible even after the task becomes archived, and restores on click', async () => {

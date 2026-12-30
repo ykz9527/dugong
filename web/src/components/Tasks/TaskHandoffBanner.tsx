@@ -25,11 +25,12 @@ import { useTranslation } from '@/lib/use-translation'
  * Unified task review & handoff banner shown directly under the session header
  * for all users whenever the session's task is waiting for review:
  * - structured handoff card, open PR, or automatic review;
- * - or any ordinary (non-conversation) task that entered `review` without a
- *   submitted handoff/PR.
+ * - worktree tasks that entered `review` without a submitted handoff/PR (formal
+ *   binary approve vs. send-back strip);
+ * - ordinary `simple` (non-worktree) tasks without a handoff/PR/auto-review
+ *   (lightweight wrap-up strip without approval jargon or send-back).
  *
- * Defaults to a binary approve (with one-click closure) vs. send-back action
- * bar, tucking non-archiving expert actions behind the `▾` menu, and keeps
+ * Keeps non-archiving secondary actions tucked behind the `▾` menu, and keeps
  * post-closure notices (undo archive / finish dirty worktree / deploy status)
  * visible even after auto-archive completes.
  */
@@ -68,7 +69,8 @@ function buildAcceptClosureNotice(
     hasOpenPull: boolean,
     pullNumber: number | undefined,
     branch: string | undefined,
-    t: TranslateFn
+    t: TranslateFn,
+    isLightweightWrapUp = false
 ): ClosureNoticePayload | null {
     if (hasOpenPull && pullNumber !== undefined) {
         return { text: t('handoff.acceptedOpenPullNotice', { number: pullNumber }), isError: false }
@@ -85,7 +87,7 @@ function buildAcceptClosureNotice(
     }
     if (result?.autoArchived) {
         return {
-            text: t('handoff.acceptedAndArchivedNotice'),
+            text: t(isLightweightWrapUp ? 'handoff.finishedAndArchivedNotice' : 'handoff.acceptedAndArchivedNotice'),
             isError: false,
             showUndoArchive: true
         }
@@ -554,6 +556,10 @@ export function TaskHandoffBannerInner(props: {
     const isPlainReviewTask = !isConversation && task.column === 'review' && !handoffAlreadyDecided
     const shouldRender = !isGoalLead && Boolean(activeHandoff || hasOpenPull || isAutoReviewing || isPlainReviewTask)
     const isPlainReviewOnly = !activeHandoff && !hasOpenPull && !isAutoReviewing
+    const hasPendingFormalHandoff = Boolean(
+        activeHandoff || (task.handoffSummary != null && task.handoffSummary.decision === null)
+    )
+    const isLightweightWrapUp = isPlainReviewOnly && !hasPendingFormalHandoff && task.isolation === 'simple'
 
     const prevChangeSet = useMemo(
         () => new Set(previous?.changes ?? []),
@@ -628,7 +634,8 @@ export function TaskHandoffBannerInner(props: {
                 hasOpenPull,
                 task.pullRequest?.number,
                 task.branch ?? undefined,
-                t
+                t,
+                isLightweightWrapUp
             )
             if (notice) {
                 setActionNotice(notice)
@@ -734,7 +741,7 @@ export function TaskHandoffBannerInner(props: {
         || task.pullRequest
     )
 
-    const canReject = !handoffAlreadyDecided
+    const canReject = !handoffAlreadyDecided && !isLightweightWrapUp
     const readyMergeLabel = deployAvailable
         ? t('handoff.action.mergeAndDeploy')
         : handoffAlreadyDecided
@@ -830,6 +837,15 @@ export function TaskHandoffBannerInner(props: {
             return null
         }
         if (handoffAlreadyDecided) return null
+        if (isLightweightWrapUp) {
+            return {
+                kind: 'action',
+                label: t('handoff.action.finishAndArchive'),
+                busyLabel: t('handoff.action.finishingAndArchiving'),
+                action: 'accept',
+                onClick: () => void handleAccept(true)
+            }
+        }
         return {
             kind: 'action',
             label: t('handoff.action.accept'),
@@ -850,7 +866,9 @@ export function TaskHandoffBannerInner(props: {
             if (!handoffAlreadyDecided && !isConversation) {
                 items.push({
                     key: 'accept-no-archive',
-                    label: t('handoff.action.acceptNoArchive'),
+                    label: isLightweightWrapUp
+                        ? t('handoff.action.markDoneOnly')
+                        : t('handoff.action.acceptNoArchive'),
                     onClick: () => void handleAccept(false)
                 })
             }
@@ -1244,18 +1262,28 @@ export function TaskHandoffBannerInner(props: {
     )
 
     // Plain ordinary review task without a structured handoff, open PR, or auto-review:
-    // render a sleek single-row binary review strip instead of an empty handoff shell.
+    // - `simple` (non-worktree) sessions render a lightweight wrap-up strip without approval jargon;
+    // - `worktree` sessions keep the formal binary review strip.
     if (isPlainReviewOnly) {
+        const stripTitle = isLightweightWrapUp
+            ? t('handoff.simpleWrapUpTitle')
+            : t('handoff.plainReviewTitle')
         return (
             <section
-                aria-label={t('handoff.plainReviewTitle')}
+                aria-label={stripTitle}
                 data-testid="task-handoff-banner"
                 className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
             >
                 <div className="mx-auto w-full max-w-content px-4 sm:px-6">
                     <div className="flex flex-wrap items-center gap-2 py-2">
-                        <span className="pw-eyebrow mr-1 text-[var(--app-fg)]">
-                            {t('handoff.plainReviewTitle')}
+                        <span
+                            className={
+                                isLightweightWrapUp
+                                    ? 'pw-eyebrow mr-1 text-[var(--app-hint)]'
+                                    : 'pw-eyebrow mr-1 text-[var(--app-fg)]'
+                            }
+                        >
+                            {stripTitle}
                         </span>
                         {actionButtons}
                     </div>
