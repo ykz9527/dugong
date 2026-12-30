@@ -20,7 +20,13 @@
  *   know which file/cmd/url is at stake.
  */
 
+import { assistantRequestToolId, deriveTaskTitle, isObject } from '@hapi/protocol'
+
 const DEFAULT_DETAIL_MAX_ARG_LENGTH = 150
+
+function extractHubToolParams(args: Record<string, unknown>): Record<string, unknown> {
+    return isObject(args.toolParams) ? args.toolParams : args
+}
 
 function truncate(text: string, maxLen: number): string {
     if (!text) return ''
@@ -45,6 +51,19 @@ export function formatToolArgumentsDetailed(
     const a = args as Record<string, unknown>
 
     try {
+        if (assistantRequestToolId(tool, args) === 'mcp__dugong__task_create') {
+            const p = extractHubToolParams(a)
+            const prompt = typeof p.prompt === 'string' ? p.prompt : ''
+            const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : deriveTaskTitle(prompt)
+            const workdir = typeof p.workdir === 'string' ? p.workdir.trim() : ''
+            const start = p.start !== false
+            const lines = [
+                title ? `Task: ${truncate(title, maxLen)}` : '',
+                workdir ? `Dir: ${truncate(workdir, maxLen)}` : '',
+                `Mode: ${start ? 'start immediately' : 'backlog'}`
+            ].filter(Boolean)
+            return lines.join('\n')
+        }
         switch (tool) {
             case 'Edit': {
                 const file = (a.file_path as string | undefined) ?? (a.path as string | undefined) ?? 'unknown'
@@ -114,6 +133,18 @@ export function formatToolArgumentsCompact(tool: string, args: unknown): string 
     const a = args as Record<string, unknown>
 
     try {
+        if (assistantRequestToolId(tool, args) === 'mcp__dugong__task_create') {
+            const p = extractHubToolParams(a)
+            const prompt = typeof p.prompt === 'string' ? p.prompt : ''
+            const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : deriveTaskTitle(prompt)
+            const workdir = typeof p.workdir === 'string' ? p.workdir.trim() : ''
+            const parts = [
+                title ? truncate(title, 40) : '',
+                workdir ? shortPath(workdir) : '',
+                p.start === false ? 'backlog' : ''
+            ].filter(Boolean)
+            return parts.join(' · ')
+        }
         switch (tool) {
             case 'Edit':
             case 'Write':

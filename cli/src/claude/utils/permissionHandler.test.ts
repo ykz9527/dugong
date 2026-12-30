@@ -43,7 +43,7 @@ function createFakeSession() {
         session,
         queueItems,
         getAgentState: () => agentState,
-        deliverRpcResponse: (r: { id: string; approved?: boolean; allowTools?: string[] }) => rpcHandler!(r),
+        deliverRpcResponse: (r: { id: string; approved?: boolean; reason?: string; allowTools?: string[] }) => rpcHandler!(r),
     };
 }
 
@@ -179,6 +179,42 @@ describe('PermissionHandler — task assistant', () => {
         );
 
         expect(result).toMatchObject({ behavior: 'allow' });
+    });
+
+    it('gates task_create by standing grant and cleanly returns denial when rejected', async () => {
+        setAssistantRole({ workspaceUserId: 'alice', addDirs: ['/home/user/proj'] });
+        vi.mocked(hasAssistantGrant).mockResolvedValueOnce(true);
+        const { session, deliverRpcResponse } = createFakeSession();
+        const handler = new PermissionHandler(session);
+        const input = { prompt: 'Fix build', workdir: '/home/user/proj' };
+
+        const granted = await handler.handleToolCall(
+            'mcp__dugong__task_create',
+            input,
+            { permissionMode: 'default' } as never,
+            { signal: new AbortController().signal }
+        );
+        expect(granted).toMatchObject({ behavior: 'allow' });
+
+        vi.mocked(hasAssistantGrant).mockResolvedValueOnce(false);
+        handler.onMessage({
+            type: 'assistant',
+            message: {
+                role: 'assistant',
+                content: [{ type: 'tool_use', id: 'call-create', name: 'mcp__dugong__task_create', input }]
+            }
+        } as never);
+        const pending = handler.handleToolCall(
+            'mcp__dugong__task_create',
+            input,
+            { permissionMode: 'default' } as never,
+            { signal: new AbortController().signal }
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+        await deliverRpcResponse({ id: 'call-create', approved: false, reason: 'not now' });
+
+        await expect(pending).resolves.toMatchObject({ behavior: 'deny', message: 'not now' });
     });
 
     it('asks every time for peer_respond, even with a grant row and in bypassPermissions', async () => {

@@ -1,4 +1,4 @@
-import { canonicalHubMcpToolId } from '@hapi/protocol'
+import { assistantRequestToolId, canonicalHubMcpToolId } from '@hapi/protocol'
 import type { ComponentType } from 'react'
 import type { ToolCallBlock } from '@/chat/types'
 import type { SessionMetadataSummary } from '@/types/api'
@@ -132,8 +132,9 @@ export const toolFullViewRegistry: Record<string, ToolViewComponent> = {
     request_user_input: RequestUserInputView
 }
 
-export function getToolViewComponent(toolName: string): ToolViewComponent | null {
-    return toolViewRegistry[canonicalHubMcpToolId(toolName)] ?? null
+export function getToolViewComponent(toolName: string, input?: unknown): ToolViewComponent | null {
+    const resolved = assistantRequestToolId(toolName, input) ?? canonicalHubMcpToolId(toolName)
+    return toolViewRegistry[resolved] ?? null
 }
 
 export function getToolFullViewComponent(toolName: string): ToolViewComponent | null {

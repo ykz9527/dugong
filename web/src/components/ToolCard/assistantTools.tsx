@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import type { AssistantMemory } from '@hapi/protocol'
+import { deriveTaskTitle, isObject, type AssistantMemory } from '@hapi/protocol'
 import { BrainIcon, EyeIcon, SendIcon } from '@/components/Assistant/icons'
 import { ClipboardIcon } from '@/components/ToolCard/icons'
 import type { ToolViewProps } from '@/components/ToolCard/views/_all'
@@ -30,6 +30,14 @@ type Entry = {
 
 const label = (opts: EntryOpts, key: string, fallback: string, params?: Record<string, string | number>) =>
     opts.t ? opts.t(key, params) : fallback
+
+/** Codex MCP approval requests nest tool arguments under `toolParams`. */
+function unwrapAssistantToolInput(input: unknown): unknown {
+    if (isObject(input) && isObject(input.toolParams)) {
+        return input.toolParams
+    }
+    return input
+}
 
 /** Tool results arrive as MCP text content wrapping the hub's JSON. */
 export function parseAssistantToolResult(result: unknown): Record<string, unknown> | null {
@@ -77,11 +85,22 @@ export const assistantKnownTools: Record<string, Entry> = {
         title: (opts) => label(opts, 'assistant.tool.task_get', 'Look at task'),
         minimal: true
     },
+    mcp__dugong__task_create: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_create', 'Create task'),
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            const title = getInputStringAny(args, ['title'])
+            if (title) return title
+            const prompt = getInputStringAny(args, ['prompt'])
+            return prompt ? (deriveTaskTitle(prompt) || null) : null
+        }
+    },
     mcp__dugong__task_move: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_move', 'Move task'),
         subtitle: (opts) => {
-            const column = getInputStringAny(opts.input, ['column'])
+            const column = getInputStringAny(unwrapAssistantToolInput(opts.input), ['column'])
             return column && opts.t ? opts.t('assistant.tool.task_move.to', { column: opts.t(`board.column.${column}`) }) : column
         }
     },
@@ -208,7 +227,7 @@ function MemoryDeleteView(props: ToolViewProps) {
 }
 
 function MessageView(props: ToolViewProps) {
-    const message = getInputStringAny(props.block.tool.input, ['message'])
+    const message = getInputStringAny(unwrapAssistantToolInput(props.block.tool.input), ['message'])
     if (!message) return null
     return (
         <blockquote className="whitespace-pre-wrap border-l border-[var(--app-md-quote-border)] pl-3 text-sm text-[var(--app-fg)]">
@@ -217,8 +236,71 @@ function MessageView(props: ToolViewProps) {
     )
 }
 
+function TaskCreateView(props: ToolViewProps) {
+    const { t } = useTranslation()
+    const args = unwrapAssistantToolInput(props.block.tool.input)
+    const argsObj = isObject(args) ? args : null
+    const parsedResult = parseAssistantToolResult(props.block.tool.result)
+    const resultTask = parsedResult && isObject(parsedResult.task) ? parsedResult.task : null
+
+    const prompt = getInputStringAny(args, ['prompt'])
+    const explicitTitle = getInputStringAny(args, ['title'])
+        ?? (typeof resultTask?.title === 'string' && resultTask.title.trim() ? resultTask.title.trim() : null)
+    const derivedTitle = prompt ? (deriveTaskTitle(prompt) || null) : null
+    const title = explicitTitle ?? derivedTitle
+    const workdir = getInputStringAny(args, ['workdir'])
+        ?? (typeof resultTask?.workdir === 'string' && resultTask.workdir.trim() ? resultTask.workdir.trim() : null)
+    const startImmediately = argsObj?.start !== false
+    const isolation = getInputStringAny(args, ['isolation'])
+        ?? (typeof resultTask?.isolation === 'string' ? resultTask.isolation : null)
+    const flavor = getInputStringAny(args, ['flavor'])
+        ?? (typeof resultTask?.flavor === 'string' ? resultTask.flavor : null)
+    const sessionPath = typeof resultTask?.sessionPath === 'string' && resultTask.sessionPath.startsWith('/sessions/')
+        ? resultTask.sessionPath
+        : null
+
+    const metaParts = [
+        startImmediately ? t('assistant.tool.task_create.startNow') : t('assistant.tool.task_create.backlog'),
+        isolation === 'worktree' ? 'worktree' : null,
+        flavor ?? null
+    ].filter((part): part is string => Boolean(part))
+
+    if (!title && !prompt && !workdir) return null
+
+    return (
+        <div className="flex flex-col gap-1.5 text-sm">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--app-hint)]">
+                <span className="font-semibold text-[var(--app-fg)]">{metaParts.join(' · ')}</span>
+                {workdir ? (
+                    <span className="min-w-0 truncate font-mono" title={workdir}>
+                        {workdir}
+                    </span>
+                ) : null}
+                {sessionPath ? (
+                    <a
+                        href={sessionPath}
+                        className="pw-underline shrink-0 font-semibold text-[var(--app-fg)]"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        {t('assistant.tool.task_create.openSession')}
+                    </a>
+                ) : null}
+            </div>
+            {title && title !== prompt ? (
+                <div className="font-medium text-[var(--app-fg)]">{title}</div>
+            ) : null}
+            {prompt ? (
+                <blockquote className={`whitespace-pre-wrap break-words border-l border-[var(--app-md-quote-border)] pl-3 text-sm text-[var(--app-fg)] ${props.surface === 'inline' ? 'line-clamp-4' : ''}`}>
+                    {prompt}
+                </blockquote>
+            ) : null}
+        </div>
+    )
+}
+
 export const assistantToolViews: Record<string, (props: ToolViewProps) => ReactNode> = {
     mcp__dugong__memory_write: MemoryWriteView,
     mcp__dugong__memory_delete: MemoryDeleteView,
+    mcp__dugong__task_create: TaskCreateView,
     mcp__dugong__ping_peer: MessageView
 }

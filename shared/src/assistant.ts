@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { normalizeWorkspacePath } from './workspaceUser'
-import { AttachmentMetadataSchema } from './schemas'
+import { AttachmentMetadataSchema, PermissionModeSchema } from './schemas'
+import { CreatableAgentFlavorSchema } from './modes'
 import { canonicalHubMcpToolId, hubMcpToolName, isHubMcpServerName, toHubMcpToolId } from './hubMcp'
 import { isObject } from './utils'
 
@@ -264,7 +265,7 @@ export type SetAssistantMachineRequest = z.infer<typeof SetAssistantMachineReque
  * The assistant's tools that act on other work: each asks the person first.
  * Bare names; Claude sees them as `mcp__dugong__<name>`.
  */
-export const ASSISTANT_CONFIRM_TOOLS = ['ping_peer', 'task_start', 'task_cancel', 'task_move', 'peer_respond'] as const
+export const ASSISTANT_CONFIRM_TOOLS = ['ping_peer', 'task_create', 'task_start', 'task_cancel', 'task_move', 'peer_respond'] as const
 export type AssistantConfirmTool = typeof ASSISTANT_CONFIRM_TOOLS[number]
 
 /**
@@ -344,6 +345,26 @@ export const AssistantToolPeerRespondSchema = z.object({
     answers: z.record(z.string(), z.array(z.string())).optional().describe('For a question: answers keyed by question')
 })
 export type AssistantToolPeerRespond = z.infer<typeof AssistantToolPeerRespondSchema>
+
+/** `task_create`: create (and by default start) a new task/session inside the person's workspace directories. */
+export const AssistantToolTaskCreateSchema = z.object({
+    prompt: z.string().trim().min(1).max(100_000).describe('Task or session prompt describing what the agent should do'),
+    workdir: z.string().trim().min(1).max(1000).optional().describe(
+        'Working directory inside the person\'s bound workspace paths. Optional when the person has only one bound directory.'
+    ),
+    title: z.string().trim().min(1).max(200).optional().describe('Optional short title; derived from prompt when omitted'),
+    machineId: z.string().trim().min(1).max(200).optional().describe('Optional machine id; auto-selected when omitted'),
+    isolation: z.enum(['simple', 'worktree']).optional().describe(
+        'Optional isolation mode: "simple" (run in place, default) or "worktree" (isolated Git worktree)'
+    ),
+    flavor: CreatableAgentFlavorSchema.optional().describe(
+        'Optional coding agent flavor (defaults to the person\'s preferred or assistant agent)'
+    ),
+    model: z.string().trim().min(1).max(200).optional().describe('Optional model override for the chosen agent'),
+    permissionMode: PermissionModeSchema.optional().describe('Optional permission mode valid for the chosen agent'),
+    start: z.boolean().optional().describe('Start the task immediately (default true); set false to create in backlog')
+})
+export type AssistantToolTaskCreate = z.infer<typeof AssistantToolTaskCreateSchema>
 
 /**
  * Messages the hub sends into an assistant session on its own (curate memory,

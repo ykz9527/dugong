@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import type { SessionMetadataSummary } from '@/types/api'
-import { canonicalHubMcpToolId, HUB_MCP_SERVER_NAME, isObject } from '@hapi/protocol'
+import { assistantRequestToolId, canonicalHubMcpToolId, HUB_MCP_SERVER_NAME, isObject } from '@hapi/protocol'
 import { AlertTriangleIcon, BulbIcon, ClipboardIcon, EyeIcon, FileDiffIcon, GlobeIcon, MessageSquareIcon, PuzzleIcon, QuestionIcon, RocketIcon, SearchIcon, TerminalIcon, UsersIcon, WrenchIcon } from '@/components/ToolCard/icons'
 import type { ChecklistItem } from '@/components/ToolCard/checklist'
 import { assistantKnownTools } from '@/components/ToolCard/assistantTools'
@@ -686,7 +686,7 @@ export function getToolPresentation(
     opts: Omit<ToolOpts, 'metadata'> & { metadata: SessionMetadataSummary | null },
     t?: Translator
 ): ToolPresentation {
-    const toolName = canonicalHubMcpToolId(opts.toolName)
+    const toolName = assistantRequestToolId(opts.toolName, opts.input) ?? canonicalHubMcpToolId(opts.toolName)
     // An MCP tool with its own entry (the assistant's hub tools) renders as
     // that entry; any other MCP tool gets the generic puzzle card.
     if (toolName.startsWith('mcp__') && !knownTools[toolName]) {

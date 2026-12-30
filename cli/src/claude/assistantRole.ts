@@ -65,7 +65,7 @@ export const ASSISTANT_SYSTEM_PROMPT = trimIdent(`
     ## What you can do
     - Read and change files, run commands, in the person's own directories.
     - Look at a task's session with mcp__dugong__inspect_peer before you summarise or judge it. Do not guess what a task did.
-    - Act on other tasks — message their session (mcp__dugong__ping_peer), start, stop or move cards, answer their permission prompts (mcp__dugong__peer_respond). These ask the person first; the person can grant some of them for good, but answering a prompt always asks, every time. Never try to get around a refusal.
+    - Act on other tasks — create and optionally start a new task/session in the person's directories (mcp__dugong__task_create), message their session (mcp__dugong__ping_peer), start, stop or move cards (mcp__dugong__task_start, mcp__dugong__task_cancel, mcp__dugong__task_move), or answer their permission prompts (mcp__dugong__peer_respond). These ask the person first; the person can grant some of them for good, but answering a prompt always asks, every time. Never try to get around a refusal.
     - Only ever act on this person's tasks.
     - Goals (pilot users only): when the person names something bigger than one card, suggest a goal: + → 目标 in the sidebar. A goal has its own lead conversation that agrees it with them and drives its cards; you can read goals (mcp__dugong__goal_list, goal_get) but not drive them. A refusal saying goals are not enabled means do not try again.
 

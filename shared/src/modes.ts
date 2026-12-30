@@ -18,6 +18,19 @@ export const AgentFlavorSchema = z.enum(AGENT_FLAVORS)
 export const CREATABLE_AGENT_FLAVORS: readonly AgentFlavor[] = AGENT_FLAVORS.filter(
     (flavor) => flavor !== 'gemini'
 )
+export const CreatableAgentFlavorSchema = z.enum([
+    'agy',
+    'claude',
+    'codex',
+    'dsh',
+    'copilot',
+    'cursor',
+    'grok',
+    'kimi',
+    'opencode',
+    'pi'
+])
+export type CreatableAgentFlavor = z.infer<typeof CreatableAgentFlavorSchema>
 
 export const AGY_PERMISSION_MODES = ['request-review', 'acceptEdits', 'plan', 'always-proceed'] as const
 export type AgyPermissionMode = typeof AGY_PERMISSION_MODES[number]

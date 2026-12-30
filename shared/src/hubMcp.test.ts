@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'bun:test'
-import { assistantRequestToolId, isAssistantAlwaysAskTool, isAssistantGrantableTool } from './assistant'
+import {
+    ASSISTANT_CONFIRM_TOOLS,
+    AssistantToolTaskCreateSchema,
+    assistantRequestToolId,
+    isAssistantAlwaysAskTool,
+    isAssistantGrantableTool
+} from './assistant'
 import { canonicalHubMcpToolId, hubMcpToolName } from './hubMcp'
 
 describe('hub MCP tool ids', () => {
@@ -17,5 +23,16 @@ describe('hub MCP tool ids', () => {
         expect(assistantRequestToolId('mcp__hapi__task_start', {})).toBe('mcp__dugong__task_start')
         expect(assistantRequestToolId('task_start', { serverName: 'hapi' })).toBe('mcp__dugong__task_start')
         expect(assistantRequestToolId('task_start', { serverName: 'github' })).toBeNull()
+    })
+
+    it('treats task_create as a confirm-first grantable assistant tool with a strict schema', () => {
+        expect(ASSISTANT_CONFIRM_TOOLS).toContain('task_create')
+        expect(isAssistantGrantableTool('mcp__dugong__task_create')).toBe(true)
+        expect(isAssistantAlwaysAskTool('mcp__dugong__task_create')).toBe(false)
+        expect(assistantRequestToolId('task_create', { serverName: 'dugong' })).toBe('mcp__dugong__task_create')
+
+        expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix login redirect' }).success).toBe(true)
+        expect(AssistantToolTaskCreateSchema.safeParse({ prompt: '   ' }).success).toBe(false)
+        expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix', flavor: 'invalid-flavor' }).success).toBe(false)
     })
 })

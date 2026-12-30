@@ -3,13 +3,21 @@ import {
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
     AssistantToolQuestionAddSchema,
+    AssistantToolTaskCreateSchema,
+    CreatableAgentFlavorSchema,
     MoveTaskRequestSchema,
     assistantRepoKey,
     formatTaskErrorText,
+    getDefaultPermissionModeForFlavor,
+    getPermissionModesForFlavor,
     isAssistantMemoryInContext,
     isOwnedByWorkspaceUser,
+    isPermissionModeAllowedForFlavor,
+    normalizeWorkspacePath,
     toAssistantToolId,
-    type AssistantMemoryScope
+    type AssistantMemoryScope,
+    type CreatableAgentFlavor,
+    type TaskSpawnConfig
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
@@ -21,6 +29,7 @@ import {
     type StoredWorkspaceUser
 } from '../../store'
 import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
+import { createAndStartTask } from '../../tasks/createAndStartTask'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { Pilot } from '../../pilot'
@@ -266,6 +275,49 @@ export function createCliAssistantRoutes(options: {
         return c.json({ ok: true })
     })
 
+    const resolveAllowedWorkdir = (
+        c: Context<CliEnv>,
+        user: StoredWorkspaceUser,
+        requestedWorkdir: string | undefined
+    ): string | Response => {
+        const allowedRoots = Array.from(new Set(
+            user.paths
+                .map((root) => normalizeWorkspacePath(root))
+                .filter((root) => root.startsWith('/'))
+        ))
+
+        if (requestedWorkdir === undefined) {
+            if (allowedRoots.length === 1) {
+                return allowedRoots[0]
+            }
+            if (allowedRoots.length === 0) {
+                return c.json({ error: 'No workspace directory is configured for this person' }, 400)
+            }
+            return c.json({
+                error: 'Multiple workspace directories are configured; specify workdir explicitly',
+                allowedPaths: allowedRoots
+            }, 400)
+        }
+
+        const normalized = normalizeWorkspacePath(requestedWorkdir)
+        if (!normalized || !normalized.startsWith('/')) {
+            return c.json({ error: 'workdir must be an absolute path' }, 400)
+        }
+        if (!isOwnedByWorkspaceUser([normalized], allowedRoots)) {
+            return c.json({ error: 'Directory is outside this person\'s assigned workspace paths' }, 403)
+        }
+        return normalized
+    }
+
+    const resolveDefaultFlavor = (caller: AssistantCaller): CreatableAgentFlavor => {
+        const preferred = store.workspaceUsers.getPreferences(caller.user.id, caller.session.namespace)?.preferences.lastFlavor
+        const parsedPreferred = CreatableAgentFlavorSchema.safeParse(preferred)
+        if (parsedPreferred.success) {
+            return parsedPreferred.data
+        }
+        return store.assistant.getAgent(caller.user.id, caller.session.namespace)
+    }
+
     app.get('/assistant/tools/tasks', (c) => {
         const caller = resolveCaller(c, c.req.query('sessionId'))
         if (caller instanceof Response) return caller
@@ -285,6 +337,72 @@ export function createCliAssistantRoutes(options: {
                 updatedAt: task.updatedAt
             }))
         return c.json({ tasks })
+    })
+
+    app.post('/assistant/tools/tasks', async (c) => {
+        const body = await c.req.json().catch(() => null) as { sessionId?: string } | null
+        const caller = resolveCaller(c, body?.sessionId)
+        if (caller instanceof Response) return caller
+        const parsed = AssistantToolTaskCreateSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+
+        const workdir = resolveAllowedWorkdir(c, caller.user, parsed.data.workdir)
+        if (workdir instanceof Response) return workdir
+
+        const flavor = parsed.data.flavor ?? resolveDefaultFlavor(caller)
+        const allowedModes = getPermissionModesForFlavor(flavor)
+        if (parsed.data.permissionMode !== undefined && !isPermissionModeAllowedForFlavor(parsed.data.permissionMode, flavor)) {
+            return c.json({ error: `Invalid permissionMode "${parsed.data.permissionMode}" for flavor "${flavor}"` }, 400)
+        }
+        const permissionMode = parsed.data.permissionMode
+            ?? (allowedModes.length > 0 ? getDefaultPermissionModeForFlavor(flavor) : undefined)
+
+        const spawn: TaskSpawnConfig = {
+            flavor,
+            ...(parsed.data.model ? { model: parsed.data.model } : {}),
+            ...(permissionMode ? { permissionMode } : {})
+        }
+
+        const shouldStart = parsed.data.start ?? true
+        const created = await createAndStartTask(
+            { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish },
+            {
+                namespace: caller.session.namespace,
+                prompt: parsed.data.prompt,
+                workdir,
+                spawn,
+                title: parsed.data.title,
+                machineId: parsed.data.machineId,
+                column: shouldStart ? undefined : 'backlog',
+                isolation: parsed.data.isolation ?? 'simple',
+                start: shouldStart,
+                workspaceUserId: caller.user.id
+            }
+        )
+        if (!created.ok) {
+            return c.json(
+                created.code ? { error: created.error, code: created.code } : { error: created.error },
+                created.status
+            )
+        }
+
+        const currentSessionId = created.row.currentSessionId ?? (created.start?.outcome === 'started' ? created.start.sessionId : null)
+        return c.json({
+            task: {
+                id: created.row.id,
+                title: created.row.title,
+                column: created.row.column,
+                workdir: created.row.workdir,
+                machineId: created.row.machineId,
+                isolation: created.row.isolation,
+                flavor,
+                currentSessionId,
+                sessionPath: currentSessionId ? `/sessions/${currentSessionId}` : null
+            },
+            ...(created.start ? { start: created.start } : {})
+        }, 201)
     })
 
     app.get('/assistant/tools/tasks/:id', (c) => {

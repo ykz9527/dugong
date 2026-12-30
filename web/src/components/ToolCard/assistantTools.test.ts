@@ -32,6 +32,35 @@ describe('task assistant tool cards', () => {
         expect(other.title).toBe('MCP: Someone Else')
     })
 
+    it('presents task_create with readable title and derived/explicit subtitle for both Claude/agy and Codex payloads', () => {
+        const claude = getToolPresentation({
+            toolName: 'mcp__dugong__task_create',
+            input: { prompt: 'Fix payment timeout\nAdd retries', workdir: '/home/user/app' },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(claude.title).toBe('assistant.tool.task_create')
+        expect(claude.subtitle).toBe('Fix payment timeout')
+        expect(claude.minimal).toBe(false)
+
+        const codex = getToolPresentation({
+            toolName: 'task_create',
+            input: {
+                serverName: 'dugong',
+                toolParams: { title: 'Refactor auth', prompt: 'Clean up token flow', workdir: '/home/user/app', start: false }
+            },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(codex.title).toBe('assistant.tool.task_create')
+        expect(codex.subtitle).toBe('Refactor auth')
+        expect(codex.minimal).toBe(false)
+    })
+
     it('reads the hub\'s JSON out of an MCP text result', () => {
         const result = [{ type: 'text', text: '{"outcome":"created","memory":{"id":"m-1"}}' }]
         expect(parseAssistantToolResult(result)).toEqual({ outcome: 'created', memory: { id: 'm-1' } })
