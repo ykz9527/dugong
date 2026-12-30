@@ -97,7 +97,7 @@ export function FirstRunLaunchpad() {
     const { tasks, isLoading: tasksLoading } = useTasks(api, { includeArchived: false })
     const { sessions } = useSessions(api)
     const { machines } = useMachines(api, true)
-    const { activeUser } = useActiveWorkspaceUser(api)
+    const { activeUser, isLoading: activeUserLoading } = useActiveWorkspaceUser(api)
     const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
     const actions = useTaskActions(api)
     const userActions = useWorkspaceUserActions(api)
@@ -221,10 +221,17 @@ export function FirstRunLaunchpad() {
         [preferences?.lastWorkdir, userPaths, recentWorkdirs, machineRoots]
     )
 
+    const isAutoWorkdirWaiting = !preferences?.lastWorkdir?.trim() && Boolean(
+        activeUserLoading
+        || (allUserPaths.length > 0 && Boolean(effectiveMachineId) && userPathsHere.isLoading)
+    )
+
     useEffect(() => {
-        if (workdirTouched || !autoWorkdir) return
-        setWorkdir(autoWorkdir)
-    }, [autoWorkdir, workdirTouched])
+        if (workdirTouched || isAutoWorkdirWaiting || !autoWorkdir) return
+        if (autoWorkdir !== workdir) {
+            setWorkdir(autoWorkdir)
+        }
+    }, [autoWorkdir, isAutoWorkdirWaiting, workdirTouched, workdir])
 
     const quickPills = useMemo(() => {
         const merged = normalizeRecentWorkdirs(
