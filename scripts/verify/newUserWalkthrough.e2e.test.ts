@@ -330,7 +330,7 @@ type AuthedSession = {
     consoleErrors: string[]
     serverErrors: string[]
     setAuth: (auth: { token: string; user: Record<string, unknown> }) => Promise<void>
-    gotoReady: (url: string, readySelector: string) => Promise<void>
+    gotoReady: (url: string, readySelector: string | string[]) => Promise<void>
     gotoRedirect: (url: string, expectedPathAndHash: string) => Promise<void>
 }
 
@@ -401,18 +401,24 @@ async function createAuthedSession(
     }
 
     // In Vite dev mode with `hmr: false`, the first hit to a lazy route can trigger
-    // dependency re-optimization (`504 Outdated Optimize Dep`). Retry cleanly.
-    const gotoReady = async (url: string, readySelector: string): Promise<void> => {
+    // dependency re-optimization (`504 Outdated Optimize Dep`) or a transient
+    // `ERR_NETWORK_CHANGED` chunk abort. Wait for all required selectors (including
+    // lazy children like embedded `SessionChat`) within the retry window.
+    const gotoReady = async (url: string, readySelector: string | string[]): Promise<void> => {
+        const selectors = Array.isArray(readySelector) ? readySelector : [readySelector]
         for (let attempt = 0; attempt < 3; attempt += 1) {
             retryingNavigation = attempt < 2
             navigating = true
             try {
                 await page.goto(url, { waitUntil: 'domcontentloaded' })
                 navigating = false
-                await page.locator(readySelector).waitFor({
-                    state: 'visible',
-                    timeout: attempt === 0 ? 12_000 : 20_000
-                })
+                const timeout = attempt === 0 ? 12_000 : 20_000
+                await Promise.all(
+                    selectors.map((selector) => page.locator(selector).waitFor({
+                        state: 'visible',
+                        timeout
+                    }))
+                )
                 return
             } catch (error) {
                 if (attempt < 2) continue
@@ -1168,7 +1174,10 @@ describe('new-user minimalist default UX walkthrough', () => {
 
             // 6. Goal page noise reduction + no spurious task review bar on lead conversation (isolated pilot view)
             await session.setAuth(pilotAuth)
-            await session.gotoReady(`${webUrl}/sessions/goals/${confirmGoal.id}`, '[data-testid="goal-grant-summary"]')
+            await session.gotoReady(`${webUrl}/sessions/goals/${confirmGoal.id}`, [
+                '[data-testid="goal-grant-summary"]',
+                '[data-testid="composer-toolbar-items"]'
+            ])
             await page.waitForTimeout(300)
 
             const confirmGoalCheck = await page.evaluate(() => {
@@ -1183,7 +1192,10 @@ describe('new-user minimalist default UX walkthrough', () => {
             expect(confirmGoalCheck.hasWakes).toBe(false)
             expect(confirmGoalCheck.hasSpuriousHandoff).toBe(false)
 
-            await session.gotoReady(`${webUrl}/sessions/goals/${activeGoal.id}`, '[data-testid="goal-strip-toggle"]')
+            await session.gotoReady(`${webUrl}/sessions/goals/${activeGoal.id}`, [
+                '[data-testid="goal-strip-toggle"]',
+                '[data-testid="composer-toolbar-items"]'
+            ])
             await page.waitForTimeout(300)
             const activeGoalCheck = await page.evaluate(() => ({
                 expanded: document.querySelector('[data-testid="goal-strip-toggle"]')?.getAttribute('aria-expanded'),

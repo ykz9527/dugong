@@ -34,6 +34,17 @@ import { retargetSharePendingTransfer } from '@/lib/sharePendingState'
 // code. It loads beside the task list rather than before it: idle time after
 // the list renders, or the moment a session route mounts, whichever is first.
 export const loadSessionChat = () => import('@/components/SessionChat')
+
+/**
+ * Best-effort warm-up of the chat chunk. Speculative prefetches must swallow
+ * transient fetch failures (e.g. network changes or mid-navigation aborts) so
+ * they do not surface as unhandled promise rejections; rendering `<SessionChat />`
+ * still propagates real load failures to RouteErrorFallback.
+ */
+export function prefetchSessionChat(loader: () => Promise<unknown> = loadSessionChat): void {
+    void loader().catch(() => {})
+}
+
 const SessionChat = lazy(() => loadSessionChat().then((m) => ({ default: m.SessionChat })))
 
 /**
@@ -84,7 +95,7 @@ export function SessionView(props: {
 }) {
     const { sessionId, onBack, onSessionChange, onSettled } = props
     // Start the chat chunk with the session's data requests, not after them.
-    void loadSessionChat()
+    prefetchSessionChat()
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t } = useTranslation()
     const queryClient = useQueryClient()

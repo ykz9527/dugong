@@ -18,7 +18,7 @@ import {
 import { getScrollRestorationKey } from '@/lib/scrollRestorationKey'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { App } from '@/App'
-import { SessionView, loadSessionChat } from '@/components/SessionView'
+import { SessionView, prefetchSessionChat } from '@/components/SessionView'
 import { SidebarFooter, SidebarHeader } from '@/components/SidebarHeader'
 import { RouteErrorFallback } from '@/components/RouteErrorFallback'
 import { recordClientEvent } from '@/lib/errorRing'
@@ -56,7 +56,7 @@ function usePrefetchSessionChat(): void {
     useEffect(() => {
         const idle = window.requestIdleCallback ?? ((cb: () => void) => window.setTimeout(cb, 1500))
         const cancel = window.cancelIdleCallback ?? window.clearTimeout
-        const handle = idle(() => { void loadSessionChat() })
+        const handle = idle(() => { prefetchSessionChat() })
         return () => cancel(handle)
     }, [])
 }
