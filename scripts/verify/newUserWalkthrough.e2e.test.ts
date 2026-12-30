@@ -783,7 +783,6 @@ describe('new-user minimalist default UX walkthrough', () => {
                 spawn: { flavor: DEMO_FLAVOR, model: 'demo-model' }
             })
             attachSessionToTask(state.hub.dbPath, reviewTask.id, reviewSessionId, 'review', true)
-            await runner.attachSession(reviewSessionId, { thinking: false })
             store.taskHandoffs.create({
                 taskId: reviewTask.id,
                 headSha: 'abc1234567890',
@@ -791,6 +790,23 @@ describe('new-user minimalist default UX walkthrough', () => {
                 checks: [{ text: '首屏无工程配置术语', status: 'pass' }],
                 evidence: [{ kind: 'test', label: 'unit-suite', summary: '12 passed', passed: true }]
             })
+            await runner.attachSession(reviewSessionId, { thinking: false })
+
+            const lightweightSessionId = await createCliSession({ tag: 'e2e-lightweight', name: '整理接口说明', path: SAMPLE_WORKDIR })
+            store.messages.addMessage(lightweightSessionId, userEnvelope('整理一下接口参数说明'), 'lw-u1')
+            store.messages.addMessage(lightweightSessionId, assistantEnvelope('已整理好接口参数说明。', 'lw-a1'), 'lw-a1')
+            const lightweightTask = store.tasks.create({
+                namespace: 'default',
+                title: '整理接口说明',
+                prompt: '整理一下接口参数说明',
+                workdir: SAMPLE_WORKDIR,
+                machineId: MACHINE_ID,
+                column: 'review',
+                isolation: 'simple',
+                spawn: { flavor: DEMO_FLAVOR, model: 'demo-model' }
+            })
+            attachSessionToTask(state.hub.dbPath, lightweightTask.id, lightweightSessionId, 'review', true)
+            await runner.attachSession(lightweightSessionId, { thinking: false })
 
             const mergeableSessionId = await createCliSession({ tag: 'e2e-mergeable', name: '新增导出快捷键', path: SAMPLE_WORKDIR })
             const mergeableTask = store.tasks.create({
@@ -913,6 +929,7 @@ describe('new-user minimalist default UX walkthrough', () => {
             db.exec('PRAGMA busy_timeout = 5000;')
             try {
                 db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(now - 60_000, mergeableTask.id)
+                db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(now - 30_000, lightweightTask.id)
                 db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(now, reviewTask.id)
                 db.prepare('UPDATE messages SET invoked_at = created_at WHERE invoked_at IS NULL').run()
                 db.prepare('DELETE FROM tasks WHERE current_session_id = ?').run(idleSessionId)
@@ -1060,8 +1077,11 @@ describe('new-user minimalist default UX walkthrough', () => {
             expect(sidebarCheck.reviewOrder[1]).toContain('精简引导文案')
             expect(sidebarCheck.doneCollapsed).toBe(true)
 
-            // Click Accept -> auto-close, stop session, silently archive, show Undo Archive, then restore
-            await page.locator('[data-testid="task-handoff-banner"] button').filter({ hasText: /^通过$|^Accept$/ }).first().click()
+            // Formal handoff review task keeps Accept / Send back -> click Accept to auto-close, stop session, silently archive, show Undo Archive, then restore
+            const formalPrimaryBtn = page.locator('[data-testid="task-handoff-banner"] [data-testid="handoff-primary-action"]')
+            await formalPrimaryBtn.waitFor({ state: 'visible', timeout: 10_000 })
+            expect((await formalPrimaryBtn.textContent())?.trim()).toMatch(/^通过$|^Accept$/)
+            await formalPrimaryBtn.click()
             await page.locator('[data-testid="task-handoff-undo-archive"]').waitFor({ state: 'visible', timeout: 10_000 })
 
             const acceptedTask = await apiJson<{ task?: { column: string; archivedAt: number | null } }>(
@@ -1083,6 +1103,41 @@ describe('new-user minimalist default UX walkthrough', () => {
                 { headers: { Authorization: `Bearer ${memberAuth.token}` } }
             )
             expect(restoredTask.data.task?.archivedAt).toBeNull()
+
+            // PR #155: plain simple review task without formal handoff / Open PR / auto-review uses lightweight wrap-up strip
+            await session.gotoReady(`${webUrl}/sessions/${lightweightSessionId}`, '[data-testid="task-handoff-banner"]')
+            const lightweightBanner = page.locator('[data-testid="task-handoff-banner"]')
+            const lightweightPrimaryBtn = lightweightBanner.locator('[data-testid="handoff-primary-action"]')
+            await lightweightPrimaryBtn.waitFor({ state: 'visible', timeout: 10_000 })
+            const lightweightText = (await lightweightBanner.textContent()) ?? ''
+            expect(lightweightText).toMatch(/本轮已完成|Done for now/)
+            expect(lightweightText).not.toMatch(/待验收|Ready for review|打回修改|Send back/)
+            expect((await lightweightPrimaryBtn.textContent())?.trim()).toMatch(/^完成并归档$|^Finish & archive$/)
+
+            await lightweightPrimaryBtn.click()
+            await page.locator('[data-testid="task-handoff-undo-archive"]').waitFor({ state: 'visible', timeout: 10_000 })
+            const lightweightNotice = (await page.locator('[data-testid="task-handoff-merge-notice"]').textContent()) ?? ''
+            expect(lightweightNotice).toMatch(/已完成并归档|Finished and archived\./)
+
+            const finishedLightweightTask = await apiJson<{ task?: { column: string; archivedAt: number | null } }>(
+                `${hubUrl}/api/tasks/${lightweightTask.id}`,
+                { headers: { Authorization: `Bearer ${memberAuth.token}` } }
+            )
+            const finishedLightweightSession = await apiJson<{ session?: { active: boolean } }>(
+                `${hubUrl}/api/sessions/${lightweightSessionId}`,
+                { headers: { Authorization: `Bearer ${memberAuth.token}` } }
+            )
+            expect(finishedLightweightTask.data.task?.column).toBe('done')
+            expect(finishedLightweightTask.data.task?.archivedAt).not.toBeNull()
+            expect(finishedLightweightSession.data.session?.active).toBe(false)
+
+            await page.locator('[data-testid="task-handoff-undo-archive"]').click()
+            await page.locator('[data-testid="task-handoff-undo-archive"]').waitFor({ state: 'hidden', timeout: 10_000 })
+            const restoredLightweightTask = await apiJson<{ task?: { archivedAt: number | null } }>(
+                `${hubUrl}/api/tasks/${lightweightTask.id}`,
+                { headers: { Authorization: `Bearer ${memberAuth.token}` } }
+            )
+            expect(restoredLightweightTask.data.task?.archivedAt).toBeNull()
 
             // 5. Settings 9 -> 4 + legacy redirects
             await session.gotoReady(`${webUrl}/settings`, 'aside nav')

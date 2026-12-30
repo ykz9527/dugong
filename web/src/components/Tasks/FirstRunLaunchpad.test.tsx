@@ -322,4 +322,62 @@ describe('FirstRunLaunchpad', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Start a new task' }))
         expect(await screen.findByTestId('first-run-launchpad')).toBeInTheDocument()
     })
+
+    it('keeps auto-filled workdir when machines resolve before workspaceUsers for the same sole path', async () => {
+        let resolveUsers!: (value: { workspaceUsers: WorkspaceUser[] }) => void
+        const usersPromise = new Promise<{ workspaceUsers: WorkspaceUser[] }>((resolve) => {
+            resolveUsers = resolve
+        })
+        const machine = makeMachine({
+            id: 'm-1',
+            metadata: { host: 'box', platform: 'linux', happyCliVersion: '1.0.0', workspaceRoots: ['/workspace/demo-app'] }
+        })
+        const api = {
+            getTasks: vi.fn().mockResolvedValue({ tasks: [], counts: {} }),
+            getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+            getMachines: vi.fn().mockResolvedValue({ machines: [machine], offline: [] }),
+            getWorkspaceUsers: vi.fn(() => usersPromise),
+            getWorkspaceUserPreferences: vi.fn().mockResolvedValue({ preferences: {} }),
+            updateWorkspaceUser: vi.fn(),
+            updateWorkspaceUserPreferences: vi.fn(),
+            checkMachinePathsExists: vi.fn(async (_machineId: string, paths: string[]) => ({
+                exists: Object.fromEntries(paths.map((p) => [p, true]))
+            })),
+            createTask: vi.fn()
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({
+            defaultOptions: { queries: { retry: false } }
+        })
+
+        render(
+            <QueryClientProvider client={queryClient}>
+                <AppContextProvider value={{ api, token: 't', baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider>
+                        <FirstRunLaunchpad />
+                    </I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        const workdirInput = await screen.findByLabelText('Project folder') as HTMLInputElement
+        // Let getMachines settle before workspaceUsers resolves.
+        await new Promise((r) => setTimeout(r, 20))
+
+        resolveUsers({
+            workspaceUsers: [{
+                id: 'u-1',
+                namespace: 'default',
+                name: 'Alice',
+                paths: ['/workspace/demo-app'],
+                pilot: false,
+                createdAt: 1,
+                updatedAt: 1
+            }]
+        })
+
+        await waitFor(() => {
+            expect(workdirInput.value).toBe('/workspace/demo-app')
+        })
+    })
 })
