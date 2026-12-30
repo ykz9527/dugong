@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { ApiSessionClient } from '@/api/apiSession'
 import { AwaitedBackgroundTasks } from '@/api/awaitedBackgroundTasks'
+import { runHappyMcpStdioBridge } from '@/codex/happyMcpStdioBridge'
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from './startHappyServer'
 import * as hubSkillLookup from './hubSkillLookup'
 import * as pingPeerMod from '@/modules/pingPeer/pingPeer'
@@ -366,6 +368,68 @@ describe('startHappyServer skill_lookup', () => {
         } finally {
             if (previous === undefined) delete process.env.DUGONG_GOAL_LEAD
             else process.env.DUGONG_GOAL_LEAD = previous
+        }
+    })
+
+    it('exposes all assistant MCP tools via tools/list over both HTTP and the stdio bridge', async () => {
+        const sessionClient = {
+            sessionId: 'assistant-session',
+            updateMetadata: vi.fn(),
+            sendAgentMessage: vi.fn(),
+            sendClaudeSessionMessage: vi.fn()
+        } as unknown as ApiSessionClient
+        const server = await startHappyServer(sessionClient, {
+            enableChangeTitle: false,
+            skillLookup: { workingDirectory, flavor: 'agy' },
+            assistant: true
+        })
+        stopServer = server.stop
+
+        const expectedTools = [
+            'display_image',
+            'list_peers',
+            'inspect_peer',
+            'ping_peer',
+            'skill_lookup',
+            'memory_list',
+            'memory_read',
+            'memory_write',
+            'memory_delete',
+            'task_list',
+            'task_get',
+            'task_move',
+            'task_start',
+            'task_cancel',
+            'goal_list',
+            'goal_get',
+            'peer_respond',
+            'question_add',
+            'question_list',
+            'question_withdraw'
+        ]
+
+        // 1. Direct HTTP MCP server (Claude)
+        const httpClient = new Client({ name: 'hapi-assistant-http-test', version: '1.0.0' })
+        client = httpClient
+        await httpClient.connect(new StreamableHTTPClientTransport(new URL(server.url)))
+        const httpTools = await httpClient.listTools()
+        expect(httpTools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedTools))
+        expect(httpTools.tools.find((tool) => tool.name === 'peer_respond')?.inputSchema.properties).toHaveProperty('answers')
+
+        // 2. STDIO MCP bridge (agy / Codex)
+        const [bridgeClientTransport, bridgeServerTransport] = InMemoryTransport.createLinkedPair()
+        await runHappyMcpStdioBridge(
+            ['--url', server.url, '--tools', server.toolNames.join(',')],
+            { transport: bridgeServerTransport }
+        )
+        const bridgeClient = new Client({ name: 'hapi-assistant-stdio-test', version: '1.0.0' })
+        try {
+            await bridgeClient.connect(bridgeClientTransport)
+            const bridgeTools = await bridgeClient.listTools()
+            expect(bridgeTools.tools.map((tool) => tool.name)).toEqual(expect.arrayContaining(expectedTools))
+            expect(bridgeTools.tools.find((tool) => tool.name === 'peer_respond')?.inputSchema.properties).toHaveProperty('answers')
+        } finally {
+            await bridgeClient.close()
         }
     })
 })
