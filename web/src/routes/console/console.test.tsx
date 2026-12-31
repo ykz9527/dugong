@@ -1383,4 +1383,544 @@ describe('console workspace', () => {
             expect(dispatchTab).toHaveTextContent('Dispatch1')
         })
     })
+
+    it('includes open proactive assistant proposals in ConsoleLayout Dispatch tab badge', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ pilot: true, isAdmin: false })
+        api.getAssistantProposals = vi.fn(async () => ({
+            proposals: [
+                {
+                    id: 'prop-open-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    kind: 'batch_merge',
+                    severity: 'attention',
+                    title: 'Merge 2 green PRs',
+                    summary: 'Ready to merge safely',
+                    rationale: 'CI passed on both',
+                    action: { type: 'batch_merge', taskIds: ['t-green'] },
+                    dedupeKey: null,
+                    status: 'open',
+                    decisionNote: null,
+                    executionResult: null,
+                    sourceTrigger: 'event',
+                    createdAt: Date.now() - 60_000,
+                    updatedAt: Date.now() - 60_000,
+                    decidedAt: null,
+                    expiresAt: null
+                },
+                {
+                    id: 'prop-done-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    kind: 'gardener_fix',
+                    severity: 'info',
+                    title: 'Already executed',
+                    summary: 'Done',
+                    rationale: 'Done',
+                    action: { type: 'gardener_fix', workdir: '/srv/dugong', title: 'Clean', prompt: 'Clean' },
+                    dedupeKey: null,
+                    status: 'executed',
+                    decisionNote: null,
+                    executionResult: { ok: true, summary: 'Created card' },
+                    sourceTrigger: 'heartbeat',
+                    createdAt: Date.now() - 120_000,
+                    updatedAt: Date.now() - 120_000,
+                    decidedAt: Date.now() - 110_000,
+                    expiresAt: null
+                }
+            ]
+        })) as unknown as ApiClient['getAssistantProposals']
+
+        renderWithProviders(<ConsoleLayout />, { api })
+
+        // 2 default inbox tasks (t-red, t-green) + 1 open proposal = 3
+        const dispatchTab = await screen.findByRole('button', { name: /Dispatch/ })
+        await waitFor(() => {
+            expect(dispatchTab).toHaveTextContent('Dispatch3')
+        })
+    })
+
+    it('renders Global Run Pulse (capacity, queued dequeue, decisions, stalled filter) in ConsoleDispatchPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const now = Date.now()
+        const api = makeApi({ lowDisk: false })
+        api.getTaskQueuePulse = vi.fn(async () => ({
+            machines: [
+                {
+                    machineId: 'm1',
+                    name: 'box-1',
+                    online: true,
+                    diskLow: true,
+                    running: 2,
+                    maxConcurrent: 4,
+                    availableSlots: 2,
+                    quotaDegradedFlavors: ['claude']
+                }
+            ],
+            queued: [
+                {
+                    taskId: 't-queued',
+                    title: 'Queued nightly build',
+                    workdir: '/home/kzz/dugong',
+                    position: 1,
+                    queuedAt: now - 30_000,
+                    reason: 'capacity_full',
+                    machineId: 'm1'
+                }
+            ],
+            totalRunning: 2,
+            totalCapacity: 4,
+            totalAvailableSlots: 2,
+            totalQueued: 1
+        })) as unknown as ApiClient['getTaskQueuePulse']
+        api.dequeueTask = vi.fn(async () => ({ task: {} as never, dequeued: true })) as unknown as ApiClient['dequeueTask']
+        api.getTasks = vi.fn(async () => ({
+            tasks: [
+                {
+                    id: 't-quiet',
+                    namespace: 'default',
+                    title: 'Silent running agent',
+                    column: 'running',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/quiet',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-quiet',
+                    lastRunId: null,
+                    lastRunStatus: 'running',
+                    lastError: null,
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: now - 3 * 60 * 60 * 1000,
+                    updatedAt: now - 2 * 60 * 60 * 1000,
+                    seq: 1
+                },
+                {
+                    id: 't-quota',
+                    namespace: 'default',
+                    title: 'Quota exhausted task',
+                    column: 'blocked',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/quota',
+                    worktreePath: null,
+                    spawn: { flavor: 'claude' },
+                    currentSessionId: 's-quota',
+                    lastRunId: null,
+                    lastRunStatus: 'failed',
+                    lastError: 'HTTP 429 rate limit exceeded: quota reached',
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: now - 10_000,
+                    updatedAt: now - 5_000,
+                    seq: 2
+                },
+                {
+                    id: 't-normal',
+                    namespace: 'default',
+                    title: 'Normal review task',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/normal',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-normal',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: null,
+                    handoffSummary: { version: 1, evidenceCount: 1, questionCount: 0, decision: null, summary: 'Refactored config loader' },
+                    archivedAt: null,
+                    createdAt: now - 10_000,
+                    updatedAt: now - 4_000,
+                    seq: 3
+                }
+            ],
+            counts: {}
+        })) as unknown as ApiClient['getTasks']
+        api.getSessions = vi.fn(async () => ({
+            sessions: [
+                {
+                    id: 's-quiet',
+                    active: true,
+                    thinking: true,
+                    activeAt: now - 2 * 60 * 60 * 1000,
+                    updatedAt: now - 2 * 60 * 60 * 1000,
+                    pendingRequestsCount: 0,
+                    pendingRequestKinds: [],
+                    pendingRequests: []
+                }
+            ]
+        })) as unknown as ApiClient['getSessions']
+
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+
+        const pulseBar = await screen.findByTestId('console-pulse-bar')
+        await waitFor(() => {
+            expect(within(pulseBar).getByTestId('pulse-running')).toHaveTextContent('2 / 4')
+            expect(within(pulseBar).getByTestId('pulse-machine-m1')).toHaveTextContent('box-1')
+            expect(within(pulseBar).getByTestId('pulse-machine-m1')).toHaveTextContent('2/4')
+            expect(within(pulseBar).getByTestId('pulse-machine-m1')).toHaveTextContent('Low disk')
+            expect(within(pulseBar).getByTestId('pulse-machine-m1')).toHaveTextContent('Quota degraded')
+        })
+
+        // Expand queued tasks and click Cancel queue -> calls api.dequeueTask
+        fireEvent.click(within(pulseBar).getByTestId('pulse-queued-toggle'))
+        const queuedList = await screen.findByTestId('pulse-queued-list')
+        expect(queuedList).toHaveTextContent('#1')
+        expect(queuedList).toHaveTextContent('Queued nightly build')
+        expect(queuedList).toHaveTextContent('Capacity full')
+        fireEvent.click(within(queuedList).getByTestId('pulse-dequeue-t-queued'))
+        await waitFor(() => {
+            expect(api.dequeueTask).toHaveBeenCalledWith('t-queued', { moveToBacklog: true })
+        })
+
+        // Stalled alerts count = 2 (1 silent running + 1 quota blocked); clicking filters inbox & expands working
+        const stalledBtn = within(pulseBar).getByTestId('pulse-stalled')
+        expect(stalledBtn).toHaveTextContent('2')
+        fireEvent.click(stalledBtn)
+        expect(await screen.findByTestId('stalled-filter-chip')).toBeInTheDocument()
+        const waiting = screen.getByTestId('dispatch-waiting-section')
+        expect(within(waiting).getByText('Quota exhausted task')).toBeInTheDocument()
+        expect(within(waiting).queryByText('Normal review task')).toBeNull()
+        const working = screen.getByTestId('dispatch-working-section')
+        expect(within(working).getByRole('button', { name: 'Silent running agent' })).toBeInTheDocument()
+    })
+
+    it('approves and rejects proactive assistant proposals inline with structured feedback in ConsoleDispatchPage', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const now = Date.now()
+        const api = makeApi({ lowDisk: false })
+        api.getAssistantProposals = vi.fn(async () => ({
+            proposals: [
+                {
+                    id: 'prop-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    kind: 'batch_merge',
+                    severity: 'urgent',
+                    title: 'Merge ready PR batch',
+                    summary: 'Merge 2 green PRs in dugong',
+                    rationale: 'Both passed CI and cross-model review',
+                    action: { type: 'batch_merge', taskIds: ['t-green'] },
+                    dedupeKey: null,
+                    status: 'open',
+                    decisionNote: null,
+                    executionResult: null,
+                    sourceTrigger: 'event',
+                    createdAt: now - 60_000,
+                    updatedAt: now - 60_000,
+                    decidedAt: null,
+                    expiresAt: null
+                },
+                {
+                    id: 'prop-2',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    kind: 'recover_stalled',
+                    severity: 'attention',
+                    title: 'Restart stalled worker',
+                    summary: 'Task silent for 75 minutes',
+                    rationale: 'No tool output since 14:00',
+                    action: { type: 'recover_stalled', taskId: 't-red', mode: 'restart' },
+                    dedupeKey: null,
+                    status: 'open',
+                    decisionNote: null,
+                    executionResult: null,
+                    sourceTrigger: 'heartbeat',
+                    createdAt: now - 30_000,
+                    updatedAt: now - 30_000,
+                    decidedAt: null,
+                    expiresAt: null
+                }
+            ]
+        })) as unknown as ApiClient['getAssistantProposals']
+        api.approveAssistantProposal = vi.fn(async (id: string) => ({
+            proposal: { id, status: 'executed' },
+            result: { ok: true, summary: 'Safely merged 1 PR', details: ['PR #81 merged cleanly'] }
+        })) as unknown as ApiClient['approveAssistantProposal']
+        api.rejectAssistantProposal = vi.fn(async (id: string) => ({
+            proposal: { id, status: 'rejected' }
+        })) as unknown as ApiClient['rejectAssistantProposal']
+
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+
+        const section = await screen.findByTestId('console-proposals-section')
+        expect(within(section).getByText('Merge ready PR batch')).toBeInTheDocument()
+        expect(within(section).getByText('Restart stalled worker')).toBeInTheDocument()
+
+        // Approve proposal 1 -> structured execution feedback rendered
+        fireEvent.click(within(section).getByTestId('console-proposal-approve-prop-1'))
+        await waitFor(() => {
+            expect(api.approveAssistantProposal).toHaveBeenCalledWith('prop-1')
+        })
+        const feedback = await screen.findByTestId('console-proposal-feedback')
+        expect(feedback).toHaveTextContent('Safely merged 1 PR')
+        expect(feedback).toHaveTextContent('PR #81 merged cleanly')
+
+        // Reject proposal 2 with optional note
+        fireEvent.click(within(section).getByTestId('console-proposal-reject-prop-2'))
+        const noteInput = within(section).getByPlaceholderText('Rejection reason (optional)')
+        fireEvent.change(noteInput, { target: { value: 'Waiting on manual check' } })
+        fireEvent.click(within(section).getByTestId('console-proposal-reject-confirm-prop-2'))
+        await waitFor(() => {
+            expect(api.rejectAssistantProposal).toHaveBeenCalledWith('prop-2', 'Waiting on manual check')
+        })
+    })
+
+    it('renders zero-drilldown inbox metadata, inline permission allow/deny, inline send-back, and serial safe batch merge', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ lowDisk: false })
+        api.getTasks = vi.fn(async () => ({
+            tasks: [
+                {
+                    id: 't-perm',
+                    namespace: 'default',
+                    title: 'Run database migration',
+                    column: 'running',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/migrate',
+                    worktreePath: null,
+                    spawn: { flavor: 'claude' },
+                    currentSessionId: 's-perm',
+                    lastRunId: null,
+                    lastRunStatus: 'running',
+                    lastError: null,
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 300,
+                    seq: 1
+                },
+                {
+                    id: 't-review',
+                    namespace: 'default',
+                    title: 'Update billing copy',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/copy',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-review',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: null,
+                    handoffSummary: {
+                        version: 1,
+                        evidenceCount: 3,
+                        questionCount: 1,
+                        decision: null,
+                        summary: 'Rewrote onboarding copy and added regression tests'
+                    },
+                    autoReviewSummary: { headSha: 'aaa', outcome: 'ok', majors: 2, minors: 1, pending: false },
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 250,
+                    seq: 2
+                },
+                {
+                    id: 't-merge-1',
+                    namespace: 'default',
+                    title: 'Green PR Alpha',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/alpha',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-alpha',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: {
+                        url: 'https://github.com/ykz9527/dugong/pull/101',
+                        number: 101,
+                        state: 'open',
+                        title: 'Add Alpha helper',
+                        headBranch: 'feat/alpha',
+                        baseBranch: 'main',
+                        isDraft: false,
+                        mergeable: true,
+                        checks: 'passing',
+                        mergeState: 'clean',
+                        checkedAt: 1
+                    },
+                    handoffSummary: { version: 1, evidenceCount: 2, questionCount: 0, decision: null, summary: 'Added Alpha helper' },
+                    autoReviewSummary: { headSha: 'bbb', outcome: 'ok', majors: 0, minors: 0, pending: false },
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 200,
+                    seq: 3
+                },
+                {
+                    id: 't-merge-2',
+                    namespace: 'default',
+                    title: 'Green PR Beta',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/home/kzz/dugong',
+                    isolation: 'worktree',
+                    worktreeName: null,
+                    baseRef: 'main',
+                    branch: 'feat/beta',
+                    worktreePath: null,
+                    spawn: { flavor: 'agy' },
+                    currentSessionId: 's-beta',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: {
+                        url: 'https://github.com/ykz9527/dugong/pull/102',
+                        number: 102,
+                        state: 'open',
+                        title: 'Add Beta helper',
+                        headBranch: 'feat/beta',
+                        baseBranch: 'main',
+                        isDraft: false,
+                        mergeable: true,
+                        checks: 'passing',
+                        mergeState: 'clean',
+                        checkedAt: 1
+                    },
+                    handoffSummary: { version: 1, evidenceCount: 1, questionCount: 0, decision: null },
+                    autoReviewSummary: { headSha: 'ccc', outcome: 'ok', majors: 0, minors: 0, pending: false },
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 180,
+                    seq: 4
+                }
+            ],
+            counts: {}
+        })) as unknown as ApiClient['getTasks']
+        api.getSessions = vi.fn(async () => ({
+            sessions: [
+                {
+                    id: 's-perm',
+                    active: true,
+                    thinking: false,
+                    activeAt: 300,
+                    updatedAt: 300,
+                    pendingRequestsCount: 2,
+                    pendingRequestKinds: ['permission'],
+                    pendingRequests: [
+                        { id: 'req-1', kind: 'permission', tool: 'Bash', since: 290 },
+                        { id: 'req-2', kind: 'permission', tool: 'Write', since: 295 }
+                    ]
+                }
+            ]
+        })) as unknown as ApiClient['getSessions']
+        api.getSession = vi.fn(async (sessionId: string) => ({
+            session: {
+                id: sessionId,
+                active: true,
+                thinking: false,
+                agentState: {
+                    requests: {
+                        'req-1': { tool: 'Bash', arguments: { command: 'bun run migrate' }, createdAt: 290 },
+                        'req-2': { tool: 'Write', arguments: { file_path: 'src/schema.sql' }, createdAt: 295 }
+                    }
+                }
+            }
+        })) as unknown as ApiClient['getSession']
+        api.approvePermission = vi.fn(async () => {}) as unknown as ApiClient['approvePermission']
+        api.denyPermission = vi.fn(async () => {}) as unknown as ApiClient['denyPermission']
+        api.rejectTaskHandoff = vi.fn(async () => ({
+            task: {} as never,
+            handoff: null,
+            autoSavedMemory: { id: 'm-1', name: 'Copy tone', description: 'Keep concise', scope: 'repo' as const }
+        })) as unknown as ApiClient['rejectTaskHandoff']
+        api.batchMergeTasks = vi.fn(async () => ({
+            results: [
+                { taskId: 't-merge-1', prNumber: 101, status: 'merged' as const, message: 'Merged PR #101' },
+                { taskId: 't-merge-2', prNumber: 102, status: 'conflict_requeued' as const, message: 'Rebased conflict sent back to agent' }
+            ],
+            summary: { total: 2, merged: 1, conflictRequeued: 1, skipped: 0, failed: 0 }
+        })) as unknown as ApiClient['batchMergeTasks']
+
+        renderWithProviders(<ConsoleDispatchPage />, { api })
+
+        // Zero-drilldown metadata: change summary, evidence, questions, auto-review verdicts
+        expect(await screen.findByTestId('inbox-summary-t-review')).toHaveTextContent('Rewrote onboarding copy and added regression tests')
+        expect(screen.getByTestId('inbox-evidence-t-review')).toHaveTextContent('3 evidence')
+        expect(screen.getByTestId('inbox-questions-t-review')).toHaveTextContent('1 open question(s)')
+        expect(screen.getByTestId('inbox-autoreview-t-review')).toHaveTextContent('Auto-review: 2 major')
+        expect(screen.getByTestId('inbox-autoreview-t-merge-1')).toHaveTextContent('Auto-review passed · 0 major')
+        // Fallback to PR title when handoffSummary.summary is absent
+        expect(screen.getByTestId('inbox-summary-t-merge-2')).toHaveTextContent('Add Beta helper')
+
+        // Inline permission approval & denial without entering session
+        const permStrip = await screen.findByTestId('inbox-permissions-s-perm')
+        await waitFor(() => {
+            expect(permStrip).toHaveTextContent('bun run migrate')
+            expect(permStrip).toHaveTextContent('src/schema.sql')
+        })
+        fireEvent.click(within(permStrip).getByTestId('inbox-permission-approve-req-1'))
+        await waitFor(() => {
+            expect(api.approvePermission).toHaveBeenCalledWith('s-perm', 'req-1')
+        })
+        fireEvent.click(within(permStrip).getByTestId('inbox-permission-deny-req-2'))
+        await waitFor(() => {
+            expect(api.denyPermission).toHaveBeenCalledWith('s-perm', 'req-2')
+        })
+
+        // Inline send-back on review task
+        fireEvent.click(screen.getByTestId('inbox-reject-trigger-t-review'))
+        const rejectForm = screen.getByTestId('inbox-reject-form-t-review')
+        fireEvent.change(within(rejectForm).getByPlaceholderText('Write a brief reason to send back'), {
+            target: { value: 'Keep headlines under 40 chars' }
+        })
+        fireEvent.click(within(rejectForm).getByTestId('inbox-reject-submit-t-review'))
+        await waitFor(() => {
+            expect(api.rejectTaskHandoff).toHaveBeenCalledWith('t-review', 'Keep headlines under 40 chars')
+        })
+        expect(await screen.findByTestId('inbox-reject-notice')).toHaveTextContent('saved feedback to repo memory')
+
+        // Select all low-risk PRs and run serial safe batch merge via POST /api/tasks/batch-merge
+        fireEvent.click(screen.getByTestId('inbox-select-all-merge'))
+        fireEvent.click(screen.getByTestId('inbox-batch-merge-btn'))
+        await waitFor(() => {
+            expect(api.batchMergeTasks).toHaveBeenCalledWith({
+                taskIds: ['t-merge-1', 't-merge-2'],
+                method: 'squash'
+            })
+        })
+        expect(api.mergeTaskPullRequest).not.toHaveBeenCalled()
+
+        const batchBanner = await screen.findByTestId('console-batch-merge-result')
+        expect(batchBanner).toHaveTextContent('Safely merged 1')
+        expect(batchBanner).toHaveTextContent('Conflict auto-requeued to agent 1')
+        const conflictRow = within(batchBanner).getByTestId('batch-merge-conflict-t-merge-2')
+        expect(conflictRow).toHaveTextContent('Green PR Beta')
+        expect(conflictRow).toHaveTextContent('PR #102')
+        // Clicking the conflict-requeued task opens it in place / directly
+        fireEvent.click(within(conflictRow).getByRole('button', { name: 'Green PR Beta' }))
+        expect(navigate).toHaveBeenCalledWith(expect.objectContaining({
+            to: '/console',
+            search: { open: 's-beta' }
+        }))
+    })
 })

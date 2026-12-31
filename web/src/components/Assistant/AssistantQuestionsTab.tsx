@@ -38,7 +38,7 @@ const SETTLED_PROPOSALS_SHOWN = 12
  */
 const DRIVING_TOOLS = ['ping_peer'].map(toAssistantToolId)
 
-function formatActionPreview(
+export function formatProposalActionPreview(
     action: AssistantProposalAction,
     taskTitles: Map<string, string>,
     t: ReturnType<typeof useTranslation>['t']
@@ -221,7 +221,7 @@ function OpenProposalCard(props: {
     const isApproving = props.approveProposal?.pendingId === proposal.id
     const isRejecting = props.rejectProposal?.pendingId === proposal.id
     const busy = Boolean(props.approveProposal?.isPending || props.rejectProposal?.isPending)
-    const preview = formatActionPreview(proposal.action, props.taskTitles, t)
+    const preview = formatProposalActionPreview(proposal.action, props.taskTitles, t)
 
     const handleApprove = async () => {
         if (!props.approveProposal) return

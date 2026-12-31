@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Session } from '@/types/api'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
+import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { ToastProvider, useToast } from '@/lib/toast-context'
 import { resolveSessionHeaderMachineLabel, SessionHeader } from './SessionHeader'
 
 afterEach(() => {
     cleanup()
+    setActiveWorkspaceUserId(null)
     localStorage.clear()
 })
 
@@ -665,6 +667,52 @@ describe('SessionHeader', () => {
                     updatedAt: 5000,
                     doneAt: null
                 }]
+            })
+        } as unknown as ApiClient
+
+        renderHeaderWithApi(baseSession({ id: 'session-active' }), api)
+
+        const switcherButton = screen.getByRole('button', { name: 'Tasks' })
+        await waitFor(() => {
+            expect(switcherButton.textContent).toBe('2')
+        })
+    })
+
+    it('adds open proactive assistant proposals to the mobile Tasks attention badge without adding buttons', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            getWorkspaceUsers: vi.fn().mockResolvedValue({
+                workspaceUsers: [{
+                    id: 'u-pilot',
+                    namespace: 'default',
+                    name: 'Owner',
+                    paths: ['/workspace/demo-app'],
+                    pilot: true,
+                    createdAt: 1,
+                    updatedAt: 1
+                }]
+            }),
+            getTasks: vi.fn().mockResolvedValue({
+                tasks: [{
+                    id: 'standalone-1',
+                    title: 'Standalone review',
+                    column: 'review',
+                    workdir: '/workspace/demo-app',
+                    currentSessionId: 'sess-other',
+                    archivedAt: null,
+                    updatedAt: 4000
+                }],
+                counts: {}
+            }),
+            getSessions: vi.fn().mockResolvedValue({ sessions: [] }),
+            getTaskGoals: vi.fn().mockResolvedValue({ goals: [] }),
+            getAssistantProposals: vi.fn().mockResolvedValue({
+                proposals: [
+                    { id: 'p-1', status: 'open' },
+                    { id: 'p-2', status: 'executed' }
+                ]
             })
         } as unknown as ApiClient
 

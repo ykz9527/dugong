@@ -354,7 +354,9 @@ export const TaskHandoffSummarySchema = z.object({
     version: z.number().int().positive(),
     evidenceCount: z.number().int().nonnegative(),
     questionCount: z.number().int().nonnegative(),
-    decision: TaskHandoffDecisionSchema.nullable()
+    decision: TaskHandoffDecisionSchema.nullable(),
+    /** Concise single-line change summary derived from the latest handoff's changes. */
+    summary: z.string().nullable().optional()
 })
 export type TaskHandoffSummary = z.infer<typeof TaskHandoffSummarySchema>
 

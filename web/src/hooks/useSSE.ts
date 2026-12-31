@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import {
     computePendingRequestKinds,
     computePendingRequests,
@@ -349,6 +349,68 @@ function buildEventsUrl(
     }
 }
 
+function applyMachineUpsert(queryClient: QueryClient, machine: Machine): boolean {
+    let changed = false
+    queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
+        if (!previous) {
+            changed = true
+            return previous
+        }
+
+        const nextMachines = previous.machines.slice()
+        const index = nextMachines.findIndex((item) => item.id === machine.id)
+        if (!machine.active) {
+            if (index >= 0) {
+                changed = true
+                nextMachines.splice(index, 1)
+                return {
+                    ...previous,
+                    machines: nextMachines,
+                    offline: [...(previous.offline ?? []).filter((item) => item.id !== machine.id), toOfflineMachine(machine)]
+                }
+            }
+            return previous
+        }
+
+        if (index >= 0) {
+            // The CLI sends machine-alive every 20 s and the hub rebroadcasts
+            // the full record. Skip keep-alive-only updates so subscribers do
+            // not re-render or refetch queue pulse unnecessarily.
+            if (isMachineKeepAliveOnly(nextMachines[index], machine)) {
+                return previous
+            }
+            changed = true
+            nextMachines[index] = machine
+        } else {
+            changed = true
+            nextMachines.push(machine)
+        }
+        return {
+            ...previous,
+            machines: nextMachines,
+            offline: previous.offline?.filter((item) => item.id !== machine.id)
+        }
+    })
+    return changed
+}
+
+function applyMachineRemoval(queryClient: QueryClient, machineId: string): boolean {
+    let changed = false
+    queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
+        if (!previous) {
+            changed = true
+            return previous
+        }
+        const nextMachines = previous.machines.filter((item) => item.id !== machineId)
+        if (nextMachines.length === previous.machines.length) {
+            return previous
+        }
+        changed = true
+        return { ...previous, machines: nextMachines }
+    })
+    return changed
+}
+
 export function useSSE(options: {
     enabled: boolean
     token: string
@@ -382,6 +444,7 @@ export function useSSE(options: {
         sessions: boolean
         machines: boolean
         tasks: boolean
+        taskQueuePulse: boolean
         bugReports: boolean
         /** Task queries other than the lists (detail with runs, schedules). */
         taskSideQueries: boolean
@@ -389,7 +452,7 @@ export function useSSE(options: {
         staleTaskLists: Map<string, readonly unknown[]>
         sessionIds: Set<string>
         scratchlistSessionIds: Set<string>
-    }>({ sessions: false, machines: false, tasks: false, bugReports: false, taskSideQueries: false, staleTaskLists: new Map(), sessionIds: new Set(), scratchlistSessionIds: new Set() })
+    }>({ sessions: false, machines: false, tasks: false, taskQueuePulse: false, bugReports: false, taskSideQueries: false, staleTaskLists: new Map(), sessionIds: new Set(), scratchlistSessionIds: new Set() })
     const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const reconnectAttemptRef = useRef(0)
     // Set when a reconnect was due while the tab was hidden. Hidden tabs do
@@ -451,6 +514,7 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
             pendingInvalidationsRef.current.tasks = false
+            pendingInvalidationsRef.current.taskQueuePulse = false
             pendingInvalidationsRef.current.bugReports = false
             pendingInvalidationsRef.current.taskSideQueries = false
             pendingInvalidationsRef.current.staleTaskLists.clear()
@@ -560,6 +624,7 @@ export function useSSE(options: {
                 !pending.sessions
                 && !pending.machines
                 && !pending.tasks
+                && !pending.taskQueuePulse
                 && !pending.bugReports
                 && !pending.taskSideQueries
                 && pending.staleTaskLists.size === 0
@@ -572,6 +637,7 @@ export function useSSE(options: {
             const shouldInvalidateSessions = pending.sessions
             const shouldInvalidateMachines = pending.machines
             const shouldInvalidateTasks = pending.tasks
+            const shouldInvalidateTaskQueuePulse = pending.taskQueuePulse
             const shouldInvalidateBugReports = pending.bugReports
             const shouldInvalidateTaskSideQueries = pending.taskSideQueries
             const staleTaskLists = Array.from(pending.staleTaskLists.values())
@@ -581,6 +647,7 @@ export function useSSE(options: {
             pending.sessions = false
             pending.machines = false
             pending.tasks = false
+            pending.taskQueuePulse = false
             pending.bugReports = false
             pending.taskSideQueries = false
             pending.staleTaskLists.clear()
@@ -612,6 +679,8 @@ export function useSSE(options: {
                         queryKey: queryKeys.tasks,
                         predicate: (query) => query.queryKey[1] !== queryKeys.taskLists[1]
                     }))
+                } else if (shouldInvalidateTaskQueuePulse) {
+                    tasks.push(queryClient.invalidateQueries({ queryKey: queryKeys.taskQueuePulseAll }))
                 }
                 for (const queryKey of staleTaskLists) {
                     tasks.push(queryClient.invalidateQueries({ queryKey, exact: true }))
@@ -670,6 +739,12 @@ export function useSSE(options: {
 
         const queueMachinesInvalidation = () => {
             pendingInvalidationsRef.current.machines = true
+            pendingInvalidationsRef.current.taskQueuePulse = true
+            scheduleInvalidationFlush()
+        }
+
+        const queueTaskQueuePulseInvalidation = () => {
+            pendingInvalidationsRef.current.taskQueuePulse = true
             scheduleInvalidationFlush()
         }
 
@@ -822,58 +897,8 @@ export function useSSE(options: {
             })
         }
 
-        const upsertMachine = (machine: Machine) => {
-            queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
-                if (!previous) {
-                    return previous
-                }
-
-                const nextMachines = previous.machines.slice()
-                const index = nextMachines.findIndex((item) => item.id === machine.id)
-                if (!machine.active) {
-                    if (index >= 0) {
-                        nextMachines.splice(index, 1)
-                        return {
-                            ...previous,
-                            machines: nextMachines,
-                            offline: [...(previous.offline ?? []).filter((item) => item.id !== machine.id), toOfflineMachine(machine)]
-                        }
-                    }
-                    return previous
-                }
-
-                if (index >= 0) {
-                    // The CLI sends machine-alive every 20 s and the hub
-                    // rebroadcasts the full record. A new array identity
-                    // re-renders every machine subscriber (the whole chat),
-                    // and nothing shows a machine's keep-alive times.
-                    if (isMachineKeepAliveOnly(nextMachines[index], machine)) {
-                        return previous
-                    }
-                    nextMachines[index] = machine
-                } else {
-                    nextMachines.push(machine)
-                }
-                return {
-                    ...previous,
-                    machines: nextMachines,
-                    offline: previous.offline?.filter((item) => item.id !== machine.id)
-                }
-            })
-        }
-
-        const removeMachine = (machineId: string) => {
-            queryClient.setQueryData<MachinesResponse | undefined>(queryKeys.machines, (previous) => {
-                if (!previous) {
-                    return previous
-                }
-                const nextMachines = previous.machines.filter((item) => item.id !== machineId)
-                if (nextMachines.length === previous.machines.length) {
-                    return previous
-                }
-                return { ...previous, machines: nextMachines }
-            })
-        }
+        const upsertMachine = (machine: Machine): boolean => applyMachineUpsert(queryClient, machine)
+        const removeMachine = (machineId: string): boolean => applyMachineRemoval(queryClient, machineId)
 
         const isKnownActiveMachineKeepAlive = (
             machineId: string,
@@ -1079,13 +1104,19 @@ export function useSSE(options: {
 
             if (event.type === 'machine-updated') {
                 if (isMachineRecord(event.data)) {
-                    upsertMachine(event.data)
+                    if (upsertMachine(event.data)) {
+                        queueTaskQueuePulseInvalidation()
+                    }
                 } else if (event.data === null) {
-                    removeMachine(event.machineId)
+                    if (removeMachine(event.machineId)) {
+                        queueTaskQueuePulseInvalidation()
+                    }
                 } else {
                     const patch = getMachinePatch(event.data)
                     if (patch?.active === false) {
-                        removeMachine(event.machineId)
+                        if (removeMachine(event.machineId)) {
+                            queueTaskQueuePulseInvalidation()
+                        }
                     } else if (patch && isKnownActiveMachineKeepAlive(event.machineId, patch)) {
                         // Keep-alive times only: nothing on screen changes.
                     } else {
@@ -1226,6 +1257,7 @@ export function useSSE(options: {
             pendingInvalidationsRef.current.sessions = false
             pendingInvalidationsRef.current.machines = false
             pendingInvalidationsRef.current.tasks = false
+            pendingInvalidationsRef.current.taskQueuePulse = false
             pendingInvalidationsRef.current.bugReports = false
             pendingInvalidationsRef.current.taskSideQueries = false
             pendingInvalidationsRef.current.staleTaskLists.clear()

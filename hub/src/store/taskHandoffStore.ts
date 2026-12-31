@@ -80,12 +80,23 @@ function fromRow(row: Row): TaskHandoff {
     }
 }
 
+function summarizeHandoffChanges(changes: readonly string[]): string | null {
+    const items = changes
+        .map((item) => item.trim().replace(/\s+/g, ' '))
+        .filter((item) => item.length > 0)
+    if (items.length === 0) return null
+    const joined = items.join(' · ')
+    return joined.length <= 180 ? joined : `${joined.slice(0, 177).trimEnd()}...`
+}
+
 export function toTaskHandoffSummary(handoff: TaskHandoff): TaskHandoffSummary {
+    const summary = summarizeHandoffChanges(handoff.changes)
     return {
         version: handoff.version,
         evidenceCount: handoff.evidence.length,
         questionCount: handoff.checks.filter((check) => check.status === 'question').length,
-        decision: handoff.decision
+        decision: handoff.decision,
+        ...(summary ? { summary } : {})
     }
 }
 

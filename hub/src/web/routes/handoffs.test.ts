@@ -277,7 +277,8 @@ describe('task handoffs end-to-end routes', () => {
             version: 1,
             evidenceCount: 2,
             questionCount: 1,
-            decision: null
+            decision: null,
+            summary: 'Added handoff banner · Added merge endpoint'
         })
         expect(pilotRow?.autoReviewSummary).toEqual({
             headSha: null,
