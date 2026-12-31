@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'bun:test'
+import type { Database } from 'bun:sqlite'
 import { Store } from '../store'
 import { RpcRegistry } from '../socket/rpcRegistry'
-import type { SyncEvent } from '@hapi/protocol/types'
+import { encodeTaskError, type SyncEvent } from '@hapi/protocol'
 import { SyncEngine } from './syncEngine'
+import { TaskOrchestrator } from './taskOrchestrator'
 
 const NAMESPACE = 'default'
 const MACHINE = 'machine-1'
@@ -293,6 +295,136 @@ describe('handleSessionChildExited owner guard', () => {
             })).toBe(false)
             expect(events.filter((event) => event.type === 'session-ended')).toHaveLength(0)
         } finally {
+            engine.stop()
+        }
+    })
+})
+
+describe('handleSessionChildExited OOM & SIGKILL propagation to TaskOrchestrator', () => {
+    function setupEngineWithOrchestrator(tag: string) {
+        const { store, engine, events } = createEngine()
+        const orchestrator = new TaskOrchestrator({
+            store,
+            getSession: (id) => engine.getSession(id),
+            spawnSession: async () => ({ type: 'error', message: 'unused' }),
+            sendMessage: async () => {},
+            subscribe: (listener) => engine.subscribe(listener),
+            reattachWindowMs: 0,
+            logger: { error: () => {} }
+        })
+        orchestrator.start()
+
+        registerMachine(engine)
+        const session = createOwnedSession(engine, tag)
+        markActive(engine, session.id)
+
+        const task = store.tasks.create({
+            namespace: NAMESPACE,
+            title: 'OOM test card',
+            prompt: 'run heavy build',
+            workdir: '/home/user/project',
+            machineId: MACHINE,
+            spawn: { flavor: 'claude' },
+            column: 'ready'
+        })
+        const started = store.tasks.startRun({
+            taskId: task.id,
+            namespace: NAMESPACE,
+            origin: 'user',
+            sessionId: session.id,
+            column: 'running'
+        })
+        if (started.outcome !== 'started') {
+            throw new Error(`Expected started run, got ${started.outcome}`)
+        }
+        // Push run.startedAt past STARTUP_GRACE_MS so a `session-updated` before
+        // `session-ended` would wrongly settle the run as `orphaned` / `run.interrupted`.
+        const db = (store as unknown as { db: Database }).db
+        db.prepare('UPDATE task_runs SET started_at = ? WHERE id = ?')
+            .run(Date.now() - 5 * 60_000, started.run.id)
+
+        return { store, engine, events, session, task, unsubscribe: () => orchestrator.stop() }
+    }
+
+    it('settles an OOM-killed session as blocked with run.oomKilled instead of run.interrupted', () => {
+        const { store, engine, events, session, task, unsubscribe } = setupEngineWithOrchestrator('child-exit-oom')
+        try {
+            const detail = 'systemd-oomd killed 18 process(es), scope=dugong-session-oom-1-abc123.scope'
+            const handled = engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+                exitCode: null,
+                signal: 'SIGKILL',
+                reason: 'oom',
+                detail
+            })
+
+            expect(handled).toBe(true)
+            const endedIdx = events.findIndex((e) => e.type === 'session-ended' && e.sessionId === session.id)
+            const updatedIdx = events.findIndex((e) => e.type === 'session-updated' && e.sessionId === session.id && e.data?.active === false)
+            expect(endedIdx).toBeGreaterThanOrEqual(0)
+            expect(updatedIdx).toBeGreaterThan(endedIdx)
+
+            const updatedTask = store.tasks.get(task.id)
+            expect(updatedTask?.column).toBe('blocked')
+            expect(updatedTask?.lastRunStatus).toBe('failed')
+            expect(updatedTask?.lastError).toBe(encodeTaskError('run.oomKilled', detail))
+        } finally {
+            unsubscribe()
+            engine.stop()
+        }
+    })
+
+    it('settles an unconfirmed SIGKILL child exit as blocked with run.killed', () => {
+        const { store, engine, session, task, unsubscribe } = setupEngineWithOrchestrator('child-exit-sigkill')
+        try {
+            const handled = engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now(),
+                exitCode: null,
+                signal: 'SIGKILL',
+                reason: 'sigkill',
+                detail: 'SIGKILL'
+            })
+
+            expect(handled).toBe(true)
+            const updatedTask = store.tasks.get(task.id)
+            expect(updatedTask?.column).toBe('blocked')
+            expect(updatedTask?.lastRunStatus).toBe('failed')
+            expect(updatedTask?.lastError).toBe(encodeTaskError('run.killed', 'SIGKILL'))
+        } finally {
+            unsubscribe()
+            engine.stop()
+        }
+    })
+
+    it('preserves backward-compatible run.sessionError settlement for legacy notices without reason', () => {
+        const { store, engine, session, task, unsubscribe } = setupEngineWithOrchestrator('child-exit-legacy')
+        try {
+            const handled = engine.handleSessionChildExited({
+                machineId: MACHINE,
+                namespace: NAMESPACE,
+                sid: session.id,
+                pid: PID,
+                processStartMarker: START_MARKER,
+                time: Date.now()
+            })
+
+            expect(handled).toBe(true)
+            const updatedTask = store.tasks.get(task.id)
+            expect(updatedTask?.column).toBe('ready')
+            expect(updatedTask?.lastRunStatus).toBe('failed')
+            expect(updatedTask?.lastError).toBe(encodeTaskError('run.sessionError', 'error'))
+        } finally {
+            unsubscribe()
             engine.stop()
         }
     })

@@ -2,6 +2,7 @@ import {
     AgentFlavorSchema,
     TaskSpawnConfigSchema,
     backgroundAgentCountOf,
+    decodeTaskError,
     deriveTaskTitle,
     encodeTaskError,
     isPermissionModeAllowedForFlavor,
@@ -1088,7 +1089,7 @@ export class TaskOrchestrator {
                 return
             }
             case 'session-ended':
-                this.settleRunForSession(event.sessionId, event.reason)
+                this.settleRunForSession(event.sessionId, event.reason, event.error)
                 return
             case 'session-removed':
                 this.lastHumanMessageAt.delete(event.sessionId)
@@ -1292,7 +1293,11 @@ export class TaskOrchestrator {
         return sentAt !== undefined && sentAt > task.updatedAt
     }
 
-    private settleRunForSession(sessionId: string, reason: SessionEndReason | undefined): void {
+    private settleRunForSession(
+        sessionId: string,
+        reason: SessionEndReason | undefined,
+        error?: string
+    ): void {
         const store = this.deps.store
         const status = runStatusForEndReason(reason)
         if (status === null) return
@@ -1306,12 +1311,19 @@ export class TaskOrchestrator {
         const nextStatus = isFinished ? 'succeeded' : status
         const nextError = isFinished
             ? null
-            : nextStatus === 'failed' ? encodeTaskError('run.sessionError', reason ?? 'error') : null
+            : nextStatus === 'failed'
+                ? (error ?? encodeTaskError('run.sessionError', reason ?? 'error'))
+                : null
+        const decodedErrorCode = decodeTaskError(nextError)?.code
+        const nextColumn: TaskColumn = nextStatus === 'failed'
+            && (decodedErrorCode === 'run.oomKilled' || decodedErrorCode === 'run.killed')
+            ? 'blocked'
+            : columnForFinishedRun(nextStatus)
 
         const settled = store.tasks.finishRun(active.id, {
             status: nextStatus,
             error: nextError,
-            ...(isFinished ? {} : { column: columnForFinishedRun(nextStatus) })
+            ...(isFinished ? {} : { column: nextColumn })
         })
         if (settled.outcome === 'finished') {
             this.publishTask(settled.task)

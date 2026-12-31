@@ -2333,6 +2333,8 @@ export default {
   'board.error.run.sessionDeleted': '这次运行用的会话被删掉了。',
   'board.error.run.promptUndelivered': '智能体已启动，但没收到任务。',
   'board.error.run.sessionError': '会话以错误结束。',
+  'board.error.run.oomKilled': '会话因内存超限被系统终止（OOM）。可适当降低并发或调整内存上限后点「启动」重跑。',
+  'board.error.run.killed': '会话进程被系统强制终止（SIGKILL，可能为内存不足 OOM 或外部强杀）。点「启动」重跑。',
   'board.detail.close': '关闭',
   'board.detail.fullDetails': '展开全部详情',
   'board.detail.backQuick': '返回',

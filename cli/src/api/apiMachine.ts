@@ -799,6 +799,10 @@ export class ApiMachineClient {
         pid: number
         processStartMarker?: string
         time?: number
+        exitCode?: number | null
+        signal?: string | null
+        reason?: 'oom' | 'sigkill' | 'error'
+        detail?: string
     }): void {
         if (!this.socket) return
         this.socket.emit('session-child-exited', {
@@ -806,7 +810,11 @@ export class ApiMachineClient {
             sid: payload.sid,
             pid: payload.pid,
             ...(payload.processStartMarker ? { processStartMarker: payload.processStartMarker } : {}),
-            time: payload.time ?? Date.now()
+            time: payload.time ?? Date.now(),
+            ...(payload.exitCode !== undefined ? { exitCode: payload.exitCode } : {}),
+            ...(payload.signal !== undefined ? { signal: payload.signal } : {}),
+            ...(payload.reason ? { reason: payload.reason } : {}),
+            ...(payload.detail ? { detail: payload.detail } : {})
         })
     }
 

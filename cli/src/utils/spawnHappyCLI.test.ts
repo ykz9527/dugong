@@ -251,4 +251,44 @@ describe('spawnHappyCLI windowsHide behavior', () => {
     const options = getSpawnOptionsOrThrow();
     expect(options.env?.DUGONG_INVOKED_CWD).toBe(inheritedInvokedCwd);
   });
+
+  it('wraps the resolved CLI command in systemd-run --user --scope when systemdScope is provided', async () => {
+    setPlatform('linux');
+    isBunCompiledMock.mockReturnValue(true);
+    process.env.DUGONG_CLI_EXECUTABLE = '/home/user/.local/bin/dugong';
+    const { spawnHappyCLI } = await import('./spawnHappyCLI');
+
+    spawnHappyCLI(['claude', '--started-by', 'runner'], {
+      cwd: '/home/user/workspace',
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      systemdScope: {
+        unitName: 'dugong-session-sess-1-a1b2c3.scope',
+        memoryMax: '16G',
+        timeoutStopSec: '5s'
+      }
+    });
+
+    const [command, args, options] = spawnMock.mock.calls[0] as [string, string[], Record<string, unknown>];
+    expect(command).toBe('systemd-run');
+    expect(args).toEqual([
+      '--user',
+      '--scope',
+      '--quiet',
+      '--collect',
+      '--unit=dugong-session-sess-1-a1b2c3.scope',
+      '-p', 'MemoryAccounting=yes',
+      '-p', 'TimeoutStopSec=5s',
+      '-p', 'MemoryMax=16G',
+      '--',
+      '/home/user/.local/bin/dugong',
+      'claude',
+      '--started-by',
+      'runner'
+    ]);
+    expect(options).not.toHaveProperty('systemdScope');
+    expect(options.cwd).toBe('/home/user/workspace');
+    expect(options.detached).toBe(true);
+    expect((options.env as Record<string, string>).DUGONG_CLI_EXECUTABLE).toBe('/home/user/.local/bin/dugong');
+  });
 });

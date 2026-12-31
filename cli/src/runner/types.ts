@@ -16,6 +16,10 @@ export interface TrackedSession {
   happySessionMetadataFromLocalWebhook?: Metadata;
   pid: number;
   childProcess?: ChildProcess;
+  /** Transient systemd user scope hosting this session on Linux. */
+  systemdScopeUnit?: string;
+  /** Linux cgroup v2 relative path recorded while the child was alive. */
+  cgroupPath?: string;
   error?: string;
   directoryCreated?: boolean;
   message?: string;

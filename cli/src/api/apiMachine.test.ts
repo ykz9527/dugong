@@ -1017,6 +1017,29 @@ describe('ApiMachineClient child-exit notices', () => {
                 processStartMarker: 'Mon Jan  1 00:00:00 2024',
                 time: expect.any(Number)
             })
+
+            client.reportSessionChildExited({
+                sid: 'session-oom',
+                pid: 4322,
+                processStartMarker: 'Mon Jan  1 00:01:00 2024',
+                time: 1_700_000_001_000,
+                exitCode: null,
+                signal: 'SIGKILL',
+                reason: 'oom',
+                detail: 'systemd oom-kill, scope=dugong-session-session-oom-abcdef.scope'
+            })
+
+            expect(socket.emit).toHaveBeenCalledWith('session-child-exited', {
+                machineId: machine.id,
+                sid: 'session-oom',
+                pid: 4322,
+                processStartMarker: 'Mon Jan  1 00:01:00 2024',
+                time: 1_700_000_001_000,
+                exitCode: null,
+                signal: 'SIGKILL',
+                reason: 'oom',
+                detail: 'systemd oom-kill, scope=dugong-session-session-oom-abcdef.scope'
+            })
         } finally {
             client.shutdown()
         }

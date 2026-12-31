@@ -50,6 +50,7 @@ EnvironmentFile=%h/.config/dugong.env
 Environment=DUGONG_RUNNER_SUPERVISED=1
 ExecStart=%h/.local/bin/dugong runner start-sync --workspace-root %h/code
 KillMode=process
+ManagedOOMPreference=omit
 Restart=always
 RestartSec=5
 
@@ -64,7 +65,9 @@ journalctl --user -u dugong-hub -f
 loginctl enable-linger $USER      # keep them running when you're logged out
 ```
 
-`KillMode=process` matters. Agents are started detached, but they stay in the runner's cgroup, and systemd's default stops everything in that cgroup when the unit stops. With `KillMode=process`, restarting or upgrading the runner leaves running agents alone, and the new runner picks them up.
+`KillMode=process` and `ManagedOOMPreference=omit` matter. On Linux when `systemd-run --user` is available, dugong runner automatically places each spawned session (and its descendant agent/build/test processes) into its own transient `dugong-session-<id>.scope` cgroup. That prevents `systemd-oomd` from killing the runner and every other session when one heavy session spikes memory. `KillMode=process` keeps non-scoped fallback sessions alive across runner restarts, and `ManagedOOMPreference=omit` protects the runner unit itself from being selected by `systemd-oomd`.
+
+Optional per-session memory protection can be configured on the runner via `DUGONG_SESSION_MEMORY_HIGH` and `DUGONG_SESSION_MEMORY_MAX` (unset by default to avoid false positives; set `DUGONG_RUNNER_SYSTEMD_SCOPE=0` to disable scope wrapping). Run `dugong runner status` or `dugong doctor` to inspect `systemd-oomd`, swap headroom, runner OOM protection, and per-session scope status.
 
 ### macOS: launchd
 

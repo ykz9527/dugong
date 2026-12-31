@@ -1,4 +1,4 @@
-import type { ClientToServerEvents } from '@hapi/protocol'
+import { SessionChildExitReasonSchema, type ClientToServerEvents } from '@hapi/protocol'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import type { Store, StoredMachine } from '../../../store'
@@ -39,7 +39,11 @@ const sessionChildExitedSchema = z.object({
     sid: z.string(),
     pid: z.number().int().positive(),
     processStartMarker: z.string().optional(),
-    time: z.number()
+    time: z.number(),
+    exitCode: z.number().int().nullable().optional(),
+    signal: z.string().max(32).nullable().optional(),
+    reason: SessionChildExitReasonSchema.optional(),
+    detail: z.string().max(500).optional()
 })
 
 export type SessionChildExitedPayload = z.infer<typeof sessionChildExitedSchema>

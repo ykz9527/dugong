@@ -9,7 +9,7 @@ import chalk from 'chalk'
 import { configuration } from '@/configuration'
 import { readSettings } from '@/persistence'
 import { checkIfRunnerRunningAndCleanupStaleState } from '@/runner/controlClient'
-import { findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
+import { checkRunnerLinuxOomHealth, findRunawayHappyProcesses, findAllHappyProcesses } from '@/runner/doctor'
 import { readRunnerState } from '@/persistence'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
@@ -182,6 +182,27 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
             console.log(chalk.bold('\n📄 Runner State:'));
             console.log(chalk.blue(`Location: ${configuration.runnerStateFile}`));
             console.log(chalk.gray(JSON.stringify(state, null, 2)));
+        }
+
+        // Linux OOM & per-session cgroup isolation diagnostics
+        const linuxOomChecks = await checkRunnerLinuxOomHealth({
+            runnerPid: isRunning && state ? state.pid : undefined
+        });
+        if (linuxOomChecks.length > 0) {
+            console.log(chalk.bold('\n🛡️  Linux OOM & Cgroup Isolation'));
+            for (const item of linuxOomChecks) {
+                const icon = item.severity === 'ok'
+                    ? chalk.green('✓')
+                    : item.severity === 'warn'
+                        ? chalk.yellow('⚠️')
+                        : chalk.blue('ℹ️');
+                console.log(`  ${icon} ${chalk.bold(item.title)}: ${item.detail}`);
+                if (item.remediation) {
+                    for (const line of item.remediation.split('\n')) {
+                        console.log(chalk.gray(`      ${line}`));
+                    }
+                }
+            }
         }
 
         // All dugong processes

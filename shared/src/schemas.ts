@@ -13,6 +13,9 @@ export const CopilotAgentModeSchema = z.union([
 export const SessionEndReasonSchema = z.enum(['completed', 'terminated', 'error', 'handoff', 'cleared', 'hibernated'])
 export type SessionEndReason = z.infer<typeof SessionEndReasonSchema>
 
+export const SessionChildExitReasonSchema = z.enum(['oom', 'sigkill', 'error'])
+export type SessionChildExitReason = z.infer<typeof SessionChildExitReasonSchema>
+
 const MetadataSummarySchema = z.object({
     text: z.string(),
     updatedAt: z.number()
@@ -692,7 +695,9 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
     }),
     SessionChangedSchema.extend({
         type: z.literal('session-ended'),
-        reason: SessionEndReasonSchema.optional()
+        reason: SessionEndReasonSchema.optional(),
+        /** Optional structured task error code (e.g. `dugong:run.oomKilled|...`) propagated by the runner. */
+        error: z.string().optional()
     }),
     MachineChangedSchema.extend({
         type: z.literal('machine-updated'),
