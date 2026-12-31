@@ -5,7 +5,6 @@
 1 hub/src/bugReports/context.ts
 5 hub/src/config/databasePath.ts
 2 hub/src/config/generators.ts
-3 hub/src/config/mutedSignIns.ts
 2 hub/src/config/settings.ts
 4 hub/src/configuration.ts
 19 hub/src/cursor/acpVerifyProbe.ts
@@ -21,8 +20,5 @@
 1 hub/src/push-ios/iosPushConfig.ts
 6 hub/src/store/index.ts
 16 hub/src/sync/taskAutoReviewRules.ts
-8 hub/src/sync/workspaceRepoDiscovery.ts
 1 hub/src/tunnel/tunnelManager.ts
-21 hub/src/web/routes/codexDesktop.ts
-6 hub/src/web/routes/gardener.ts
 3 hub/src/web/server.ts

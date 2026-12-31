@@ -3,10 +3,12 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Machine } from '@hapi/protocol'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import {
     discoverWorkspaceRepos,
     extractOriginUrlFromGitConfig,
     extractRepoFromPullRequestUrl,
+    isLocalGitRepo,
     normalizeDiscoveredRemoteUrl,
     readLocalGitRemoteUrl,
     resolveRepoFromWorkdir,
@@ -14,8 +16,13 @@ import {
     shouldSkipDiscoveryDirName
 } from './workspaceRepoDiscovery'
 
+let activeIo: IoCounter | null = null
 const tempDirs: string[] = []
 afterEach(() => {
+    if (activeIo) {
+        activeIo.restore()
+        activeIo = null
+    }
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }
@@ -184,7 +191,7 @@ Host ghe-alias
         expect(extractOriginUrlFromGitConfig(onlyOther)).toBe('https://github.com/org/only.git')
     })
 
-    it('reads remote URL read-only from both standard .git dirs and worktree .git pointer files', () => {
+    it('reads remote URL read-only from both standard .git dirs and worktree .git pointer files', async () => {
         const root = makeTempDir()
         const mainRepo = join(root, 'main-repo')
         initFakeGitRepo(mainRepo, 'git@github.com:ykz9527/dugong.git')
@@ -198,8 +205,14 @@ Host ghe-alias
         mkdirSync(wtDir, { recursive: true })
         writeFileSync(join(wtDir, '.git'), `gitdir: ${worktreeGitDir}\n`, 'utf8')
 
-        expect(readLocalGitRemoteUrl(mainRepo)).toBe('git@github.com:ykz9527/dugong.git')
-        expect(readLocalGitRemoteUrl(wtDir)).toBe('git@github.com:ykz9527/dugong.git')
+        const plainDir = join(root, 'plain')
+        mkdirSync(plainDir, { recursive: true })
+
+        expect(await isLocalGitRepo(mainRepo)).toBe(true)
+        expect(await isLocalGitRepo(wtDir)).toBe(true)
+        expect(await isLocalGitRepo(plainDir)).toBe(false)
+        expect(await readLocalGitRemoteUrl(mainRepo)).toBe('git@github.com:ykz9527/dugong.git')
+        expect(await readLocalGitRemoteUrl(wtDir)).toBe('git@github.com:ykz9527/dugong.git')
         // Strictly read-only: .git/config untouched
         expect(readFileSync(join(mainRepo, '.git', 'config'), 'utf8')).toBe(configBefore)
     })
@@ -350,12 +363,12 @@ describe('discoverWorkspaceRepos', () => {
         ])
     })
 
-    it('resolves repoUrl from workdir via local .git/config or task PR URL and enforces userPaths ownership', () => {
+    it('resolves repoUrl from workdir via local .git/config or task PR URL and enforces userPaths ownership', async () => {
         const root = makeTempDir()
         const repoDir = join(root, 'app')
         initFakeGitRepo(repoDir, 'git@github.com:ykz9527/app.git')
 
-        expect(resolveRepoFromWorkdir({
+        expect(await resolveRepoFromWorkdir({
             workdir: `${repoDir}/`,
             userPaths: [root],
             sshConfigText: null
@@ -365,14 +378,14 @@ describe('discoverWorkspaceRepos', () => {
         })
 
         // Rejects workdirs outside userPaths
-        expect(resolveRepoFromWorkdir({
+        expect(await resolveRepoFromWorkdir({
             workdir: repoDir,
             userPaths: ['/some/other/root'],
             sshConfigText: null
         })).toBeNull()
 
         // Falls back to task PR URL when local disk is unreadable
-        expect(resolveRepoFromWorkdir({
+        expect(await resolveRepoFromWorkdir({
             workdir: '/remote/kzz/svc',
             userPaths: ['/remote/kzz'],
             disableLocalFs: true,
@@ -387,5 +400,78 @@ describe('discoverWorkspaceRepos', () => {
             repoUrl: 'https://github.com/acme/svc',
             displaySlug: 'acme/svc'
         })
+    })
+
+    it('maintains strict linear fs I/O across N and 10N repositories without redundant re-scans', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const workspace = makeTempDir('dugong-repo-scale-')
+                const tasks: Array<{
+                    workdir: string
+                    machineId: string | null
+                    pullRequest: null
+                    isolation: 'worktree'
+                    updatedAt: number
+                }> = []
+                for (let i = 0; i < size; i += 1) {
+                    const name = `repo-${String(i).padStart(3, '0')}`
+                    const dir = join(workspace, name)
+                    initFakeGitRepo(dir, `https://github.com/org/${name}.git`)
+                    tasks.push({
+                        workdir: dir,
+                        machineId: 'box-1',
+                        pullRequest: null,
+                        isolation: 'worktree',
+                        updatedAt: i + 1
+                    })
+                }
+                // Ignored directories must not add extra stat/readFile operations.
+                initFakeGitRepo(join(workspace, '.hidden-repo'), 'https://github.com/org/hidden.git')
+                initFakeGitRepo(join(workspace, 'node_modules'), 'https://github.com/org/mod.git')
+                initFakeGitRepo(join(workspace, 'repo-000-worktrees'), 'https://github.com/org/wt.git')
+                return { workspace, tasks }
+            },
+            async (state, size) => {
+                const repos = await discoverWorkspaceRepos({
+                    userPaths: [state.workspace],
+                    tasks: state.tasks,
+                    sshConfigText: null
+                })
+                expect(repos).toHaveLength(size)
+            },
+            {
+                n: 5,
+                // 3 root calls (stat root, stat root/.git, readdir root) + 2 calls per repo (stat .git, readFile config).
+                ceiling: (size) => ({ fs: 3 + 2 * size, rpc: 0, sql: 0 }),
+                io: activeIo
+            }
+        )
+    })
+
+    it('bounds local directory probing to MAX_LOCAL_CHILDREN_PER_ROOT at 10N scale', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const workspace = makeTempDir('dugong-repo-cap-')
+                for (let i = 0; i < size; i += 1) {
+                    mkdirSync(join(workspace, `folder-${String(i).padStart(3, '0')}`))
+                }
+                return { workspace }
+            },
+            async (state) => {
+                const repos = await discoverWorkspaceRepos({
+                    userPaths: [state.workspace],
+                    sshConfigText: null
+                })
+                expect(repos).toEqual([])
+            },
+            {
+                n: 25,
+                // 3 root calls + at most 200 child .git stat probes even at 10N=250 folders.
+                ceiling: (size) => ({ fs: 3 + Math.min(size, 200), rpc: 0, sql: 0 }),
+                io: activeIo
+            }
+        )
     })
 })

@@ -26,7 +26,7 @@ import { TaskWorktreeService } from './sync/taskWorktree'
 import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
 import { SkillRepoService } from './skills/skillRepoService'
 import { getSettingsFile, readSettings, readSettingsOrThrow } from './config/settings'
-import { isSignInMutedSync } from './config/mutedSignIns'
+import { isSignInMutedSync, refreshMutedSignIns } from './config/mutedSignIns'
 import {
     BUILD_COMMIT,
     HUB_DOMAIN_EVENT,
@@ -968,6 +968,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             assistantCompaction.consumeQuietReady(sessionId)
             || Boolean(proactiveAssistant?.consumeQuietReady(sessionId))
     })
+
+    await refreshMutedSignIns(config.dataDir)
 
     weixinService = new WeixinService({
         store,

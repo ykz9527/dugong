@@ -10,14 +10,20 @@ import {
     GardenerSpawnCardResponseSchema,
     type AuthUser
 } from '@hapi/protocol'
+import { countIo, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import { GardenerService } from '../../gardener/service'
 import { createPilot } from '../../pilot'
 import { Store } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
 import { createGardenerRoutes } from './gardener'
 
+let activeIo: IoCounter | null = null
 const tempDirs: string[] = []
 afterEach(() => {
+    if (activeIo) {
+        activeIo.restore()
+        activeIo = null
+    }
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }
@@ -304,6 +310,101 @@ describe('gardener routes', () => {
         expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/3`)).status).toBe(403)
         // Out of bounds index (404)
         expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/9`)).status).toBe(404)
+
+        store.close()
+    })
+
+    it('handles missing files, broken symlinks, directories, and missing report roots asynchronously with bounded fs I/O', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-gardener-shot-edge-'))
+        tempDirs.push(root)
+        const dataDir = join(root, 'data')
+        const allowedShotDir = join(dataDir, 'gardener-gui-reports', 'cfg-1', '100')
+        mkdirSync(allowedShotDir, { recursive: true })
+
+        const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+        const validShotPath = join(allowedShotDir, 'ok.png')
+        writeFileSync(validShotPath, pngBytes)
+
+        const missingPath = join(allowedShotDir, 'missing.png')
+        const brokenSymlinkPath = join(allowedShotDir, 'broken.png')
+        symlinkSync(join(root, 'does-not-exist.png'), brokenSymlinkPath)
+
+        const dirNamedPng = join(allowedShotDir, 'folder.png')
+        mkdirSync(dirNamedPng)
+
+        const outsideExistingPath = join(root, 'outside.png')
+        writeFileSync(outsideExistingPath, pngBytes)
+
+        const store = new Store(':memory:')
+        const ownerUser = store.workspaceUsers.create({ namespace: 'default', name: 'owner', paths: [root] })
+        const pilot = createPilot(store.workspaceUsers, ['owner'])
+        const cfg = store.gardener.create({
+            namespace: 'default',
+            workspaceUserId: ownerUser.id,
+            name: 'dugong',
+            workdir: root,
+            spawn: { flavor: 'agy' }
+        })
+        const report = store.gardener.insertReport({
+            configId: cfg.id,
+            namespace: 'default',
+            workdir: root,
+            status: 'ok',
+            summary: 'edge cases',
+            totalFindings: 1,
+            newFindings: 1,
+            resolvedFindings: 0,
+            checks: [{ check: 'gui_regression', status: 'issues', count: 1, detail: 'edge cases' }],
+            findings: [{
+                key: 'gui_regression:edge',
+                check: 'gui_regression',
+                severity: 'error',
+                trend: 'new',
+                title: 'edge',
+                detail: 'edge',
+                count: 1,
+                samples: [],
+                screenshots: [
+                    { label: 'valid', path: validShotPath },
+                    { label: 'missing', path: missingPath },
+                    { label: 'broken-symlink', path: brokenSymlinkPath },
+                    { label: 'dir-png', path: dirNamedPng },
+                    { label: 'outside', path: outsideExistingPath }
+                ],
+                spawnedTaskId: null,
+                spawnedSessionId: null
+            }]
+        })
+
+        const makeApp = (appDataDir: string) => {
+            const app = new Hono<WebAppEnv>()
+            app.use('*', async (c, next) => {
+                c.set('namespace', 'default')
+                await next()
+            })
+            app.route('/api', createGardenerRoutes({ store, pilot, dataDir: appDataDir, getService: () => null }))
+            return app
+        }
+
+        const app = makeApp(dataDir)
+        activeIo = countIo()
+        const before = activeIo.read()
+        const validRes = await app.request(`/api/gardener/reports/${report.id}/screenshots/0/0`)
+        const ioDelta = activeIo.delta(before)
+        expect(validRes.status).toBe(200)
+        // 2 realpath + 1 stat + 1 readFile = 4 bounded async fs operations.
+        expect(ioDelta.fs).toBeLessThanOrEqual(4)
+
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/1`)).status).toBe(404)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/2`)).status).toBe(404)
+        expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/3`)).status).toBe(404)
+
+        // When report base directory does not exist yet, an existing outside file still yields 403.
+        const emptyDataDir = join(root, 'empty-data')
+        mkdirSync(emptyDataDir)
+        const emptyApp = makeApp(emptyDataDir)
+        expect((await emptyApp.request(`/api/gardener/reports/${report.id}/screenshots/0/4`)).status).toBe(403)
+        expect((await emptyApp.request(`/api/gardener/reports/${report.id}/screenshots/0/1`)).status).toBe(404)
 
         store.close()
     })

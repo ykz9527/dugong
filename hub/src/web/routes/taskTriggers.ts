@@ -140,7 +140,7 @@ export function createTaskTriggerRoutes(options: {
             resolvedRepo = { repoUrl: normalizedRepo.repoUrl, displaySlug: normalizedRepo.displaySlug }
         } else {
             const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
-            const discovered = resolveRepoFromWorkdir({
+            const discovered = await resolveRepoFromWorkdir({
                 workdir: input.workdir,
                 userPaths: ctx.user.paths,
                 tasks

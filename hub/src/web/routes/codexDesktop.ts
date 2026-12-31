@@ -1,5 +1,6 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { spawn, spawnSync } from 'node:child_process'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
+import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { homedir, hostname, platform } from 'node:os'
@@ -176,11 +177,51 @@ const NO_SYNC_SESSION_SELECTED_ERROR = '未选择需要导入的 Codex 会话'
 const CODEX_TRANSCRIPT_IMPORT_NAMESPACE_ERROR = 'Codex transcript import is not available outside the default namespace'
 const DEFAULT_SCRIPT_TIMEOUT_MS = 60_000
 const DEFAULT_CODEX_SESSION_SCAN_LIMIT = 500
+const CODEX_FS_CONCURRENCY = 8
 const DARWIN_CODEX_APP_NAME = 'Codex'
 const DARWIN_CODEX_APP_CANDIDATES = [
     '/Applications/Codex.app',
     join(homedir(), 'Applications', 'Codex.app')
 ]
+
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function findFirstExistingPath(candidates: readonly string[]): Promise<string | null> {
+    for (const candidate of candidates) {
+        if (await pathExists(candidate)) {
+            return candidate
+        }
+    }
+    return null
+}
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
 
 function resolveLocalPath(pathValue: string): string {
     return isAbsolute(pathValue) ? pathValue : resolve(process.cwd(), pathValue)
@@ -191,7 +232,7 @@ function getScriptRoot(): string {
     return configured ? resolveLocalPath(configured) : process.cwd()
 }
 
-function getDefaultScriptPath(defaultFile: string): string {
+async function getDefaultScriptPath(defaultFile: string): Promise<string> {
     const configuredRoot = process.env.DUGONG_CODEX_SCRIPT_ROOT?.trim()
     if (configuredRoot) {
         return join(resolveLocalPath(configuredRoot), defaultFile)
@@ -204,19 +245,17 @@ function getDefaultScriptPath(defaultFile: string): string {
         resolve(cwd, '..', '..')
     ]
 
-    for (const root of candidateRoots) {
-        const candidate = join(root, defaultFile)
-        if (existsSync(candidate)) {
-            return candidate
-        }
+    const found = await findFirstExistingPath(candidateRoots.map((root) => join(root, defaultFile)))
+    if (found) {
+        return found
     }
 
     return join(getScriptRoot(), defaultFile)
 }
 
-function getRestartScriptPath(): string {
+async function getRestartScriptPath(): Promise<string> {
     const configured = process.env[RESTART_SCRIPT_ENV_NAME]?.trim()
-    return configured ? resolveLocalPath(configured) : getDefaultScriptPath(RESTART_SCRIPT_DEFAULT_FILE)
+    return configured ? resolveLocalPath(configured) : await getDefaultScriptPath(RESTART_SCRIPT_DEFAULT_FILE)
 }
 
 function getWorkspace(scriptPath: string): string {
@@ -248,24 +287,28 @@ function getCodexSessionIndexPath(): string {
     return join(getCodexHome(), 'session_index.jsonl')
 }
 
-function collectJsonlFiles(root: string, files: string[]): void {
-    if (!existsSync(root)) return
-    let entries
+async function collectJsonlFiles(root: string, files: string[]): Promise<void> {
+    let entries: Dirent[]
     try {
-        entries = readdirSync(root, { withFileTypes: true })
+        entries = await fsp.readdir(root, { withFileTypes: true })
     } catch {
         return
     }
 
+    const subdirs: string[] = []
     for (const entry of entries) {
         const fullPath = join(root, entry.name)
         if (entry.isDirectory()) {
-            collectJsonlFiles(fullPath, files)
+            subdirs.push(fullPath)
             continue
         }
         if (entry.isFile() && fullPath.toLowerCase().endsWith('.jsonl')) {
             files.push(fullPath)
         }
+    }
+
+    for (const subdir of subdirs) {
+        await collectJsonlFiles(subdir, files)
     }
 }
 
@@ -459,10 +502,10 @@ function isSubagentSource(value: unknown): boolean {
     return record ? Object.prototype.hasOwnProperty.call(record, 'subagent') : false
 }
 
-function readCodexSessionIndexTitles(): Map<string, CodexSessionIndexTitle> {
+async function readCodexSessionIndexTitles(): Promise<Map<string, CodexSessionIndexTitle>> {
     let content: string
     try {
-        content = readFileSync(getCodexSessionIndexPath(), 'utf-8')
+        content = await fsp.readFile(getCodexSessionIndexPath(), 'utf-8')
     } catch {
         return new Map()
     }
@@ -497,13 +540,13 @@ function readCodexSessionIndexTitles(): Map<string, CodexSessionIndexTitle> {
     return titles
 }
 
-function parseCodexLocalSession(
+async function parseCodexLocalSession(
     filePath: string,
     sessionIndexTitles = new Map<string, CodexSessionIndexTitle>()
-): CodexLocalSessionSummary | null {
+): Promise<CodexLocalSessionSummary | null> {
     let content: string
     try {
-        content = readFileSync(filePath, 'utf-8')
+        content = await fsp.readFile(filePath, 'utf-8')
     } catch {
         return null
     }
@@ -567,7 +610,7 @@ function parseCodexLocalSession(
 
     let modifiedAt = Date.now()
     try {
-        modifiedAt = statSync(filePath).mtimeMs
+        modifiedAt = (await fsp.stat(filePath)).mtimeMs
     } catch {
         // Fall back to current time if stat fails during a concurrent file change.
     }
@@ -584,16 +627,20 @@ function parseCodexLocalSession(
     }
 }
 
-function listLocalCodexSessions(limit = DEFAULT_CODEX_SESSION_SCAN_LIMIT): CodexLocalSessionSummary[] {
+async function listLocalCodexSessions(limit = DEFAULT_CODEX_SESSION_SCAN_LIMIT): Promise<CodexLocalSessionSummary[]> {
     const files: string[] = []
     for (const root of getCodexSessionRoots()) {
-        collectJsonlFiles(root, files)
+        await collectJsonlFiles(root, files)
     }
 
-    const sessionIndexTitles = readCodexSessionIndexTitles()
+    const sessionIndexTitles = await readCodexSessionIndexTitles()
+    const parsed = await mapWithConcurrency(
+        files,
+        CODEX_FS_CONCURRENCY,
+        (filePath) => parseCodexLocalSession(filePath, sessionIndexTitles)
+    )
     const deduped = new Map<string, CodexLocalSessionSummary>()
-    for (const filePath of files) {
-        const session = parseCodexLocalSession(filePath, sessionIndexTitles)
+    for (const session of parsed) {
         if (!session) continue
         const previous = deduped.get(session.id)
         if (!previous || previous.modifiedAt < session.modifiedAt) {
@@ -811,10 +858,10 @@ function isResponseItemDuplicateOfEventUserMessage(
     return normalizeComparableUserMessage(entry.message) === recentEventUserMessageKey
 }
 
-function parseCodexTranscriptImportData(summary: CodexLocalSessionSummary): CodexTranscriptImportData | null {
+async function parseCodexTranscriptImportData(summary: CodexLocalSessionSummary): Promise<CodexTranscriptImportData | null> {
     let content: string
     try {
-        content = readFileSync(summary.file, 'utf-8')
+        content = await fsp.readFile(summary.file, 'utf-8')
     } catch {
         return null
     }
@@ -1423,9 +1470,128 @@ function getPathExts(): string[] {
     return Array.from(new Set(['', '.exe', '.cmd', '.bat', '.ps1', ...fromEnv]))
 }
 
-function findOnPath(commandName: string): string | null {
+type CommandExecResult = {
+    code: number | null
+    signal: NodeJS.Signals | null
+    stdout: string
+    stderr: string
+    timedOut: boolean
+    error?: Error
+}
+
+async function runCommandWithTimeout(
+    command: string,
+    args: readonly string[],
+    options: { timeoutMs?: number; windowsHide?: boolean } = {}
+): Promise<CommandExecResult> {
+    const timeoutMs = options.timeoutMs ?? 5_000
+    return await new Promise<CommandExecResult>((resolvePromise) => {
+        let settled = false
+        let exited = false
+        let timedOut = false
+        const stdoutChunks: string[] = []
+        const stderrChunks: string[] = []
+        let timeout: ReturnType<typeof setTimeout> | null = null
+        let forceKillTimer: ReturnType<typeof setTimeout> | null = null
+
+        let child: ReturnType<typeof spawn>
+        try {
+            child = spawn(command, [...args], {
+                stdio: ['ignore', 'pipe', 'pipe'],
+                windowsHide: options.windowsHide ?? false
+            })
+        } catch (error) {
+            resolvePromise({
+                code: null,
+                signal: null,
+                stdout: '',
+                stderr: '',
+                timedOut: false,
+                error: error instanceof Error ? error : new Error(String(error))
+            })
+            return
+        }
+
+        const clearForceKill = () => {
+            if (forceKillTimer) {
+                clearTimeout(forceKillTimer)
+                forceKillTimer = null
+            }
+        }
+
+        const finish = (result: CommandExecResult) => {
+            if (settled) return
+            settled = true
+            if (timeout) {
+                clearTimeout(timeout)
+                timeout = null
+            }
+            if (exited) {
+                clearForceKill()
+            }
+            resolvePromise(result)
+        }
+
+        timeout = setTimeout(() => {
+            timedOut = true
+            try {
+                child.kill('SIGTERM')
+            } catch {
+                // Process may have already exited.
+            }
+            forceKillTimer = setTimeout(() => {
+                if (!exited) {
+                    try {
+                        child.kill('SIGKILL')
+                    } catch {
+                        // Process already exited.
+                    }
+                }
+            }, 500)
+            forceKillTimer.unref?.()
+            finish({
+                code: null,
+                signal: 'SIGTERM',
+                stdout: stdoutChunks.join(''),
+                stderr: stderrChunks.join(''),
+                timedOut: true,
+                error: new Error(`Command timed out after ${timeoutMs}ms: ${command}`)
+            })
+        }, timeoutMs)
+
+        child.stdout?.on('data', (chunk) => stdoutChunks.push(String(chunk)))
+        child.stderr?.on('data', (chunk) => stderrChunks.push(String(chunk)))
+        child.once('error', (error) => {
+            exited = true
+            clearForceKill()
+            finish({
+                code: null,
+                signal: null,
+                stdout: stdoutChunks.join(''),
+                stderr: stderrChunks.join(''),
+                timedOut,
+                error
+            })
+        })
+        child.once('close', (code, signal) => {
+            exited = true
+            clearForceKill()
+            finish({
+                code,
+                signal,
+                stdout: stdoutChunks.join(''),
+                stderr: stderrChunks.join(''),
+                timedOut
+            })
+        })
+    })
+}
+
+export { runCommandWithTimeout as runCommandWithTimeoutForTests }
+
+async function findOnPath(commandName: string): Promise<string | null> {
     if (commandName.includes('\\') || commandName.includes('/')) {
-        return existsSync(commandName) ? commandName : null
+        return (await pathExists(commandName)) ? commandName : null
     }
 
     const pathDirs = (process.env.PATH ?? '')
@@ -1437,7 +1603,7 @@ function findOnPath(commandName: string): string | null {
     for (const dir of pathDirs) {
         for (const ext of extensions) {
             const candidate = join(dir, commandName.endsWith(ext) ? commandName : `${commandName}${ext}`)
-            if (existsSync(candidate)) {
+            if (await pathExists(candidate)) {
                 return candidate
             }
         }
@@ -1446,22 +1612,16 @@ function findOnPath(commandName: string): string | null {
     return null
 }
 
-function getCodexLauncherCandidates(): string[] {
+async function getCodexLauncherCandidates(): Promise<string[]> {
     return [
         process.env.DUGONG_CODEX_COMMAND?.trim() ?? '',
-        findOnPath('codex') ?? '',
+        (await findOnPath('codex')) ?? '',
         process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'codex.exe') : ''
     ].filter(Boolean)
 }
 
-function isCodexLauncherAvailable(): boolean {
-    return getCodexLauncherCandidates().some(candidate => {
-        try {
-            return existsSync(candidate)
-        } catch {
-            return false
-        }
-    })
+async function isCodexLauncherAvailable(): Promise<boolean> {
+    return (await findFirstExistingPath(await getCodexLauncherCandidates())) !== null
 }
 
 function getDarwinCodexAppCandidates(): string[] {
@@ -1471,21 +1631,15 @@ function getDarwinCodexAppCandidates(): string[] {
     ].filter(Boolean)
 }
 
-function isDarwinCodexAppInstalled(): boolean {
-    return getDarwinCodexAppCandidates().some(candidate => {
-        try {
-            return existsSync(candidate)
-        } catch {
-            return false
-        }
-    })
+async function isDarwinCodexAppInstalled(): Promise<boolean> {
+    return (await findFirstExistingPath(getDarwinCodexAppCandidates())) !== null
 }
 
 function isCodexDesktopPath(pathValue: string): boolean {
     return /\\WindowsApps\\OpenAI\.Codex_[^\\]+\\app\\(?:Codex|resources\\codex)\.exe$/i.test(pathValue)
 }
 
-function isCodexDesktopPackageInstalled(): boolean {
+async function isCodexDesktopPackageInstalled(): Promise<boolean> {
     if (process.platform !== 'win32') {
         return false
     }
@@ -1496,56 +1650,41 @@ function isCodexDesktopPackageInstalled(): boolean {
     ].join('\n')
 
     for (const shell of ['pwsh', 'powershell.exe']) {
-        try {
-            const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-Command', command], {
-                encoding: 'utf-8',
-                timeout: 5000,
-                windowsHide: true
-            })
-            if (result.status === 0) {
-                return result.stdout.trim().toLowerCase().includes('true')
-            }
-        } catch {
-            // Try next shell.
+        const result = await runCommandWithTimeout(shell, ['-NoLogo', '-NoProfile', '-Command', command], {
+            timeoutMs: 5_000,
+            windowsHide: true
+        })
+        if (!result.error && result.code === 0) {
+            return result.stdout.trim().toLowerCase().includes('true')
         }
     }
 
     return false
 }
 
-function isCodexDesktopInstallAvailable(): boolean {
+async function isCodexDesktopInstallAvailable(): Promise<boolean> {
     if (process.platform === 'darwin') {
-        return isDarwinCodexAppInstalled() || isCodexLauncherAvailable()
+        return (await isDarwinCodexAppInstalled()) || (await isCodexLauncherAvailable())
     }
 
     if (process.platform !== 'win32') {
         return isCodexLauncherAvailable()
     }
 
-    if (isCodexDesktopPackageInstalled()) {
+    if (await isCodexDesktopPackageInstalled()) {
         return true
     }
 
-    return getCodexLauncherCandidates().some(candidate => {
-        try {
-            return isCodexDesktopPath(candidate) && existsSync(candidate)
-        } catch {
-            return false
-        }
-    })
+    const desktopCandidates = (await getCodexLauncherCandidates()).filter(isCodexDesktopPath)
+    return (await findFirstExistingPath(desktopCandidates)) !== null
 }
 
-function isCodexDesktopRunning(): boolean {
+async function isCodexDesktopRunning(): Promise<boolean> {
     if (process.platform === 'darwin') {
-        try {
-            const result = spawnSync('pgrep', ['-x', DARWIN_CODEX_APP_NAME], {
-                encoding: 'utf-8',
-                timeout: 5000
-            })
-            return result.status === 0
-        } catch {
-            return false
-        }
+        const result = await runCommandWithTimeout('pgrep', ['-x', DARWIN_CODEX_APP_NAME], {
+            timeoutMs: 5_000
+        })
+        return !result.error && result.code === 0
     }
 
     if (process.platform !== 'win32') {
@@ -1561,28 +1700,23 @@ function isCodexDesktopRunning(): boolean {
     ].join('\n')
 
     for (const shell of ['pwsh', 'powershell.exe']) {
-        try {
-            const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-Command', command], {
-                encoding: 'utf-8',
-                timeout: 5000,
-                windowsHide: true
-            })
-            if (result.status === 0) {
-                return result.stdout.trim().toLowerCase().includes('true')
-            }
-        } catch {
-            // Try next shell.
+        const result = await runCommandWithTimeout(shell, ['-NoLogo', '-NoProfile', '-Command', command], {
+            timeoutMs: 5_000,
+            windowsHide: true
+        })
+        if (!result.error && result.code === 0) {
+            return result.stdout.trim().toLowerCase().includes('true')
         }
     }
 
     return false
 }
 
-function getCodexDesktopStatus(): CodexDesktopStatus {
-    const running = isCodexDesktopRunning()
+async function getCodexDesktopStatus(): Promise<CodexDesktopStatus> {
+    const running = await isCodexDesktopRunning()
     return {
         running,
-        clientAvailable: running || isCodexDesktopInstallAvailable()
+        clientAvailable: running || (await isCodexDesktopInstallAvailable())
     }
 }
 
@@ -1608,12 +1742,12 @@ function createLaunchArgs(scriptPath: string, workspace: string, scriptArgs: str
     ]
 }
 
-function appendScriptLog(workspace: string, kind: ScriptLogKind, message: string): void {
+async function appendScriptLog(workspace: string, kind: ScriptLogKind, message: string): Promise<void> {
     try {
         const logDir = join(workspace, 'logs')
-        mkdirSync(logDir, { recursive: true })
+        await fsp.mkdir(logDir, { recursive: true })
         const line = `[${new Date().toISOString()}] [${kind}] ${message}\n`
-        appendFileSync(join(logDir, 'CodexDesktopScript.log'), line, 'utf-8')
+        await fsp.appendFile(join(logDir, 'CodexDesktopScript.log'), line, 'utf-8')
     } catch {
         // Best-effort logging only; API response still carries the error.
     }
@@ -1707,14 +1841,8 @@ async function runPowerShellScript(scriptPath: string, workspace: string, script
     throw lastError instanceof Error ? lastError : new Error(String(lastError))
 }
 
-function getDarwinCodexOpenTarget(): string {
-    return getDarwinCodexAppCandidates().find((candidate) => {
-        try {
-            return existsSync(candidate)
-        } catch {
-            return false
-        }
-    }) ?? DARWIN_CODEX_APP_NAME
+async function getDarwinCodexOpenTarget(): Promise<string> {
+    return (await findFirstExistingPath(getDarwinCodexAppCandidates())) ?? DARWIN_CODEX_APP_NAME
 }
 
 export function getDarwinCodexOpenArgs(target: string): string[] {
@@ -1723,21 +1851,18 @@ export function getDarwinCodexOpenArgs(target: string): string[] {
 
 async function restartDarwinCodexDesktop(workspace: string): Promise<{ pid: number; command: string; output: string }> {
     const output: string[] = []
-    try {
-        const quit = spawnSync('osascript', ['-e', `tell application "${DARWIN_CODEX_APP_NAME}" to quit`], {
-            encoding: 'utf-8',
-            timeout: 5000
-        })
-        const quitOutput = `${quit.stdout ?? ''}${quit.stderr ?? ''}`.trim()
-        if (quitOutput) {
-            output.push(quitOutput)
-        }
-    } catch (error) {
-        output.push(error instanceof Error ? error.message : String(error))
+    const quit = await runCommandWithTimeout('osascript', ['-e', `tell application "${DARWIN_CODEX_APP_NAME}" to quit`], {
+        timeoutMs: 5_000
+    })
+    const quitOutput = `${quit.stdout}${quit.stderr}`.trim()
+    if (quitOutput) {
+        output.push(quitOutput)
+    } else if (quit.error) {
+        output.push(quit.error.message)
     }
 
+    const target = await getDarwinCodexOpenTarget()
     return await new Promise((resolvePromise, rejectPromise) => {
-        const target = getDarwinCodexOpenTarget()
         const child = spawn('open', getDarwinCodexOpenArgs(target), {
             cwd: workspace,
             detached: true,
@@ -1797,15 +1922,15 @@ async function restartDarwinCodexDesktop(workspace: string): Promise<{ pid: numb
 }
 
 async function launchRestartScript(): Promise<ScriptLaunchResponse> {
-    const scriptPath = getRestartScriptPath()
+    const scriptPath = await getRestartScriptPath()
     const workspace = getWorkspace(scriptPath)
 
-    if (!existsSync(scriptPath)) {
+    if (!(await pathExists(scriptPath))) {
         if (process.platform === 'darwin' && !process.env[RESTART_SCRIPT_ENV_NAME]?.trim()) {
             try {
                 const launched = await restartDarwinCodexDesktop(workspace)
                 const output = launched.output
-                appendScriptLog(
+                await appendScriptLog(
                     workspace,
                     'restart',
                     `SUCCESS: ${RESTART_SCRIPT_MESSAGE}; pid=${launched.pid}; command=${launched.command}${output ? `; output=${output}` : ''}`
@@ -1820,7 +1945,7 @@ async function launchRestartScript(): Promise<ScriptLaunchResponse> {
                 }
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error)
-                appendScriptLog(workspace, 'restart', `FAILED: ${message}; native=darwin`)
+                await appendScriptLog(workspace, 'restart', `FAILED: ${message}; native=darwin`)
                 return {
                     success: false,
                     error: message,
@@ -1829,7 +1954,7 @@ async function launchRestartScript(): Promise<ScriptLaunchResponse> {
             }
         }
 
-        appendScriptLog(workspace, 'restart', `FAILED: Script not found: ${scriptPath}`)
+        await appendScriptLog(workspace, 'restart', `FAILED: Script not found: ${scriptPath}`)
         return {
             success: false,
             error: `Script not found: ${scriptPath}`,
@@ -1838,8 +1963,8 @@ async function launchRestartScript(): Promise<ScriptLaunchResponse> {
         }
     }
 
-    if (!existsSync(workspace)) {
-        appendScriptLog(workspace, 'restart', `FAILED: Workspace not found: ${workspace}`)
+    if (!(await pathExists(workspace))) {
+        await appendScriptLog(workspace, 'restart', `FAILED: Workspace not found: ${workspace}`)
         return {
             success: false,
             error: `Workspace not found: ${workspace}`,
@@ -1851,7 +1976,7 @@ async function launchRestartScript(): Promise<ScriptLaunchResponse> {
     try {
         const launched = await runPowerShellScript(scriptPath, workspace, RESTART_SCRIPT_ARGS)
         const output = launched.output
-        appendScriptLog(
+        await appendScriptLog(
             workspace,
             'restart',
             `SUCCESS: ${RESTART_SCRIPT_MESSAGE}; pid=${launched.pid}; command=${launched.command}; script=${scriptPath}${output ? `; output=${output}` : ''}`
@@ -1867,7 +1992,7 @@ async function launchRestartScript(): Promise<ScriptLaunchResponse> {
         }
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
-        appendScriptLog(workspace, 'restart', `FAILED: ${message}; script=${scriptPath}`)
+        await appendScriptLog(workspace, 'restart', `FAILED: ${message}; script=${scriptPath}`)
         return {
             success: false,
             error: message,
@@ -1943,13 +2068,13 @@ function getDirectImportRouteContext(): { workspace: string } {
     }
 }
 
-function createImportErrorResponse(
+async function createImportErrorResponse(
     codexSessionIds: string[],
     error: string,
     syncedCount = 0
-): ScriptLaunchResponse {
+): Promise<ScriptLaunchResponse> {
     const { workspace } = getDirectImportRouteContext()
-    appendScriptLog(workspace, 'sync', `FAILED: ${error}; sessionIds=${codexSessionIds.join(',') || '(none)'}`)
+    await appendScriptLog(workspace, 'sync', `FAILED: ${error}; sessionIds=${codexSessionIds.join(',') || '(none)'}`)
     return {
         success: false,
         error,
@@ -1965,12 +2090,12 @@ function parseImportedHapiSessionId(output?: string): string | null {
     return match?.[1]?.trim() || null
 }
 
-function createImportSuccessResponse(
+async function createImportSuccessResponse(
     codexSessionIds: string[],
     results: ScriptLaunchResponse[]
-): ScriptLaunchResponse {
+): Promise<ScriptLaunchResponse> {
     const { workspace } = getDirectImportRouteContext()
-    appendScriptLog(
+    await appendScriptLog(
         workspace,
         'sync',
         `SUCCESS: imported ${results.length} Codex session(s); sessionIds=${codexSessionIds.join(',')}`
@@ -1988,7 +2113,7 @@ function createImportSuccessResponse(
     }
 }
 
-function importSingleCodexSession(options: {
+async function importSingleCodexSession(options: {
     codexSessionId: string
     localSessionsById: Map<string, CodexLocalSessionSummary | RemoteCodexSession>
     store: Store
@@ -1998,28 +2123,28 @@ function importSingleCodexSession(options: {
     modelReasoningEffort?: string | null
     yolo?: boolean
     machineId?: string | null
-}): ScriptLaunchResponse {
+}): Promise<ScriptLaunchResponse> {
     const summary = options.localSessionsById.get(options.codexSessionId)
     if (!summary) {
         return {
-            ...createImportErrorResponse([options.codexSessionId], `Transcript not found for Codex session: ${options.codexSessionId}`),
+            ...(await createImportErrorResponse([options.codexSessionId], `Transcript not found for Codex session: ${options.codexSessionId}`)),
             output: `未找到对应的本地 transcript：${options.codexSessionId}`
         }
     }
 
     const transcript = 'messages' in summary && Array.isArray((summary as RemoteCodexSession).messages)
         ? summary as RemoteCodexSession
-        : parseCodexTranscriptImportData(summary)
+        : await parseCodexTranscriptImportData(summary)
     if (!transcript) {
         return {
-            ...createImportErrorResponse([options.codexSessionId], `Failed to parse Codex transcript: ${summary.file}`),
+            ...(await createImportErrorResponse([options.codexSessionId], `Failed to parse Codex transcript: ${summary.file}`)),
             output: `解析 transcript 失败：${summary.file}`
         }
     }
 
     if (transcript.messages.length === 0) {
         return {
-            ...createImportErrorResponse([options.codexSessionId], `No importable conversation content found in transcript: ${summary.file}`),
+            ...(await createImportErrorResponse([options.codexSessionId], `No importable conversation content found in transcript: ${summary.file}`)),
             output: `transcript 中没有可导入的会话内容：${summary.file}`
         }
     }
@@ -2061,7 +2186,7 @@ function importSingleCodexSession(options: {
         let sessionId = existingStored?.id ?? null
         let created = false
         if (!sessionId) {
-            // 中文注释：找不到可安全续写的历史会话时，直接新建一个 Hapi 会话，避免把已分叉的数据硬写进旧会话。
+            // 中文注释：找不到可安全续写的历史会话时，直接新建一个 dugong 会话，避免把已分叉的数据硬写进旧会话。
             const createdSession = engine?.getOrCreateSession(
                 randomUUID(),
                 metadata,
@@ -2104,7 +2229,7 @@ function importSingleCodexSession(options: {
         }
         const appendedMessages = messagesToAppend.map((message) => options.store.messages.addMessage(sessionId!, message))
 
-        // 中文注释：更新 Hapi 会话的 updatedAt，并在已有会话追加时广播新增消息，让当前打开的聊天页立刻显示客户端新增内容。
+        // 中文注释：更新 dugong 会话的 updatedAt，并在已有会话追加时广播新增消息，让当前打开的聊天页立刻显示客户端新增内容。
         const latestMessageCreatedAt = appendedMessages[appendedMessages.length - 1]?.createdAt ?? Date.now()
         if (engine) {
             engine.recordSessionActivity(sessionId, latestMessageCreatedAt)
@@ -2122,7 +2247,7 @@ function importSingleCodexSession(options: {
             `Appended messages: ${appendedMessages.length}`
         ].join('\n')
 
-        appendScriptLog(
+        await appendScriptLog(
             getDirectImportRouteContext().workspace,
             'sync',
             `SUCCESS: codexSessionId=${options.codexSessionId}; hapiSessionId=${sessionId}; created=${created}; appended=${appendedMessages.length}`
@@ -2142,7 +2267,7 @@ function importSingleCodexSession(options: {
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error)
         return {
-            ...createImportErrorResponse([options.codexSessionId], message),
+            ...(await createImportErrorResponse([options.codexSessionId], message)),
             output: `Codex thread: ${options.codexSessionId}\n${message}`
         }
     }
@@ -2166,10 +2291,11 @@ export async function importSelectedCodexSessions(options: {
         return createImportErrorResponse(codexSessionIds, NO_SYNC_SESSION_SELECTED_ERROR)
     }
 
-    const localSessionsById = new Map((options.localSessions ?? listLocalCodexSessions()).map((session) => [session.id, session]))
+    const localSessions = options.localSessions ?? (await listLocalCodexSessions())
+    const localSessionsById = new Map(localSessions.map((session) => [session.id, session]))
     const results: ScriptLaunchResponse[] = []
     for (const codexSessionId of codexSessionIds) {
-        const result = importSingleCodexSession({
+        const result = await importSingleCodexSession({
             codexSessionId,
             localSessionsById,
             store: options.store,
@@ -2228,8 +2354,8 @@ export function createCodexDesktopRoutes(options: {
         return next()
     })
 
-    app.get('/codex/status', (c) => {
-        const codexStatus = getCodexDesktopStatus()
+    app.get('/codex/status', async (c) => {
+        const codexStatus = await getCodexDesktopStatus()
         return c.json({
             success: true,
             codexDesktopRunning: codexStatus.running,
@@ -2298,12 +2424,12 @@ export function createCodexDesktopRoutes(options: {
     })
 
     app.post('/codex/sync-session', async (c) => {
-        const codexStatus = getCodexDesktopStatus()
+        const codexStatus = await getCodexDesktopStatus()
         const body = await c.req.json().catch(() => null)
         const parsed = parseSyncSessionRequest(body)
         if (parsed.error) {
             const { workspace } = getDirectImportRouteContext()
-            appendScriptLog(workspace, 'sync', `FAILED: ${parsed.error}`)
+            await appendScriptLog(workspace, 'sync', `FAILED: ${parsed.error}`)
             return c.json({
                 success: false,
                 error: parsed.error,
@@ -2411,7 +2537,7 @@ export function createCodexDesktopRoutes(options: {
                 codexSessionIds: parsed.sessionIds,
                 getSyncEngine: options.getSyncEngine
             })
-            appendScriptLog(
+            await appendScriptLog(
                 workspace,
                 'sync',
                 `SUCCESS: merged duplicate dugong sessions for selected codexSessionIds=${parsed.sessionIds.join(',')}`
@@ -2419,7 +2545,7 @@ export function createCodexDesktopRoutes(options: {
             return c.json(result satisfies CodexMergeDuplicateSessionsResponse)
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
-            appendScriptLog(
+            await appendScriptLog(
                 workspace,
                 'sync',
                 `FAILED: duplicate-session merge error=${message}; selectedCodexSessionIds=${parsed.sessionIds.join(',')}`
@@ -2434,12 +2560,12 @@ export function createCodexDesktopRoutes(options: {
     app.post('/codex/restart-desktop', async (c) => {
         const denied = requireAdmin(c, 'Only administrators can restart Codex Desktop')
         if (denied) return denied
-        const codexStatus = getCodexDesktopStatus()
+        const codexStatus = await getCodexDesktopStatus()
         if (!codexStatus.clientAvailable) {
-            const scriptPath = getRestartScriptPath()
+            const scriptPath = await getRestartScriptPath()
             const workspace = getWorkspace(scriptPath)
             const error = CODEX_DESKTOP_NOT_FOUND_ERROR
-            appendScriptLog(workspace, 'restart', `FAILED: ${error}; script=${scriptPath}`)
+            await appendScriptLog(workspace, 'restart', `FAILED: ${error}; script=${scriptPath}`)
             return c.json({
                 success: false,
                 error,

@@ -963,7 +963,7 @@ export async function runGuiRegressionCheck(input: GuiRegressionCheckInput): Pro
     }
 
     const userPaths = input.userPaths && input.userPaths.length > 0 ? input.userPaths : [input.workdir]
-    const resolvedRepo = resolveRepoFromWorkdir({
+    const resolvedRepo = await resolveRepoFromWorkdir({
         workdir: input.workdir,
         userPaths,
         tasks: input.tasks,
