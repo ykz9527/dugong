@@ -403,10 +403,14 @@ export function getDeliverableMessagesAfter(
     sessionId: string,
     afterSeq: number,
     now: number,
-    limit: number = 200
+    limit: number = 200,
+    options?: { excludeUninvokedQueued?: boolean }
 ): StoredMessage[] {
     const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(200, limit)) : 200
     const safeAfterSeq = Number.isFinite(afterSeq) ? afterSeq : 0
+    const pauseClause = options?.excludeUninvokedQueued
+        ? 'AND (invoked_at IS NOT NULL OR local_id IS NULL)'
+        : ''
 
     const rows = db.prepare(`
         SELECT * FROM messages
@@ -414,6 +418,7 @@ export function getDeliverableMessagesAfter(
           AND seq > ?
           AND (scheduled_at IS NULL OR scheduled_at <= ?)
           AND delivery_state = 'queued'
+          ${pauseClause}
         ORDER BY seq ASC
         LIMIT ?
     `).all(sessionId, safeAfterSeq, now, safeLimit) as DbMessageRow[]
@@ -665,6 +670,24 @@ export function getImmediateQueuedLocalMessages(
     `).all(sessionId) as DbMessageRow[]
     return rows.map(toStoredMessage)
         .filter((message) => unwrapRoleWrappedRecordEnvelope(message.content)?.role === 'user')
+}
+
+/** Whether the session has at least one uninvoked, deliverable (`delivery_state = 'queued'`)
+ *  queued user message (immediate or scheduled). Indeterminate/dispatching rows are excluded
+ *  because they are already held out of automatic dispatch. */
+export function hasDeliverableQueuedUserMessages(
+    db: Database,
+    sessionId: string
+): boolean {
+    const rows = db.prepare(`
+        SELECT content FROM messages
+        WHERE session_id = ?
+          AND invoked_at IS NULL
+          AND local_id IS NOT NULL
+          AND delivery_state = 'queued'
+        ORDER BY seq ASC
+    `).all(sessionId) as Array<{ content: string | Uint8Array }>
+    return rows.some((row) => unwrapRoleWrappedRecordEnvelope(decodeMessageContent(row.content))?.role === 'user')
 }
 
 /**

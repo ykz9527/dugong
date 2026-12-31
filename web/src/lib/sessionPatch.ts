@@ -44,6 +44,47 @@ export function isRenderIrrelevantSessionPatch(session: Session, patch: SessionP
     return true
 }
 
+function usageLimitContinueEqual(
+    prev: Session['usageLimitContinue'],
+    next: Session['usageLimitContinue']
+): boolean {
+    const a = prev ?? null
+    const b = next ?? null
+    if (a === b) return true
+    if (a === null || b === null) return false
+    return a.resetsAt === b.resetsAt && (a.rateLimitType ?? null) === (b.rateLimitType ?? null)
+}
+
+function queuePauseEqual(
+    prev: Session['queuePause'],
+    next: Session['queuePause']
+): boolean {
+    const a = prev ?? null
+    const b = next ?? null
+    if (a === b) return true
+    if (a === null || b === null) return false
+    return a.reason === b.reason && a.pausedAt === b.pausedAt && a.pausedAtSeq === b.pausedAtSeq
+}
+
+function applySelfHealSessionPatch(nextSession: Session, patch: SessionPatch): boolean {
+    let changed = false
+    if (Object.prototype.hasOwnProperty.call(patch, 'usageLimitContinue')) {
+        const nextValue = patch.usageLimitContinue ?? null
+        if (!usageLimitContinueEqual(nextSession.usageLimitContinue, nextValue)) {
+            nextSession.usageLimitContinue = nextValue
+            changed = true
+        }
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'queuePause')) {
+        const nextValue = patch.queuePause ?? null
+        if (!queuePauseEqual(nextSession.queuePause, nextValue)) {
+            nextSession.queuePause = nextValue
+            changed = true
+        }
+    }
+    return changed
+}
+
 /**
  * Apply a validated SessionPatch onto a detail Session. Returns null when
  * nothing render-relevant changed (keep prior object identity). Field-by-field
@@ -94,6 +135,9 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.backgroundAgentCount !== undefined) assign('backgroundAgentCount', patch.backgroundAgentCount)
     if (patch.backgroundAwaitedCount !== undefined) assign('backgroundAwaitedCount', patch.backgroundAwaitedCount)
     if (patch.derivedToolWork !== undefined) assign('derivedToolWork', patch.derivedToolWork)
+    if (applySelfHealSessionPatch(nextSession, patch)) {
+        changed = true
+    }
     // Version gates: dual SSE can deliver duplicates out of order.
     // Only mark changed when a strictly newer version lands —
     // otherwise keep previous object identity (no redundant render).

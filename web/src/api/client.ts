@@ -1208,6 +1208,20 @@ export class ApiClient {
         )
     }
 
+    async cancelUsageLimitContinue(sessionId: string): Promise<{ ok: boolean; cancelled: boolean }> {
+        return await this.request<{ ok: boolean; cancelled: boolean }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/usage-limit-continue`,
+            { method: 'DELETE' }
+        )
+    }
+
+    async resumeQueuedMessages(sessionId: string): Promise<{ ok: boolean; resumed: boolean; releasedCount: number }> {
+        return await this.request<{ ok: boolean; resumed: boolean; releasedCount: number }>(
+            `/api/sessions/${encodeURIComponent(sessionId)}/queue/resume`,
+            { method: 'POST', body: JSON.stringify({}) }
+        )
+    }
+
     async abortSession(sessionId: string): Promise<void> {
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/abort`, {
             method: 'POST',

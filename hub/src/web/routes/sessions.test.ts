@@ -1760,4 +1760,81 @@ describe('sessions routes', () => {
         expect(reopenCalls).toBe(1)
     })
 
+    it('exposes usage-limit-continue and queue pause/resume endpoints', async () => {
+        let usageLimitContinue: { resetsAt: number; rateLimitType: string | null } | null = {
+            resetsAt: 1_770_000_300_000,
+            rateLimitType: 'five_hour'
+        }
+        let queuePause: { reason: 'failed' | 'stopped' | 'restarted'; pausedAt: number; pausedAtSeq: number | null } | null = {
+            reason: 'failed',
+            pausedAt: 1_770_000_000_000,
+            pausedAtSeq: 12
+        }
+        const session = {
+            id: 'sess-self-heal',
+            namespace: 'default',
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            active: true,
+            activeAt: 1,
+            metadata: { path: '/workspace/demo', host: 'h' },
+            metadataVersion: 1,
+            agentState: null,
+            agentStateVersion: 1,
+            thinking: false,
+            thinkingAt: 0,
+            usageLimitContinue,
+            queuePause
+        } as unknown as Session
+
+        const engine = {
+            resolveSessionAccess: () => ({ ok: true as const, sessionId: 'sess-self-heal', session }),
+            getUsageLimitContinueState: () => usageLimitContinue,
+            cancelUsageLimitContinue: () => {
+                const had = usageLimitContinue !== null
+                usageLimitContinue = null
+                return had
+            },
+            getQueuePauseState: () => queuePause,
+            resumeQueuedMessages: () => {
+                const had = queuePause !== null
+                queuePause = null
+                return { resumed: had, releasedCount: had ? 2 : 0 }
+            }
+        } as unknown as Partial<SyncEngine>
+
+        const store = new Store(':memory:')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine as SyncEngine, store))
+
+        try {
+            const getLimitRes = await app.request('/api/sessions/sess-self-heal/usage-limit-continue')
+            expect(getLimitRes.status).toBe(200)
+            expect(await getLimitRes.json()).toEqual({
+                usageLimitContinue: { resetsAt: 1_770_000_300_000, rateLimitType: 'five_hour' }
+            })
+
+            const delLimitRes = await app.request('/api/sessions/sess-self-heal/usage-limit-continue', { method: 'DELETE' })
+            expect(delLimitRes.status).toBe(200)
+            expect(await delLimitRes.json()).toEqual({ ok: true, cancelled: true })
+
+            const getPauseRes = await app.request('/api/sessions/sess-self-heal/queue/pause')
+            expect(getPauseRes.status).toBe(200)
+            expect(await getPauseRes.json()).toEqual({
+                queuePause: { reason: 'failed', pausedAt: 1_770_000_000_000, pausedAtSeq: 12 }
+            })
+
+            const resumeRes = await app.request('/api/sessions/sess-self-heal/queue/resume', { method: 'POST' })
+            expect(resumeRes.status).toBe(200)
+            expect(await resumeRes.json()).toEqual({ ok: true, resumed: true, releasedCount: 2 })
+        } finally {
+            store.close()
+        }
+    })
+
 })

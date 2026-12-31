@@ -835,3 +835,76 @@ describe('QueuedMessagesBar steer action', () => {
         expect(mocks.addToast).not.toHaveBeenCalled()
     })
 })
+
+describe('QueuedMessagesBar usage-limit continue & queue pause strips', () => {
+    afterEach(() => {
+        cleanup()
+        vi.clearAllMocks()
+        mocks.messageWindowState = { messages: [] }
+    })
+
+    it('renders inline usage-limit auto-continue strip even when queue is empty and invokes cancel API', async () => {
+        mocks.messageWindowState = { messages: [] }
+        const cancelUsageLimitContinue = vi.fn().mockResolvedValue({ ok: true, cancelled: true })
+        const api = { cancelUsageLimitContinue } as unknown as ApiClient
+        const queryClient = new QueryClient()
+
+        render(
+            <QueryClientProvider client={queryClient}>
+                <QueuedMessagesBar
+                    sessionId="session-1"
+                    api={api}
+                    pendingSchedule={null}
+                    pendingScheduleRevision={0}
+                    usageLimitContinue={{ resetsAt: 1_770_000_300_000, rateLimitType: 'five_hour' }}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByText('usageLimitContinue.scheduled')).toBeTruthy()
+        const cancelBtn = screen.getByRole('button', { name: 'usageLimitContinue.cancel' })
+        fireEvent.click(cancelBtn)
+        await waitFor(() => expect(cancelUsageLimitContinue).toHaveBeenCalledWith('session-1'))
+    })
+
+    it('renders inline queue-paused strip when paused with queued rows and invokes resume API', async () => {
+        mocks.messageWindowState = { messages: [makeQueuedMessage(null, 'q-1')] }
+        const resumeQueuedMessages = vi.fn().mockResolvedValue({ ok: true, resumed: true, releasedCount: 1 })
+        const api = { resumeQueuedMessages } as unknown as ApiClient
+        const queryClient = new QueryClient()
+
+        render(
+            <QueryClientProvider client={queryClient}>
+                <QueuedMessagesBar
+                    sessionId="session-1"
+                    api={api}
+                    pendingSchedule={null}
+                    pendingScheduleRevision={0}
+                    queuePause={{ reason: 'stopped', pausedAt: 1_770_000_000_000, pausedAtSeq: 3 }}
+                />
+            </QueryClientProvider>
+        )
+
+        expect(screen.getByText('queuedMessages.pausedStopped')).toBeTruthy()
+        const continueBtn = screen.getByRole('button', { name: 'queuedMessages.resume' })
+        fireEvent.click(continueBtn)
+        await waitFor(() => expect(resumeQueuedMessages).toHaveBeenCalledWith('session-1'))
+    })
+
+    it('renders nothing when neither queued messages nor usageLimitContinue are active', () => {
+        mocks.messageWindowState = { messages: [] }
+        const queryClient = new QueryClient()
+        const { container } = render(
+            <QueryClientProvider client={queryClient}>
+                <QueuedMessagesBar
+                    sessionId="session-1"
+                    api={null}
+                    pendingSchedule={null}
+                    pendingScheduleRevision={0}
+                    queuePause={{ reason: 'failed', pausedAt: 1_770_000_000_000, pausedAtSeq: 1 }}
+                />
+            </QueryClientProvider>
+        )
+        expect(container.innerHTML).toBe('')
+    })
+})

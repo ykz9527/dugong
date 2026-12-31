@@ -23,6 +23,8 @@ import {
     getUninvokedLocalMessages,
     getMatureScheduledMessages,
     getImmediateQueuedLocalMessages,
+    hasDeliverableQueuedUserMessages,
+    getMaxSeq,
     countFutureScheduledBySessionIds,
     countFutureScheduledLocalMessages,
     minFutureScheduledAtBySessionIds,
@@ -105,8 +107,14 @@ export class MessageStore {
         return getFirstMessages(this.db, sessionId, limit)
     }
 
-    getDeliverableMessagesAfter(sessionId: string, afterSeq: number, now: number, limit: number = 200): StoredMessage[] {
-        return getDeliverableMessagesAfter(this.db, sessionId, afterSeq, now, limit)
+    getDeliverableMessagesAfter(
+        sessionId: string,
+        afterSeq: number,
+        now: number,
+        limit: number = 200,
+        options?: { excludeUninvokedQueued?: boolean }
+    ): StoredMessage[] {
+        return getDeliverableMessagesAfter(this.db, sessionId, afterSeq, now, limit, options)
     }
 
     getMessagesByPosition(sessionId: string, limit: number, before?: { at: number; seq: number }): StoredMessage[] {
@@ -156,6 +164,14 @@ export class MessageStore {
 
     getImmediateQueuedLocalMessages(sessionId: string): StoredMessage[] {
         return getImmediateQueuedLocalMessages(this.db, sessionId)
+    }
+
+    hasDeliverableQueuedUserMessages(sessionId: string): boolean {
+        return hasDeliverableQueuedUserMessages(this.db, sessionId)
+    }
+
+    getMaxSeq(sessionId: string): number {
+        return getMaxSeq(this.db, sessionId)
     }
 
     countFutureScheduledLocalMessages(sessionId: string, now: number = Date.now()): number {

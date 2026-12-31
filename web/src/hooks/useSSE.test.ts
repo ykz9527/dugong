@@ -633,6 +633,29 @@ describe('applySessionDetailPatch (PR #897 review, Copilot keep-alive)', () => {
         const next = applySessionDetailPatch(running, { active: false, activePermissionMode: null })
         expect(next?.activePermissionMode).toBeUndefined()
     })
+
+    it('applies, deduplicates, and clears usageLimitContinue and queuePause patches', () => {
+        const scheduled = applySessionDetailPatch(session, {
+            usageLimitContinue: { resetsAt: 1_770_000_300_000, rateLimitType: 'five_hour' },
+            queuePause: { reason: 'failed', pausedAt: 1_770_000_000_000, pausedAtSeq: 8 }
+        })
+        expect(scheduled?.usageLimitContinue).toEqual({ resetsAt: 1_770_000_300_000, rateLimitType: 'five_hour' })
+        expect(scheduled?.queuePause).toEqual({ reason: 'failed', pausedAt: 1_770_000_000_000, pausedAtSeq: 8 })
+
+        // Identical values should keep object identity (no redundant re-render).
+        expect(applySessionDetailPatch(scheduled!, {
+            usageLimitContinue: { resetsAt: 1_770_000_300_000, rateLimitType: 'five_hour' },
+            queuePause: { reason: 'failed', pausedAt: 1_770_000_000_000, pausedAtSeq: 8 }
+        })).toBeNull()
+
+        // Explicit null clears both fields.
+        const cleared = applySessionDetailPatch(scheduled!, {
+            usageLimitContinue: null,
+            queuePause: null
+        })
+        expect(cleared?.usageLimitContinue).toBeNull()
+        expect(cleared?.queuePause).toBeNull()
+    })
 })
 
 describe('task-updated SSE sync and reconnect resync', () => {

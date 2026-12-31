@@ -17,6 +17,7 @@ import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
 import type { Store, CancelQueuedMessageResult } from '../store'
 import { EventPublisher } from './eventPublisher'
+import { isMessageAutoDispatchEligible } from './queuedMessagePause'
 
 type StoredMessageForDelivery = ReturnType<Store['messages']['getMessages']>[number]
 type MessagePosition = { at: number; seq: number }
@@ -178,7 +179,8 @@ export class MessageService {
         private readonly store: Store,
         private readonly io: Server,
         private readonly publisher: EventPublisher,
-        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void
+        private readonly onSessionActivity?: (sessionId: string, updatedAt: number) => void,
+        private readonly isQueuePaused?: (sessionId: string) => boolean
     ) {
     }
 
@@ -490,24 +492,30 @@ export class MessageService {
     }
 
     /** CLI reconnect backfill — excludes future-scheduled rows so the runner does
-     *  not consume them ahead of their scheduled_at.  See messages.ts:getDeliverableMessagesAfter. */
+     *  not consume them ahead of their scheduled_at.  Also excludes uninvoked
+     *  queued prompts while the session queue is paused, and never returns
+     *  indeterminate rows. See messages.ts:getDeliverableMessagesAfter. */
     getDeliverableMessagesAfter(sessionId: string, options: { afterSeq: number; limit: number; now: number }): DecryptedMessage[] {
+        const paused = Boolean(this.isQueuePaused?.(sessionId))
         const stored = this.store.messages.getDeliverableMessagesAfter(
             sessionId,
             options.afterSeq,
             options.now,
-            options.limit
+            options.limit,
+            paused ? { excludeUninvokedQueued: true } : undefined
         )
-        return stored.map((message) => ({
-            id: message.id,
-            seq: message.seq,
-            localId: message.localId,
-            content: contentForDeferredDelivery(message.content),
-            createdAt: message.createdAt,
-            invokedAt: message.invokedAt,
-            scheduledAt: message.scheduledAt,
-            ...(message.deliveryState ? { deliveryState: message.deliveryState } : {})
-        }))
+        return stored
+            .filter((message) => message.deliveryState !== 'indeterminate')
+            .map((message) => ({
+                id: message.id,
+                seq: message.seq,
+                localId: message.localId,
+                content: contentForDeferredDelivery(message.content),
+                createdAt: message.createdAt,
+                invokedAt: message.invokedAt,
+                scheduledAt: message.scheduledAt,
+                ...(message.deliveryState ? { deliveryState: message.deliveryState } : {})
+            }))
     }
 
     async cancelQueuedMessage(
@@ -900,7 +908,7 @@ export class MessageService {
              */
             taskContext?: string
         }
-    ): Promise<{ actualSessionId: string; createdAt: number }> {
+    ): Promise<{ actualSessionId: string; createdAt: number; localId: string | null; isFutureScheduled: boolean }> {
         // Defence-in-depth invariant for non-REST callers (Telegram bot, MCP,
         // internal callers).  Attachment paths live under the CLI session's
         // upload directory which `cleanupUploadDir` purges on session end; a
@@ -1001,7 +1009,7 @@ export class MessageService {
                 ...(msg.deliveryState ? { deliveryState: msg.deliveryState } : {})
             }
         })
-        return { actualSessionId, createdAt: msg.createdAt }
+        return { actualSessionId, createdAt: msg.createdAt, localId: msg.localId, isFutureScheduled }
     }
 
     /**
@@ -1037,8 +1045,11 @@ export class MessageService {
 
     /** Replay durable immediate prompts whenever their CLI session attaches. */
     replayImmediateQueuedMessages(sessionId: string): number {
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+        if (this.store.isOpenCodeClearDeliveryGated(sessionId) || this.isQueuePaused?.(sessionId)) {
+            return 0
+        }
         const queued = this.store.messages.getImmediateQueuedLocalMessages(sessionId)
+            .filter(isMessageAutoDispatchEligible)
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1061,11 +1072,20 @@ export class MessageService {
         return queued.length
     }
 
-    /** Release a completed clear handoff in finalized seq order. */
-    releaseDeliverableQueuedMessages(sessionId: string, now: number = Date.now()): number {
-        if (this.store.isOpenCodeClearDeliveryGated(sessionId)) return 0
+    /** Release deliverable queued prompts (`delivery_state = 'queued'` only; never
+     *  `indeterminate`) in finalized seq order. */
+    releaseDeliverableQueuedMessages(
+        sessionId: string,
+        now: number = Date.now(),
+        options?: { excludeLocalIds?: ReadonlySet<string> }
+    ): number {
+        if (this.store.isOpenCodeClearDeliveryGated(sessionId) || this.isQueuePaused?.(sessionId)) {
+            return 0
+        }
         const queued = this.store.messages.getUninvokedLocalMessages(sessionId, { deliverableOnly: true })
-            .filter((msg) => msg.scheduledAt === null || msg.scheduledAt <= now)
+            .filter((msg) => isMessageAutoDispatchEligible(msg)
+                && (msg.scheduledAt === null || msg.scheduledAt <= now)
+                && (!msg.localId || !options?.excludeLocalIds?.has(msg.localId)))
         for (const msg of queued) {
             const update = {
                 id: msg.id,
@@ -1106,9 +1126,13 @@ export class MessageService {
         const maturedSessionIds = new Set<string>()
         const deliveryGateBySession = new Map<string, boolean>()
         for (const msg of mature) {
+            if (!isMessageAutoDispatchEligible(msg)) {
+                continue
+            }
             let deliveryGated = deliveryGateBySession.get(msg.sessionId)
             if (deliveryGated === undefined) {
                 deliveryGated = this.store.isOpenCodeClearDeliveryGated(msg.sessionId)
+                    || Boolean(this.isQueuePaused?.(msg.sessionId))
                 deliveryGateBySession.set(msg.sessionId, deliveryGated)
             }
             if (skipSessionIds?.has(msg.sessionId) || deliveryGated) {

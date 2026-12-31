@@ -2002,6 +2002,8 @@ function SessionChatInner(props: SessionChatProps) {
                                 api={props.api}
                                 pendingSchedule={pendingSchedule}
                                 pendingScheduleRevision={pendingScheduleRevision}
+                                usageLimitContinue={props.session.usageLimitContinue ?? null}
+                                queuePause={props.session.queuePause ?? null}
                                 onEdit={({ pendingSchedule: restored }) => {
                                     // Restore the schedule so the clock button re-activates
                                     updatePendingSchedule(restored)

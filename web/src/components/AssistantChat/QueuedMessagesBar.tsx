@@ -1,11 +1,11 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { ApiClient } from '@/api/client'
 import { getMessageWindowState, subscribeMessageWindow } from '@/lib/message-window-store'
 import { isQueuedForInvocation } from '@/lib/messages'
 import { EMPTY_STATE } from '@/hooks/queries/useMessages'
 import { normalizeDecryptedMessage } from '@/chat/normalize'
-import type { DecryptedMessage } from '@/types/api'
+import type { DecryptedMessage, QueuePauseState, UsageLimitContinueState } from '@/types/api'
 import { useCancelQueuedMessage } from '@/hooks/mutations/useCancelQueuedMessage'
 import { useSteerQueuedMessage } from '@/hooks/mutations/useSteerQueuedMessage'
 import { useRetryIndeterminateMessage } from '@/hooks/mutations/useRetryIndeterminateMessage'
@@ -183,6 +183,123 @@ export function computeCanCancel({
     return hasServerEcho && !isPending
 }
 
+function SessionQueueNoticeStrips({
+    sessionId,
+    api,
+    usageLimitContinue,
+    queuePause,
+    hasQueued,
+}: {
+    sessionId: string
+    api: ApiClient | null
+    usageLimitContinue?: UsageLimitContinueState | null
+    queuePause?: QueuePauseState | null
+    hasQueued: boolean
+}) {
+    const { t } = useTranslation()
+    const { addToast } = useToast()
+    const mountedRef = useRef(true)
+    const [cancellingAutoContinue, setCancellingAutoContinue] = useState(false)
+    const [resumingQueue, setResumingQueue] = useState(false)
+
+    useEffect(() => {
+        mountedRef.current = true
+        return () => {
+            mountedRef.current = false
+        }
+    }, [])
+
+    const showQueuePause = Boolean(queuePause && hasQueued)
+    const queuePauseLabel = queuePause
+        ? queuePause.reason === 'stopped'
+            ? t('queuedMessages.pausedStopped')
+            : queuePause.reason === 'restarted'
+                ? t('queuedMessages.pausedRestarted')
+                : t('queuedMessages.pausedFailed')
+        : null
+
+    const handleCancelAutoContinue = async () => {
+        if (!api || cancellingAutoContinue) return
+        setCancellingAutoContinue(true)
+        try {
+            await api.cancelUsageLimitContinue(sessionId)
+        } catch {
+            if (mountedRef.current) {
+                addToast({
+                    title: t('usageLimitContinue.cancelFailed'),
+                    body: '',
+                    sessionId,
+                    url: window.location.href,
+                })
+            }
+        } finally {
+            if (mountedRef.current) {
+                setCancellingAutoContinue(false)
+            }
+        }
+    }
+
+    const handleResumeQueue = async () => {
+        if (!api || resumingQueue) return
+        setResumingQueue(true)
+        try {
+            await api.resumeQueuedMessages(sessionId)
+        } catch {
+            if (mountedRef.current) {
+                addToast({
+                    title: t('queuedMessages.resumeFailed'),
+                    body: '',
+                    sessionId,
+                    url: window.location.href,
+                })
+            }
+        } finally {
+            if (mountedRef.current) {
+                setResumingQueue(false)
+            }
+        }
+    }
+
+    return (
+        <>
+            {usageLimitContinue ? (
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
+                    <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
+                        {t('usageLimitContinue.scheduled', {
+                            time: formatScheduledTime(usageLimitContinue.resetsAt)
+                        })}
+                    </span>
+                    <button
+                        type="button"
+                        disabled={!api || cancellingAutoContinue}
+                        onClick={() => void handleCancelAutoContinue()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        {t('usageLimitContinue.cancel')}
+                    </button>
+                </div>
+            ) : null}
+            {showQueuePause && queuePauseLabel ? (
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
+                    <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
+                        {queuePauseLabel}
+                    </span>
+                    <button
+                        type="button"
+                        disabled={!api || resumingQueue}
+                        onClick={() => void handleResumeQueue()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        {t('queuedMessages.resume')}
+                    </button>
+                </div>
+            ) : null}
+        </>
+    )
+}
+
 /**
  * Floating bar above the composer showing queued (pending invocation) messages.
  * Each item has an edit button (✎) and a cancel button (✕).
@@ -195,6 +312,8 @@ export function QueuedMessagesBar({
     api,
     pendingSchedule,
     pendingScheduleRevision,
+    usageLimitContinue,
+    queuePause,
     onEdit,
     canSteer,
 }: {
@@ -204,6 +323,10 @@ export function QueuedMessagesBar({
     pendingSchedule: PendingSchedule | null
     /** Monotonic per-session revision; schedule selections win over an async edit restore. */
     pendingScheduleRevision: number
+    /** Active quota-reset auto-continue schedule, when present on the session. */
+    usageLimitContinue?: UsageLimitContinueState | null
+    /** Active queue pause state after turn failure/stop/restart, when present. */
+    queuePause?: QueuePauseState | null
     /**
      * Called when the user clicks Edit on a queued message.
      * The parent should restore `text` into the composer and `pendingSchedule` into the schedule state.
@@ -324,28 +447,44 @@ export function QueuedMessagesBar({
         }
     }, [restoreQueuedEditRecovery, sessionId])
 
-    if (queued.length === 0) {
+    const showNoticeStrip = Boolean(usageLimitContinue || (queuePause && queued.length > 0))
+    if (queued.length === 0 && !usageLimitContinue) {
         return null
     }
 
     return (
         <div
             role="status"
-            aria-label={`${queued.length} queued message${queued.length === 1 ? '' : 's'} pending invocation`}
+            aria-label={queued.length > 0
+                ? `${queued.length} queued message${queued.length === 1 ? '' : 's'} pending invocation`
+                : t('usageLimitContinue.scheduled', {
+                    time: usageLimitContinue ? formatScheduledTime(usageLimitContinue.resetsAt) : ''
+                })}
             className="mx-auto w-full max-w-content"
         >
             <div className="px-3 pb-0 pt-2 text-sm text-[var(--app-fg)]">
-                <div className="pw-eyebrow mb-1.5 text-[var(--app-hint)]">
-                    {/* A row only counts as queued once the hub has it; until
-                        then it is still being sent. */}
-                    <span>{queued.every((msg) => msg.status === 'sending')
-                        ? t('queuedMessages.sendingTitle')
-                        : t('queuedMessages.title')}</span>
-                </div>
-                <ul
-                    className="flex max-h-32 flex-col overflow-y-auto border-b border-[var(--app-border)] sm:max-h-48"
-                    aria-label="Queued messages"
-                >
+                <SessionQueueNoticeStrips
+                    sessionId={sessionId}
+                    api={api}
+                    usageLimitContinue={usageLimitContinue}
+                    queuePause={queuePause}
+                    hasQueued={queued.length > 0}
+                />
+                {queued.length > 0 ? (
+                    <>
+                        <div className={showNoticeStrip
+                            ? 'pw-eyebrow mb-1.5 mt-1.5 text-[var(--app-hint)]'
+                            : 'pw-eyebrow mb-1.5 text-[var(--app-hint)]'}>
+                            {/* A row only counts as queued once the hub has it; until
+                                then it is still being sent. */}
+                            <span>{queued.every((msg) => msg.status === 'sending')
+                                ? t('queuedMessages.sendingTitle')
+                                : t('queuedMessages.title')}</span>
+                        </div>
+                        <ul
+                            className="flex max-h-32 flex-col overflow-y-auto border-b border-[var(--app-border)] sm:max-h-48"
+                            aria-label="Queued messages"
+                        >
                     {queued.map((msg) => {
                         const preview = getQueuedMessagePreview(msg)
                         const { text, attachmentNames } = preview
@@ -621,7 +760,9 @@ export function QueuedMessagesBar({
                             </li>
                         )
                     })}
-                </ul>
+                        </ul>
+                    </>
+                ) : null}
             </div>
         </div>
     )

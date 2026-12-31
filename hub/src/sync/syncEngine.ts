@@ -24,7 +24,7 @@ import {
 } from '@hapi/protocol/runnerCapabilities'
 import type { AbortChunkedUploadResponse, AgyTranscriptCursor, ClaudeModelsResponse, ClaudeTranscriptCursor, CursorChatStoreStatus, CursorMigrateOutcome, CursorMigrateToAcpRequest, InitChunkedUploadRequest, InitChunkedUploadResponse, MachineCreateDirectoryResponse, MessageDeliveryMode, UserTurn, MessagesResponse, QueuedStateResponse, RemoveWorktreeRequest, RemoveWorktreeResponse, SessionHandoffRequest, SlashCommandsResponse, UploadChunkResponse } from '@hapi/protocol/apiTypes'
 import type { SessionProgress, SessionProgressReport, SteerQueuedMessageResponse } from '@hapi/protocol/schemas'
-import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, Session, SyncEvent } from '@hapi/protocol/types'
+import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, DecryptedMessage, PermissionMode, QueuePauseState, Session, SyncEvent, UsageLimitContinueState } from '@hapi/protocol/types'
 import { unwrapRoleWrappedRecordEnvelope, type BackgroundTaskCounts } from '@hapi/protocol/messages'
 import type { Server } from 'socket.io'
 import { randomUUID } from 'node:crypto'
@@ -73,6 +73,8 @@ import {
     type SpawnExtra,
 } from './rpcGateway'
 import { SessionCache } from './sessionCache'
+import { QueuedMessagePauseController } from './queuedMessagePause'
+import { UsageLimitContinueController } from './usageLimitContinue'
 import { ingestNotifySummaryFromMessage } from './workGraphNotifyIngest'
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
@@ -220,6 +222,8 @@ export class SyncEngine {
     private readonly sessionCache: SessionCache
     private readonly machineCache: MachineCache
     private readonly messageService: MessageService
+    private readonly queuedMessagePause: QueuedMessagePauseController
+    private readonly usageLimitContinue: UsageLimitContinueController
     private readonly titleSuggestionService: TitleSuggestionService
     private readonly rpcGateway: RpcGateway
     private inactivityTimer: NodeJS.Timeout | null = null
@@ -256,11 +260,37 @@ export class SyncEngine {
         this.eventPublisher = new EventPublisher(sseManager, (event) => this.resolveNamespace(event))
         this.sessionCache = new SessionCache(store, this.eventPublisher)
         this.machineCache = new MachineCache(store, this.eventPublisher)
+        this.queuedMessagePause = new QueuedMessagePauseController({
+            hasDeliverableQueuedMessages: (sessionId) => this.store.messages.hasDeliverableQueuedUserMessages(sessionId),
+            getLatestSeq: (sessionId) => this.store.messages.getMaxSeq(sessionId),
+            onStateChange: (sessionId, state) => this.sessionCache.setQueuePause(sessionId, state)
+        })
+        this.usageLimitContinue = new UsageLimitContinueController({
+            getSession: (sessionId) => {
+                const session = this.sessionCache.getSession(sessionId)
+                if (!session) return null
+                return {
+                    id: session.id,
+                    active: session.active,
+                    thinking: session.thinking,
+                    archived: session.metadata?.lifecycleState === 'archived'
+                }
+            },
+            sendContinueMessage: async (sessionId, text) => {
+                await this.sendMessage(sessionId, {
+                    text,
+                    sentFrom: 'automation',
+                    automation: 'usage-limit-continue'
+                })
+            },
+            onStateChange: (sessionId, state) => this.sessionCache.setUsageLimitContinue(sessionId, state)
+        })
         this.messageService = new MessageService(
             store,
             io,
             this.eventPublisher,
-            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt)
+            (sessionId, updatedAt) => this.recordSessionActivity(sessionId, updatedAt),
+            (sessionId) => this.queuedMessagePause.isPaused(sessionId)
         )
         this.titleSuggestionService = createTitleSuggestionService(store)
         this.rpcGateway = new RpcGateway(io, rpcRegistry)
@@ -300,6 +330,7 @@ export class SyncEngine {
             clearInterval(this.inactivityTimer)
             this.inactivityTimer = null
         }
+        this.usageLimitContinue.dispose()
     }
 
     subscribe(listener: SyncEventListener): () => void {
@@ -487,6 +518,42 @@ export class SyncEngine {
         return this.messageService.getDeliverableMessagesAfter(sessionId, options)
     }
 
+    private clearSelfHealIfArchived(sessionId: string, session: Session | undefined): void {
+        if (session?.metadata?.lifecycleState !== 'archived') return
+        this.usageLimitContinue.cancelForSession(sessionId)
+        this.queuedMessagePause.clearSession(sessionId)
+    }
+
+    private handleRealtimeSelfHealEvent(event: SyncEvent): void {
+        if (event.type === 'messages-consumed' && event.sessionId) {
+            this.queuedMessagePause.clearIfEmpty(event.sessionId)
+            return
+        }
+        if (event.type !== 'message-received' || !event.sessionId || !('message' in event) || !event.message) {
+            return
+        }
+        const wrapped = unwrapRoleWrappedRecordEnvelope(event.message.content)
+        const meta = asRecord(wrapped?.meta)
+        if (wrapped?.role === 'user') {
+            if (meta?.sentFrom === 'automation') return
+            this.usageLimitContinue.cancelForSession(event.sessionId)
+            if (event.message.invokedAt !== null && this.queuedMessagePause.resume(event.sessionId)) {
+                this.messageService.releaseDeliverableQueuedMessages(event.sessionId)
+            }
+            return
+        }
+        if (wrapped?.role === 'agent') {
+            this.usageLimitContinue.observeMessage(event.sessionId, {
+                id: event.message.id,
+                content: event.message.content
+            })
+            this.queuedMessagePause.observeAgentMessage(event.sessionId, {
+                seq: event.message.seq,
+                content: event.message.content
+            })
+        }
+    }
+
     handleRealtimeEvent(event: SyncEvent): void {
         if (event.type === 'session-updated' && event.sessionId) {
             // Closes the second half of #884: when a CLI handler emits a
@@ -517,6 +584,7 @@ export class SyncEngine {
             if (patchApplied) {
                 this.eventPublisher.emit(event)
                 const after = this.sessionCache.getSession(event.sessionId)
+                this.clearSelfHealIfArchived(event.sessionId, after)
                 if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                     if (!this.canRunCursorDedup(after)) {
                         return
@@ -533,6 +601,7 @@ export class SyncEngine {
             // legacy refresh-from-DB-and-broadcast path.
             this.sessionCache.refreshSession(event.sessionId)
             const after = this.sessionCache.getSession(event.sessionId)
+            this.clearSelfHealIfArchived(event.sessionId, after)
             if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                 if (!this.canRunCursorDedup(after)) {
                     return
@@ -558,6 +627,7 @@ export class SyncEngine {
         // Emit chat updates before ledger capture so SSE is not blocked on
         // synchronous SQLite ingest (cold review m5).
         this.eventPublisher.emit(event)
+        this.handleRealtimeSelfHealEvent(event)
 
         if (event.type === 'message-received' && event.sessionId && 'message' in event && event.message) {
             // A2A P3: well-formed AGENT_NOTIFY_SUMMARY → work-graph work_ad.
@@ -648,6 +718,11 @@ export class SyncEngine {
         const shouldRetryDedup = !ownsPiAttempt && !isPiAttemptChild && (!isCursorAcp || this.sessionReadyIds.has(payload.sid))
 
         this.sessionCache.handleSessionEnd(payload)
+        if (payload.reason === 'error' || payload.reason === 'terminated') {
+            this.queuedMessagePause.pauseIfQueued(payload.sid, 'restarted', {
+                pausedAtSeq: this.store.messages.getMaxSeq(payload.sid)
+            })
+        }
         this.eventPublisher.emit({
             type: 'session-ended',
             sessionId: payload.sid,
@@ -1059,6 +1134,9 @@ export class SyncEngine {
             .filter((s): s is NonNullable<typeof s> => s != null)
             .sort((a, b) => (b.activeAt - a.activeAt) || (b.updatedAt - a.updatedAt))
         for (const session of sorted) {
+            this.queuedMessagePause.pauseIfQueued(session.id, 'restarted', {
+                pausedAtSeq: this.store.messages.getMaxSeq(session.id)
+            })
             this.triggerDedupIfNeeded(session.id)
         }
         this.machineCache.expireInactive?.()
@@ -1173,16 +1251,57 @@ export class SyncEngine {
         if (this.historyActionsInFlight.has(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        const { actualSessionId, createdAt: activeTurnStartedAt } = await this.messageService.sendMessage(sessionId, payload)
+        const sent = await this.messageService.sendMessage(sessionId, payload)
+        const { actualSessionId, createdAt: activeTurnStartedAt } = sent
+        if (payload.sentFrom !== 'automation') {
+            this.usageLimitContinue.cancelForSession(actualSessionId)
+            if (actualSessionId !== sessionId) {
+                this.usageLimitContinue.cancelForSession(sessionId)
+            }
+            if (!sent.isFutureScheduled) {
+                const resumed = this.queuedMessagePause.resume(actualSessionId)
+                if (resumed) {
+                    this.messageService.releaseDeliverableQueuedMessages(
+                        actualSessionId,
+                        Date.now(),
+                        sent.localId ? { excludeLocalIds: new Set([sent.localId]) } : undefined
+                    )
+                }
+            }
+        }
         this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
         this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+    }
+
+    getUsageLimitContinueState(sessionId: string): UsageLimitContinueState | null {
+        return this.usageLimitContinue.getState(sessionId)
+    }
+
+    cancelUsageLimitContinue(sessionId: string): boolean {
+        return this.usageLimitContinue.cancelForSession(sessionId)
+    }
+
+    getQueuePauseState(sessionId: string): QueuePauseState | null {
+        return this.queuedMessagePause.getState(sessionId)
+    }
+
+    resumeQueuedMessages(sessionId: string): { resumed: boolean; releasedCount: number } {
+        const resumed = this.queuedMessagePause.resume(sessionId)
+        const releasedCount = resumed
+            ? this.messageService.releaseDeliverableQueuedMessages(sessionId)
+            : 0
+        return { resumed, releasedCount }
     }
 
     async cancelQueuedMessage(
         sessionId: string,
         messageId: string
     ): Promise<CancelQueuedMessageResult> {
-        return this.messageService.cancelQueuedMessage(sessionId, messageId)
+        const result = await this.messageService.cancelQueuedMessage(sessionId, messageId)
+        if (result.status === 'cancelled') {
+            this.queuedMessagePause.clearIfEmpty(sessionId)
+        }
+        return result
     }
 
     async retryIndeterminateMessage(
@@ -1233,6 +1352,13 @@ export class SyncEngine {
                 }
             }
         }
+        if (lookup.status === 'indeterminate' || lookup.status === 'dispatching') {
+            return {
+                status: 'failed',
+                error: 'Indeterminate messages must be retried or cancelled explicitly',
+                localId: lookup.localId
+            }
+        }
         const { localId, scheduledAt } = lookup
         if (!localId) {
             return { status: 'failed', error: 'Message has no localId', localId: null }
@@ -1247,6 +1373,13 @@ export class SyncEngine {
         try {
             const result = await this.rpcGateway.steerQueuedMessage(sessionId, localId)
             if (result.steered) {
+                this.usageLimitContinue.cancelForSession(sessionId)
+                const resumed = this.queuedMessagePause.resume(sessionId)
+                if (resumed) {
+                    this.messageService.releaseDeliverableQueuedMessages(sessionId, Date.now(), {
+                        excludeLocalIds: new Set([localId])
+                    })
+                }
                 return { status: 'steered', localId }
             }
             return {
@@ -1321,6 +1454,10 @@ export class SyncEngine {
     }
 
     async abortSession(sessionId: string): Promise<void> {
+        this.usageLimitContinue.cancelForSession(sessionId)
+        this.queuedMessagePause.pauseIfQueued(sessionId, 'stopped', {
+            pausedAtSeq: this.store.messages.getMaxSeq(sessionId)
+        })
         await this.rpcGateway.abortSession(sessionId)
     }
 
@@ -2050,6 +2187,8 @@ export class SyncEngine {
     }
 
     async archiveSession(sessionId: string): Promise<void> {
+        this.usageLimitContinue.cancelForSession(sessionId)
+        this.queuedMessagePause.clearSession(sessionId)
         // tiann/hapi#916: when the CLI is already gone (e.g. after a
         // hub-restart cascade SIGTERMed the runner but the in-memory
         // `active` flag has not been reconciled yet) the kill-RPC throws
@@ -2260,6 +2399,8 @@ export class SyncEngine {
     }
 
     async deleteSession(sessionId: string): Promise<void> {
+        this.usageLimitContinue.cancelForSession(sessionId)
+        this.queuedMessagePause.clearSession(sessionId)
         await this.sessionCache.deleteSession(sessionId)
     }
 
