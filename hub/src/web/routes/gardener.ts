@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
 import { Hono, type Context } from 'hono'
 import {
@@ -45,6 +45,53 @@ function screenshotMimeType(filePath: string): string | null {
     if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
     if (ext === '.webp') return 'image/webp'
     return null
+}
+
+type ScreenshotReadResult =
+    | { ok: true; bytes: Buffer; contentType: string }
+    | { ok: false; status: 403 | 404; error: string }
+
+async function readAllowedScreenshot(dataDir: string, shotPath: string): Promise<ScreenshotReadResult> {
+    const reportsBaseDir = join(dataDir, GARDENER_GUI_REPORTS_DIRNAME)
+
+    let realPath: string
+    try {
+        realPath = await fsp.realpath(shotPath)
+    } catch {
+        return { ok: false, status: 404, error: 'Screenshot not found' }
+    }
+
+    let realRoot: string
+    try {
+        realRoot = await fsp.realpath(reportsBaseDir)
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+            return { ok: false, status: 403, error: 'Screenshot path is outside allowed report directory' }
+        }
+        return { ok: false, status: 404, error: 'Screenshot not found' }
+    }
+
+    const allowedPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
+    if (!realPath.startsWith(allowedPrefix)) {
+        return { ok: false, status: 403, error: 'Screenshot path is outside allowed report directory' }
+    }
+
+    const contentType = screenshotMimeType(realPath)
+    if (!contentType) {
+        return { ok: false, status: 403, error: 'Unsupported screenshot file type' }
+    }
+
+    try {
+        const st = await fsp.stat(realPath)
+        if (!st.isFile()) {
+            return { ok: false, status: 404, error: 'Screenshot not found' }
+        }
+        const bytes = await fsp.readFile(realPath)
+        return { ok: true, bytes, contentType }
+    } catch {
+        return { ok: false, status: 404, error: 'Screenshot not found' }
+    }
 }
 
 export function createGardenerRoutes(options: {
@@ -242,7 +289,7 @@ export function createGardenerRoutes(options: {
         return c.json(result.value, 201)
     })
 
-    app.get('/gardener/reports/:reportId/screenshots/:findingIndex/:shotIndex', (c) => {
+    app.get('/gardener/reports/:reportId/screenshots/:findingIndex/:shotIndex', async (c) => {
         const namespace = c.get('namespace')
         const report = store.gardener.getReport(c.req.param('reportId'), namespace)
         if (!report) return c.json({ error: 'Gardener report not found' }, 404)
@@ -266,49 +313,19 @@ export function createGardenerRoutes(options: {
             return c.json({ error: 'Gardener screenshots unavailable' }, 503)
         }
 
-        const reportsBaseDir = join(dataDir, GARDENER_GUI_REPORTS_DIRNAME)
-        if (!existsSync(shot.path)) {
-            return c.json({ error: 'Screenshot not found' }, 404)
-        }
-        if (!existsSync(reportsBaseDir)) {
-            return c.json({ error: 'Screenshot path is outside allowed report directory' }, 403)
+        const result = await readAllowedScreenshot(dataDir, shot.path)
+        if (!result.ok) {
+            return c.json({ error: result.error }, result.status)
         }
 
-        let realRoot: string
-        let realPath: string
-        try {
-            realRoot = realpathSync(reportsBaseDir)
-            realPath = realpathSync(shot.path)
-        } catch {
-            return c.json({ error: 'Screenshot not found' }, 404)
-        }
-
-        const allowedPrefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
-        if (!realPath.startsWith(allowedPrefix)) {
-            return c.json({ error: 'Screenshot path is outside allowed report directory' }, 403)
-        }
-
-        const contentType = screenshotMimeType(realPath)
-        if (!contentType) {
-            return c.json({ error: 'Unsupported screenshot file type' }, 403)
-        }
-
-        try {
-            if (!statSync(realPath).isFile()) {
-                return c.json({ error: 'Screenshot not found' }, 404)
+        return new Response(new Uint8Array(result.bytes), {
+            status: 200,
+            headers: {
+                'Content-Type': result.contentType,
+                'Cache-Control': 'private, max-age=3600',
+                'X-Content-Type-Options': 'nosniff'
             }
-            const bytes = readFileSync(realPath)
-            return new Response(new Uint8Array(bytes), {
-                status: 200,
-                headers: {
-                    'Content-Type': contentType,
-                    'Cache-Control': 'private, max-age=3600',
-                    'X-Content-Type-Options': 'nosniff'
-                }
-            })
-        } catch {
-            return c.json({ error: 'Screenshot not found' }, 404)
-        }
+        })
     })
 
     return app

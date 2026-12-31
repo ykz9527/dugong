@@ -1,16 +1,27 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
 import { AGENT_MESSAGE_PAYLOAD_TYPE } from '@hapi/protocol'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import { Store } from '../../store'
 import type { Machine, SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import { createCodexDesktopRoutes, getDarwinCodexOpenArgs, importSelectedCodexSessions } from './codexDesktop'
+import {
+    createCodexDesktopRoutes,
+    getDarwinCodexOpenArgs,
+    importSelectedCodexSessions,
+    runCommandWithTimeoutForTests
+} from './codexDesktop'
 
 const originalCodexHome = process.env.CODEX_HOME
+const originalCodexCommand = process.env.DUGONG_CODEX_COMMAND
+const originalCodexWorkspace = process.env.DUGONG_CODEX_WORKSPACE
+const originalCodexRestartScript = process.env.DUGONG_CODEX_RESTART_SCRIPT
+const originalCodexScriptRoot = process.env.DUGONG_CODEX_SCRIPT_ROOT
+let activeIo: IoCounter | null = null
 
 function createTranscript(codexHome: string, sessionId: string, cwd = 'C:\\work\\project'): void {
     const sessionDir = join(codexHome, 'sessions', '2026', '06', '04')
@@ -375,11 +386,22 @@ function createRoutesApp(namespace: string): Hono<WebAppEnv> {
 
 describe('Codex Desktop import routes', () => {
     afterEach(() => {
-        if (originalCodexHome === undefined) {
-            delete process.env.CODEX_HOME
-        } else {
-            process.env.CODEX_HOME = originalCodexHome
+        if (activeIo) {
+            activeIo.restore()
+            activeIo = null
         }
+        const restoreEnv = (key: string, original: string | undefined) => {
+            if (original === undefined) {
+                delete process.env[key]
+            } else {
+                process.env[key] = original
+            }
+        }
+        restoreEnv('CODEX_HOME', originalCodexHome)
+        restoreEnv('DUGONG_CODEX_COMMAND', originalCodexCommand)
+        restoreEnv('DUGONG_CODEX_WORKSPACE', originalCodexWorkspace)
+        restoreEnv('DUGONG_CODEX_RESTART_SCRIPT', originalCodexRestartScript)
+        restoreEnv('DUGONG_CODEX_SCRIPT_ROOT', originalCodexScriptRoot)
     })
 
     it('imports normal response_item chat messages', async () => {
@@ -1422,11 +1444,136 @@ describe('Codex Desktop import routes', () => {
 })
 
 describe('Codex Desktop restart helpers', () => {
+    afterEach(() => {
+        if (activeIo) {
+            activeIo.restore()
+            activeIo = null
+        }
+        const restoreEnv = (key: string, original: string | undefined) => {
+            if (original === undefined) {
+                delete process.env[key]
+            } else {
+                process.env[key] = original
+            }
+        }
+        restoreEnv('CODEX_HOME', originalCodexHome)
+        restoreEnv('DUGONG_CODEX_COMMAND', originalCodexCommand)
+        restoreEnv('DUGONG_CODEX_WORKSPACE', originalCodexWorkspace)
+        restoreEnv('DUGONG_CODEX_RESTART_SCRIPT', originalCodexRestartScript)
+        restoreEnv('DUGONG_CODEX_SCRIPT_ROOT', originalCodexScriptRoot)
+    })
+
     it('opens a concrete macOS app bundle path directly', () => {
         expect(getDarwinCodexOpenArgs('/Applications/Codex.app')).toEqual(['/Applications/Codex.app'])
     })
 
     it('uses open -a for a macOS application name', () => {
         expect(getDarwinCodexOpenArgs('Codex')).toEqual(['-a', 'Codex'])
+    })
+
+    it('executes commands asynchronously, handles missing binaries, and terminates hung children on timeout without blocking the event loop', async () => {
+        const ok = await runCommandWithTimeoutForTests(process.execPath, ['-e', 'console.log("dugong-ok")'], {
+            timeoutMs: 3_000
+        })
+        expect(ok.error).toBeUndefined()
+        expect(ok.timedOut).toBe(false)
+        expect(ok.code).toBe(0)
+        expect(ok.stdout.trim()).toBe('dugong-ok')
+
+        const missing = await runCommandWithTimeoutForTests('dugong-nonexistent-binary-for-test-9f8e7d', [], {
+            timeoutMs: 1_000
+        })
+        expect(missing.error).toBeDefined()
+        expect(missing.timedOut).toBe(false)
+        expect(missing.code).toBeNull()
+
+        let eventLoopTicks = 0
+        const heartbeat = setInterval(() => {
+            eventLoopTicks += 1
+        }, 15)
+        try {
+            const hung = await runCommandWithTimeoutForTests(
+                process.execPath,
+                ['-e', 'setTimeout(() => {}, 10_000)'],
+                { timeoutMs: 120 }
+            )
+            expect(hung.timedOut).toBe(true)
+            expect(hung.error?.message).toContain('timed out')
+            expect(eventLoopTicks).toBeGreaterThan(0)
+        } finally {
+            clearInterval(heartbeat)
+        }
+    })
+
+    it('serves /api/codex/status and logs missing restart script asynchronously via node:fs/promises', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-codex-status-test-'))
+        const fakeCodexBin = join(tempDir, 'codex')
+        const missingScript = join(tempDir, 'missing-restart.ps1')
+        writeFileSync(fakeCodexBin, '#!/bin/sh\nexit 0\n', 'utf8')
+        process.env.DUGONG_CODEX_COMMAND = fakeCodexBin
+        process.env.DUGONG_CODEX_WORKSPACE = tempDir
+        process.env.DUGONG_CODEX_RESTART_SCRIPT = missingScript
+
+        try {
+            const app = createRoutesApp('default')
+            const statusRes = await app.request('/api/codex/status')
+            expect(statusRes.status).toBe(200)
+            expect(await statusRes.json()).toEqual({
+                success: true,
+                codexDesktopRunning: expect.any(Boolean),
+                codexClientAvailable: true
+            })
+
+            const restartRes = await app.request('/api/codex/restart-desktop', { method: 'POST' })
+            expect(restartRes.status).toBe(200)
+            const restartBody = await restartRes.json() as { success: boolean; error?: string }
+            expect(restartBody.success).toBe(false)
+            expect(restartBody.error).toContain('Script not found')
+
+            const logContent = readFileSync(join(tempDir, 'logs', 'CodexDesktopScript.log'), 'utf8')
+            expect(logContent).toContain('Script not found')
+        } finally {
+            rmSync(tempDir, { recursive: true, force: true })
+        }
+    })
+
+    it('scales local transcript scanning linearly across N and 10N files', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const codexHome = mkdtempSync(join(tmpdir(), 'dugong-codex-scale-'))
+                const workspace = mkdtempSync(join(tmpdir(), 'dugong-codex-ws-'))
+                const store = new Store(':memory:')
+                let targetId = ''
+                for (let i = 0; i < size; i += 1) {
+                    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`
+                    createTranscript(codexHome, id)
+                    if (i === 0) targetId = id
+                }
+                return { codexHome, workspace, store, targetId }
+            },
+            async (state) => {
+                process.env.CODEX_HOME = state.codexHome
+                process.env.DUGONG_CODEX_WORKSPACE = state.workspace
+                const result = await importSelectedCodexSessions({
+                    codexSessionIds: [state.targetId],
+                    store: state.store,
+                    namespace: 'default',
+                    getSyncEngine: () => null
+                })
+                expect(result.success).toBe(true)
+            },
+            {
+                n: 4,
+                // 4 nested readdirs + 1 session_index readFile + 2 ops/file (readFile + stat) + 1 transcript readFile + 4 log ops.
+                ceiling: (size) => ({ fs: 10 + 2 * size, rpc: 0, sql: 0 }),
+                io: activeIo,
+                cleanup: (state) => {
+                    state.store.close()
+                    rmSync(state.codexHome, { recursive: true, force: true })
+                    rmSync(state.workspace, { recursive: true, force: true })
+                }
+            }
+        )
     })
 })

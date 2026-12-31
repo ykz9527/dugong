@@ -1,4 +1,5 @@
-import { readdirSync, readFileSync, statSync, type Dirent } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import {
@@ -14,8 +15,30 @@ import type { SyncEngine } from './syncEngine'
 const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 2_000
 const MAX_LOCAL_CHILDREN_PER_ROOT = 200
 const MAX_REMOTE_CHILD_PROBES_PER_ROOT = 20
+const LOCAL_FS_CONCURRENCY = 8
 const VALID_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/
 const REPO_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' })
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
 
 export type NormalizedDiscoveredRepo = {
     repoUrl: string
@@ -123,9 +146,9 @@ export function resolveSshHostAlias(alias: string, sshConfigText: string | null 
     return null
 }
 
-function readDefaultSshConfig(): string | null {
+async function readDefaultSshConfig(): Promise<string | null> {
     try {
-        return readFileSync(join(homedir(), '.ssh', 'config'), 'utf8')
+        return await fsp.readFile(join(homedir(), '.ssh', 'config'), 'utf8')
     } catch {
         return null
     }
@@ -342,43 +365,46 @@ export function extractOriginUrlFromGitConfig(configText: string): string | null
     return originUrl ?? firstOtherUrl
 }
 
-function isLocalDir(path: string): boolean {
+type LocalGitKind = 'directory' | 'file'
+
+async function isLocalDir(path: string): Promise<boolean> {
     try {
-        return statSync(path).isDirectory()
+        return (await fsp.stat(path)).isDirectory()
     } catch {
         return false
     }
 }
 
-export function isLocalGitRepo(dir: string): boolean {
+async function detectLocalGitKind(dir: string): Promise<LocalGitKind | null> {
     try {
-        const st = statSync(join(dir, '.git'))
-        return st.isDirectory() || st.isFile()
-    } catch {
-        return false
-    }
-}
-
-/**
- * Read-only lookup of a local git repository's remote URL from `<dir>/.git/config`
- * or a git worktree / submodule `.git` pointer file.
- */
-export function readLocalGitRemoteUrl(dir: string): string | null {
-    const dotGitPath = join(dir, '.git')
-    let st: ReturnType<typeof statSync>
-    try {
-        st = statSync(dotGitPath)
+        const st = await fsp.stat(join(dir, '.git'))
+        if (st.isDirectory()) return 'directory'
+        if (st.isFile()) return 'file'
+        return null
     } catch {
         return null
     }
+}
+
+export async function isLocalGitRepo(dir: string): Promise<boolean> {
+    return (await detectLocalGitKind(dir)) !== null
+}
+
+async function readLocalGitRemoteUrlWithKind(
+    dir: string,
+    knownKind?: LocalGitKind | null
+): Promise<string | null> {
+    const dotGitPath = join(dir, '.git')
+    const kind = knownKind === undefined ? await detectLocalGitKind(dir) : knownKind
+    if (!kind) return null
 
     const configCandidates: string[] = []
-    if (st.isDirectory()) {
+    if (kind === 'directory') {
         configCandidates.push(join(dotGitPath, 'config'))
-    } else if (st.isFile()) {
+    } else {
         let dotGitContent: string
         try {
-            dotGitContent = readFileSync(dotGitPath, 'utf8')
+            dotGitContent = await fsp.readFile(dotGitPath, 'utf8')
         } catch {
             return null
         }
@@ -389,7 +415,7 @@ export function readLocalGitRemoteUrl(dir: string): string | null {
 
         // Git worktrees store shared remotes in `<commondir>/config`.
         try {
-            const commonDirRaw = readFileSync(join(gitDir, 'commondir'), 'utf8').trim()
+            const commonDirRaw = (await fsp.readFile(join(gitDir, 'commondir'), 'utf8')).trim()
             if (commonDirRaw) {
                 configCandidates.push(join(resolve(gitDir, commonDirRaw), 'config'))
             }
@@ -399,13 +425,11 @@ export function readLocalGitRemoteUrl(dir: string): string | null {
                 configCandidates.push(join(resolve(gitDir, '..', '..'), 'config'))
             }
         }
-    } else {
-        return null
     }
 
     for (const configPath of configCandidates) {
         try {
-            const text = readFileSync(configPath, 'utf8')
+            const text = await fsp.readFile(configPath, 'utf8')
             const url = extractOriginUrlFromGitConfig(text)
             if (url) return url
         } catch {
@@ -413,6 +437,14 @@ export function readLocalGitRemoteUrl(dir: string): string | null {
         }
     }
     return null
+}
+
+/**
+ * Read-only lookup of a local git repository's remote URL from `<dir>/.git/config`
+ * or a git worktree / submodule `.git` pointer file.
+ */
+export async function readLocalGitRemoteUrl(dir: string): Promise<string | null> {
+    return readLocalGitRemoteUrlWithKind(dir)
 }
 
 function extractTaskPrUrl(pullRequest: unknown): string | null {
@@ -446,7 +478,9 @@ async function listMachineDirectoryWithTimeout(
  * Resolve a single workdir's canonical remote URL + display slug (read-only).
  * Used when `POST /api/triggers` omits `repoUrl`.
  */
-export function resolveRepoFromWorkdir(options: ResolveRepoFromWorkdirOptions): NormalizedDiscoveredRepo | null {
+export async function resolveRepoFromWorkdir(
+    options: ResolveRepoFromWorkdirOptions
+): Promise<NormalizedDiscoveredRepo | null> {
     const normalizedRoots = Array.from(
         new Set(options.userPaths.map((p) => normalizeWorkspacePath(p)).filter(Boolean))
     )
@@ -469,9 +503,11 @@ export function resolveRepoFromWorkdir(options: ResolveRepoFromWorkdirOptions): 
     }
 
     if (!options.disableLocalFs) {
-        const rawRemote = readLocalGitRemoteUrl(workdir)
+        const rawRemote = await readLocalGitRemoteUrl(workdir)
         if (rawRemote) {
-            const sshConfigText = options.sshConfigText === undefined ? readDefaultSshConfig() : options.sshConfigText
+            const sshConfigText = options.sshConfigText === undefined
+                ? await readDefaultSshConfig()
+                : options.sshConfigText
             const normalized = normalizeDiscoveredRemoteUrl(rawRemote, {
                 sshConfigText,
                 fallbackHost: prRepo?.host ?? null
@@ -483,12 +519,160 @@ export function resolveRepoFromWorkdir(options: ResolveRepoFromWorkdirOptions): 
     return prRepo
 }
 
+type TaskMetaRecord = {
+    lastActiveAt: number
+    machineId: string | null
+    machineUpdatedAt: number
+    hasWorktreeTask: boolean
+    prRepo: NormalizedDiscoveredRepo | null
+    prUpdatedAt: number
+}
+
 type CandidateRecord = {
     workdir: string
     name: string
     machineId: string | null
     lastActiveAt: number
     prRepo: NormalizedDiscoveredRepo | null
+}
+
+async function scanLocalWorkspaceRoots(options: {
+    normalizedRoots: readonly string[]
+    localReadableRoots: Set<string>
+    localGitKind: Map<string, LocalGitKind | null>
+    registerCandidate: (workdir: string, machineId?: string | null) => void
+}): Promise<void> {
+    const { normalizedRoots, localReadableRoots, localGitKind, registerCandidate } = options
+    for (const root of normalizedRoots) {
+        if (!(await isLocalDir(root))) continue
+        localReadableRoots.add(root)
+
+        const rootGitKind = await detectLocalGitKind(root)
+        localGitKind.set(root, rootGitKind)
+        if (rootGitKind) {
+            registerCandidate(root)
+            continue
+        }
+
+        let entries: Dirent[]
+        try {
+            entries = await fsp.readdir(root, { withFileTypes: true })
+        } catch {
+            continue
+        }
+
+        const candidateDirs: string[] = []
+        for (const entry of entries) {
+            if (candidateDirs.length >= MAX_LOCAL_CHILDREN_PER_ROOT) break
+            const name = typeof entry.name === 'string' ? entry.name : String(entry.name)
+            if (shouldSkipDiscoveryDirName(name)) continue
+
+            const childPath = normalizeWorkspacePath(join(root, name))
+            if (!isOwnedByWorkspaceUser([childPath], normalizedRoots)) continue
+
+            if (entry.isDirectory() || (entry.isSymbolicLink() && (await isLocalDir(childPath)))) {
+                candidateDirs.push(childPath)
+            }
+        }
+
+        const probed = await mapWithConcurrency(
+            candidateDirs,
+            LOCAL_FS_CONCURRENCY,
+            async (childPath) => ({ childPath, gitKind: await detectLocalGitKind(childPath) })
+        )
+        for (const item of probed) {
+            localGitKind.set(item.childPath, item.gitKind)
+            if (item.gitKind) {
+                registerCandidate(item.childPath)
+            }
+        }
+    }
+}
+
+async function registerTaskCandidates(options: {
+    taskIndex: ReadonlyMap<string, TaskMetaRecord>
+    candidates: ReadonlyMap<string, CandidateRecord>
+    localGitKind: Map<string, LocalGitKind | null>
+    disableLocalFs: boolean
+    registerCandidate: (workdir: string, machineId?: string | null) => void
+}): Promise<void> {
+    const { taskIndex, candidates, localGitKind, disableLocalFs, registerCandidate } = options
+    const pendingLocalChecks: Array<{ dir: string; meta: TaskMetaRecord }> = []
+
+    for (const [dir, meta] of taskIndex.entries()) {
+        if (candidates.has(dir)) continue
+        if (meta.prRepo) {
+            registerCandidate(dir, meta.machineId)
+            continue
+        }
+        if (disableLocalFs) {
+            if (meta.hasWorktreeTask) {
+                registerCandidate(dir, meta.machineId)
+            }
+            continue
+        }
+        pendingLocalChecks.push({ dir, meta })
+    }
+
+    const checked = await mapWithConcurrency(
+        pendingLocalChecks,
+        LOCAL_FS_CONCURRENCY,
+        async ({ dir, meta }) => {
+            const existsLocally = await isLocalDir(dir)
+            if (existsLocally) {
+                const gitKind = await detectLocalGitKind(dir)
+                return { dir, meta, gitKind, register: gitKind !== null }
+            }
+            return { dir, meta, gitKind: null as LocalGitKind | null, register: meta.hasWorktreeTask }
+        }
+    )
+
+    for (const item of checked) {
+        localGitKind.set(item.dir, item.gitKind)
+        if (item.register) {
+            registerCandidate(item.dir, item.meta.machineId)
+        }
+    }
+}
+
+async function resolveDiscoveredCandidates(options: {
+    candidates: readonly CandidateRecord[]
+    localGitKind: ReadonlyMap<string, LocalGitKind | null>
+    disableLocalFs: boolean
+    sshConfigText: string | null | undefined
+}): Promise<Array<DiscoveredWorkspaceRepo & { _lastActiveAt: number }>> {
+    const { candidates, localGitKind, disableLocalFs } = options
+    const sshConfigText = !disableLocalFs && candidates.length > 0 && options.sshConfigText === undefined
+        ? await readDefaultSshConfig()
+        : options.sshConfigText
+
+    return mapWithConcurrency(candidates, LOCAL_FS_CONCURRENCY, async (record) => {
+        let normalizedRepo: NormalizedDiscoveredRepo | null = null
+        if (!disableLocalFs) {
+            const knownKind = localGitKind.has(record.workdir)
+                ? localGitKind.get(record.workdir)
+                : undefined
+            const rawRemote = await readLocalGitRemoteUrlWithKind(record.workdir, knownKind)
+            if (rawRemote) {
+                normalizedRepo = normalizeDiscoveredRemoteUrl(rawRemote, {
+                    sshConfigText,
+                    fallbackHost: record.prRepo?.host ?? null
+                })
+            }
+        }
+        if (!normalizedRepo && record.prRepo) {
+            normalizedRepo = record.prRepo
+        }
+
+        return {
+            workdir: record.workdir,
+            name: record.name,
+            repoUrl: normalizedRepo?.repoUrl ?? null,
+            displaySlug: normalizedRepo?.displaySlug ?? null,
+            machineId: record.machineId,
+            _lastActiveAt: record.lastActiveAt
+        }
+    })
 }
 
 /**
@@ -506,14 +690,7 @@ export async function discoverWorkspaceRepos(
     )
     if (normalizedRoots.length === 0) return []
 
-    const taskIndex = new Map<string, {
-        lastActiveAt: number
-        machineId: string | null
-        machineUpdatedAt: number
-        hasWorktreeTask: boolean
-        prRepo: NormalizedDiscoveredRepo | null
-        prUpdatedAt: number
-    }>()
+    const taskIndex = new Map<string, TaskMetaRecord>()
 
     for (const task of options.tasks ?? []) {
         const dir = normalizeWorkspacePath(task.workdir)
@@ -574,56 +751,25 @@ export async function discoverWorkspaceRepos(
     }
 
     const localReadableRoots = new Set<string>()
-    if (!options.disableLocalFs) {
-        for (const root of normalizedRoots) {
-            if (!isLocalDir(root)) continue
-            localReadableRoots.add(root)
-
-            if (isLocalGitRepo(root)) {
-                registerCandidate(root)
-                continue
-            }
-
-            let entries: Dirent[]
-            try {
-                entries = readdirSync(root, { withFileTypes: true })
-            } catch {
-                continue
-            }
-
-            let inspected = 0
-            for (const entry of entries) {
-                if (inspected >= MAX_LOCAL_CHILDREN_PER_ROOT) break
-                const name = typeof entry.name === 'string' ? entry.name : String(entry.name)
-                if (shouldSkipDiscoveryDirName(name)) continue
-
-                const childPath = normalizeWorkspacePath(join(root, name))
-                if (!isOwnedByWorkspaceUser([childPath], normalizedRoots)) continue
-
-                let isDir = entry.isDirectory()
-                if (!isDir && entry.isSymbolicLink()) {
-                    isDir = isLocalDir(childPath)
-                }
-                if (!isDir) continue
-
-                inspected += 1
-                if (isLocalGitRepo(childPath)) {
-                    registerCandidate(childPath)
-                }
-            }
-        }
+    const localGitKind = new Map<string, LocalGitKind | null>()
+    const disableLocalFs = Boolean(options.disableLocalFs)
+    if (!disableLocalFs) {
+        await scanLocalWorkspaceRoots({
+            normalizedRoots,
+            localReadableRoots,
+            localGitKind,
+            registerCandidate
+        })
     }
 
     // Include historical task workdirs that are local git repos or remote worktree/PR repos.
-    for (const [dir, meta] of taskIndex.entries()) {
-        if (!options.disableLocalFs && isLocalDir(dir)) {
-            if (isLocalGitRepo(dir) || meta.prRepo) {
-                registerCandidate(dir, meta.machineId)
-            }
-        } else if (meta.prRepo || meta.hasWorktreeTask) {
-            registerCandidate(dir, meta.machineId)
-        }
-    }
+    await registerTaskCandidates({
+        taskIndex,
+        candidates,
+        localGitKind,
+        disableLocalFs,
+        registerCandidate
+    })
 
     // Probe online machines for workspace roots that are not readable locally.
     const remoteRoots = normalizedRoots.filter((root) => !localReadableRoots.has(root))
@@ -689,33 +835,12 @@ export async function discoverWorkspaceRepos(
         }
     }
 
-    const sshConfigText = options.sshConfigText === undefined ? readDefaultSshConfig() : options.sshConfigText
-
-    const resolved: Array<DiscoveredWorkspaceRepo & { _lastActiveAt: number }> = []
-    for (const record of candidates.values()) {
-        let normalizedRepo: NormalizedDiscoveredRepo | null = null
-        if (!options.disableLocalFs) {
-            const rawRemote = readLocalGitRemoteUrl(record.workdir)
-            if (rawRemote) {
-                normalizedRepo = normalizeDiscoveredRemoteUrl(rawRemote, {
-                    sshConfigText,
-                    fallbackHost: record.prRepo?.host ?? null
-                })
-            }
-        }
-        if (!normalizedRepo && record.prRepo) {
-            normalizedRepo = record.prRepo
-        }
-
-        resolved.push({
-            workdir: record.workdir,
-            name: record.name,
-            repoUrl: normalizedRepo?.repoUrl ?? null,
-            displaySlug: normalizedRepo?.displaySlug ?? null,
-            machineId: record.machineId,
-            _lastActiveAt: record.lastActiveAt
-        })
-    }
+    const resolved = await resolveDiscoveredCandidates({
+        candidates: Array.from(candidates.values()),
+        localGitKind,
+        disableLocalFs,
+        sshConfigText: options.sshConfigText
+    })
 
     resolved.sort((a, b) => {
         if (a._lastActiveAt !== b._lastActiveAt) {
