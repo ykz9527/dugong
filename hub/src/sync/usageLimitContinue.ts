@@ -1,8 +1,8 @@
 import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { UsageLimitContinueState } from '@hapi/protocol/types'
 
-export const USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS = 24 * 60 * 60 * 1000
-export const USAGE_LIMIT_CONTINUE_PROMPT =
+const USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS = 24 * 60 * 60 * 1000
+const USAGE_LIMIT_CONTINUE_PROMPT =
     'Usage limit has reset. First check whether the interrupted step already completed before continuing; do not repeat work that is already done.'
 
 const MAX_TIMEOUT_MS = 2_147_483_647
@@ -20,19 +20,19 @@ const ISO_RESET_AT_RE =
 const LABELED_TYPE_RE = /(?:rateLimitType|rate_limit_type|limitType)\s*[:=]\s*["']?([a-zA-Z0-9_.-]+)["']?/i
 const ISO_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})$/
 
-export type ParsedUsageLimitReset = {
+type ParsedUsageLimitReset = {
     resetsAtMs: number
     rateLimitType: string | null
 }
 
-export type UsageLimitContinueSessionSnapshot = {
+type UsageLimitContinueSessionSnapshot = {
     id: string
     active: boolean
     thinking: boolean
     archived: boolean
 }
 
-export type UsageLimitContinueControllerOptions = {
+type UsageLimitContinueControllerOptions = {
     getSession: (sessionId: string) => UsageLimitContinueSessionSnapshot | null
     sendContinueMessage: (
         sessionId: string,
@@ -119,7 +119,7 @@ function extractStructuredReset(
     return { resetsAtMs, rateLimitType }
 }
 
-export function parseUsageLimitResetFromText(text: string): ParsedUsageLimitReset | null {
+function parseUsageLimitResetFromText(text: string): ParsedUsageLimitReset | null {
     if (!text) return null
 
     const pipeMatch = PIPE_LIMIT_RE.exec(text)
@@ -204,6 +204,66 @@ function extractTextFromAssistantBlocks(content: unknown): string | null {
     return parts.length > 0 ? parts.join('\n') : null
 }
 
+function extractFromStructuredOrMessage(
+    data: Record<string, unknown>,
+    textField: 'message' | 'result'
+): ParsedUsageLimitReset | null {
+    const structured = extractStructuredReset(data)
+    if (structured) return structured
+    const text = data[textField]
+    return typeof text === 'string' ? parseUsageLimitResetFromText(text) : null
+}
+
+function extractFromOutputPayload(data: Record<string, unknown>): ParsedUsageLimitReset | null {
+    if (data.type === 'rate_limit_event') {
+        return extractStructuredReset(data, { requireRejectedStatus: true })
+    }
+    if (data.type === 'assistant') {
+        const message = asRecord(data.message)
+        const text = extractTextFromAssistantBlocks(message?.content)
+        return text ? parseUsageLimitResetFromText(text) : null
+    }
+    if (data.type === 'result' && data.is_error === true) {
+        return extractFromStructuredOrMessage(data, 'result')
+    }
+    if (data.type === 'error') {
+        return extractFromStructuredOrMessage(data, 'message')
+    }
+    if (data.type === 'system' && data.subtype === 'api_error') {
+        const retryAttempt = typeof data.retryAttempt === 'number' ? data.retryAttempt : null
+        const maxRetries = typeof data.maxRetries === 'number' ? data.maxRetries : null
+        if (retryAttempt !== null && maxRetries !== null && retryAttempt < maxRetries) {
+            return null
+        }
+        const errRecord = asRecord(data.error)
+        return errRecord ? extractFromStructuredOrMessage(errRecord, 'message') : null
+    }
+    return null
+}
+
+function extractFromCodexPayload(data: Record<string, unknown>): ParsedUsageLimitReset | null {
+    if (data.type === 'rate_limit_event') {
+        return extractStructuredReset(data, { requireRejectedStatus: true })
+    }
+    if (data.type === 'message' || data.type === 'error') {
+        return extractFromStructuredOrMessage(data, 'message')
+    }
+    return null
+}
+
+function extractFromEventPayload(data: Record<string, unknown>): ParsedUsageLimitReset | null {
+    if (data.type === 'limit-reached') {
+        return extractStructuredReset(data)
+    }
+    if (data.type === 'rate_limit_event') {
+        return extractStructuredReset(data, { requireRejectedStatus: true })
+    }
+    if (data.type === 'error' || data.type === 'message') {
+        return extractFromStructuredOrMessage(data, 'message')
+    }
+    return null
+}
+
 /**
  * Extract a deterministic quota reset timestamp (epoch ms) from a persisted
  * dugong agent message. User-authored messages, sidechain transcripts, and
@@ -219,78 +279,14 @@ export function extractUsageLimitReset(content: unknown): ParsedUsageLimitReset 
     }
 
     const payload = asRecord(record.content)
-    if (!payload) {
+    const data = asRecord(payload?.data)
+    if (!payload || !data || data.isSidechain === true) {
         return null
     }
 
-    const data = asRecord(payload.data)
-    if (!data || data.isSidechain === true) {
-        return null
-    }
-
-    if (payload.type === 'output') {
-        if (data.type === 'rate_limit_event') {
-            return extractStructuredReset(data, { requireRejectedStatus: true })
-        }
-        if (data.type === 'assistant') {
-            const message = asRecord(data.message)
-            const text = extractTextFromAssistantBlocks(message?.content)
-            return text ? parseUsageLimitResetFromText(text) : null
-        }
-        if (data.type === 'result' && data.is_error === true) {
-            const structured = extractStructuredReset(data)
-            if (structured) return structured
-            return typeof data.result === 'string' ? parseUsageLimitResetFromText(data.result) : null
-        }
-        if (data.type === 'error') {
-            const structured = extractStructuredReset(data)
-            if (structured) return structured
-            return typeof data.message === 'string' ? parseUsageLimitResetFromText(data.message) : null
-        }
-        if (data.type === 'system' && data.subtype === 'api_error') {
-            const retryAttempt = typeof data.retryAttempt === 'number' ? data.retryAttempt : null
-            const maxRetries = typeof data.maxRetries === 'number' ? data.maxRetries : null
-            if (retryAttempt !== null && maxRetries !== null && retryAttempt < maxRetries) {
-                return null
-            }
-            const errRecord = asRecord(data.error)
-            if (errRecord) {
-                const structured = extractStructuredReset(errRecord)
-                if (structured) return structured
-                if (typeof errRecord.message === 'string') {
-                    return parseUsageLimitResetFromText(errRecord.message)
-                }
-            }
-        }
-        return null
-    }
-
-    if (payload.type === 'codex') {
-        if (data.type === 'rate_limit_event') {
-            return extractStructuredReset(data, { requireRejectedStatus: true })
-        }
-        if (data.type === 'message' || data.type === 'error') {
-            const structured = extractStructuredReset(data)
-            if (structured) return structured
-            return typeof data.message === 'string' ? parseUsageLimitResetFromText(data.message) : null
-        }
-        return null
-    }
-
-    if (payload.type === 'event') {
-        if (data.type === 'limit-reached') {
-            return extractStructuredReset(data)
-        }
-        if (data.type === 'rate_limit_event') {
-            return extractStructuredReset(data, { requireRejectedStatus: true })
-        }
-        if (data.type === 'error' || data.type === 'message') {
-            const structured = extractStructuredReset(data)
-            if (structured) return structured
-            return typeof data.message === 'string' ? parseUsageLimitResetFromText(data.message) : null
-        }
-    }
-
+    if (payload.type === 'output') return extractFromOutputPayload(data)
+    if (payload.type === 'codex') return extractFromCodexPayload(data)
+    if (payload.type === 'event') return extractFromEventPayload(data)
     return null
 }
 

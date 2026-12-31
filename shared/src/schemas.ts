@@ -331,18 +331,18 @@ export const DecryptedMessageSchema = z.object({
 
 export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
 
-export const UsageLimitContinueStateSchema = z.object({
+const UsageLimitContinueStateSchema = z.object({
     resetsAt: z.number(),
     rateLimitType: z.string().nullable().optional()
 })
 
 export type UsageLimitContinueState = z.infer<typeof UsageLimitContinueStateSchema>
 
-export const QueuePauseReasonSchema = z.enum(['failed', 'stopped', 'restarted'])
+const QueuePauseReasonSchema = z.enum(['failed', 'stopped', 'restarted'])
 
 export type QueuePauseReason = z.infer<typeof QueuePauseReasonSchema>
 
-export const QueuePauseStateSchema = z.object({
+const QueuePauseStateSchema = z.object({
     reason: QueuePauseReasonSchema,
     pausedAt: z.number(),
     pausedAtSeq: z.number().nullable()

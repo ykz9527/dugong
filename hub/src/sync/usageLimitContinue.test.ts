@@ -5,11 +5,17 @@ import { Store } from '../store'
 import { SyncEngine } from './syncEngine'
 import {
     extractUsageLimitReset,
-    USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS,
-    USAGE_LIMIT_CONTINUE_PROMPT,
-    UsageLimitContinueController,
-    type UsageLimitContinueSessionSnapshot
+    UsageLimitContinueController
 } from './usageLimitContinue'
+
+type SessionSnapshot = {
+    id: string
+    active: boolean
+    thinking: boolean
+    archived: boolean
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
 
 function assistantPipeLimitMessage(resetValue: number | string, rateLimitType?: string): unknown {
     const suffix = rateLimitType ? `|${rateLimitType}` : ''
@@ -203,7 +209,7 @@ describe('UsageLimitContinueController', () => {
 
         const resetsAtSec = Math.floor((baseNow + 300_000) / 1000)
         const resetsAtMs = resetsAtSec * 1000
-        const session: UsageLimitContinueSessionSnapshot = {
+        const session: SessionSnapshot = {
             id: 'sess-1',
             active: true,
             thinking: true,
@@ -239,13 +245,13 @@ describe('UsageLimitContinueController', () => {
         expect(sent).toHaveLength(0)
 
         clock.advance(1)
-        expect(sent).toEqual([
-            {
-                sessionId: 'sess-1',
-                text: USAGE_LIMIT_CONTINUE_PROMPT,
-                resetsAtMs
-            }
-        ])
+        expect(sent).toHaveLength(1)
+        expect(sent[0]).toMatchObject({
+            sessionId: 'sess-1',
+            resetsAtMs
+        })
+        expect(sent[0]?.text).toContain('check whether the interrupted step already completed')
+        expect(sent[0]?.text).toContain('do not repeat')
         expect(controller.getState(session.id)).toBeNull()
         expect(controller.getPendingCount()).toBe(0)
         expect(states).toEqual([
@@ -261,7 +267,7 @@ describe('UsageLimitContinueController', () => {
         const clock = setupFakeClock(baseNow)
 
         const resetsAtSec = Math.floor((baseNow + 60_000) / 1000)
-        const session: UsageLimitContinueSessionSnapshot = {
+        const session: SessionSnapshot = {
             id: 'sess-dedupe',
             active: true,
             thinking: false,
@@ -322,7 +328,7 @@ describe('UsageLimitContinueController', () => {
         const baseNow = 1_770_100_000_000
         const clock = setupFakeClock(baseNow)
 
-        const staleResetSec = Math.floor((baseNow - USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS - 1_000) / 1000)
+        const staleResetSec = Math.floor((baseNow - DAY_MS - 1_000) / 1000)
         let sendCount = 0
         const controller = new UsageLimitContinueController({
             getSession: () => ({ id: 'sess-stale', active: true, thinking: false, archived: false }),
@@ -348,14 +354,14 @@ describe('UsageLimitContinueController', () => {
         const baseNow = 1_770_000_000_000
         const clock = setupFakeClock(baseNow)
 
-        const cases: Array<{ name: string; mutate: (s: UsageLimitContinueSessionSnapshot) => void }> = [
+        const cases: Array<{ name: string; mutate: (s: SessionSnapshot) => void }> = [
             { name: 'thinking', mutate: (s) => { s.thinking = true } },
             { name: 'inactive', mutate: (s) => { s.active = false } },
             { name: 'archived', mutate: (s) => { s.archived = true } }
         ]
 
         for (const testCase of cases) {
-            const session: UsageLimitContinueSessionSnapshot = {
+            const session: SessionSnapshot = {
                 id: `sess-${testCase.name}`,
                 active: true,
                 thinking: false,

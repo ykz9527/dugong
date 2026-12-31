@@ -183,6 +183,123 @@ export function computeCanCancel({
     return hasServerEcho && !isPending
 }
 
+function SessionQueueNoticeStrips({
+    sessionId,
+    api,
+    usageLimitContinue,
+    queuePause,
+    hasQueued,
+}: {
+    sessionId: string
+    api: ApiClient | null
+    usageLimitContinue?: UsageLimitContinueState | null
+    queuePause?: QueuePauseState | null
+    hasQueued: boolean
+}) {
+    const { t } = useTranslation()
+    const { addToast } = useToast()
+    const mountedRef = useRef(true)
+    const [cancellingAutoContinue, setCancellingAutoContinue] = useState(false)
+    const [resumingQueue, setResumingQueue] = useState(false)
+
+    useEffect(() => {
+        mountedRef.current = true
+        return () => {
+            mountedRef.current = false
+        }
+    }, [])
+
+    const showQueuePause = Boolean(queuePause && hasQueued)
+    const queuePauseLabel = queuePause
+        ? queuePause.reason === 'stopped'
+            ? t('queuedMessages.pausedStopped')
+            : queuePause.reason === 'restarted'
+                ? t('queuedMessages.pausedRestarted')
+                : t('queuedMessages.pausedFailed')
+        : null
+
+    const handleCancelAutoContinue = async () => {
+        if (!api || cancellingAutoContinue) return
+        setCancellingAutoContinue(true)
+        try {
+            await api.cancelUsageLimitContinue(sessionId)
+        } catch {
+            if (mountedRef.current) {
+                addToast({
+                    title: t('usageLimitContinue.cancelFailed'),
+                    body: '',
+                    sessionId,
+                    url: window.location.href,
+                })
+            }
+        } finally {
+            if (mountedRef.current) {
+                setCancellingAutoContinue(false)
+            }
+        }
+    }
+
+    const handleResumeQueue = async () => {
+        if (!api || resumingQueue) return
+        setResumingQueue(true)
+        try {
+            await api.resumeQueuedMessages(sessionId)
+        } catch {
+            if (mountedRef.current) {
+                addToast({
+                    title: t('queuedMessages.resumeFailed'),
+                    body: '',
+                    sessionId,
+                    url: window.location.href,
+                })
+            }
+        } finally {
+            if (mountedRef.current) {
+                setResumingQueue(false)
+            }
+        }
+    }
+
+    return (
+        <>
+            {usageLimitContinue ? (
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
+                    <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
+                        {t('usageLimitContinue.scheduled', {
+                            time: formatScheduledTime(usageLimitContinue.resetsAt)
+                        })}
+                    </span>
+                    <button
+                        type="button"
+                        disabled={!api || cancellingAutoContinue}
+                        onClick={() => void handleCancelAutoContinue()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        {t('usageLimitContinue.cancel')}
+                    </button>
+                </div>
+            ) : null}
+            {showQueuePause && queuePauseLabel ? (
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
+                    <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
+                        {queuePauseLabel}
+                    </span>
+                    <button
+                        type="button"
+                        disabled={!api || resumingQueue}
+                        onClick={() => void handleResumeQueue()}
+                        onMouseDown={(e) => e.preventDefault()}
+                        className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+                    >
+                        {t('queuedMessages.resume')}
+                    </button>
+                </div>
+            ) : null}
+        </>
+    )
+}
+
 /**
  * Floating bar above the composer showing queued (pending invocation) messages.
  * Each item has an edit button (✎) and a cancel button (✕).
@@ -231,8 +348,6 @@ export function QueuedMessagesBar({
     const retryMutation = useRetryIndeterminateMessage(api)
     const { t } = useTranslation()
     const { addToast } = useToast()
-    const [cancellingAutoContinue, setCancellingAutoContinue] = useState(false)
-    const [resumingQueue, setResumingQueue] = useState(false)
     const pendingScheduleRef = useRef(pendingSchedule)
     const pendingScheduleRevisionRef = useRef(pendingScheduleRevision)
     const composerTextRef = useRef(composerText)
@@ -332,62 +447,10 @@ export function QueuedMessagesBar({
         }
     }, [restoreQueuedEditRecovery, sessionId])
 
-    const showUsageLimitContinue = Boolean(usageLimitContinue)
-    const showQueuePause = Boolean(queuePause && queued.length > 0)
-
-    const handleCancelAutoContinue = async () => {
-        if (!api || cancellingAutoContinue) return
-        setCancellingAutoContinue(true)
-        try {
-            await api.cancelUsageLimitContinue(sessionId)
-        } catch {
-            if (mountedRef.current) {
-                addToast({
-                    title: t('usageLimitContinue.cancelFailed'),
-                    body: '',
-                    sessionId,
-                    url: window.location.href,
-                })
-            }
-        } finally {
-            if (mountedRef.current) {
-                setCancellingAutoContinue(false)
-            }
-        }
-    }
-
-    const handleResumeQueue = async () => {
-        if (!api || resumingQueue) return
-        setResumingQueue(true)
-        try {
-            await api.resumeQueuedMessages(sessionId)
-        } catch {
-            if (mountedRef.current) {
-                addToast({
-                    title: t('queuedMessages.resumeFailed'),
-                    body: '',
-                    sessionId,
-                    url: window.location.href,
-                })
-            }
-        } finally {
-            if (mountedRef.current) {
-                setResumingQueue(false)
-            }
-        }
-    }
-
-    if (queued.length === 0 && !showUsageLimitContinue) {
+    const showNoticeStrip = Boolean(usageLimitContinue || (queuePause && queued.length > 0))
+    if (queued.length === 0 && !usageLimitContinue) {
         return null
     }
-
-    const queuePauseLabel = queuePause
-        ? queuePause.reason === 'stopped'
-            ? t('queuedMessages.pausedStopped')
-            : queuePause.reason === 'restarted'
-                ? t('queuedMessages.pausedRestarted')
-                : t('queuedMessages.pausedFailed')
-        : null
 
     return (
         <div
@@ -400,43 +463,16 @@ export function QueuedMessagesBar({
             className="mx-auto w-full max-w-content"
         >
             <div className="px-3 pb-0 pt-2 text-sm text-[var(--app-fg)]">
-                {showUsageLimitContinue && usageLimitContinue ? (
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
-                        <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
-                            {t('usageLimitContinue.scheduled', {
-                                time: formatScheduledTime(usageLimitContinue.resetsAt)
-                            })}
-                        </span>
-                        <button
-                            type="button"
-                            disabled={!api || cancellingAutoContinue}
-                            onClick={() => void handleCancelAutoContinue()}
-                            onMouseDown={(e) => e.preventDefault()}
-                            className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            {t('usageLimitContinue.cancel')}
-                        </button>
-                    </div>
-                ) : null}
-                {showQueuePause && queuePauseLabel ? (
-                    <div className="flex items-center justify-between gap-2 border-b border-[var(--app-border)] py-1.5 text-xs">
-                        <span className="min-w-0 truncate text-[var(--app-badge-warning-text)]">
-                            {queuePauseLabel}
-                        </span>
-                        <button
-                            type="button"
-                            disabled={!api || resumingQueue}
-                            onClick={() => void handleResumeQueue()}
-                            onMouseDown={(e) => e.preventDefault()}
-                            className="shrink-0 rounded-full border border-[var(--app-border)] px-2.5 py-0.5 text-xs font-medium text-[var(--app-fg)] transition-colors hover:bg-[var(--app-subtle-bg)] disabled:cursor-not-allowed disabled:opacity-40"
-                        >
-                            {t('queuedMessages.resume')}
-                        </button>
-                    </div>
-                ) : null}
+                <SessionQueueNoticeStrips
+                    sessionId={sessionId}
+                    api={api}
+                    usageLimitContinue={usageLimitContinue}
+                    queuePause={queuePause}
+                    hasQueued={queued.length > 0}
+                />
                 {queued.length > 0 ? (
                     <>
-                        <div className={showUsageLimitContinue || showQueuePause
+                        <div className={showNoticeStrip
                             ? 'pw-eyebrow mb-1.5 mt-1.5 text-[var(--app-hint)]'
                             : 'pw-eyebrow mb-1.5 text-[var(--app-hint)]'}>
                             {/* A row only counts as queued once the hub has it; until

@@ -518,6 +518,42 @@ export class SyncEngine {
         return this.messageService.getDeliverableMessagesAfter(sessionId, options)
     }
 
+    private clearSelfHealIfArchived(sessionId: string, session: Session | undefined): void {
+        if (session?.metadata?.lifecycleState !== 'archived') return
+        this.usageLimitContinue.cancelForSession(sessionId)
+        this.queuedMessagePause.clearSession(sessionId)
+    }
+
+    private handleRealtimeSelfHealEvent(event: SyncEvent): void {
+        if (event.type === 'messages-consumed' && event.sessionId) {
+            this.queuedMessagePause.clearIfEmpty(event.sessionId)
+            return
+        }
+        if (event.type !== 'message-received' || !event.sessionId || !('message' in event) || !event.message) {
+            return
+        }
+        const wrapped = unwrapRoleWrappedRecordEnvelope(event.message.content)
+        const meta = asRecord(wrapped?.meta)
+        if (wrapped?.role === 'user') {
+            if (meta?.sentFrom === 'automation') return
+            this.usageLimitContinue.cancelForSession(event.sessionId)
+            if (event.message.invokedAt !== null && this.queuedMessagePause.resume(event.sessionId)) {
+                this.messageService.releaseDeliverableQueuedMessages(event.sessionId)
+            }
+            return
+        }
+        if (wrapped?.role === 'agent') {
+            this.usageLimitContinue.observeMessage(event.sessionId, {
+                id: event.message.id,
+                content: event.message.content
+            })
+            this.queuedMessagePause.observeAgentMessage(event.sessionId, {
+                seq: event.message.seq,
+                content: event.message.content
+            })
+        }
+    }
+
     handleRealtimeEvent(event: SyncEvent): void {
         if (event.type === 'session-updated' && event.sessionId) {
             // Closes the second half of #884: when a CLI handler emits a
@@ -548,10 +584,7 @@ export class SyncEngine {
             if (patchApplied) {
                 this.eventPublisher.emit(event)
                 const after = this.sessionCache.getSession(event.sessionId)
-                if (after?.metadata?.lifecycleState === 'archived') {
-                    this.usageLimitContinue.cancelForSession(event.sessionId)
-                    this.queuedMessagePause.clearSession(event.sessionId)
-                }
+                this.clearSelfHealIfArchived(event.sessionId, after)
                 if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                     if (!this.canRunCursorDedup(after)) {
                         return
@@ -568,10 +601,7 @@ export class SyncEngine {
             // legacy refresh-from-DB-and-broadcast path.
             this.sessionCache.refreshSession(event.sessionId)
             const after = this.sessionCache.getSession(event.sessionId)
-            if (after?.metadata?.lifecycleState === 'archived') {
-                this.usageLimitContinue.cancelForSession(event.sessionId)
-                this.queuedMessagePause.clearSession(event.sessionId)
-            }
+            this.clearSelfHealIfArchived(event.sessionId, after)
             if (after?.metadata && !this.hasSameAgentSessionIds(beforeMetadata, after.metadata)) {
                 if (!this.canRunCursorDedup(after)) {
                     return
@@ -597,35 +627,9 @@ export class SyncEngine {
         // Emit chat updates before ledger capture so SSE is not blocked on
         // synchronous SQLite ingest (cold review m5).
         this.eventPublisher.emit(event)
-
-        if (event.type === 'messages-consumed' && event.sessionId) {
-            this.queuedMessagePause.clearIfEmpty(event.sessionId)
-        }
+        this.handleRealtimeSelfHealEvent(event)
 
         if (event.type === 'message-received' && event.sessionId && 'message' in event && event.message) {
-            const wrapped = unwrapRoleWrappedRecordEnvelope(event.message.content)
-            const meta = asRecord(wrapped?.meta)
-            if (wrapped?.role === 'user') {
-                if (meta?.sentFrom !== 'automation') {
-                    this.usageLimitContinue.cancelForSession(event.sessionId)
-                    if (event.message.invokedAt !== null) {
-                        const resumed = this.queuedMessagePause.resume(event.sessionId)
-                        if (resumed) {
-                            this.messageService.releaseDeliverableQueuedMessages(event.sessionId)
-                        }
-                    }
-                }
-            } else if (wrapped?.role === 'agent') {
-                this.usageLimitContinue.observeMessage(event.sessionId, {
-                    id: event.message.id,
-                    content: event.message.content
-                })
-                this.queuedMessagePause.observeAgentMessage(event.sessionId, {
-                    seq: event.message.seq,
-                    content: event.message.content
-                })
-            }
-
             // A2A P3: well-formed AGENT_NOTIFY_SUMMARY → work-graph work_ad.
             // Capture is independent of chat display settings (#1462/#1464).
             const session = this.getSession(event.sessionId)

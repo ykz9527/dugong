@@ -2,7 +2,7 @@ import { unwrapRoleWrappedRecordEnvelope } from '@hapi/protocol/messages'
 import type { QueuePauseReason, QueuePauseState } from '@hapi/protocol/types'
 import { extractUsageLimitReset } from './usageLimitContinue'
 
-export type QueuedMessagePauseControllerOptions = {
+type QueuedMessagePauseControllerOptions = {
     hasDeliverableQueuedMessages: (sessionId: string) => boolean
     getLatestSeq?: (sessionId: string) => number | null
     onStateChange?: (sessionId: string, state: QueuePauseState | null) => void
@@ -38,7 +38,7 @@ export function isMessageAutoDispatchEligible(message: {
  * cutoff). Individual tool errors inside a running turn are NOT treated as
  * turn failures.
  */
-export function isTurnFailureMessage(content: unknown): boolean {
+function isTurnFailureMessage(content: unknown): boolean {
     const record = unwrapRoleWrappedRecordEnvelope(content)
     if (!record || record.role !== 'agent') {
         return false

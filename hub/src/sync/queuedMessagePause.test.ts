@@ -5,7 +5,6 @@ import { EventPublisher } from './eventPublisher'
 import { MessageService } from './messageService'
 import {
     isMessageAutoDispatchEligible,
-    isTurnFailureMessage,
     QueuedMessagePauseController
 } from './queuedMessagePause'
 import { SyncEngine } from './syncEngine'
@@ -47,66 +46,87 @@ function claudeErrorResultMessage(text: string = 'Turn failed'): unknown {
     }
 }
 
-describe('isTurnFailureMessage & isMessageAutoDispatchEligible', () => {
-    it('identifies terminal turn failures while ignoring transient retries and tool errors', () => {
-        expect(isTurnFailureMessage(claudeErrorResultMessage())).toBe(true)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: {
-                type: 'output',
-                data: { type: 'system', subtype: 'api_error', retryAttempt: 3, maxRetries: 3 }
-            }
-        })).toBe(true)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: { type: 'codex', data: { type: 'error', message: 'fatal stream error' } }
-        })).toBe(true)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: { type: 'event', data: { type: 'error', message: 'backend error' } }
-        })).toBe(true)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: {
-                type: 'output',
-                data: {
-                    type: 'assistant',
-                    isSidechain: false,
-                    message: {
-                        role: 'assistant',
-                        content: [{ type: 'text', text: 'Claude AI usage limit reached|1770000300|five_hour' }]
+describe('QueuedMessagePauseController failure detection & auto-dispatch guard', () => {
+    it('pauses on terminal turn failures while ignoring transient retries and tool errors', () => {
+        const failureCases: unknown[] = [
+            claudeErrorResultMessage(),
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'system', subtype: 'api_error', retryAttempt: 3, maxRetries: 3 }
+                }
+            },
+            {
+                role: 'agent',
+                content: { type: 'codex', data: { type: 'error', message: 'fatal stream error' } }
+            },
+            {
+                role: 'agent',
+                content: { type: 'event', data: { type: 'error', message: 'backend error' } }
+            },
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'assistant',
+                        isSidechain: false,
+                        message: {
+                            role: 'assistant',
+                            content: [{ type: 'text', text: 'Claude AI usage limit reached|1770000300|five_hour' }]
+                        }
                     }
                 }
             }
-        })).toBe(true)
+        ]
+
+        for (const content of failureCases) {
+            const controller = new QueuedMessagePauseController({
+                hasDeliverableQueuedMessages: () => true
+            })
+            const state = controller.observeAgentMessage('sess-1', { seq: 5, content })
+            expect(state?.reason).toBe('failed')
+            expect(controller.isPaused('sess-1')).toBe(true)
+        }
 
         // Retrying transient errors, normal results, tool results, sidechain, and user messages must NOT pause.
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: {
-                type: 'output',
-                data: { type: 'system', subtype: 'api_error', retryAttempt: 1, maxRetries: 3 }
-            }
-        })).toBe(false)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: { type: 'codex', data: { type: 'error', message: 'temporary', will_retry: true } }
-        })).toBe(false)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: { type: 'output', data: { type: 'result', is_error: false } }
-        })).toBe(false)
-        expect(isTurnFailureMessage({
-            role: 'agent',
-            content: {
-                type: 'output',
-                data: {
-                    type: 'user',
-                    message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: 'exit 1' }] }
+        const nonFailureCases: unknown[] = [
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: { type: 'system', subtype: 'api_error', retryAttempt: 1, maxRetries: 3 }
                 }
-            }
-        })).toBe(false)
-        expect(isTurnFailureMessage(userTextContent('Error: failed'))).toBe(false)
+            },
+            {
+                role: 'agent',
+                content: { type: 'codex', data: { type: 'error', message: 'temporary', will_retry: true } }
+            },
+            {
+                role: 'agent',
+                content: { type: 'output', data: { type: 'result', is_error: false } }
+            },
+            {
+                role: 'agent',
+                content: {
+                    type: 'output',
+                    data: {
+                        type: 'user',
+                        message: { role: 'user', content: [{ type: 'tool_result', is_error: true, content: 'exit 1' }] }
+                    }
+                }
+            },
+            userTextContent('Error: failed')
+        ]
+
+        for (const content of nonFailureCases) {
+            const controller = new QueuedMessagePauseController({
+                hasDeliverableQueuedMessages: () => true
+            })
+            expect(controller.observeAgentMessage('sess-1', { seq: 5, content })).toBeNull()
+            expect(controller.isPaused('sess-1')).toBe(false)
+        }
     })
 
     it('rejects indeterminate, dispatching, and already-invoked messages from auto-dispatch', () => {
