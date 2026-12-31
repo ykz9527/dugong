@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { computeDiffBreakdown, type DiffBreakdown } from '@hapi/protocol'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
-import type { FileSearchItem, GitFileStatus } from '@/types/api'
+import type { FileSearchItem, GitFileStatus, GitStatusFiles } from '@/types/api'
+import { DiffBreakdownSummary } from '@/components/DiffBreakdownSummary'
 import { FileIcon } from '@/components/FileIcon'
 import { DirectoryTree } from '@/components/SessionFiles/DirectoryTree'
 import { SessionHeader } from '@/components/SessionHeader'
@@ -307,6 +309,26 @@ function FileListSkeleton(props: { label: string; rows?: number }) {
 
 const SCROLL_KEY_PREFIX = 'hapi-dir-scroll-'
 
+function computeGitStatusDiffBreakdown(gitStatus: GitStatusFiles | null): DiffBreakdown | null {
+    if (!gitStatus) return null
+    const byPath = new Map<string, { path: string; added: number; removed: number }>()
+    for (const file of [...gitStatus.stagedFiles, ...gitStatus.unstagedFiles]) {
+        const existing = byPath.get(file.fullPath)
+        if (existing) {
+            existing.added += file.linesAdded
+            existing.removed += file.linesRemoved
+        } else {
+            byPath.set(file.fullPath, {
+                path: file.fullPath,
+                added: file.linesAdded,
+                removed: file.linesRemoved
+            })
+        }
+    }
+    const summary = computeDiffBreakdown([...byPath.values()])
+    return summary.total.added > 0 || summary.total.removed > 0 ? summary : null
+}
+
 export default function FilesPage() {
     const { api, titleSuggestionAvailable = false } = useAppContext()
     const { t, locale } = useTranslation()
@@ -401,6 +423,7 @@ export default function FilesPage() {
     }, [activeTab, navigate, searchQuery, sessionId])
 
     const branchLabel = getDetachedBranchLabel(gitStatus?.branch, t)
+    const diffBreakdown = useMemo(() => computeGitStatusDiffBreakdown(gitStatus), [gitStatus])
     const showGitErrorBanner = Boolean(gitError)
     const gitErrorMessage = useMemo(
         () => (gitError ? formatGitStatusError(gitError, t) : null),
@@ -582,11 +605,19 @@ export default function FilesPage() {
                             <GitBranchIcon className="text-[var(--app-hint)]" />
                             <span className="font-semibold">{branchLabel}</span>
                         </div>
-                        <div className="text-xs text-[var(--app-hint)]">
-                            {t('files.branch.summary', {
-                                staged: gitStatus.totalStaged,
-                                unstaged: gitStatus.totalUnstaged,
-                            })}
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--app-hint)]">
+                            <span>
+                                {t('files.branch.summary', {
+                                    staged: gitStatus.totalStaged,
+                                    unstaged: gitStatus.totalUnstaged,
+                                })}
+                            </span>
+                            {diffBreakdown ? (
+                                <>
+                                    <span aria-hidden="true">·</span>
+                                    <DiffBreakdownSummary breakdown={diffBreakdown} />
+                                </>
+                            ) : null}
                         </div>
                     </div>
                 </div>

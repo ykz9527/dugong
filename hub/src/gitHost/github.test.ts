@@ -28,7 +28,7 @@ afterEach(() => {
     globalThis.fetch = originalFetch
 })
 
-type Route = { status: number; body: unknown }
+type Route = { status: number; body: unknown; headers?: Record<string, string> }
 
 /** Route table keyed by a substring of the request URL, in insertion order. */
 function stubFetch(routes: Array<[string, Route]>): { calls: Array<{ url: string; method: string; body: unknown }> } {
@@ -44,7 +44,7 @@ function stubFetch(routes: Array<[string, Route]>): { calls: Array<{ url: string
         if (!route) throw new Error(`No stub for ${url}`)
         return new Response(JSON.stringify(route[1].body), {
             status: route[1].status,
-            headers: { 'content-type': 'application/json' }
+            headers: { 'content-type': 'application/json', ...route[1].headers }
         })
     }) as typeof fetch
     return { calls }
@@ -269,6 +269,108 @@ describe('PR snapshot details', () => {
             { user: { login: 'kai' }, state: 'APPROVED' }
         ])).toBe('approved')
         expect(rollUpReviews([{ user: { login: 'kai' }, state: 'COMMENTED' }])).toBe('none')
+    })
+
+    it('populates diffBreakdown from PR files and reuses cached breakdown when headSha is unchanged', async () => {
+        const { calls } = stubFetch([
+            ['/pulls/42/files?per_page=100', {
+                status: 200,
+                body: [
+                    { filename: 'hub/src/gitHost/github.ts', additions: 30, deletions: 5 },
+                    { filename: 'hub/src/gitHost/github.test.ts', additions: 80, deletions: 10 },
+                    { filename: 'bun.lock', additions: 500, deletions: 0 }
+                ]
+            }],
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: { ...OPEN_PULL, changed_files: 3 } }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+
+        const first = await getPull(TARGET, 42)
+        if (first.outcome !== 'ok') throw new Error('expected ok')
+        expect(first.value.diffBreakdown).toEqual({
+            total: { added: 610, removed: 15, files: 3 },
+            source: { added: 30, removed: 5, files: 1 },
+            tests: { added: 80, removed: 10, files: 1 },
+            generated: { added: 500, removed: 0, files: 1 }
+        })
+        expect(calls.some((c) => c.url.includes('/pulls/42/files'))).toBe(true)
+
+        calls.length = 0
+        const cached = await getPull(TARGET, 42, { cached: first.value })
+        if (cached.outcome !== 'ok') throw new Error('expected ok')
+        expect(cached.value.diffBreakdown).toEqual(first.value.diffBreakdown)
+        expect(calls.some((c) => c.url.includes('/pulls/42/files'))).toBe(false)
+    })
+
+    it('refetches PR files when headSha changes and does not carry stale breakdown on failure', async () => {
+        const priorBreakdown = {
+            total: { added: 10, removed: 0, files: 1 },
+            source: { added: 10, removed: 0, files: 1 },
+            tests: { added: 0, removed: 0, files: 0 },
+            generated: { added: 0, removed: 0, files: 0 }
+        }
+        const { calls } = stubFetch([
+            ['/pulls/42/files?per_page=100', { status: 500, body: { message: 'Internal Server Error' } }],
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: { ...OPEN_PULL, head: { ref: 'feat/fix', sha: 'def456' }, changed_files: 1 } }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+
+        const refreshed = await getPull(TARGET, 42, {
+            cached: { headSha: 'abc123', diffBreakdown: priorBreakdown }
+        })
+        expect(refreshed.outcome).toBe('ok')
+        if (refreshed.outcome !== 'ok') return
+        expect(calls.some((c) => c.url.includes('/pulls/42/files'))).toBe(true)
+        expect(refreshed.value.headSha).toBe('def456')
+        expect(refreshed.value.diffBreakdown).toBeUndefined()
+    })
+
+    it('omits diffBreakdown when file list is paginated or truncated and skips /files when changed_files exceeds 100', async () => {
+        const { calls: overBudgetCalls } = stubFetch([
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: { ...OPEN_PULL, changed_files: 120 } }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+        const overBudget = await getPull(TARGET, 42)
+        if (overBudget.outcome !== 'ok') throw new Error('expected ok')
+        expect(overBudget.value.diffBreakdown).toBeUndefined()
+        expect(overBudgetCalls.some((c) => c.url.includes('/pulls/42/files'))).toBe(false)
+
+        stubFetch([
+            ['/pulls/42/files?per_page=100', {
+                status: 200,
+                body: [{ filename: 'src/a.ts', additions: 5, deletions: 1 }],
+                headers: { link: '<https://api.github.com/repos/acme/widget/pulls/42/files?page=2>; rel="next"' }
+            }],
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: OPEN_PULL }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+        const paginated = await getPull(TARGET, 42)
+        if (paginated.outcome !== 'ok') throw new Error('expected ok')
+        expect(paginated.value.diffBreakdown).toBeUndefined()
+
+        const hundredFiles = Array.from({ length: 100 }, (_, i) => ({
+            filename: `src/file-${i}.ts`,
+            additions: 1,
+            deletions: 0
+        }))
+        stubFetch([
+            ['/pulls/42/files?per_page=100', { status: 200, body: hundredFiles }],
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: OPEN_PULL }],
+            ['/check-runs', { status: 200, body: { check_runs: [] } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+        const ambiguousHundred = await getPull(TARGET, 42)
+        if (ambiguousHundred.outcome !== 'ok') throw new Error('expected ok')
+        expect(ambiguousHundred.value.diffBreakdown).toBeUndefined()
     })
 })
 

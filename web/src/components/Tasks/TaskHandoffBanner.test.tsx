@@ -1321,4 +1321,43 @@ describe('TaskHandoffBanner', () => {
             start: true
         })))
     })
+
+    it('renders compact PR diffBreakdown in zh-CN/en and omits zero categories', async () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        const view = renderBanner({
+            task: makeTask({
+                pullRequest: {
+                    ...PULL,
+                    diffBreakdown: {
+                        total: { added: 610, removed: 15, files: 3 },
+                        source: { added: 30, removed: 5, files: 1 },
+                        tests: { added: 80, removed: 10, files: 1 },
+                        generated: { added: 500, removed: 0, files: 1 }
+                    }
+                }
+            })
+        })
+
+        await waitFor(() => expect(screen.getByTestId('diff-breakdown')).toBeTruthy())
+        expect(screen.getByTestId('diff-breakdown').textContent).toBe('源码 +30/-5 · 测试 +80/-10 · 生成 +500')
+
+        view.unmount()
+        localStorage.removeItem('hapi-lang')
+        renderBanner({
+            task: makeTask({
+                pullRequest: {
+                    ...PULL,
+                    diffBreakdown: {
+                        total: { added: 18, removed: 4, files: 1 },
+                        source: { added: 18, removed: 4, files: 1 },
+                        tests: { added: 0, removed: 0, files: 0 },
+                        generated: { added: 0, removed: 0, files: 0 }
+                    }
+                }
+            })
+        })
+
+        await waitFor(() => expect(screen.getByTestId('diff-breakdown')).toBeTruthy())
+        expect(screen.getByTestId('diff-breakdown').textContent).toBe('Source +18/-4')
+    })
 })

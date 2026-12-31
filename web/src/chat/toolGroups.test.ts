@@ -468,4 +468,133 @@ describe('buildVisibleChatBlocks', () => {
 
         expect(isToolGroupBlock(previousAppend[0]) && isToolGroupBlock(nextAppend[0]) && previousAppend[0].id === nextAppend[0].id).toBe(true)
     })
+
+    it('keeps a trailing unrecovered failed tool call standalone after the collapsed group in a settled turn', () => {
+        const failed = makeToolBlock('bash-3', 'Bash', { command: 'bun run test' }, { createdAt: 30 })
+        failed.tool.state = 'error'
+        const visible = buildVisibleChatBlocks([
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }, { createdAt: 10 }),
+            makeToolBlock('grep-2', 'Grep', { pattern: 'foo' }, { createdAt: 20 }),
+            failed,
+        ], { hasMoreMessages: false, isSessionThinking: false })
+
+        expect(visible).toHaveLength(2)
+        expect(isToolGroupBlock(visible[0])).toBe(true)
+        if (!isToolGroupBlock(visible[0])) throw new Error('expected tool group')
+        expect(visible[0].tools.map((tool) => tool.id)).toEqual(['read-1', 'grep-2'])
+        expect(visible[0].summary.errorCount).toBe(0)
+        expect(visible[0].closedAt).toBe(30)
+        expect(visible[0].live).toBe(false)
+        expect(visible[1]).toBe(failed)
+    })
+
+    it('keeps only the final unrecovered failed tool visible when earlier failures or trailing reasoning exist', () => {
+        const firstFail = makeToolBlock('bash-2', 'Bash', { command: 'bun test a' })
+        firstFail.tool.state = 'error'
+        const lastFail = makeToolBlock('bash-3', 'Bash', { command: 'bun test b' })
+        lastFail.tool.state = 'error'
+        const trailingThought = makeReasoningBlock('r-after', 'Reviewing failure output')
+
+        const visible = buildVisibleChatBlocks([
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }),
+            firstFail,
+            lastFail,
+            trailingThought,
+        ], { hasMoreMessages: false, isSessionThinking: false })
+
+        expect(visible).toHaveLength(3)
+        expect(isToolGroupBlock(visible[0])).toBe(true)
+        if (!isToolGroupBlock(visible[0])) throw new Error('expected tool group')
+        expect(visible[0].tools.map((tool) => tool.id)).toEqual(['read-1', 'bash-2'])
+        expect(visible[0].summary.errorCount).toBe(1)
+        expect(visible[1]).toBe(lastFail)
+        expect(visible[2]).toBe(trailingThought)
+    })
+
+    it('still folds a trailing failed tool while the turn is running or when recovered by later prose/tools', () => {
+        const failed = makeToolBlock('bash-3', 'Bash', { command: 'bun run test' })
+        failed.tool.state = 'error'
+        const run = [
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }),
+            makeToolBlock('grep-2', 'Grep', { pattern: 'foo' }),
+            failed,
+        ]
+
+        const whileRunning = buildVisibleChatBlocks(run, {
+            hasMoreMessages: false,
+            isSessionThinking: true
+        })
+        expect(whileRunning).toHaveLength(1)
+        expect(isToolGroupBlock(whileRunning[0]) && whileRunning[0].live).toBe(true)
+        expect(isToolGroupBlock(whileRunning[0]) && whileRunning[0].tools.map((t) => t.id)).toEqual(['read-1', 'grep-2', 'bash-3'])
+
+        // Settling reuses the live group's id while peeling the trailing failure out.
+        const settled = buildVisibleChatBlocks(run, {
+            hasMoreMessages: false,
+            isSessionThinking: false,
+            previousGroups: whileRunning.filter(isToolGroupBlock)
+        })
+        expect(settled).toHaveLength(2)
+        expect(isToolGroupBlock(settled[0]) && isToolGroupBlock(whileRunning[0]) && settled[0].id === whileRunning[0].id).toBe(true)
+        expect(settled[1]).toBe(failed)
+
+        // Recovered by assistant prose.
+        const withReply = buildVisibleChatBlocks([...run, makeTextBlock('reply-1', 'Tests failed due to missing env var.')], {
+            hasMoreMessages: false,
+            isSessionThinking: false
+        })
+        expect(withReply).toHaveLength(2)
+        expect(isToolGroupBlock(withReply[0]) && withReply[0].tools.map((t) => t.id)).toEqual(['read-1', 'grep-2', 'bash-3'])
+        expect(withReply[1].kind).toBe('agent-text')
+
+        // Earlier settled turn keeps its trailing failure visible even while a new turn is running.
+        const nextTurnUser: ChatBlock = { kind: 'user-text', id: 'u-next', localId: null, createdAt: 100, text: 'Try fixing it' }
+        const multiTurn = buildVisibleChatBlocks([
+            ...run,
+            nextTurnUser,
+            makeToolBlock('read-next', 'Read', { file_path: 'src/b.ts' })
+        ], { hasMoreMessages: false, isSessionThinking: true })
+        expect(multiTurn).toHaveLength(4)
+        expect(isToolGroupBlock(multiTurn[0]) && multiTurn[0].tools.map((t) => t.id)).toEqual(['read-1', 'grep-2'])
+        expect(multiTurn[1]).toBe(failed)
+        expect(multiTurn[2]).toBe(nextTurnUser)
+    })
+
+    it('keeps user-canceled, user-aborted, and user-stopped-turn failed tool calls folded', () => {
+        const canceledPerm = makeToolBlock('bash-canceled', 'Bash', { command: 'rm -rf tmp' })
+        canceledPerm.tool.state = 'error'
+        canceledPerm.tool.permission = { id: 'bash-canceled', status: 'canceled' }
+
+        const abortedPerm = makeToolBlock('bash-abort', 'Bash', { command: 'rm -rf tmp' })
+        abortedPerm.tool.state = 'error'
+        abortedPerm.tool.permission = { id: 'bash-abort', status: 'denied', decision: 'abort' }
+
+        const interruptedResult = makeToolBlock('bash-int', 'Bash', { command: 'sleep 60' })
+        interruptedResult.tool.state = 'error'
+        interruptedResult.tool.result = '[Request interrupted by user for tool use]'
+
+        const plainFailed = makeToolBlock('bash-fail', 'Bash', { command: 'bun test' })
+        plainFailed.tool.state = 'error'
+
+        const abortEvent: ChatBlock = {
+            kind: 'agent-event',
+            id: 'evt-abort',
+            createdAt: 50,
+            event: { type: 'message', message: 'Turn aborted' }
+        }
+
+        const prefix = [
+            makeToolBlock('read-1', 'Read', { file_path: 'src/a.ts' }),
+            makeToolBlock('grep-2', 'Grep', { pattern: 'foo' }),
+        ]
+
+        expect(buildVisibleChatBlocks([...prefix, canceledPerm], { hasMoreMessages: false })).toHaveLength(1)
+        expect(buildVisibleChatBlocks([...prefix, abortedPerm], { hasMoreMessages: false })).toHaveLength(1)
+        expect(buildVisibleChatBlocks([...prefix, interruptedResult], { hasMoreMessages: false })).toHaveLength(1)
+
+        const abortedTurn = buildVisibleChatBlocks([...prefix, plainFailed, abortEvent], { hasMoreMessages: false })
+        expect(abortedTurn).toHaveLength(2)
+        expect(isToolGroupBlock(abortedTurn[0]) && abortedTurn[0].tools.map((t) => t.id)).toEqual(['read-1', 'grep-2', 'bash-fail'])
+        expect(abortedTurn[1]).toBe(abortEvent)
+    })
 })

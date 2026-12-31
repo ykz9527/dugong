@@ -106,6 +106,77 @@ const INTERACTIVE_TOOL_NAMES = new Set([
     'CodexPermission'
 ])
 
+const USER_ABORT_EVENT_MESSAGE_RE = /^(?:(?:turn|session)\s+aborted\b|\[?request interrupted by user(?:\s+for tool use)?\]?)/i
+const USER_INTERRUPTED_TEXT_RE = /^\s*\[Request interrupted by user(?:\s+for tool use)?\]\s*$/i
+
+function extractToolResultText(result: unknown): string | null {
+    if (typeof result === 'string') return result
+    if (result && typeof result === 'object' && 'content' in result) {
+        const content = (result as { content?: unknown }).content
+        if (typeof content === 'string') return content
+    }
+    return null
+}
+
+function isUserStoppedToolCall(block: ToolCallBlock): boolean {
+    const permission = block.tool.permission
+    if (permission?.status === 'canceled' || permission?.decision === 'abort') {
+        return true
+    }
+    const resultText = extractToolResultText(block.tool.result)
+    return Boolean(resultText && USER_INTERRUPTED_TEXT_RE.test(resultText))
+}
+
+function isUserAbortEvent(block: ChatBlock): boolean {
+    if (block.kind !== 'agent-event') return false
+    if (block.event.type !== 'message') return false
+    return typeof block.event.message === 'string' && USER_ABORT_EVENT_MESSAGE_RE.test(block.event.message.trim())
+}
+
+/**
+ * Whether an activity run ending at `afterIndex - 1` sits at the end of a
+ * finished (non-live) turn that was neither recovered by a later assistant
+ * reply / tool call nor explicitly stopped by the user.
+ */
+function isUnrecoveredTurnEnd(
+    blocks: ChatBlock[],
+    afterIndex: number,
+    isSessionThinking: boolean
+): boolean {
+    for (let scan = afterIndex; scan < blocks.length; scan += 1) {
+        const after = blocks[scan]
+        if (visibleBlockRole(after) === 'user') {
+            if (after.kind === 'user-text' && USER_INTERRUPTED_TEXT_RE.test(after.text)) {
+                return false
+            }
+            // A follow-up user turn means the preceding turn has settled even if
+            // the newer turn is still thinking.
+            return true
+        }
+        if (after.kind === 'agent-event') {
+            if (isUserAbortEvent(after)) {
+                return false
+            }
+            continue
+        }
+        if (!isReasoningGroupItem(after)) {
+            return false
+        }
+    }
+
+    return !isSessionThinking
+}
+
+function findLastToolIndex(items: readonly ToolGroupItem[]): number {
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+        const item = items[i]
+        if (item.kind === 'tool-call' && !isReasoningGroupItem(item)) {
+            return i
+        }
+    }
+    return -1
+}
+
 const READ_TOOL_NAME_KEYS = new Set([
     'read',
     'notebookread',
@@ -368,6 +439,90 @@ export function isToolGroupBlock(block: VisibleChatBlock | ChatBlock): block is 
     return block.kind === 'tool-group'
 }
 
+function filterToolBlocks(items: readonly ToolGroupItem[]): ToolCallBlock[] {
+    return items.filter((item): item is ToolCallBlock => item.kind === 'tool-call' && !isReasoningGroupItem(item))
+}
+
+function splitTrailingUnrecoveredFailure(
+    runItems: ToolGroupItem[],
+    blocks: ChatBlock[],
+    cursor: number,
+    isSessionThinking: boolean
+): {
+    groupItems: ToolGroupItem[]
+    trailingItems: ToolGroupItem[]
+    peeled: boolean
+} {
+    const lastToolIndex = findLastToolIndex(runItems)
+    const lastTool = lastToolIndex >= 0 ? runItems[lastToolIndex] as ToolCallBlock : null
+    const shouldPeel = Boolean(
+        lastTool
+        && lastTool.tool.state === 'error'
+        && !isUserStoppedToolCall(lastTool)
+        && isUnrecoveredTurnEnd(blocks, cursor, isSessionThinking)
+    )
+    if (!shouldPeel) {
+        return { groupItems: runItems, trailingItems: [], peeled: false }
+    }
+    return {
+        groupItems: runItems.slice(0, lastToolIndex),
+        trailingItems: runItems.slice(lastToolIndex),
+        peeled: true
+    }
+}
+
+function resolveActivityTitle(items: readonly ToolGroupItem[]): string | null {
+    return [...items]
+        .reverse()
+        .filter((item): item is ToolCallBlock => item.kind === 'tool-call' && item.tool.name === 'CodexReasoning')
+        .map((item) => getInputStringAny(item.tool.input, ['title']))
+        .find((title): title is string => title !== null) ?? null
+}
+
+function buildToolGroupBlock(params: {
+    groupItems: ToolGroupItem[]
+    groupTools: ToolCallBlock[]
+    peeled: boolean
+    next: ChatBlock | null
+    atThreadEnd: boolean
+    startsAtOldestVisibleBoundary: boolean
+    options: ToolGroupingOptions
+    previousGroups: ToolGroupBlock[]
+}): ToolGroupBlock {
+    const { groupItems, groupTools, peeled, next, atThreadEnd, startsAtOldestVisibleBoundary, options, previousGroups } = params
+    const groupReasoningCount = groupItems.length - groupTools.length
+    const needsOlderHistory = options.hasMoreMessages && startsAtOldestVisibleBoundary
+    const allCodexExploration = groupReasoningCount === 0 && groupTools.every(isCodexExplorationTool)
+    const roundSummary = groupTools.find((tool) => tool.roundSummary)?.roundSummary
+        ?? groupItems.find((item) => item.roundSummary)?.roundSummary
+    const hasRunningTool = groupTools.some((tool) => tool.tool.state === 'running')
+    const lastItem = groupItems[groupItems.length - 1]
+    const live = Boolean(!peeled && options.isSessionThinking && atThreadEnd)
+    const streamingReasoning = Boolean(live && !hasRunningTool && lastItem && isReasoningGroupItem(lastItem))
+    const closedAt = next && visibleBlockRole(next) === 'assistant' ? next.createdAt : null
+
+    return {
+        kind: 'tool-group',
+        id: createToolGroupId(groupTools, needsOlderHistory, previousGroups),
+        createdAt: groupItems[0].createdAt,
+        invokedAt: groupItems.find((item) => item.invokedAt != null)?.invokedAt ?? groupItems[0].invokedAt,
+        firstToolId: groupTools[0].id,
+        lastToolId: groupTools[groupTools.length - 1].id,
+        tools: groupTools,
+        items: groupItems,
+        defaultOpen: options.codexExplorationCollapsed === false,
+        historyState: needsOlderHistory ? 'needs-older-history' : 'complete',
+        needsOlderHistory,
+        activityTitle: resolveActivityTitle(groupItems),
+        presentationMode: allCodexExploration ? 'codex-exploration' : 'default',
+        streamingReasoning,
+        live,
+        closedAt,
+        roundSummary,
+        summary: summarizeToolGroup(groupTools, groupReasoningCount)
+    }
+}
+
 export function buildVisibleChatBlocks(
     blocks: ChatBlock[],
     options: ToolGroupingOptions
@@ -384,18 +539,12 @@ export function buildVisibleChatBlocks(
 
         const runItems: ToolGroupItem[] = [block]
         let cursor = index + 1
-        while (cursor < blocks.length) {
-            const candidate = blocks[cursor]
-            if (!isActivityRunMember(candidate)) {
-                break
-            }
-            runItems.push(candidate)
+        while (cursor < blocks.length && isActivityRunMember(blocks[cursor])) {
+            runItems.push(blocks[cursor] as ToolGroupItem)
             cursor += 1
         }
 
-        const tools = runItems.filter((item): item is ToolCallBlock => (
-            item.kind === 'tool-call' && !isReasoningGroupItem(item)
-        ))
+        const tools = filterToolBlocks(runItems)
         const reasoningCount = runItems.length - tools.length
 
         // Fold when a contiguous activity run has >= 3 tool calls, or >= 2 tool
@@ -403,57 +552,37 @@ export function buildVisibleChatBlocks(
         // 3+ rows on screen).
         const shouldGroup = tools.length >= 3 || (tools.length >= 2 && reasoningCount > 0)
         if (!shouldGroup) {
-            for (const item of runItems) {
-                visibleBlocks.push(item)
-            }
+            visibleBlocks.push(...runItems)
             index = cursor - 1
             continue
         }
 
-        const startsAtOldestVisibleBoundary = visibleBlocks.length === 0
-        const needsOlderHistory = options.hasMoreMessages && startsAtOldestVisibleBoundary
-        const activityTitle = [...runItems]
-            .reverse()
-            .filter((item): item is ToolCallBlock => item.kind === 'tool-call' && item.tool.name === 'CodexReasoning')
-            .map((item) => getInputStringAny(item.tool.input, ['title']))
-            .find((title): title is string => title !== null) ?? null
-        const allCodexExploration = reasoningCount === 0 && tools.every(isCodexExplorationTool)
-        const roundSummary = tools.find((tool) => tool.roundSummary)?.roundSummary
-            ?? runItems.find((item) => item.roundSummary)?.roundSummary
-        const hasRunningTool = tools.some((tool) => tool.tool.state === 'running')
-        const lastItem = runItems[runItems.length - 1]
-        const streamingReasoning = Boolean(
-            options.isSessionThinking
-            && cursor === blocks.length
-            && !hasRunningTool
-            && lastItem
-            && isReasoningGroupItem(lastItem)
-        )
+        // In a settled turn that ends on an unrecovered failed tool call (and was
+        // not stopped/canceled by the user), peel that trailing failed call out of
+        // the collapsed group so the failure remains directly visible in the thread.
+        const split = splitTrailingUnrecoveredFailure(runItems, blocks, cursor, Boolean(options.isSessionThinking))
+        const groupTools = split.peeled ? filterToolBlocks(split.groupItems) : tools
+        const groupReasoningCount = split.groupItems.length - groupTools.length
+        const shouldGroupPrefix = !split.peeled || groupTools.length >= 2 || (groupTools.length >= 1 && groupReasoningCount > 0)
 
-        const live = Boolean(options.isSessionThinking && cursor === blocks.length)
-        const next = cursor < blocks.length ? blocks[cursor] : null
-        const closedAt = next && visibleBlockRole(next) === 'assistant' ? next.createdAt : null
+        if (!shouldGroupPrefix) {
+            visibleBlocks.push(...runItems)
+            index = cursor - 1
+            continue
+        }
 
-        visibleBlocks.push({
-            kind: 'tool-group',
-            id: createToolGroupId(tools, needsOlderHistory, previousGroups),
-            createdAt: runItems[0].createdAt,
-            invokedAt: runItems.find((item) => item.invokedAt != null)?.invokedAt ?? runItems[0].invokedAt,
-            firstToolId: tools[0].id,
-            lastToolId: tools[tools.length - 1].id,
-            tools,
-            items: runItems,
-            defaultOpen: options.codexExplorationCollapsed === false,
-            historyState: needsOlderHistory ? 'needs-older-history' : 'complete',
-            needsOlderHistory,
-            activityTitle,
-            presentationMode: allCodexExploration ? 'codex-exploration' : 'default',
-            streamingReasoning,
-            live,
-            closedAt,
-            roundSummary,
-            summary: summarizeToolGroup(tools, reasoningCount)
-        })
+        const next = split.peeled ? (split.trailingItems[0] ?? null) : (blocks[cursor] ?? null)
+        visibleBlocks.push(buildToolGroupBlock({
+            groupItems: split.groupItems,
+            groupTools,
+            peeled: split.peeled,
+            next,
+            atThreadEnd: cursor === blocks.length,
+            startsAtOldestVisibleBoundary: visibleBlocks.length === 0,
+            options,
+            previousGroups
+        }))
+        visibleBlocks.push(...split.trailingItems)
         index = cursor - 1
     }
 

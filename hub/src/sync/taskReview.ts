@@ -11,6 +11,7 @@ import {
     mergePull,
     parseGitRemote,
     resolveGitHostTarget,
+    type GetPullOptions,
     type GitHostFailure,
     type GitHostTarget,
     type MergePullMethod
@@ -221,7 +222,7 @@ export class TaskReviewService {
             return { outcome: 'no-pull-request', message: 'This task has no pull request yet' }
         }
 
-        const fresh = await this.readPull(stored.url, stored.number)
+        const fresh = await this.readPull(stored.url, stored.number, { cached: stored })
         if (fresh.outcome !== 'ok') return fresh
 
         return { outcome: 'ok', value: this.persist(task, namespace, fresh.value) }
@@ -269,10 +270,14 @@ export class TaskReviewService {
         return { outcome: 'ok', value: this.persist(task, namespace, fresh.value) }
     }
 
-    private async readPull(url: string, number: number): Promise<TaskReviewResult<TaskPullRequest>> {
+    private async readPull(
+        url: string,
+        number: number,
+        options?: GetPullOptions
+    ): Promise<TaskReviewResult<TaskPullRequest>> {
         const target = await this.targetForPull(url)
         if (target.outcome !== 'ok') return target
-        return await getPull(target.value, number)
+        return await getPull(target.value, number, options)
     }
 
     /** The unified diff of a PR the hub can read (dugong 2.0 automatic review). */
@@ -319,7 +324,7 @@ export class TaskReviewService {
         })
         if (merged.outcome !== 'ok') return merged
 
-        const refreshed = await getPull(target.value, stored.number)
+        const refreshed = await getPull(target.value, stored.number, { cached: stored })
         const nextPull: TaskPullRequest = refreshed.outcome === 'ok'
             ? {
                 ...refreshed.value,

@@ -237,6 +237,80 @@ describe('FilesPage tabs and default directory view', () => {
         })
     })
 
+    it('renders compact source/tests/generated diff breakdown on Changes tab and omits zero buckets', () => {
+        mocks.search = { tab: 'changes' }
+        mocks.gitStatus = {
+            branch: 'feat/breakdown',
+            totalStaged: 2,
+            totalUnstaged: 2,
+            stagedFiles: [
+                {
+                    fileName: 'app.ts',
+                    filePath: 'src',
+                    fullPath: 'src/app.ts',
+                    status: 'modified',
+                    isStaged: true,
+                    linesAdded: 20,
+                    linesRemoved: 3,
+                },
+                {
+                    fileName: 'bun.lock',
+                    filePath: '',
+                    fullPath: 'bun.lock',
+                    status: 'modified',
+                    isStaged: true,
+                    linesAdded: 500,
+                    linesRemoved: 0,
+                }
+            ],
+            unstagedFiles: [
+                {
+                    fileName: 'app.ts',
+                    filePath: 'src',
+                    fullPath: 'src/app.ts',
+                    status: 'modified',
+                    isStaged: false,
+                    linesAdded: 10,
+                    linesRemoved: 2,
+                },
+                {
+                    fileName: 'app.test.ts',
+                    filePath: 'src',
+                    fullPath: 'src/app.test.ts',
+                    status: 'modified',
+                    isStaged: false,
+                    linesAdded: 80,
+                    linesRemoved: 10,
+                }
+            ],
+        }
+
+        const view = renderFilesPage()
+        expect(screen.getByTestId('diff-breakdown')).toHaveTextContent('Source +30/-5 · Tests +80/-10 · Generated +500')
+
+        // Source-only changes omit Tests and Generated.
+        mocks.gitStatus = {
+            branch: 'feat/source-only',
+            totalStaged: 0,
+            totalUnstaged: 1,
+            stagedFiles: [],
+            unstagedFiles: [{
+                fileName: 'app.ts',
+                filePath: 'src',
+                fullPath: 'src/app.ts',
+                status: 'modified',
+                isStaged: false,
+                linesAdded: 12,
+                linesRemoved: 4,
+            }],
+        }
+        view.unmount()
+        renderFilesPage()
+        expect(screen.getByTestId('diff-breakdown')).toHaveTextContent('Source +12/-4')
+        expect(screen.getByTestId('diff-breakdown').textContent).not.toContain('Tests')
+        expect(screen.getByTestId('diff-breakdown').textContent).not.toContain('Generated')
+    })
+
     it('syncs active tab when route search.tab updates', () => {
         const queryClient = createQueryClient()
         const view = renderFilesPage(queryClient)

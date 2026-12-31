@@ -1,0 +1,327 @@
+{
+    "description": "When a settled turn ends on an unrecovered failed tool call inside a groupable run, earlier tools stay folded into the tool-group while the trailing failed tool-call remains standalone and visible.",
+    "expected": {
+        "blocks": [
+            {
+                "createdAt": 1755000000000,
+                "id": "msg-user-231",
+                "kind": "user-text",
+                "localId": null,
+                "text": "Run the test suite and check the build."
+            },
+            {
+                "createdAt": 1755000002000,
+                "id": "toolu_01FailGrpRead01",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_01FailGrpRead01",
+                    "input": {
+                        "file_path": "/repo/package.json"
+                    },
+                    "name": "Read",
+                    "result": "{\"name\":\"dugong\"}",
+                    "state": "completed"
+                }
+            },
+            {
+                "createdAt": 1755000003200,
+                "id": "toolu_01FailGrpGrep02",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_01FailGrpGrep02",
+                    "input": {
+                        "path": "/repo/web/src",
+                        "pattern": "buildVisibleChatBlocks"
+                    },
+                    "name": "Grep",
+                    "result": "web/src/chat/toolGroups.ts:371:export function buildVisibleChatBlocks(",
+                    "state": "completed"
+                }
+            },
+            {
+                "createdAt": 1755000004500,
+                "id": "toolu_01FailGrpBash03",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_01FailGrpBash03",
+                    "input": {
+                        "command": "bun run test"
+                    },
+                    "name": "Bash",
+                    "result": "FAIL web/src/chat/toolGroups.test.ts: assertion failed",
+                    "state": "error"
+                }
+            }
+        ],
+        "hasReadyEvent": false,
+        "latestUsage": null,
+        "visibleBlocks": [
+            {
+                "createdAt": 1755000000000,
+                "id": "msg-user-231",
+                "kind": "user-text",
+                "localId": null,
+                "text": "Run the test suite and check the build."
+            },
+            {
+                "createdAt": 1755000002000,
+                "firstToolId": "toolu_01FailGrpRead01",
+                "id": "tool-group:toolu_01FailGrpRead01",
+                "kind": "tool-group",
+                "lastToolId": "toolu_01FailGrpGrep02",
+                "tools": [
+                    {
+                        "createdAt": 1755000002000,
+                        "id": "toolu_01FailGrpRead01",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "toolu_01FailGrpRead01",
+                            "input": {
+                                "file_path": "/repo/package.json"
+                            },
+                            "name": "Read",
+                            "result": "{\"name\":\"dugong\"}",
+                            "state": "completed"
+                        }
+                    },
+                    {
+                        "createdAt": 1755000003200,
+                        "id": "toolu_01FailGrpGrep02",
+                        "kind": "tool-call",
+                        "localId": null,
+                        "tool": {
+                            "id": "toolu_01FailGrpGrep02",
+                            "input": {
+                                "path": "/repo/web/src",
+                                "pattern": "buildVisibleChatBlocks"
+                            },
+                            "name": "Grep",
+                            "result": "web/src/chat/toolGroups.ts:371:export function buildVisibleChatBlocks(",
+                            "state": "completed"
+                        }
+                    }
+                ]
+            },
+            {
+                "createdAt": 1755000004500,
+                "id": "toolu_01FailGrpBash03",
+                "kind": "tool-call",
+                "localId": null,
+                "tool": {
+                    "id": "toolu_01FailGrpBash03",
+                    "input": {
+                        "command": "bun run test"
+                    },
+                    "name": "Bash",
+                    "result": "FAIL web/src/chat/toolGroups.test.ts: assertion failed",
+                    "state": "error"
+                }
+            }
+        ]
+    },
+    "fixtureVersion": 1,
+    "input": {
+        "agentState": null,
+        "messages": [
+            {
+                "content": {
+                    "content": {
+                        "text": "Run the test suite and check the build.",
+                        "type": "text"
+                    },
+                    "role": "user"
+                },
+                "createdAt": 1755000000000,
+                "id": "msg-user-231",
+                "localId": null,
+                "seq": 1
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "id": "toolu_01FailGrpRead01",
+                                        "input": {
+                                            "file_path": "/repo/package.json"
+                                        },
+                                        "name": "Read",
+                                        "type": "tool_use"
+                                    }
+                                ],
+                                "model": "claude-opus-4-1-20250805",
+                                "role": "assistant"
+                            },
+                            "parentUuid": null,
+                            "type": "assistant",
+                            "uuid": "11a0a571-4d8f-4b92-9e3a-f0b4c6d2e232"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000002000,
+                "id": "msg-agent-232",
+                "localId": null,
+                "seq": 2
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "content": "{\"name\":\"dugong\"}",
+                                        "is_error": false,
+                                        "tool_use_id": "toolu_01FailGrpRead01",
+                                        "type": "tool_result"
+                                    }
+                                ],
+                                "role": "user"
+                            },
+                            "parentUuid": "11a0a571-4d8f-4b92-9e3a-f0b4c6d2e232",
+                            "type": "user",
+                            "uuid": "22b1b682-5e9a-4ca3-8f4b-a1c5d7e3f233"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000002500,
+                "id": "msg-agent-233",
+                "localId": null,
+                "seq": 3
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "id": "toolu_01FailGrpGrep02",
+                                        "input": {
+                                            "path": "/repo/web/src",
+                                            "pattern": "buildVisibleChatBlocks"
+                                        },
+                                        "name": "Grep",
+                                        "type": "tool_use"
+                                    }
+                                ],
+                                "model": "claude-opus-4-1-20250805",
+                                "role": "assistant"
+                            },
+                            "parentUuid": "22b1b682-5e9a-4ca3-8f4b-a1c5d7e3f233",
+                            "type": "assistant",
+                            "uuid": "33c2c793-6f0b-4db4-9a5c-b2d6e8f4a234"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000003200,
+                "id": "msg-agent-234",
+                "localId": null,
+                "seq": 4
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "content": "web/src/chat/toolGroups.ts:371:export function buildVisibleChatBlocks(",
+                                        "is_error": false,
+                                        "tool_use_id": "toolu_01FailGrpGrep02",
+                                        "type": "tool_result"
+                                    }
+                                ],
+                                "role": "user"
+                            },
+                            "parentUuid": "33c2c793-6f0b-4db4-9a5c-b2d6e8f4a234",
+                            "type": "user",
+                            "uuid": "44d3d804-7a1c-4ec5-8b6d-c3e7f9a5b235"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000003800,
+                "id": "msg-agent-235",
+                "localId": null,
+                "seq": 5
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "id": "toolu_01FailGrpBash03",
+                                        "input": {
+                                            "command": "bun run test"
+                                        },
+                                        "name": "Bash",
+                                        "type": "tool_use"
+                                    }
+                                ],
+                                "model": "claude-opus-4-1-20250805",
+                                "role": "assistant"
+                            },
+                            "parentUuid": "44d3d804-7a1c-4ec5-8b6d-c3e7f9a5b235",
+                            "type": "assistant",
+                            "uuid": "55e4e915-8b2d-4fd6-9c7e-d4f8a0b6c236"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000004500,
+                "id": "msg-agent-236",
+                "localId": null,
+                "seq": 6
+            },
+            {
+                "content": {
+                    "content": {
+                        "data": {
+                            "message": {
+                                "content": [
+                                    {
+                                        "content": "FAIL web/src/chat/toolGroups.test.ts: assertion failed",
+                                        "is_error": true,
+                                        "tool_use_id": "toolu_01FailGrpBash03",
+                                        "type": "tool_result"
+                                    }
+                                ],
+                                "role": "user"
+                            },
+                            "parentUuid": "55e4e915-8b2d-4fd6-9c7e-d4f8a0b6c236",
+                            "type": "user",
+                            "uuid": "66f5f026-9c3e-4ae7-8d8f-e5a9b1c7d237"
+                        },
+                        "type": "output"
+                    },
+                    "role": "agent"
+                },
+                "createdAt": 1755000005100,
+                "id": "msg-agent-237",
+                "localId": null,
+                "seq": 7
+            }
+        ],
+        "options": {
+            "hasMoreMessages": false
+        }
+    },
+    "name": "tool-group-trailing-failed-tool"
+}
