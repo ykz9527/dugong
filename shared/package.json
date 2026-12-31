@@ -26,7 +26,8 @@
         "./usage": "./src/usage.ts",
         "./settingsFileLock": "./src/settingsFileLock.ts",
         "./agentCliSpawnLease": "./src/agentCliSpawnLease.ts",
-        "./terminalScrollbackBuffer": "./src/terminalScrollbackBuffer.ts"
+        "./terminalScrollbackBuffer": "./src/terminalScrollbackBuffer.ts",
+        "./testing/operationCount": "./src/testing/operationCount.ts"
     },
     "sideEffects": false,
     "scripts": {

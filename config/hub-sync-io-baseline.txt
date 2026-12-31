@@ -1,0 +1,28 @@
+# Synchronous node:fs / node:child_process (*Sync) call counts in production hub/src/**.
+# Format: <count> <repo-relative-path> [# optional note]
+# This is a RATCHET: counts may only go DOWN, and unregistered files fail CI.
+# Tighten after removing calls: bun run check:ratchets --prune
+1 hub/src/bugReports/context.ts
+5 hub/src/config/databasePath.ts
+2 hub/src/config/generators.ts
+3 hub/src/config/mutedSignIns.ts
+2 hub/src/config/settings.ts
+4 hub/src/configuration.ts
+19 hub/src/cursor/acpVerifyProbe.ts
+27 hub/src/cursor/cursorLegacyMigrator.ts
+2 hub/src/cursor/fixtures/buildSyntheticLegacyStore.ts
+1 hub/src/deploy/config.ts
+27 hub/src/deploy/run.ts
+1 hub/src/fcm/fcmAuth.ts
+1 hub/src/fcm/fcmConfig.ts
+13 hub/src/gardener/guiRegression.ts
+11 hub/src/gardener/scanner.ts
+4 hub/src/gardener/testHygiene.ts
+1 hub/src/push-ios/iosPushConfig.ts
+6 hub/src/store/index.ts
+16 hub/src/sync/taskAutoReviewRules.ts
+8 hub/src/sync/workspaceRepoDiscovery.ts
+1 hub/src/tunnel/tunnelManager.ts
+21 hub/src/web/routes/codexDesktop.ts
+6 hub/src/web/routes/gardener.ts
+3 hub/src/web/server.ts

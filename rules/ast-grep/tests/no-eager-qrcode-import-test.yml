@@ -1,0 +1,29 @@
+id: no-eager-qrcode-import
+valid:
+  - |
+    import type QRCode from 'qrcode'
+    export async function renderQr(url: string) {
+      const mod = await import('qrcode')
+      return mod.toDataURL(url)
+    }
+  - |
+    import { type QRCodeToDataURLOptions } from 'qrcode'
+invalid:
+  - |
+    import QRCode from 'qrcode'
+  - |
+    import { toDataURL } from 'qrcode'
+  - |
+    import * as QRCode from 'qrcode'
+  - |
+    import QRCode, { type QRCodeToDataURLOptions } from 'qrcode'
+---
+id: no-eager-qrcode-import-tsx
+valid:
+  - |
+    import type { QRCodeToDataURLOptions } from 'qrcode'
+    export const Qr = () => <div />
+invalid:
+  - |
+    import QRCode from 'qrcode'
+    export const Qr = () => <div>{String(Boolean(QRCode))}</div>

@@ -1,0 +1,41 @@
+id: test-no-polling-loop
+valid:
+  - |
+    for (let i = 0; i < 3; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+  - |
+    await vi.waitFor(() => {
+      expect(ready).toBe(true)
+    })
+  - |
+    while (queue.length > 0) {
+      processNext(queue.shift())
+    }
+invalid:
+  - |
+    while (!ready) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  - |
+    while (Date.now() < deadline) {
+      if (done()) break
+      await new Promise((r) => setTimeout(r, intervalMs))
+    }
+  - |
+    for (let i = 0; i < 20; i += 1) {
+      if (done()) break
+      await sleep(25)
+    }
+---
+id: test-no-polling-loop-tsx
+valid:
+  - |
+    for (let i = 0; i < 2; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+invalid:
+  - |
+    while (!rendered) {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+    }

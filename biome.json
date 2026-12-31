@@ -12,6 +12,7 @@
             "web/src/**",
             "shared/src/**",
             "relay/src/**",
+            "scripts/quality/**",
             "scripts/verify/**",
             "!cli/src/runtime/embeddedAssets.bun.ts",
             "!**/embeddedAssets.generated.ts",
