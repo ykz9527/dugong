@@ -47,7 +47,7 @@ function assertWorkGraphEventAccess(
     if (!authUser || authUser.role === 'admin') {
         return null
     }
-    if (event.tags.includes(`user:${authUser.workspaceUserId}`)) {
+    if (authUser.workspaceUserId && event.tags.includes(`user:${authUser.workspaceUserId}`)) {
         return null
     }
     if (event.relatedSessionId) {
@@ -131,6 +131,8 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
         if (resolvedWorkspaceUserId instanceof Response) {
             return resolvedWorkspaceUserId
         }
+        const lockedMember = isLockedMember(c)
+        const lockedWorkspaceUserId = lockedMember ? (resolvedWorkspaceUserId?.trim() || null) : null
 
         const relatedSessionId = c.req.query('related_session_id')
         if (relatedSessionId) {
@@ -139,10 +141,12 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
             if (hasSessionInNamespace) {
                 const denied = assertSessionAccess(c, store, relatedSession as unknown as Session)
                 if (denied) return denied
+            } else if (lockedMember && !lockedWorkspaceUserId) {
+                return c.json({ error: 'Access denied' }, 403)
             }
             let events = store.workGraph.listByRelatedSession(namespace, relatedSessionId, { limit })
-            if (isLockedMember(c) && !hasSessionInNamespace && resolvedWorkspaceUserId) {
-                const ownerTag = `user:${resolvedWorkspaceUserId}`
+            if (lockedMember && !hasSessionInNamespace) {
+                const ownerTag = `user:${lockedWorkspaceUserId}`
                 events = events.filter((event) => event.tags.includes(ownerTag))
             }
             if (sinceTs !== undefined) {
@@ -159,9 +163,11 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
             })
         }
 
-        const lockedMember = isLockedMember(c)
+        if (lockedMember && !lockedWorkspaceUserId) {
+            return c.json({ error: 'Access denied' }, 403)
+        }
         const effectiveTag = lockedMember
-            ? `user:${resolvedWorkspaceUserId}`
+            ? `user:${lockedWorkspaceUserId}`
             : resolvedWorkspaceUserId
                 ? `user:${resolvedWorkspaceUserId}`
                 : undefined

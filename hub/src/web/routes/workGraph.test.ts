@@ -424,4 +424,42 @@ describe('work-graph Better Auth member isolation', () => {
         const adminScoped = await adminScopedRes.json() as { events: Array<{ id: string }> }
         expect(adminScoped.events.map((e) => e.id)).toEqual([memberEvent.event.id])
     })
+
+    it('fails closed (403) when a locked member without a workspaceUserId queries missing related_session_id or recent events', async () => {
+        const store = new Store(':memory:')
+        store.workGraph.insertEvent('default', {
+            source_kind: 'session',
+            source_ref: 'sess-unowned',
+            event_type: HUB_DOMAIN_EVENT.TASK_BLOCKED,
+            related_session_id: 'sess-unowned',
+            summary: 'Unowned session event',
+            tags: ['user:someone-else'],
+            principal: { kind: 'service', id: 'hub-event-router', on_behalf_of: '1' }
+        })
+
+        const app = new Hono<WebAppEnv>()
+        app.use('/api/*', async (c, next) => {
+            c.set('userId', 1)
+            c.set('namespace', 'default')
+            c.set('authUser', {
+                id: 'auth-unbound',
+                username: 'unbound',
+                name: 'Unbound Member',
+                role: 'member',
+                namespace: 'default',
+                workspaceUserId: '',
+                mustChangePassword: false,
+                pilot: false
+            })
+            c.set('authToken', 'fake')
+            await next()
+        })
+        app.route('/api', createWorkGraphRoutes(store))
+
+        const bySession = await app.request('/api/work-graph/events?related_session_id=sess-unowned')
+        expect(bySession.status).toBe(403)
+
+        const recent = await app.request('/api/work-graph/events')
+        expect(recent.status).toBe(403)
+    })
 })
