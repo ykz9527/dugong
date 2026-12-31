@@ -274,6 +274,12 @@ export type GardenerServiceDeps = {
     guiQaDir?: string | null
     guiQaEnv?: NodeJS.ProcessEnv
     notifyGuiRegressionFailure?: (notice: GuiRegressionFailureNotice) => Promise<void> | void
+    /** Optional hook when a scan completes with newly discovered findings (all checks). */
+    onReportCreated?: (notice: {
+        config: GardenerConfig
+        report: GardenerReport
+        newGuiRegressionCount: number
+    }) => void
     tickMs?: number
     now?: () => number
     log?: (message: string) => void
@@ -475,6 +481,23 @@ export class GardenerService {
                         autoSpawnedTaskId ??= spawned.task.id
                         report = spawned.report
                     }
+                }
+            }
+
+            if (runError === null && report.newFindings > 0 && this.deps.onReportCreated) {
+                const newGuiRegressionCount = report.findings.filter(
+                    (item) => item.check === 'gui_regression' && item.trend === 'new'
+                ).length
+                try {
+                    this.deps.onReportCreated({
+                        config: updatedConfig,
+                        report: hydrateGardenerReport(this.deps.store, namespace, report),
+                        newGuiRegressionCount
+                    })
+                } catch (error) {
+                    this.deps.log?.(
+                        `[gardener] onReportCreated hook failed: ${error instanceof Error ? error.message : String(error)}`
+                    )
                 }
             }
 

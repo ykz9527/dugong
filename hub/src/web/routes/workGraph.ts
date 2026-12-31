@@ -1,10 +1,12 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import {
     WORK_GRAPH_MAX_BODY_BYTES,
     WorkGraphEventCreateSchema,
     WorkGraphEventLinkCreateSchema,
-    principalMatchesAuthenticatedOwner
+    principalMatchesAuthenticatedOwner,
+    toHubDomainEventSummary,
+    type WorkGraphEvent
 } from '@hapi/protocol'
 import type { Store } from '../../store'
 import {
@@ -13,7 +15,13 @@ import {
     WorkGraphValidationError
 } from '../../store'
 import type { WebAppEnv } from '../middleware/auth'
-import { assertSessionAccess } from '../middleware/authz'
+import {
+    assertSessionAccess,
+    getAuthUser,
+    isLockedMember,
+    isSessionVisibleToUser,
+    resolveCallerWorkspaceUserId
+} from '../middleware/authz'
 import type { Session } from '../../sync/syncEngine'
 
 const workGraphBodyLimit = bodyLimit({
@@ -21,8 +29,42 @@ const workGraphBodyLimit = bodyLimit({
     onError: (c) => c.json({ error: 'Request body too large' }, 413)
 })
 
+function parseEventTypesQuery(rawValues: string[] | undefined): string[] | undefined {
+    if (!rawValues || rawValues.length === 0) return undefined
+    const types = rawValues
+        .flatMap((entry) => entry.split(','))
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0)
+    return types.length > 0 ? Array.from(new Set(types)) : undefined
+}
+
+function assertWorkGraphEventAccess(
+    c: Context<WebAppEnv>,
+    store: Store,
+    event: WorkGraphEvent
+): Response | null {
+    const authUser = getAuthUser(c)
+    if (!authUser || authUser.role === 'admin') {
+        return null
+    }
+    if (event.tags.includes(`user:${authUser.workspaceUserId}`)) {
+        return null
+    }
+    if (event.relatedSessionId) {
+        const session = store.sessions.getSession(event.relatedSessionId)
+        if (
+            session
+            && session.namespace === event.namespace
+            && isSessionVisibleToUser(session as unknown as Session, authUser, store)
+        ) {
+            return null
+        }
+    }
+    return c.json({ error: 'Access denied' }, 403)
+}
+
 /**
- * Minimal HTTP surface for the A2A work-graph ledger (P1 / #1374).
+ * HTTP surface for the dugong work-graph & domain event ledger.
  * Path is intentionally NOT `/api/events` — that route is the SSE stream.
  */
 export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
@@ -66,24 +108,76 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
 
     app.get('/work-graph/events', (c) => {
         const namespace = c.get('namespace')
-        const relatedSessionId = c.req.query('related_session_id')
-        if (!relatedSessionId) {
-            return c.json({ error: 'related_session_id query parameter is required' }, 400)
-        }
-        const relatedSession = store.sessions.getSession(relatedSessionId)
-        if (relatedSession && relatedSession.namespace === namespace) {
-            const denied = assertSessionAccess(c, store, relatedSession as unknown as Session)
-            if (denied) return denied
-        }
         const limitRaw = c.req.query('limit')
-        const limit = limitRaw ? Number(limitRaw) : undefined
+        const limit = limitRaw !== undefined && limitRaw !== '' ? Number(limitRaw) : undefined
         // Integer only — fractional LIMIT (e.g. 1.5) is a SQLite error → 500.
         if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
             return c.json({ error: 'Invalid limit' }, 400)
         }
-        const events = store.workGraph.listByRelatedSession(namespace, relatedSessionId, { limit })
+
+        const sinceTsRaw = c.req.query('sinceTs')
+        const sinceTs = sinceTsRaw !== undefined && sinceTsRaw !== '' ? Number(sinceTsRaw) : undefined
+        if (sinceTs !== undefined && (!Number.isInteger(sinceTs) || sinceTs < 0)) {
+            return c.json({ error: 'Invalid sinceTs' }, 400)
+        }
+
+        const eventTypes = parseEventTypesQuery([
+            ...(c.req.queries('types') ?? []),
+            ...(c.req.queries('event_type') ?? [])
+        ])
+
+        const requestedWorkspaceUser = c.req.query('workspaceUser') ?? c.req.query('workspaceUserId')
+        const resolvedWorkspaceUserId = resolveCallerWorkspaceUserId(c, requestedWorkspaceUser, { strict: true })
+        if (resolvedWorkspaceUserId instanceof Response) {
+            return resolvedWorkspaceUserId
+        }
+
+        const relatedSessionId = c.req.query('related_session_id')
+        if (relatedSessionId) {
+            const relatedSession = store.sessions.getSession(relatedSessionId)
+            const hasSessionInNamespace = Boolean(relatedSession && relatedSession.namespace === namespace)
+            if (hasSessionInNamespace) {
+                const denied = assertSessionAccess(c, store, relatedSession as unknown as Session)
+                if (denied) return denied
+            }
+            let events = store.workGraph.listByRelatedSession(namespace, relatedSessionId, { limit })
+            if (isLockedMember(c) && !hasSessionInNamespace && resolvedWorkspaceUserId) {
+                const ownerTag = `user:${resolvedWorkspaceUserId}`
+                events = events.filter((event) => event.tags.includes(ownerTag))
+            }
+            if (sinceTs !== undefined) {
+                events = events.filter((event) => event.ts >= sinceTs)
+            }
+            if (eventTypes) {
+                const typeSet = new Set(eventTypes)
+                events = events.filter((event) => typeSet.has(event.eventType))
+            }
+            c.header('Cache-Control', 'no-store')
+            return c.json({
+                events,
+                summaries: events.map(toHubDomainEventSummary)
+            })
+        }
+
+        const lockedMember = isLockedMember(c)
+        const effectiveTag = lockedMember
+            ? `user:${resolvedWorkspaceUserId}`
+            : resolvedWorkspaceUserId
+                ? `user:${resolvedWorkspaceUserId}`
+                : undefined
+
+        const events = store.workGraph.listRecentEvents(namespace, {
+            sinceTs,
+            eventTypes,
+            tag: effectiveTag,
+            limit,
+            excludeExpired: true
+        })
         c.header('Cache-Control', 'no-store')
-        return c.json({ events })
+        return c.json({
+            events,
+            summaries: events.map(toHubDomainEventSummary)
+        })
     })
 
     app.get('/work-graph/events/:eventId', (c) => {
@@ -93,6 +187,8 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
         if (!event) {
             return c.json({ error: 'Event not found' }, 404)
         }
+        const denied = assertWorkGraphEventAccess(c, store, event)
+        if (denied) return denied
         c.header('Cache-Control', 'no-store')
         return c.json({ event })
     })
@@ -123,6 +219,8 @@ export function createWorkGraphRoutes(store: Store): Hono<WebAppEnv> {
         if (!event) {
             return c.json({ error: 'Event not found' }, 404)
         }
+        const denied = assertWorkGraphEventAccess(c, store, event)
+        if (denied) return denied
         const links = store.workGraph.listLinksForEvent(namespace, eventId)
         c.header('Cache-Control', 'no-store')
         return c.json({ links })

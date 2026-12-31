@@ -116,6 +116,7 @@ import type {
     CreateTaskGoalRequest,
     TaskGoal,
     TaskGoalListResponse,
+    WorkGraphEventsResponse,
 } from '@hapi/protocol'
 import type {
     AddBugReportEventRequest,
@@ -2502,5 +2503,36 @@ export class ApiClient {
         return await this.request<{ ok: boolean }>(`/api/weixin/binding?${params.toString()}`, {
             method: 'DELETE'
         })
+    }
+
+    // --- Work-graph & unified domain event ledger (read-only) ----------
+
+    async getWorkGraphEvents(options?: {
+        sinceTs?: number
+        types?: readonly string[]
+        limit?: number
+        workspaceUserId?: string
+        relatedSessionId?: string
+    }): Promise<WorkGraphEventsResponse> {
+        const params = new URLSearchParams()
+        if (options?.sinceTs !== undefined) {
+            params.set('sinceTs', String(options.sinceTs))
+        }
+        if (options?.types && options.types.length > 0) {
+            params.set('types', options.types.join(','))
+        }
+        if (options?.limit !== undefined) {
+            params.set('limit', String(options.limit))
+        }
+        if (options?.workspaceUserId) {
+            params.set('workspaceUser', options.workspaceUserId)
+        }
+        if (options?.relatedSessionId) {
+            params.set('related_session_id', options.relatedSessionId)
+        }
+        const query = params.toString()
+        return await this.request<WorkGraphEventsResponse>(
+            query ? `/api/work-graph/events?${query}` : '/api/work-graph/events'
+        )
     }
 }

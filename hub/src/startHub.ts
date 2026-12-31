@@ -12,6 +12,7 @@ import { TaskReviewService } from './sync/taskReview'
 import { TaskPrSync } from './sync/taskPrSync'
 import { TaskTriggerService } from './sync/taskTriggerService'
 import { GardenerService } from './gardener/service'
+import { HubEventRouter } from './sync/hubEventRouter'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
 import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
@@ -36,7 +37,7 @@ import { getOrCreateVapidKeys } from './config/vapidKeys'
 import { PushService } from './push/pushService'
 import { PushNotificationChannel } from './push/pushNotificationChannel'
 import { BugReportForwarder, readBugCenterConfig } from './bugReports/forwarder'
-import { notifyBugReportUpdate, notifyFollowers, readBugAdmins, type BugReportUpdate } from './bugReports/notify'
+import { notifyBugReportUpdate, notifyFollowers, readBugAdmins, resolveBugAdminUsers, type BugReportUpdate } from './bugReports/notify'
 import { BugTriageService, createTriageBackend, pickHostMachine } from './bugReports/triage'
 import { BugFixService, readBugfixConfig } from './bugReports/fixer'
 import { readIdleTurn } from './bugReports/turnState'
@@ -180,6 +181,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let goalLead: GoalLead | null = null
     let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
+    let hubEventRouter: HubEventRouter | null = null
     let happyBot: HappyBot | null = null
     let weixinService: WeixinService | null = null
     let webServer: BunServer<WebSocketData> | null = null
@@ -291,8 +293,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
 
     syncEngine = new SyncEngine(store, socketServer.io, socketServer.rpcRegistry, sseManager)
-    // Accountable principal for A2A work-graph notify ingest (P3).
-    syncEngine.setHubOwnerUserId(await getOrCreateOwnerId())
+    // Accountable principal for A2A work-graph notify ingest (P3) and unified domain event router.
+    const hubOwnerUserId = await getOrCreateOwnerId()
+    syncEngine.setHubOwnerUserId(hubOwnerUserId)
+    hubEventRouter = new HubEventRouter({
+        store,
+        getOwnerUserId: () => hubOwnerUserId,
+        getSession: (sessionId) => syncEngine?.getSession(sessionId),
+        isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
+        dryRunMode
+    })
+    syncEngine.subscribe((event) => hubEventRouter?.handleSyncEvent(event))
     // A goal's lead keeps its tools when its session is reopened.
     syncEngine.setGoalLeadPolicy(({ existingSessionId }) => {
         if (!existingSessionId) return null
@@ -413,6 +424,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            hubEventRouter?.onTaskChanged(task)
             if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
@@ -488,6 +500,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     const broadcastTaskChanged = (task: StoredTask): void => {
         sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        hubEventRouter?.onTaskChanged(task)
         goalLead?.onTaskChanged(task)
         if (!dryRunMode) weixinService?.onTaskChanged(task)
     }
@@ -553,6 +566,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         notify: (sessionId, summary) => notificationHub?.notifyTaskSummary(sessionId, { summary, status: 'timed_out' }),
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            hubEventRouter?.onTaskChanged(task)
             if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
@@ -618,6 +632,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     const escalateFeedback = (task: StoredTask, message: string): void => {
         console.log(`[TaskPrSync] ${task.id}: ${message}`)
+        hubEventRouter?.onCiEscalated(task, message)
         if (task.currentSessionId) notificationHub?.notifyTaskSummary(task.currentSessionId, { summary: message, status: 'failed' })
     }
     // C1 + C2: cross-family one-shot runner review plus deterministic ast-grep rule checks on added lines.
@@ -652,6 +667,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const row = store.tasks.get(taskId)
             if (row) {
                 sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, row, (id) => taskAutoReview?.isReviewing(id) === true))
+                hubEventRouter?.onTaskChanged(row)
             }
         }
     })
@@ -685,6 +701,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         startTask: (taskId, namespace) => orchestrator.startTask(taskId, namespace, { origin: 'user' }),
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            hubEventRouter?.onTaskChanged(task)
             if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
@@ -704,7 +721,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            hubEventRouter?.onTaskChanged(task)
             if (!dryRunMode) weixinService?.onTaskChanged(task)
+        },
+        onReportCreated: (notice) => {
+            hubEventRouter?.onGardenerNewFindings(notice)
         },
         notifyGuiRegressionFailure: dryRunMode
             ? undefined
@@ -1017,6 +1038,17 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             broadcastBugReportsUpdated()
             goalLead?.onDeploysChanged()
         },
+        onStateChanged: (run) => {
+            const adminIds = resolveBugAdminUsers(
+                store.workspaceUsers,
+                readBugAdmins(),
+                dugongAuth.listActiveAdminUserIds()
+            ).map((user) => user.id)
+            hubEventRouter?.onDeployStateChanged(run, {
+                workdir: deploySetup.config.repo,
+                workspaceUserIds: adminIds
+            })
+        },
         retireTaskSession,
         onTaskChanged: broadcastTaskChanged,
         notifyAdmins: (payload) => notifyBugAdmins(store, pushService, readBugAdmins(), payload, dugongAuth.listActiveAdminUserIds()),
@@ -1094,12 +1126,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 data: { type: 'goal', url: `/sessions/goals/${goal.id}` }
             }).catch((error) => console.warn('[goals] push failed:', error))
         },
-        publishGoal: (goal) => sseManager?.broadcast({
-            type: 'goals-updated',
-            namespace: goal.namespace,
-            goalId: goal.id,
-            workspaceUserId: goal.workspaceUserId
-        }),
+        publishGoal: (goal) => {
+            sseManager?.broadcast({
+                type: 'goals-updated',
+                namespace: goal.namespace,
+                goalId: goal.id,
+                workspaceUserId: goal.workspaceUserId
+            })
+            hubEventRouter?.onGoalChanged(goal)
+        },
         publishTask: broadcastTaskChanged,
         wakeDebounceMs: readGoalWakeDebounceMs()
     })
@@ -1124,6 +1159,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getGoalLead: () => goalLead,
         getGardenerService: () => gardenerService,
         getWeixinService: () => weixinService,
+        getHubEventRouter: () => hubEventRouter,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
@@ -1162,6 +1198,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         bugFixer?.start()
         deployer?.start()
     }
+    hubEventRouter.start()
     const configuredBugAdmins = readBugAdmins()
     if (!bugCenter) {
         if (configuredBugAdmins) {
@@ -1255,6 +1292,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await tunnelManager?.stop()
             await happyBot?.stop()
             await weixinService?.stop()
+            hubEventRouter?.stop()
             notificationHub?.stop()
             bugForwarder?.stop()
             bugTriage?.stop()

@@ -362,6 +362,12 @@ export function createTasksRoutes(options: {
     getFixer?: () => BugFixService | null
     getDeployer?: () => DeployService | null
     publish?: (event: SyncEvent) => void
+    onHandoffRejected?: (input: {
+        task: StoredTask
+        reason: string
+        handoffId?: string | null
+        handoffVersion?: number | null
+    }) => void
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
     const {
@@ -375,7 +381,8 @@ export function createTasksRoutes(options: {
         isReviewing,
         getFixer,
         getDeployer,
-        publish
+        publish,
+        onHandoffRejected
     } = options
 
     const rejectingTaskIds = new Set<string>()
@@ -1230,6 +1237,16 @@ export function createTasksRoutes(options: {
                 current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
             }
             publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+            try {
+                onHandoffRejected?.({
+                    task: current,
+                    reason: parsed.data.reason,
+                    handoffId: handoff?.id ?? null,
+                    handoffVersion: handoff?.version ?? null
+                })
+            } catch (error) {
+                console.warn('[tasks] onHandoffRejected hook failed:', error)
+            }
             const task = toTask(current)
             return task
                 ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })

@@ -91,7 +91,8 @@ export { WorkGraphStore } from './workGraphStore'
 export {
     WorkGraphNotFoundError,
     WorkGraphPrincipalError,
-    WorkGraphValidationError
+    WorkGraphValidationError,
+    type ListRecentWorkGraphEventsOptions
 } from './workGraph'
 
 export type { StoredTaskCorrection } from './taskCorrectionStore'

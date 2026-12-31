@@ -24,6 +24,7 @@ import type { TaskWorktreeReaper } from '../sync/taskWorktreeReaper'
 import type { TaskScheduler } from '../sync/taskScheduler'
 import type { TaskTriggerService } from '../sync/taskTriggerService'
 import type { GardenerService } from '../gardener/service'
+import type { HubEventRouter } from '../sync/hubEventRouter'
 import { getSettingsFile, readSettingsOrThrow } from '../config/settings'
 import type { DugongAuth } from '../auth'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
@@ -323,6 +324,7 @@ export function createWebApp(options: {
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
+    getHubEventRouter?: () => HubEventRouter | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -395,6 +397,15 @@ export function createWebApp(options: {
     const publishAndNotify = (event: Parameters<SSEManager['broadcast']>[0]) => {
         options.getSseManager()?.broadcast(event)
         options.getWeixinService?.()?.handleSyncEvent(event)
+        if (event.type === 'task-updated') {
+            const router = options.getHubEventRouter?.()
+            if (router) {
+                const task = event.namespace
+                    ? options.store.tasks.getByNamespace(event.taskId, event.namespace)
+                    : options.store.tasks.get(event.taskId)
+                if (task) router.onTaskChanged(task)
+            }
+        }
     }
 
     app.route('/cli', createCliRoutes(options.getSyncEngine))
@@ -534,7 +545,8 @@ export function createWebApp(options: {
         isReviewing: options.isTaskAutoReviewing,
         getFixer: options.bugReports?.getFixer,
         getDeployer: options.bugReports?.getDeployer,
-        publish: publishAndNotify
+        publish: publishAndNotify,
+        onHandoffRejected: (notice) => options.getHubEventRouter?.()?.onHandoffRejected(notice)
     }))
     app.route('/api', createTaskGoalRoutes({
         store: options.store,
@@ -758,6 +770,7 @@ export async function startWebServer(options: {
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
+    getHubEventRouter?: () => HubEventRouter | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -788,6 +801,7 @@ export async function startWebServer(options: {
         getGoalLead: options.getGoalLead,
         getGardenerService: options.getGardenerService,
         getWeixinService: options.getWeixinService,
+        getHubEventRouter: options.getHubEventRouter,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,

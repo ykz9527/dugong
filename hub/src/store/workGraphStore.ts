@@ -6,14 +6,19 @@ import type {
     WorkGraphEventLinkCreate
 } from '@hapi/protocol'
 import {
+    countRecentWorkGraphEventsByDedupePrefix,
     getWorkGraphEventByNamespace,
+    hasRecentWorkGraphDedupeKey,
     insertWorkGraphEvent,
     insertWorkGraphEventLink,
+    listRecentWorkGraphEvents,
     listWorkGraphEventLinksForEvent,
     listWorkGraphEventsByRelatedSession,
+    listWorkGraphEventsByTagSince,
     listWorkGraphWorkAdsByRelatedSession,
     reassignWorkGraphNotifySession,
-    type InsertWorkGraphEventResult
+    type InsertWorkGraphEventResult,
+    type ListRecentWorkGraphEventsOptions
 } from './workGraph'
 
 export class WorkGraphStore {
@@ -45,6 +50,35 @@ export class WorkGraphStore {
 
     listWorkAdsByRelatedSession(namespace: string, relatedSessionId: string): WorkGraphEvent[] {
         return listWorkGraphWorkAdsByRelatedSession(this.db, namespace, relatedSessionId)
+    }
+
+    listRecentEvents(
+        namespace: string,
+        options?: ListRecentWorkGraphEventsOptions
+    ): WorkGraphEvent[] {
+        return listRecentWorkGraphEvents(this.db, namespace, options)
+    }
+
+    hasRecentDedupeKey(namespace: string, dedupeKey: string, sinceTs: number): boolean {
+        return hasRecentWorkGraphDedupeKey(this.db, namespace, dedupeKey, sinceTs)
+    }
+
+    countRecentByDedupePrefix(
+        namespace: string,
+        dedupePrefix: string,
+        sinceTs: number,
+        options?: { tag?: string; excludeExpired?: boolean; now?: number }
+    ): number {
+        return countRecentWorkGraphEventsByDedupePrefix(this.db, namespace, dedupePrefix, sinceTs, options)
+    }
+
+    listByTagSince(
+        namespace: string,
+        tag: string,
+        sinceTs: number,
+        options?: Omit<ListRecentWorkGraphEventsOptions, 'tag' | 'sinceTs'>
+    ): WorkGraphEvent[] {
+        return listWorkGraphEventsByTagSince(this.db, namespace, tag, sinceTs, options)
     }
 
     reassignNotifySession(namespace: string, oldSessionId: string, newSessionId: string): number {

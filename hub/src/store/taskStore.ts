@@ -39,7 +39,8 @@ import {
     type StartTaskRunInput,
     type StartTaskRunResult,
     type TaskPatch,
-    listRunningTaskRuns
+    listRunningTaskRuns,
+    listRunningTasks
 } from './tasks'
 
 export class TaskStore {
@@ -157,6 +158,11 @@ export class TaskStore {
      *  sweep, which decides liveness outside SQL. */
     listRunningRuns(): Array<{ runId: string; sessionId: string | null }> {
         return listRunningTaskRuns(this.db)
+    }
+
+    /** Every unarchived task currently in `running` column across all namespaces. */
+    listRunningTasks(): StoredTask[] {
+        return listRunningTasks(this.db)
     }
 
     /** See `isSessionOnBoard`. */

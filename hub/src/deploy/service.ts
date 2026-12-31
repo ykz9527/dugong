@@ -69,6 +69,8 @@ export type DeployServiceDeps = {
     onReportUpdated: (report: StoredBugReport, update: BugReportUpdate) => void
     /** Optional hook when any deploy run is created or changes state (drives SSE refresh). */
     onChanged?: () => void
+    /** Optional hook when a deploy run enters ready / done / failed / rolled_back. */
+    onStateChanged?: (run: StoredDeployRun) => void
     /** Optional hook to stop any lingering agent session when a deployed fix card is archived. */
     retireTaskSession?: (task: StoredTask) => Promise<void> | void
     /** Optional hook when a deployed fix card is settled so SSE clients refresh immediately. */
@@ -547,6 +549,8 @@ export class DeployService {
                 if (!(await this.isRunAlreadyLive(run))) continue
                 if (store.deployRuns.transition(run.id, ['ready', 'failed', 'rolled_back'], 'done', null, this.now())) {
                     store.deployRuns.markNotified(run.id, 'done')
+                    const reconciled = store.deployRuns.get(run.id)
+                    if (reconciled) this.emitStateChanged(reconciled)
                     if (run.artifact) {
                         await this.deps.cleanup(run).catch((error) => console.warn('[deploy] Cleanup failed:', error))
                     }
@@ -713,6 +717,8 @@ export class DeployService {
         if (existing.status === 'ready' && await this.isRunAlreadyLive(existing)) {
             if (store.deployRuns.transition(runId, ['ready'], 'done', null, this.now())) {
                 store.deployRuns.markNotified(runId, 'done')
+                const settled = store.deployRuns.get(runId)
+                if (settled) this.emitStateChanged(settled)
                 for (const report of this.reportsOf(existing)) {
                     if (report.status === 'awaiting_deploy') this.move(report, 'deployed', '当前在线版本已包含此修复')
                 }
@@ -950,6 +956,14 @@ export class DeployService {
         return updated
     }
 
+    private emitStateChanged(run: StoredDeployRun): void {
+        try {
+            this.deps.onStateChanged?.(run)
+        } catch (error) {
+            console.warn('[deploy] onStateChanged hook failed:', error)
+        }
+    }
+
     private async act(run: StoredDeployRun): Promise<void> {
         const label = pullsLabel(run)
         const push = (title: string, body: string) => this.deps.notifyAdmins({
@@ -961,6 +975,7 @@ export class DeployService {
 
         switch (run.status) {
             case 'ready':
+                this.emitStateChanged(run)
                 console.log(`[deploy] Run ${run.id} passed every check${run.error ? ` (warning: ${firstLine(run.error)})` : ''}`)
                 if (run.notifiedStatus === 'deploying') {
                     await push(`没部署 ${label}`, `${firstLine(run.error)}。可以再点部署。`)
@@ -971,10 +986,12 @@ export class DeployService {
                 }
                 return
             case 'failed':
+                this.emitStateChanged(run)
                 console.warn(`[deploy] Run ${run.id} failed: ${firstLine(run.error)}`)
                 await push(`${label} 需要人工部署`, firstLine(run.error))
                 return
             case 'done': {
+                this.emitStateChanged(run)
                 console.log(`[deploy] Run ${run.id} is live`)
                 const note = DEPLOYED_NOTES[run.scope ?? 'web']
                 for (const report of this.reportsOf(run)) {
@@ -984,6 +1001,7 @@ export class DeployService {
                 return
             }
             case 'rolled_back': {
+                this.emitStateChanged(run)
                 console.warn(`[deploy] Run ${run.id} rolled back: ${firstLine(run.error)}`)
                 for (const report of this.reportsOf(run)) {
                     if (report.status !== 'awaiting_deploy' || !report.fix) continue
