@@ -150,4 +150,58 @@ describe('task_create confirmation preview and grant settings UI', () => {
         fireEvent.click(screen.getByRole('button', { name: zhCN['assistant.grants.revoke'] }))
         expect(revokeGrant).toHaveBeenCalledWith('grant-1')
     })
+
+    it('never offers "allow and remember" for task_pr_merge and renders GoalCreateView confirmation preview', () => {
+        localStorage.setItem('hapi-lang', 'zh-CN')
+        expect(zhCN['assistant.tool.task_pr_merge']).toBe('合并 PR')
+        expect(en['assistant.tool.task_pr_merge']).toBe('Merge pull request')
+
+        const api = {
+            approvePermission: vi.fn(async () => {}),
+            denyPermission: vi.fn(async () => {})
+        } as unknown as ApiClient
+
+        const { unmount } = render(
+            <I18nProvider>
+                <PermissionFooter
+                    api={api}
+                    sessionId="s-assistant"
+                    metadata={{ path: '/workspace/demo', host: 'h', flavor: 'claude', role: 'assistant' }}
+                    tool={makeBlock('mcp__dugong__task_pr_merge', { taskId: 't-1', method: 'squash' }).tool}
+                    disabled={false}
+                    onDone={() => {}}
+                />
+            </I18nProvider>
+        )
+        expect(screen.queryByRole('button', { name: zhCN['tool.allowAndRemember'] })).toBeNull()
+        unmount()
+
+        const goalInput = {
+            workdir: '/workspace/demo',
+            title: '重构支付链路',
+            text: '拆分订单与结算模块并补齐单测',
+            isolation: 'worktree',
+            grantLevel: 2
+        }
+        const GoalView = getToolViewComponent('mcp__dugong__goal_create', goalInput)
+        if (!GoalView) throw new Error('Expected GoalCreateView for goal_create')
+        render(
+            <I18nProvider>
+                <GoalView
+                    block={makeBlock(
+                        'mcp__dugong__goal_create',
+                        goalInput,
+                        [{ type: 'text', text: JSON.stringify({ id: 'goal-7', goalPath: '/sessions/goals/goal-7' }) }]
+                    )}
+                    metadata={null}
+                    surface="inline"
+                />
+            </I18nProvider>
+        )
+        expect(screen.getByText('worktree · L2')).toBeTruthy()
+        expect(screen.getByText('/workspace/demo')).toBeTruthy()
+        expect(screen.getByText('重构支付链路')).toBeTruthy()
+        expect(screen.getByText('拆分订单与结算模块并补齐单测')).toBeTruthy()
+        expect(screen.getByRole('link', { name: '打开目标' }).getAttribute('href')).toBe('/sessions/goals/goal-7')
+    })
 })

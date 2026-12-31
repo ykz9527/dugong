@@ -2,12 +2,20 @@ import axios from 'axios'
 import { z } from 'zod'
 import {
     AssistantMemoryScopeSchema,
+    AssistantToolGoalCreateSchema,
     AssistantToolMemoryRefSchema,
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
     AssistantToolProposeActionSchema,
     AssistantToolQuestionAddSchema,
     AssistantToolTaskCreateSchema,
+    AssistantToolTaskHandoffAcceptSchema,
+    AssistantToolTaskHandoffAgentSchema,
+    AssistantToolTaskHandoffRejectSchema,
+    AssistantToolTaskPrMergeSchema,
+    AssistantToolTaskPrOpenSchema,
+    AssistantToolTaskScheduleListSchema,
+    AssistantToolTaskScheduleSetSchema,
     MoveTaskRequestSchema,
     TaskColumnSchema,
     isAssistantGrantableTool
@@ -36,8 +44,16 @@ export const ASSISTANT_TOOL_NAMES = [
     'task_move',
     'task_start',
     'task_cancel',
+    'task_schedule_list',
+    'task_schedule_set',
+    'task_handoff_accept',
+    'task_handoff_reject',
+    'task_pr_open',
+    'task_pr_merge',
+    'task_handoff_agent',
     'goal_list',
     'goal_get',
+    'goal_create',
     'peer_respond',
     'question_add',
     'question_list',
@@ -100,20 +116,103 @@ export type AssistantToolRegistrar = {
 
 const taskIdSchema = z.object({ taskId: z.string().min(1) })
 
+type RegisterAssistantTool = <S extends ToolSchema>(
+    name: string,
+    title: string,
+    description: string,
+    inputSchema: S,
+    run: (args: z.output<S>) => Promise<unknown>
+) => void
+
+type HubGet = (path: string, params?: Record<string, string | undefined>) => Promise<unknown>
+type HubPost = (path: string, body?: Record<string, unknown>, timeout?: number) => Promise<unknown>
+
+function registerAssistantControlTools(register: RegisterAssistantTool, get: HubGet, post: HubPost): void {
+    register(
+        'task_schedule_list',
+        'List task schedules',
+        'List cron schedules for the person\'s tasks (or one task when taskId is supplied). Read-only.',
+        AssistantToolTaskScheduleListSchema,
+        async (args) => await get('/schedules', { taskId: args.taskId })
+    )
+
+    register(
+        'task_schedule_set',
+        'Configure task schedule',
+        'Create, update, pause/resume (enabled), or remove (remove=true) a cron schedule on one of the person\'s worktree tasks. Asks the person first unless they granted it.',
+        AssistantToolTaskScheduleSetSchema,
+        async (args) => {
+            const { taskId, ...rest } = args
+            return await post(`/tasks/${encodeURIComponent(taskId)}/schedule`, rest)
+        }
+    )
+
+    register(
+        'task_handoff_accept',
+        'Accept task delivery',
+        'Accept a task\'s latest delivery/handoff (moves an ordinary task to done when no open PR awaits merge; keeps conversation cards in review). Asks the person first unless they granted it.',
+        AssistantToolTaskHandoffAcceptSchema,
+        async (args) => await post(`/tasks/${encodeURIComponent(args.taskId)}/handoff/accept`)
+    )
+
+    register(
+        'task_handoff_reject',
+        'Send back task delivery',
+        'Reject a task\'s latest delivery/handoff with concrete feedback (reason is required), send it back to the task\'s session to resume work, and notify the hub feedback pipeline. Asks the person first unless they granted it.',
+        AssistantToolTaskHandoffRejectSchema,
+        async (args) => await post(`/tasks/${encodeURIComponent(args.taskId)}/handoff/reject`, { reason: args.reason })
+    )
+
+    register(
+        'task_pr_open',
+        'Open pull request',
+        'Push a worktree task\'s branch and open a pull request on the forge (owner namespace only). Asks the person first unless they granted it.',
+        AssistantToolTaskPrOpenSchema,
+        async (args) => {
+            const { taskId, ...rest } = args
+            return await post(`/tasks/${encodeURIComponent(taskId)}/pr/open`, rest, 150_000)
+        }
+    )
+
+    register(
+        'task_pr_merge',
+        'Merge pull request',
+        'Merge a task\'s open pull request on the forge (default squash, owner namespace only). Always asks the person to confirm every single time — never permanently grantable.',
+        AssistantToolTaskPrMergeSchema,
+        async (args) => {
+            const { taskId, ...rest } = args
+            return await post(`/tasks/${encodeURIComponent(taskId)}/pr/merge`, rest, 90_000)
+        }
+    )
+
+    register(
+        'task_handoff_agent',
+        'Hand off task to another agent',
+        'Export a task session\'s context summary and hand it over to a fresh agent/model session in the same workspace (defaulting to an available heterogeneous engine), safely stopping the stalled source session without deleting any worktree. Asks the person first unless they granted it.',
+        AssistantToolTaskHandoffAgentSchema,
+        async (args) => {
+            const { taskId, ...rest } = args
+            return await post(`/tasks/${encodeURIComponent(taskId)}/handoff-agent`, rest, 120_000)
+        }
+    )
+
+    register(
+        'goal_create',
+        'Create goal',
+        'Start a new goal with its own lead conversation inside one of the person\'s bound workspace directories. Asks the person first unless they granted it.',
+        AssistantToolGoalCreateSchema,
+        async (args) => await post('/goals', args, 90_000)
+    )
+}
+
 export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: string): void {
-    const get = async (path: string, params: Record<string, string | undefined> = {}) =>
+    const get: HubGet = async (path, params = {}) =>
         (await axios.get(toolsUrl(path), { headers: hubHeaders(), params: { sessionId, ...params }, timeout: 15_000 })).data
-    const post = async (path: string, body: Record<string, unknown> = {}) =>
-        (await axios.post(toolsUrl(path), { sessionId, ...body }, { headers: hubHeaders(), timeout: 60_000 })).data
+    const post: HubPost = async (path, body = {}, timeout = 60_000) =>
+        (await axios.post(toolsUrl(path), { sessionId, ...body }, { headers: hubHeaders(), timeout })).data
 
     /** The MCP server has already validated `args`; parsing again types them. */
-    const register = <S extends ToolSchema>(
-        name: string,
-        title: string,
-        description: string,
-        inputSchema: S,
-        run: (args: z.output<S>) => Promise<unknown>
-    ) => {
+    const register: RegisterAssistantTool = (name, title, description, inputSchema, run) => {
         mcp.registerTool(name, { title, description, inputSchema }, async (args) => {
             logger.debug(`[assistantTools] ${name}`, args)
             try {
@@ -210,12 +309,14 @@ export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: s
         async (args) => await post(`/tasks/${encodeURIComponent(args.taskId)}/cancel`)
     )
 
+    registerAssistantControlTools(register, get, post)
+
     const goalIdSchema = z.object({ goalId: z.string().min(1) })
 
     register(
         'goal_list',
         'List goals',
-        'The person\'s goals. Each goal has its own lead conversation that agrees the goal with them, opens cards and drives them to merged and deployed. Read-only for you: the person starts a goal with + → 目标 and talks to its lead.',
+        'The person\'s goals. Each goal has its own lead conversation that agrees the goal with them, opens cards and drives them to merged and deployed.',
         z.object({}),
         async () => await get('/goals')
     )

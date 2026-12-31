@@ -1,10 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it } from 'bun:test'
-import { encodeTaskError, formatTaskErrorText, type Machine } from '@hapi/protocol'
+import { encodeTaskError, formatTaskErrorText, type Machine, type TaskPullRequest } from '@hapi/protocol'
 import { Hono } from 'hono'
 import { createConfiguration } from '../../configuration'
-import { Store } from '../../store'
+import { createPilot, type Pilot } from '../../pilot'
+import { Store, type StoredTask } from '../../store'
+import type { GoalLead } from '../../sync/goalLead'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { StartTaskResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
+import type { TaskReviewService } from '../../sync/taskReview'
+import { TaskScheduler } from '../../sync/taskScheduler'
 import type { CliEnv } from './cli'
 import { createCliAssistantRoutes } from './cliAssistant'
 
@@ -449,5 +453,612 @@ describe('task_create assistant tool route', () => {
         expect(res.status).toBe(400)
         expect(await res.json()).toMatchObject({ code: 'no_online_machine' })
         expect(store.tasks.list('default')).toHaveLength(0)
+    })
+})
+
+describe('full-site personal assistant control tool routes', () => {
+    function buildFullRoutes(opts?: {
+        namespace?: string
+        disabledUserIds?: Set<string>
+        goalLead?: GoalLead | null
+        taskReview?: TaskReviewService | null
+        orchestrator?: TaskOrchestrator | null
+        handoffResult?: Awaited<ReturnType<SyncEngine['handoffSession']>>
+        onHandoffSessionCall?: (sessionId: string, ns: string, input: Record<string, unknown>) => void
+    }) {
+        const ns = opts?.namespace ?? 'default'
+        const localStore = new Store(':memory:')
+        const localSessions = new Map<string, Session>()
+        const localMachines = new Map<string, Machine>()
+        const localEvents: SyncEvent[] = []
+        const sentMessages: Array<{ sessionId: string; payload: Record<string, unknown> }> = []
+        const rejectedNotices: Array<{ task: StoredTask; reason: string; handoffId?: string | null; handoffVersion?: number | null }> = []
+
+        const alice = localStore.workspaceUsers.create({ namespace: ns, name: 'Alice', paths: ['/workspace/alice'] })
+        const bob = localStore.workspaceUsers.create({ namespace: ns, name: 'Bob', paths: ['/workspace/bob'] })
+
+        const aliceAssistant = {
+            id: 'asst-alice',
+            namespace: ns,
+            active: true,
+            metadata: { path: '/dugong/assistant/alice', host: 'box-1', role: 'assistant', workspaceUserId: alice.id }
+        } as unknown as Session
+        localSessions.set(aliceAssistant.id, aliceAssistant)
+        localStore.assistant.setSessionId(alice.id, ns, aliceAssistant.id)
+
+        const pilot: Pilot = createPilot(
+            localStore.workspaceUsers,
+            [],
+            (userId) => !(opts?.disabledUserIds?.has(userId) ?? false)
+        )
+
+        const scheduler = new TaskScheduler({
+            store: localStore,
+            startTask: async () => ({ outcome: 'task-not-found' }),
+            getSession: () => null,
+            isMachineOnline: (id) => localMachines.get(id)?.active === true,
+            retireSession: async () => 'none'
+        })
+
+        const engine = {
+            getSession: (id: string) => localSessions.get(id),
+            getSessionByNamespace: (id: string, targetNs: string) => {
+                const s = localSessions.get(id)
+                return s && s.namespace === targetNs ? s : undefined
+            },
+            getMachine: (id: string) => localMachines.get(id),
+            getOnlineMachinesByNamespace: (targetNs: string) =>
+                [...localMachines.values()].filter((m) => m.namespace === targetNs && m.active),
+            sendMessage: async (sessionId: string, payload: Record<string, unknown>) => {
+                sentMessages.push({ sessionId, payload })
+            },
+            handoffSession: async (
+                sessionId: string,
+                targetNs: string,
+                input: Record<string, unknown>,
+                handoffOpts?: { onSessionReady?: (info: { sessionId: string; title: string; permissionMode?: string }) => void }
+            ) => {
+                opts?.onHandoffSessionCall?.(sessionId, targetNs, input)
+                const res = opts?.handoffResult ?? {
+                    type: 'success' as const,
+                    sessionId: 'sess-takeover-1',
+                    title: 'Takeover title',
+                    includedMessages: 5,
+                    totalMessages: 5,
+                    truncated: false
+                }
+                if (res.type === 'success') {
+                    handoffOpts?.onSessionReady?.({
+                        sessionId: res.sessionId,
+                        title: res.title,
+                        permissionMode: 'auto'
+                    })
+                }
+                return res
+            }
+        } as unknown as SyncEngine
+
+        const localApp = new Hono<CliEnv>()
+        localApp.route('/cli', createCliAssistantRoutes({
+            store: localStore,
+            getSyncEngine: () => engine,
+            getTaskOrchestrator: () => opts?.orchestrator ?? null,
+            getTaskScheduler: () => scheduler,
+            getTaskReview: () => opts?.taskReview ?? null,
+            publish: (event) => localEvents.push(event),
+            onHandoffRejected: (notice) => rejectedNotices.push(notice),
+            pilot,
+            getGoalLead: () => opts?.goalLead ?? null
+        }))
+
+        const nsHeaders = {
+            authorization: `Bearer ${ns === 'default' ? 'cli-secret' : `cli-secret:${ns}`}`,
+            'content-type': 'application/json'
+        }
+
+        const reqPost = (path: string, body: Record<string, unknown>) =>
+            localApp.request(`/cli/assistant/tools${path}`, {
+                method: 'POST',
+                headers: nsHeaders,
+                body: JSON.stringify({ sessionId: aliceAssistant.id, ...body })
+            })
+        const reqGet = (path: string) =>
+            localApp.request(
+                `/cli/assistant/tools${path}${path.includes('?') ? '&' : '?'}sessionId=${aliceAssistant.id}`,
+                { headers: nsHeaders }
+            )
+
+        const registerMachine = (id: string, active = true, extra?: Partial<Machine>) => {
+            const m = {
+                id,
+                namespace: ns,
+                active,
+                activeAt: Date.now(),
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+                seq: 1,
+                metadata: { host: 'box-1', platform: 'linux' },
+                metadataVersion: 1,
+                runnerState: null,
+                runnerStateVersion: 1,
+                ...extra
+            } as unknown as Machine
+            localMachines.set(id, m)
+            return m
+        }
+
+        return {
+            store: localStore,
+            alice,
+            bob,
+            sessions: localSessions,
+            machines: localMachines,
+            events: localEvents,
+            sentMessages,
+            rejectedNotices,
+            reqPost,
+            reqGet,
+            registerMachine
+        }
+    }
+
+    it('goal_create validates workdir whitelist, calls GoalLead.create + setGrant, and rejects disabled/unauthorized callers', async () => {
+        const createCalls: Array<Record<string, unknown>> = []
+        const grantCalls: Array<{ goalId: string; level: number }> = []
+        const mockLead = {
+            create: async (ns: string, user: { id: string }, body: Record<string, unknown>) => {
+                createCalls.push({ ns, userId: user.id, ...body })
+                return {
+                    ok: true as const,
+                    value: {
+                        id: 'goal-1',
+                        namespace: ns,
+                        workspaceUserId: user.id,
+                        title: (body.title as string) ?? 'Derived goal',
+                        status: 'aligning' as const,
+                        leadTaskId: 'lead-task-1',
+                        workdir: body.workdir as string,
+                        isolation: (body.isolation as 'simple' | 'worktree') ?? 'worktree',
+                        grantLevel: 2 as const
+                    }
+                }
+            },
+            setGrant: (goal: { id: string }, level: 1 | 2 | 3) => {
+                grantCalls.push({ goalId: goal.id, level })
+                return { ok: true as const, value: { ...goal, grantLevel: level } }
+            }
+        } as unknown as GoalLead
+
+        const h = buildFullRoutes({ goalLead: mockLead })
+        h.registerMachine('m-goal-1')
+
+        // Forbidden workdir outside Alice's whitelist.
+        expect((await h.reqPost('/goals', { workdir: '/workspace/bob/repo', text: 'Hijack' })).status).toBe(403)
+        expect((await h.reqPost('/goals', { workdir: '../alice', text: 'Relative' })).status).toBe(400)
+        expect(createCalls).toHaveLength(0)
+
+        // Happy path.
+        const res = await h.reqPost('/goals', {
+            workdir: '/workspace/alice/repo',
+            text: 'Ship dugong 2.1 release',
+            title: '2.1 发布目标',
+            isolation: 'worktree',
+            flavor: 'agy',
+            model: 'gemini-pro',
+            grantLevel: 1
+        })
+        expect(res.status).toBe(201)
+        const body = await res.json() as Record<string, unknown>
+        expect(body).toMatchObject({
+            id: 'goal-1',
+            title: '2.1 发布目标',
+            status: 'aligning',
+            leadTaskId: 'lead-task-1',
+            grantLevel: 1,
+            goalPath: '/sessions/goals/goal-1'
+        })
+        expect(createCalls).toHaveLength(1)
+        expect(createCalls[0]).toMatchObject({
+            workdir: '/workspace/alice/repo',
+            machineId: 'm-goal-1',
+            isolation: 'worktree',
+            spawn: { flavor: 'agy', model: 'gemini-pro' }
+        })
+        expect(grantCalls).toEqual([{ goalId: 'goal-1', level: 1 }])
+    })
+
+    it('task_schedule_list and task_schedule_set isolate per user and support create, pause, resume, prompt update, and remove', async () => {
+        const h = buildFullRoutes()
+        h.registerMachine('m-sched-1')
+
+        const aliceTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Nightly audit',
+            prompt: 'Run nightly checks',
+            workdir: '/workspace/alice/repo',
+            machineId: 'm-sched-1',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude', permissionMode: 'bypassPermissions' }
+        })
+        const bobTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Bob nightly',
+            prompt: 'Bob checks',
+            workdir: '/workspace/bob/repo',
+            machineId: 'm-sched-1',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude', permissionMode: 'bypassPermissions' }
+        })
+        // Seed Bob's schedule directly to confirm list isolation.
+        h.store.taskSchedules.upsert({
+            taskId: bobTask.id,
+            namespace: 'default',
+            cron: '0 9 * * *',
+            tz: 'Asia/Shanghai',
+            catchup: true,
+            overlap: 'skip',
+            sessionMode: 'fresh',
+            maxRunMs: 3600_000,
+            nextRunAt: Date.now() + 60_000
+        })
+
+        // Cross-user task schedule set/list refused.
+        expect((await h.reqPost(`/tasks/${bobTask.id}/schedule`, { cron: '0 10 * * *', tz: 'UTC' })).status).toBe(404)
+        expect((await h.reqGet(`/schedules?taskId=${bobTask.id}`)).status).toBe(404)
+
+        // Create schedule + update prompt on Alice's task.
+        const created = await h.reqPost(`/tasks/${aliceTask.id}/schedule`, {
+            cron: '0 9 * * 1-5',
+            tz: 'Asia/Shanghai',
+            overlap: 'queue_one',
+            catchup: false,
+            prompt: 'Run weekday checks'
+        })
+        expect(created.status).toBe(200)
+        expect(await created.json()).toMatchObject({
+            outcome: 'created',
+            promptUpdated: true,
+            schedule: { taskId: aliceTask.id, cron: '0 9 * * 1-5', tz: 'Asia/Shanghai', overlap: 'queue_one', catchup: false, enabled: true }
+        })
+        expect(h.store.tasks.get(aliceTask.id)?.prompt).toBe('Run weekday checks')
+
+        // List returns only Alice's schedule, never Bob's.
+        const listed = await h.reqGet('/schedules')
+        expect(listed.status).toBe(200)
+        const listBody = await listed.json() as { schedules: Array<{ taskId: string; taskTitle: string }> }
+        expect(listBody.schedules).toHaveLength(1)
+        expect(listBody.schedules[0]).toMatchObject({ taskId: aliceTask.id, taskTitle: 'Nightly audit' })
+
+        // Pause -> enabled: false, then resume -> enabled: true.
+        const paused = await h.reqPost(`/tasks/${aliceTask.id}/schedule`, { enabled: false })
+        expect(paused.status).toBe(200)
+        expect(await paused.json()).toMatchObject({ schedule: { enabled: false } })
+
+        const resumed = await h.reqPost(`/tasks/${aliceTask.id}/schedule`, { enabled: true })
+        expect(resumed.status).toBe(200)
+        expect(await resumed.json()).toMatchObject({ schedule: { enabled: true } })
+
+        // Invalid cron rejected with 400.
+        const invalidCron = await h.reqPost(`/tasks/${aliceTask.id}/schedule`, { cron: '* * * * *', tz: 'UTC' })
+        expect(invalidCron.status).toBe(400)
+
+        // Remove schedule.
+        const removed = await h.reqPost(`/tasks/${aliceTask.id}/schedule`, { remove: true })
+        expect(removed.status).toBe(200)
+        expect(await removed.json()).toMatchObject({ outcome: 'removed', deleted: true, schedule: null })
+        expect(h.store.taskSchedules.get(aliceTask.id, 'default')).toBeNull()
+    })
+
+    it('task_handoff_accept advances ordinary tasks to done, keeps conversation cards in review, and task_handoff_reject resumes + notifies hubEventRouter', async () => {
+        const continueCalls: Array<{ taskId: string; prompt?: string }> = []
+        const mockOrch = {
+            continueTask: async (taskId: string, _ns: string, opts?: { prompt?: string }) => {
+                continueCalls.push({ taskId, prompt: opts?.prompt })
+                return { outcome: 'started' as const, sessionId: 'sess-resumed-1' }
+            }
+        } as unknown as TaskOrchestrator
+
+        const h = buildFullRoutes({ orchestrator: mockOrch })
+
+        const ordinaryTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Implement feature',
+            prompt: 'build it',
+            workdir: '/workspace/alice/repo',
+            isolation: 'worktree',
+            column: 'review',
+            spawn: { flavor: 'claude' }
+        })
+        const h1 = h.store.taskHandoffs.create({
+            taskId: ordinaryTask.id,
+            changes: ['Implemented feature'],
+            checks: [{ text: 'Tests pass', status: 'pass' }],
+            evidence: []
+        })
+
+        const convoTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Ongoing discussion',
+            prompt: 'chat',
+            workdir: '/workspace/alice/repo',
+            isolation: 'simple',
+            column: 'review',
+            spawn: { flavor: 'claude', kind: 'conversation' }
+        })
+        const h2 = h.store.taskHandoffs.create({
+            taskId: convoTask.id,
+            changes: ['Answered question'],
+            checks: [],
+            evidence: []
+        })
+
+        const rejectTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Needs rework',
+            prompt: 'fix bug',
+            workdir: '/workspace/alice/repo',
+            isolation: 'worktree',
+            column: 'review',
+            spawn: { flavor: 'claude' }
+        })
+        const h3 = h.store.taskHandoffs.create({
+            taskId: rejectTask.id,
+            changes: ['First attempt'],
+            checks: [],
+            evidence: []
+        })
+
+        const bobTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Bob task',
+            prompt: 'p',
+            workdir: '/workspace/bob/repo',
+            isolation: 'simple',
+            column: 'review',
+            spawn: { flavor: 'claude' }
+        })
+
+        // Cross-user accept/reject refused.
+        expect((await h.reqPost(`/tasks/${bobTask.id}/handoff/accept`, {})).status).toBe(404)
+        expect((await h.reqPost(`/tasks/${bobTask.id}/handoff/reject`, { reason: 'no' })).status).toBe(404)
+
+        // Ordinary task accept -> done + handoff accepted + task-updated broadcast.
+        const accOrd = await h.reqPost(`/tasks/${ordinaryTask.id}/handoff/accept`, {})
+        expect(accOrd.status).toBe(200)
+        expect(await accOrd.json()).toMatchObject({
+            outcome: 'accepted',
+            task: { id: ordinaryTask.id, column: 'done' },
+            handoff: { id: h1.id, decision: 'accepted' }
+        })
+        expect(h.store.tasks.get(ordinaryTask.id)?.column).toBe('done')
+        // Duplicate accept -> 409.
+        expect((await h.reqPost(`/tasks/${ordinaryTask.id}/handoff/accept`, {})).status).toBe(409)
+
+        // Conversation card accept -> stays in review.
+        const accConvo = await h.reqPost(`/tasks/${convoTask.id}/handoff/accept`, {})
+        expect(accConvo.status).toBe(200)
+        expect(await accConvo.json()).toMatchObject({
+            outcome: 'accepted',
+            task: { id: convoTask.id, column: 'review' },
+            handoff: { id: h2.id, decision: 'accepted' }
+        })
+
+        // Reject requires non-empty reason.
+        expect((await h.reqPost(`/tasks/${rejectTask.id}/handoff/reject`, { reason: '   ' })).status).toBe(400)
+
+        // Reject marks handoff rejected, resumes via continueTask, moves to running, and fires onHandoffRejected.
+        const rej = await h.reqPost(`/tasks/${rejectTask.id}/handoff/reject`, { reason: '缺少边界单测，请补齐' })
+        expect(rej.status).toBe(200)
+        expect(await rej.json()).toMatchObject({
+            outcome: 'rejected',
+            task: { id: rejectTask.id, column: 'running' },
+            handoff: { id: h3.id, decision: 'rejected', decisionNote: '缺少边界单测，请补齐' }
+        })
+        expect(continueCalls).toHaveLength(1)
+        expect(continueCalls[0].taskId).toBe(rejectTask.id)
+        expect(continueCalls[0].prompt).toContain('缺少边界单测，请补齐')
+        expect(h.rejectedNotices).toHaveLength(1)
+        expect(h.rejectedNotices[0]).toMatchObject({
+            reason: '缺少边界单测，请补齐',
+            handoffId: h3.id,
+            handoffVersion: 1
+        })
+    })
+
+    it('task_pr_open and task_pr_merge enforce ownership and isGitHostOwner namespace boundary', async () => {
+        const openCalls: Array<{ taskId: string; ns: string; opts?: Record<string, unknown> }> = []
+        const mergeCalls: Array<{ taskId: string; ns: string; opts?: Record<string, unknown> }> = []
+        const samplePull: TaskPullRequest = {
+            url: 'https://github.com/example/repo/pull/42',
+            number: 42,
+            state: 'open',
+            title: 'Add feature',
+            headBranch: 'feat/demo',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: Date.now()
+        }
+        const mockReview = {
+            openPullRequest: async (taskId: string, ns: string, opts?: Record<string, unknown>) => {
+                openCalls.push({ taskId, ns, opts })
+                return { outcome: 'ok' as const, value: samplePull }
+            },
+            mergePullRequest: async (taskId: string, ns: string, opts?: Record<string, unknown>) => {
+                mergeCalls.push({ taskId, ns, opts })
+                return { outcome: 'ok' as const, value: { ...samplePull, state: 'merged' as const } }
+            }
+        } as unknown as TaskReviewService
+
+        // Owner namespace ('default'): succeeds on own task, rejects Bob's task.
+        const owner = buildFullRoutes({ namespace: 'default', taskReview: mockReview })
+        const aliceTask = owner.store.tasks.create({
+            namespace: 'default',
+            title: 'PR card',
+            prompt: 'p',
+            workdir: '/workspace/alice/repo',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude' }
+        })
+        const bobTask = owner.store.tasks.create({
+            namespace: 'default',
+            title: 'Bob PR card',
+            prompt: 'p',
+            workdir: '/workspace/bob/repo',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude' }
+        })
+
+        expect((await owner.reqPost(`/tasks/${bobTask.id}/pr/open`, {})).status).toBe(404)
+        expect((await owner.reqPost(`/tasks/${bobTask.id}/pr/merge`, {})).status).toBe(404)
+
+        const opened = await owner.reqPost(`/tasks/${aliceTask.id}/pr/open`, {
+            title: 'feat: custom title',
+            baseBranch: 'main',
+            draft: true
+        })
+        expect(opened.status).toBe(201)
+        expect(openCalls).toEqual([{
+            taskId: aliceTask.id,
+            ns: 'default',
+            opts: { title: 'feat: custom title', baseBranch: 'main', draft: true }
+        }])
+
+        const merged = await owner.reqPost(`/tasks/${aliceTask.id}/pr/merge`, {})
+        expect(merged.status).toBe(200)
+        expect(mergeCalls).toEqual([{ taskId: aliceTask.id, ns: 'default', opts: { method: 'squash' } }])
+
+        // Non-owner namespace ('team-b'): strictly rejected with 403 git_host_owner_only, never calls TaskReviewService!
+        const nonOwner = buildFullRoutes({ namespace: 'team-b', taskReview: mockReview })
+        const teamTask = nonOwner.store.tasks.create({
+            namespace: 'team-b',
+            title: 'Team PR card',
+            prompt: 'p',
+            workdir: '/workspace/alice/repo',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude' }
+        })
+        const deniedOpen = await nonOwner.reqPost(`/tasks/${teamTask.id}/pr/open`, {})
+        expect(deniedOpen.status).toBe(403)
+        expect(await deniedOpen.json()).toMatchObject({ code: 'git_host_owner_only' })
+
+        const deniedMerge = await nonOwner.reqPost(`/tasks/${teamTask.id}/pr/merge`, { method: 'squash' })
+        expect(deniedMerge.status).toBe(403)
+        expect(await deniedMerge.json()).toMatchObject({ code: 'git_host_owner_only' })
+        expect(openCalls).toHaveLength(1)
+        expect(mergeCalls).toHaveLength(1)
+    })
+
+    it('task_handoff_agent picks a heterogeneous flavor, cancels/retires the stuck session without deleting worktrees, and refuses offline machines early', async () => {
+        const canceled: string[] = []
+        const retired: string[] = []
+        const adopted: Array<{ sessionId: string; title?: string }> = []
+        const handoffCalls: Array<{ sessionId: string; ns: string; input: Record<string, unknown> }> = []
+
+        const mockOrch = {
+            cancelTask: async (taskId: string) => {
+                canceled.push(taskId)
+                return { outcome: 'canceled' as const }
+            },
+            retireSession: async (task: StoredTask) => {
+                retired.push(task.id)
+                return 'stopped' as const
+            },
+            adoptSession: (sessionId: string, opts: { title?: string }) => {
+                adopted.push({ sessionId, title: opts.title })
+                return { outcome: 'adopted' as const, task: { id: 'task-takeover-1' } }
+            }
+        } as unknown as TaskOrchestrator
+
+        const h = buildFullRoutes({
+            orchestrator: mockOrch,
+            onHandoffSessionCall: (sessionId, ns, input) => handoffCalls.push({ sessionId, ns, input })
+        })
+
+        const stuckTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Stuck refactor',
+            prompt: 'refactor',
+            workdir: '/workspace/alice/repo',
+            machineId: 'm-ho-1',
+            isolation: 'worktree',
+            spawn: { flavor: 'claude' }
+        })
+        h.store.sessions.getOrCreateSession('sess-stuck-1', { path: '/workspace/alice/repo', host: 'box-1', machineId: 'm-ho-1', flavor: 'claude' }, {}, 'default', undefined, undefined, undefined, 'sess-stuck-1')
+        h.store.tasks.startRun({ taskId: stuckTask.id, namespace: 'default', origin: 'user', sessionId: 'sess-stuck-1' })
+        h.sessions.set('sess-stuck-1', {
+            id: 'sess-stuck-1',
+            namespace: 'default',
+            active: true,
+            metadata: { path: '/workspace/alice/repo', host: 'box-1', machineId: 'm-ho-1', flavor: 'claude' }
+        } as unknown as Session)
+
+        // 1) Offline machine -> fails early with 503 BEFORE cancelling or retiring the source task!
+        h.registerMachine('m-ho-1', false)
+        const offlineRes = await h.reqPost(`/tasks/${stuckTask.id}/handoff-agent`, { note: 'Take over' })
+        expect(offlineRes.status).toBe(503)
+        expect(canceled).toHaveLength(0)
+        expect(handoffCalls).toHaveLength(0)
+
+        // 2) Machine online advertising agy + claude -> auto-picks heterogeneous 'agy' (avoiding current 'claude').
+        h.registerMachine('m-ho-1', true, {
+            runnerState: {
+                status: 'running',
+                capabilities: {
+                    agentConfigs: [
+                        { flavor: 'claude', fields: [] },
+                        { flavor: 'agy', fields: [] }
+                    ]
+                }
+            }
+        })
+        const res = await h.reqPost(`/tasks/${stuckTask.id}/handoff-agent`, {
+            targetModel: 'gemini-pro',
+            note: 'Quota hit on claude, continue tests'
+        })
+        expect(res.status).toBe(201)
+        expect(await res.json()).toMatchObject({
+            outcome: 'handed_off',
+            sourceTaskId: stuckTask.id,
+            sourceSessionId: 'sess-stuck-1',
+            targetFlavor: 'agy',
+            targetModel: 'gemini-pro',
+            sessionId: 'sess-takeover-1',
+            taskId: 'task-takeover-1',
+            sessionPath: '/sessions/sess-takeover-1'
+        })
+        expect(canceled).toEqual([stuckTask.id])
+        expect(retired).toEqual([stuckTask.id])
+        expect(adopted).toEqual([{ sessionId: 'sess-takeover-1', title: 'Takeover title' }])
+        expect(handoffCalls).toHaveLength(1)
+        expect(handoffCalls[0].input).toMatchObject({
+            agent: 'agy',
+            model: 'gemini-pro',
+            instruction: 'Quota hit on claude, continue tests',
+            includeToolSummary: true,
+            includeScratchlist: true
+        })
+
+        // 3) Task without session -> 409 no_session; Bob's task -> 404.
+        const noSessTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Backlog only',
+            prompt: 'p',
+            workdir: '/workspace/alice/repo',
+            isolation: 'simple',
+            spawn: { flavor: 'claude' }
+        })
+        expect((await h.reqPost(`/tasks/${noSessTask.id}/handoff-agent`, {})).status).toBe(409)
+
+        const bobTask = h.store.tasks.create({
+            namespace: 'default',
+            title: 'Bob task',
+            prompt: 'p',
+            workdir: '/workspace/bob/repo',
+            isolation: 'simple',
+            spawn: { flavor: 'claude' }
+        })
+        expect((await h.reqPost(`/tasks/${bobTask.id}/handoff-agent`, {})).status).toBe(404)
     })
 })

@@ -1,32 +1,47 @@
 import {
+    AssistantToolGoalCreateSchema,
     AssistantToolMemoryRefSchema,
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
     AssistantToolProposeActionSchema,
     AssistantToolQuestionAddSchema,
     AssistantToolTaskCreateSchema,
+    AssistantToolTaskHandoffAcceptSchema,
+    AssistantToolTaskHandoffAgentSchema,
+    AssistantToolTaskHandoffRejectSchema,
+    AssistantToolTaskPrMergeSchema,
+    AssistantToolTaskPrOpenSchema,
+    AssistantToolTaskScheduleSetSchema,
     CreatableAgentFlavorSchema,
     MoveTaskRequestSchema,
+    TaskSpawnConfigSchema,
     assistantRepoKey,
     formatTaskErrorText,
     getDefaultPermissionModeForFlavor,
     getPermissionModesForFlavor,
+    getTaskKind,
     isAssistantMemoryInContext,
+    isGoalLeadFlavor,
+    isObject,
     isOwnedByWorkspaceUser,
     isPermissionModeAllowedForFlavor,
     normalizeWorkspacePath,
     toAssistantToolId,
     type AssistantMemoryScope,
     type CreatableAgentFlavor,
+    type Machine,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
+import { isGitHostOwner } from '../../gitHost'
 import {
     AssistantMemoryNameTakenError,
+    toPublicSchedule,
     type Store,
     type StoredAssistantMemory,
     type StoredTask,
+    type StoredTaskSchedule,
     type StoredWorkspaceUser
 } from '../../store'
 import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
@@ -37,8 +52,11 @@ import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskQueueService } from '../../sync/taskQueue'
 import type { Pilot } from '../../pilot'
 import type { GoalLead } from '../../sync/goalLead'
+import { selectMachineForHub } from '../../sync/machineSelection'
 import type { ProactiveAssistantService } from '../../sync/proactiveAssistant'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
+import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from '../../sync/taskReview'
+import type { TaskScheduler } from '../../sync/taskScheduler'
 import { cliAuth, type CliEnv } from './cli'
 
 /**
@@ -65,14 +83,702 @@ const MEMORY_LIST_LIMIT = 200
 const TASK_LIST_LIMIT = 100
 const RUN_LIMIT = 10
 
+const HETEROGENEOUS_FLAVOR_ORDER: readonly CreatableAgentFlavor[] = ['claude', 'codex', 'agy']
+
+function pickHeterogeneousFlavor(
+    currentFlavor: string | null | undefined,
+    machine: Machine | null | undefined
+): CreatableAgentFlavor {
+    const candidates = HETEROGENEOUS_FLAVOR_ORDER.filter((flavor) => flavor !== currentFlavor)
+    const advertised = machine?.runnerState?.capabilities?.agentConfigs
+        ?.map((cfg) => cfg.flavor)
+        .filter((flavor): flavor is CreatableAgentFlavor => CreatableAgentFlavorSchema.safeParse(flavor).success)
+    if (advertised && advertised.length > 0) {
+        const advertisedSet = new Set(advertised)
+        const matched = candidates.find((flavor) => advertisedSet.has(flavor))
+        if (matched) return matched
+        const otherAdvertised = advertised.find((flavor) => flavor !== currentFlavor)
+        if (otherAdvertised) return otherAdvertised
+    }
+    return candidates[0] ?? 'claude'
+}
+
+function reviewFailureResponse(c: Context<CliEnv>, failure: TaskReviewFailure): Response {
+    switch (failure.outcome) {
+        case 'task-not-found':
+            return c.json({ error: 'Task not found' }, 404)
+        case 'no-branch':
+            return c.json({ error: failure.message, code: 'task_no_branch' }, 400)
+        case 'no-session':
+            return c.json({ error: failure.message, code: 'session_offline' }, 409)
+        case 'push-failed':
+            return c.json({ error: failure.message, code: 'push_failed' }, 502)
+        case 'no-pull-request':
+            return c.json({ error: failure.message, code: 'no_pull_request' }, 404)
+        case 'no-token':
+            return c.json({ error: `No access token configured for ${failure.host}`, code: 'git_host_no_token', host: failure.host }, 400)
+        case 'unsupported-host':
+            return c.json({ error: `${failure.host} is not supported yet; only GitHub and GitHub Enterprise are`, code: 'git_host_unsupported', host: failure.host }, 400)
+        case 'unauthorized':
+            return c.json({ error: failure.message, code: 'git_host_unauthorized' }, 403)
+        case 'not-found':
+            return c.json({ error: failure.message, code: 'git_host_not_found' }, 404)
+        case 'already-exists':
+            return c.json({ error: failure.message, code: 'pull_request_exists', url: failure.url }, 409)
+        case 'owner-only':
+            return c.json({
+                error: 'Pull requests use the hub owner\'s git host tokens and are only available to the owner',
+                code: 'git_host_owner_only'
+            }, 403)
+        case 'rate-limited':
+            return c.json({ error: failure.message, code: 'git_host_rate_limited', retryAt: failure.retryAt }, 429)
+        case 'rejected':
+        case 'network-error':
+            return c.json({ error: failure.message, code: 'git_host_error' }, 502)
+    }
+}
+
+type CliAssistantRouteContext = {
+    store: Store
+    getSyncEngine: () => SyncEngine | null
+    getTaskOrchestrator: () => TaskOrchestrator | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
+    getTaskScheduler?: () => TaskScheduler | null
+    getTaskReview?: () => TaskReviewService | null
+    isReviewing?: (taskId: string) => boolean
+    publish: (event: SyncEvent) => void
+    onHandoffRejected?: (input: {
+        task: StoredTask
+        reason: string
+        handoffId?: string | null
+        handoffVersion?: number | null
+    }) => void
+    getGoalLead?: () => GoalLead | null
+    resolveCaller: (c: Context<CliEnv>, sessionId: string | undefined) => AssistantCaller | Response
+    requireGoalCaller: (c: Context<CliEnv>, sessionId: string | undefined) => AssistantCaller | Response
+    ownsTask: (user: StoredWorkspaceUser, task: StoredTask) => boolean
+    requireOwnTask: (c: Context<CliEnv>, caller: AssistantCaller, taskId: string) => StoredTask | Response
+    resolveDefaultFlavor: (caller: AssistantCaller) => CreatableAgentFlavor
+}
+
+function resolveAllowedWorkdir(
+    c: Context<CliEnv>,
+    user: StoredWorkspaceUser,
+    requestedWorkdir: string | undefined
+): string | Response {
+    const allowedRoots = Array.from(new Set(
+        user.paths
+            .map((root) => normalizeWorkspacePath(root))
+            .filter((root) => root.startsWith('/'))
+    ))
+
+    if (requestedWorkdir === undefined) {
+        if (allowedRoots.length === 1) return allowedRoots[0]
+        if (allowedRoots.length === 0) {
+            return c.json({ error: 'No workspace directory is configured for this person' }, 400)
+        }
+        return c.json({
+            error: 'Multiple workspace directories are configured; specify workdir explicitly',
+            allowedPaths: allowedRoots
+        }, 400)
+    }
+
+    const normalized = normalizeWorkspacePath(requestedWorkdir)
+    if (!normalized || !normalized.startsWith('/')) {
+        return c.json({ error: 'workdir must be an absolute path' }, 400)
+    }
+    if (!isOwnedByWorkspaceUser([normalized], allowedRoots)) {
+        return c.json({ error: 'Directory is outside this person\'s assigned workspace paths' }, 403)
+    }
+    return normalized
+}
+
+type ScheduleSetInput = z.infer<typeof AssistantToolTaskScheduleSetSchema>
+
+function applyScheduleUpsert(
+    c: Context<CliEnv>,
+    scheduler: TaskScheduler,
+    task: StoredTask,
+    existing: StoredTaskSchedule | null,
+    data: ScheduleSetInput
+): StoredTaskSchedule | Response {
+    const cron = data.cron ?? existing?.cron
+    if (!cron) return c.json({ error: 'cron is required when creating a schedule' }, 400)
+
+    const upserted = scheduler.upsertSchedule(task.id, task.namespace, {
+        cron,
+        tz: data.tz ?? existing?.tz ?? 'Asia/Shanghai',
+        catchup: data.catchup ?? existing?.catchup,
+        overlap: data.overlap ?? existing?.overlap,
+        sessionMode: data.sessionMode ?? existing?.sessionMode,
+        maxRunMs: existing?.maxRunMs
+    })
+    if (upserted.outcome === 'task-not-found') return c.json({ error: 'Task not found' }, 404)
+    if (upserted.outcome === 'invalid') {
+        return c.json({ error: upserted.message ?? upserted.code, code: `schedule_${upserted.code}` }, 400)
+    }
+
+    let schedule = upserted.schedule
+    if (data.enabled === false) {
+        schedule = scheduler.pauseSchedule(task.id, task.namespace) ?? schedule
+    } else if (data.enabled === true && !schedule.enabled) {
+        const resumed = scheduler.resumeSchedule(task.id, task.namespace)
+        if (resumed.outcome === 'invalid') {
+            return c.json({ error: resumed.message ?? resumed.code, code: `schedule_${resumed.code}` }, 400)
+        }
+        if (resumed.outcome === 'ok') schedule = resumed.schedule
+    }
+    return schedule
+}
+
+function applyScheduleToggle(
+    c: Context<CliEnv>,
+    scheduler: TaskScheduler,
+    task: StoredTask,
+    existing: StoredTaskSchedule,
+    enabled: boolean | undefined
+): StoredTaskSchedule | Response {
+    if (enabled === false) {
+        const paused = scheduler.pauseSchedule(task.id, task.namespace)
+        return paused ?? c.json({ error: 'Schedule not found' }, 404)
+    }
+    if (enabled === true) {
+        const resumed = scheduler.resumeSchedule(task.id, task.namespace)
+        if (resumed.outcome === 'task-not-found') return c.json({ error: 'Schedule not found' }, 404)
+        if (resumed.outcome === 'invalid') {
+            return c.json({ error: resumed.message ?? resumed.code, code: `schedule_${resumed.code}` }, 400)
+        }
+        return resumed.schedule
+    }
+    return existing
+}
+
+function registerAssistantScheduleRoutes(app: Hono<CliEnv>, ctx: CliAssistantRouteContext): void {
+    app.get('/assistant/tools/schedules', (c) => {
+        const caller = ctx.resolveCaller(c, c.req.query('sessionId'))
+        if (caller instanceof Response) return caller
+        const taskId = c.req.query('taskId')?.trim()
+        if (taskId) {
+            const task = ctx.requireOwnTask(c, caller, taskId)
+            if (task instanceof Response) return task
+            const schedule = ctx.store.taskSchedules.get(task.id, caller.session.namespace)
+            return c.json({
+                schedules: schedule
+                    ? [{ ...toPublicSchedule(schedule), taskTitle: task.title, workdir: task.workdir }]
+                    : []
+            })
+        }
+        const schedules = ctx.store.taskSchedules.list(caller.session.namespace)
+            .flatMap((schedule) => {
+                const task = ctx.store.tasks.getByNamespace(schedule.taskId, caller.session.namespace)
+                if (!task || !ctx.ownsTask(caller.user, task)) return []
+                return [{ ...toPublicSchedule(schedule), taskTitle: task.title, workdir: task.workdir }]
+            })
+        return c.json({ schedules })
+    })
+
+    app.post('/assistant/tools/tasks/:id/schedule', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+
+        const workdirCheck = resolveAllowedWorkdir(c, caller.user, task.workdir)
+        if (workdirCheck instanceof Response) return workdirCheck
+
+        const parsed = AssistantToolTaskScheduleSetSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const scheduler = ctx.getTaskScheduler?.() ?? null
+        if (!scheduler) return c.json({ error: 'Not ready' }, 503)
+
+        const namespace = caller.session.namespace
+        if (parsed.data.remove === true) {
+            const deleted = scheduler.deleteSchedule(task.id, namespace)
+            return c.json({ outcome: deleted ? 'removed' : 'not_found', deleted, schedule: null })
+        }
+
+        const existing = ctx.store.taskSchedules.get(task.id, namespace)
+        const needsUpsert = !existing
+            || parsed.data.cron !== undefined
+            || parsed.data.tz !== undefined
+            || parsed.data.overlap !== undefined
+            || parsed.data.catchup !== undefined
+            || parsed.data.sessionMode !== undefined
+
+        const schedule = needsUpsert
+            ? applyScheduleUpsert(c, scheduler, task, existing, parsed.data)
+            : applyScheduleToggle(c, scheduler, task, existing, parsed.data.enabled)
+        if (schedule instanceof Response) return schedule
+
+        if (parsed.data.prompt !== undefined) {
+            const updatedTask = ctx.store.tasks.update(task.id, namespace, { prompt: parsed.data.prompt })
+            if (updatedTask) {
+                ctx.publish(buildHydratedTaskUpdatedEvent(ctx.store, updatedTask, ctx.isReviewing))
+            }
+        }
+
+        return c.json({
+            outcome: existing ? 'updated' : 'created',
+            schedule: toPublicSchedule(schedule),
+            ...(parsed.data.prompt !== undefined ? { promptUpdated: true } : {})
+        })
+    })
+}
+
+function validateTaskHandoffAction(c: Context<CliEnv>, store: Store, task: StoredTask) {
+    const leadGoal = store.taskGoals.getByLeadTask(task.id)
+    if (leadGoal) {
+        return c.json({
+            error: 'Goal lead conversation cannot use ordinary task handoff actions; finish or manage the goal instead.',
+            code: 'goal_lead_task',
+            goalId: leadGoal.id
+        }, 409)
+    }
+
+    const hasOpenPull = readStoredPull(task)?.state === 'open'
+    const latest = store.taskHandoffs.latest(task.id)
+    if (latest && latest.decision !== null && !(latest.decision === 'merged' && hasOpenPull)) {
+        const error = latest.decision === 'superseded'
+            ? `Handoff v${latest.version} has been superseded by newer conversation`
+            : `Handoff v${latest.version} has already been ${latest.decision}`
+        return c.json({ error, code: 'handoff_already_decided', decision: latest.decision, version: latest.version }, 409)
+    }
+    return { latest, hasOpenPull }
+}
+
+async function deliverHandoffRejection(
+    c: Context<CliEnv>,
+    ctx: CliAssistantRouteContext,
+    task: StoredTask,
+    namespace: string,
+    message: string
+): Promise<Response | null> {
+    const engine = ctx.getSyncEngine()
+    const orchestrator = ctx.getTaskOrchestrator()
+    const live = task.currentSessionId ? engine?.getSessionByNamespace(task.currentSessionId, namespace) : undefined
+    if (live?.active && engine) {
+        try {
+            await engine.sendMessage(live.id, { text: message, sentFrom: 'webapp', handoffAction: 'reject' })
+            return null
+        } catch (error) {
+            return c.json({
+                error: `Failed to deliver rejection to session: ${error instanceof Error ? error.message : String(error)}`
+            }, 502)
+        }
+    }
+    if (!orchestrator) return c.json({ error: 'Not ready' }, 503)
+    const resumed = await orchestrator.continueTask(task.id, namespace, {
+        origin: 'followup',
+        prompt: message,
+        preservePendingHandoff: true
+    })
+    if (resumed.outcome !== 'started') {
+        return c.json({
+            error: 'message' in resumed ? resumed.message : `Could not resume task (${resumed.outcome})`,
+            code: resumed.outcome
+        }, 409)
+    }
+    return null
+}
+
+function registerAssistantHandoffRoutes(app: Hono<CliEnv>, ctx: CliAssistantRouteContext): void {
+    const rejectingTaskIds = new Set<string>()
+
+    app.post('/assistant/tools/tasks/:id/handoff/accept', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+
+        const parsed = AssistantToolTaskHandoffAcceptSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const validated = validateTaskHandoffAction(c, ctx.store, task)
+        if (validated instanceof Response) return validated
+
+        let handoff = validated.latest
+        if (handoff && handoff.decision === null) {
+            const decided = ctx.store.taskHandoffs.decide(handoff.id, 'accepted')
+            if (!decided) {
+                const currentLatest = ctx.store.taskHandoffs.get(handoff.id)
+                if (currentLatest && currentLatest.decision !== null) {
+                    return c.json({
+                        error: `Handoff v${currentLatest.version} has already been ${currentLatest.decision}`,
+                        code: 'handoff_already_decided',
+                        decision: currentLatest.decision,
+                        version: currentLatest.version
+                    }, 409)
+                }
+                return c.json({ error: 'Handoff not found' }, 404)
+            }
+            handoff = decided
+        }
+
+        const parsedSpawn = TaskSpawnConfigSchema.safeParse(task.spawn)
+        const isConversation = parsedSpawn.success && getTaskKind({ spawn: parsedSpawn.data }) === 'conversation'
+        const targetColumn = (isConversation || validated.hasOpenPull) ? 'review' : 'done'
+        const moved = ctx.store.tasks.move(task.id, caller.session.namespace, targetColumn)
+        if (!moved) return c.json({ error: 'Task not found' }, 404)
+        ctx.publish(buildHydratedTaskUpdatedEvent(ctx.store, moved, ctx.isReviewing))
+        return c.json({
+            outcome: 'accepted',
+            task: { id: moved.id, title: moved.title, column: moved.column },
+            handoff
+        })
+    })
+
+    app.post('/assistant/tools/tasks/:id/handoff/reject', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+
+        const parsed = AssistantToolTaskHandoffRejectSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const validated = validateTaskHandoffAction(c, ctx.store, task)
+        if (validated instanceof Response) return validated
+        if (rejectingTaskIds.has(task.id)) {
+            return c.json({ error: 'Handoff rejection is already in progress', code: 'handoff_decision_in_progress' }, 409)
+        }
+
+        const namespace = caller.session.namespace
+        const pendingHandoff = validated.latest && validated.latest.decision === null ? validated.latest : null
+        const label = pendingHandoff ? `交付单 v${pendingHandoff.version}` : '当前改动'
+        const message = `验收打回（${label}）：\n${parsed.data.reason}\n\n请根据上述意见修改并验证，完成后提交新版交付单。`
+
+        rejectingTaskIds.add(task.id)
+        try {
+            const deliveryError = await deliverHandoffRejection(c, ctx, task, namespace, message)
+            if (deliveryError) return deliveryError
+
+            const handoff = pendingHandoff
+                ? (ctx.store.taskHandoffs.decide(pendingHandoff.id, 'rejected', parsed.data.reason)
+                    ?? ctx.store.taskHandoffs.get(pendingHandoff.id))
+                : validated.latest
+
+            let current = ctx.store.tasks.getByNamespace(task.id, namespace) ?? task
+            if (current.column !== 'running') {
+                current = ctx.store.tasks.move(task.id, namespace, 'running') ?? current
+            }
+            ctx.publish(buildHydratedTaskUpdatedEvent(ctx.store, current, ctx.isReviewing))
+            try {
+                ctx.onHandoffRejected?.({
+                    task: current,
+                    reason: parsed.data.reason,
+                    handoffId: handoff?.id ?? null,
+                    handoffVersion: handoff?.version ?? null
+                })
+            } catch (error) {
+                console.warn('[cliAssistant] onHandoffRejected hook failed:', error)
+            }
+            return c.json({
+                outcome: 'rejected',
+                task: {
+                    id: current.id,
+                    title: current.title,
+                    column: current.column,
+                    currentSessionId: current.currentSessionId
+                },
+                handoff
+            })
+        } finally {
+            rejectingTaskIds.delete(task.id)
+        }
+    })
+}
+
+function registerAssistantPrRoutes(app: Hono<CliEnv>, ctx: CliAssistantRouteContext): void {
+    const ownerOnlyResponse = (c: Context<CliEnv>) => c.json({
+        error: 'Pull requests use the hub owner\'s git host tokens and are only available to the owner',
+        code: 'git_host_owner_only'
+    }, 403)
+
+    app.post('/assistant/tools/tasks/:id/pr/open', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+        if (!isGitHostOwner(caller.session.namespace)) return ownerOnlyResponse(c)
+
+        const parsed = AssistantToolTaskPrOpenSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const review = ctx.getTaskReview?.() ?? null
+        if (!review) return c.json({ error: 'Not ready' }, 503)
+
+        const result = await review.openPullRequest(task.id, caller.session.namespace, {
+            title: parsed.data.title,
+            baseBranch: parsed.data.baseBranch,
+            draft: parsed.data.draft === true
+        })
+        if (result.outcome !== 'ok') return reviewFailureResponse(c, result)
+        return c.json({ pullRequest: result.value }, 201)
+    })
+
+    app.post('/assistant/tools/tasks/:id/pr/merge', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+        if (!isGitHostOwner(caller.session.namespace)) return ownerOnlyResponse(c)
+
+        const parsed = AssistantToolTaskPrMergeSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const review = ctx.getTaskReview?.() ?? null
+        if (!review) return c.json({ error: 'Not ready' }, 503)
+
+        const result = await review.mergePullRequest(task.id, caller.session.namespace, {
+            method: parsed.data.method ?? 'squash'
+        })
+        if (result.outcome !== 'ok') return reviewFailureResponse(c, result)
+        return c.json({ pullRequest: result.value })
+    })
+}
+
+const HANDOFF_ERROR_STATUS: Record<string, 400 | 403 | 404 | 502 | 503> = {
+    session_not_found: 404,
+    machine_not_found: 404,
+    access_denied: 403,
+    machine_access_denied: 403,
+    no_machine_online: 503,
+    spawn_failed: 502,
+    delivery_failed: 502
+}
+
+function readMetadataString(metadata: unknown, key: string): string | null {
+    return isObject(metadata) && typeof metadata[key] === 'string' ? metadata[key] : null
+}
+
+function resolveHandoffTarget(
+    engine: SyncEngine,
+    store: Store,
+    task: StoredTask,
+    namespace: string
+): { liveSource: Session | undefined; targetMachine: Machine; currentFlavor: string | null } | { error: string; code?: string; status: 404 | 409 | 503 } {
+    if (!task.currentSessionId) {
+        return { error: 'Task has no session to hand off', code: 'no_session', status: 409 }
+    }
+    const liveSource = engine.getSessionByNamespace(task.currentSessionId, namespace)
+    const storedSource = liveSource ? null : store.sessions.getSessionByNamespace(task.currentSessionId, namespace)
+    if (!liveSource && !storedSource) {
+        return { error: 'Task session not found', status: 404 }
+    }
+
+    const preferredMachineId = liveSource?.metadata?.machineId
+        ?? readMetadataString(storedSource?.metadata, 'machineId')
+        ?? task.machineId
+    const sourceHost = liveSource?.metadata?.host
+        ?? readMetadataString(storedSource?.metadata, 'host')
+    const onlineMachines = engine.getOnlineMachinesByNamespace(namespace)
+    const targetMachine = (preferredMachineId ? onlineMachines.find((m) => m.id === preferredMachineId) : undefined)
+        ?? (sourceHost ? onlineMachines.find((m) => m.metadata?.host === sourceHost) : undefined)
+        ?? (!preferredMachineId && !sourceHost ? onlineMachines[0] : undefined)
+        ?? null
+    if (!targetMachine) {
+        return { error: 'No online machine available for handoff', code: 'no_machine_online', status: 503 }
+    }
+
+    const currentFlavor = liveSource?.metadata?.flavor
+        ?? readMetadataString(storedSource?.metadata, 'flavor')
+        ?? readMetadataString(task.spawn, 'flavor')
+    return { liveSource, targetMachine, currentFlavor }
+}
+
+function registerAssistantHandoffAgentRoute(app: Hono<CliEnv>, ctx: CliAssistantRouteContext): void {
+    app.post('/assistant/tools/tasks/:id/handoff-agent', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.resolveCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const task = ctx.requireOwnTask(c, caller, c.req.param('id') ?? '')
+        if (task instanceof Response) return task
+
+        const parsed = AssistantToolTaskHandoffAgentSchema.safeParse({ ...(body ?? {}), taskId: task.id })
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const engine = ctx.getSyncEngine()
+        if (!engine) return c.json({ error: 'Not ready' }, 503)
+
+        const namespace = caller.session.namespace
+        const resolved = resolveHandoffTarget(engine, ctx.store, task, namespace)
+        if ('error' in resolved) {
+            return c.json(resolved.code ? { error: resolved.error, code: resolved.code } : { error: resolved.error }, resolved.status)
+        }
+
+        const sourceSessionId = task.currentSessionId!
+        const targetFlavor = parsed.data.targetFlavor ?? pickHeterogeneousFlavor(resolved.currentFlavor, resolved.targetMachine)
+        const instruction = parsed.data.note
+            ?? 'Take over this task from the previous agent. Inspect the workspace and continue from where it left off.'
+
+        // Stop the previous running/stalled run safely before spawning the takeover
+        // session in the same directory; never remove or alter a dirty worktree.
+        const orchestrator = ctx.getTaskOrchestrator()
+        if (orchestrator) {
+            await orchestrator.cancelTask(task.id, namespace).catch(() => {})
+        }
+
+        let adoptedTaskId: string | null = null
+        const result = await engine.handoffSession(
+            sourceSessionId,
+            namespace,
+            {
+                agent: targetFlavor,
+                ...(parsed.data.targetModel ? { model: parsed.data.targetModel } : {}),
+                instruction,
+                includeToolSummary: true,
+                includeScratchlist: true
+            },
+            {
+                onSessionReady: ({ sessionId, title, permissionMode }) => {
+                    const adopted = orchestrator?.adoptSession?.(sessionId, {
+                        namespace,
+                        title,
+                        prompt: parsed.data.note ?? title,
+                        permissionMode,
+                        origin: 'user'
+                    })
+                    if (adopted?.outcome === 'adopted') adoptedTaskId = adopted.task.id
+                }
+            }
+        )
+        if (result.type === 'error') {
+            return c.json({ error: result.message, code: result.code }, HANDOFF_ERROR_STATUS[result.code] ?? 400)
+        }
+
+        if (resolved.liveSource?.active && orchestrator && typeof orchestrator.retireSession === 'function') {
+            await orchestrator.retireSession(task).catch(() => {})
+        }
+
+        return c.json({
+            outcome: 'handed_off',
+            sourceTaskId: task.id,
+            sourceSessionId,
+            targetFlavor,
+            ...(parsed.data.targetModel ? { targetModel: parsed.data.targetModel } : {}),
+            sessionId: result.sessionId,
+            ...(adoptedTaskId ? { taskId: adoptedTaskId } : {}),
+            sessionPath: `/sessions/${result.sessionId}`,
+            title: result.title,
+            includedMessages: result.includedMessages,
+            totalMessages: result.totalMessages,
+            truncated: result.truncated
+        }, 201)
+    })
+}
+
+async function resolveGoalMachineId(
+    c: Context<CliEnv>,
+    ctx: CliAssistantRouteContext,
+    engine: SyncEngine,
+    caller: AssistantCaller,
+    params: { workdir: string; flavor: CreatableAgentFlavor; requestedMachineId?: string }
+): Promise<string | Response> {
+    const namespace = caller.session.namespace
+    if (params.requestedMachineId) {
+        const machine = engine.getMachine(params.requestedMachineId)
+        if (!machine || machine.namespace !== namespace) return c.json({ error: 'Machine not found' }, 404)
+        if (!machine.active) return c.json({ error: 'Selected machine is offline', code: 'machine_offline' }, 409)
+        return params.requestedMachineId
+    }
+    const selected = await selectMachineForHub({
+        engine,
+        store: ctx.store,
+        namespace,
+        workdir: params.workdir,
+        workspaceUserId: caller.user.id,
+        flavor: params.flavor,
+        quotaHealth: ctx.getQuotaHealth?.() ?? null
+    })
+    if (!selected) {
+        return c.json({ error: 'No online machine available to start this goal', code: 'no_online_machine' }, 400)
+    }
+    return selected.id
+}
+
+function registerAssistantGoalCreateRoute(app: Hono<CliEnv>, ctx: CliAssistantRouteContext): void {
+    app.post('/assistant/tools/goals', async (c) => {
+        const body = await c.req.json().catch(() => null) as Record<string, unknown> | null
+        const caller = ctx.requireGoalCaller(c, typeof body?.sessionId === 'string' ? body.sessionId : undefined)
+        if (caller instanceof Response) return caller
+        const parsed = AssistantToolGoalCreateSchema.safeParse(body)
+        if (!parsed.success) return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+
+        const workdir = resolveAllowedWorkdir(c, caller.user, parsed.data.workdir)
+        if (workdir instanceof Response) return workdir
+
+        const engine = ctx.getSyncEngine()
+        const lead = ctx.getGoalLead?.() ?? null
+        if (!engine || !lead) return c.json({ error: 'Not ready' }, 503)
+
+        const preferredFlavor = ctx.resolveDefaultFlavor(caller)
+        const leadFlavor = parsed.data.flavor ?? (isGoalLeadFlavor(preferredFlavor) ? preferredFlavor : 'claude')
+        if (!isGoalLeadFlavor(leadFlavor)) {
+            return c.json({ error: 'Only Claude or agy can lead a goal for now' }, 400)
+        }
+
+        const resolvedMachineId = await resolveGoalMachineId(c, ctx, engine, caller, {
+            workdir,
+            flavor: leadFlavor,
+            requestedMachineId: parsed.data.machineId
+        })
+        if (resolvedMachineId instanceof Response) return resolvedMachineId
+
+        const created = await lead.create(caller.session.namespace, caller.user, {
+            workspaceUserId: caller.user.id,
+            workdir,
+            text: parsed.data.text,
+            title: parsed.data.title,
+            machineId: resolvedMachineId,
+            isolation: parsed.data.isolation,
+            spawn: {
+                flavor: leadFlavor,
+                ...(parsed.data.model ? { model: parsed.data.model } : {})
+            }
+        })
+        if (!created.ok) return c.json({ error: created.error }, created.status)
+
+        let goal = created.value
+        if (parsed.data.grantLevel !== undefined && parsed.data.grantLevel !== goal.grantLevel) {
+            const granted = lead.setGrant(goal, parsed.data.grantLevel)
+            if (granted.ok) goal = granted.value
+        }
+
+        return c.json({
+            id: goal.id,
+            title: goal.title,
+            status: goal.status,
+            leadTaskId: goal.leadTaskId,
+            workdir: goal.workdir,
+            isolation: goal.isolation,
+            grantLevel: goal.grantLevel,
+            goalPath: `/sessions/goals/${goal.id}`
+        }, 201)
+    })
+}
+
 export function createCliAssistantRoutes(options: {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
     getTaskQueue?: () => TaskQueueService | null
     getQuotaHealth?: () => QuotaHealthTracker | null
+    getTaskScheduler?: () => TaskScheduler | null
+    getTaskReview?: () => TaskReviewService | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
+    onHandoffRejected?: (input: {
+        task: StoredTask
+        reason: string
+        handoffId?: string | null
+        handoffVersion?: number | null
+    }) => void
     /** Optional active-user eligibility policy; active workspace users are allowed by default. */
     pilot?: Pilot
     getGoalLead?: () => GoalLead | null
@@ -84,8 +790,11 @@ export function createCliAssistantRoutes(options: {
         getTaskOrchestrator,
         getTaskQueue,
         getQuotaHealth,
+        getTaskScheduler,
+        getTaskReview,
         isReviewing,
         publish,
+        onHandoffRejected,
         pilot,
         getGoalLead,
         getProactiveAssistant
@@ -293,40 +1002,6 @@ export function createCliAssistantRoutes(options: {
         return c.json({ ok: true })
     })
 
-    const resolveAllowedWorkdir = (
-        c: Context<CliEnv>,
-        user: StoredWorkspaceUser,
-        requestedWorkdir: string | undefined
-    ): string | Response => {
-        const allowedRoots = Array.from(new Set(
-            user.paths
-                .map((root) => normalizeWorkspacePath(root))
-                .filter((root) => root.startsWith('/'))
-        ))
-
-        if (requestedWorkdir === undefined) {
-            if (allowedRoots.length === 1) {
-                return allowedRoots[0]
-            }
-            if (allowedRoots.length === 0) {
-                return c.json({ error: 'No workspace directory is configured for this person' }, 400)
-            }
-            return c.json({
-                error: 'Multiple workspace directories are configured; specify workdir explicitly',
-                allowedPaths: allowedRoots
-            }, 400)
-        }
-
-        const normalized = normalizeWorkspacePath(requestedWorkdir)
-        if (!normalized || !normalized.startsWith('/')) {
-            return c.json({ error: 'workdir must be an absolute path' }, 400)
-        }
-        if (!isOwnedByWorkspaceUser([normalized], allowedRoots)) {
-            return c.json({ error: 'Directory is outside this person\'s assigned workspace paths' }, 403)
-        }
-        return normalized
-    }
-
     const resolveDefaultFlavor = (caller: AssistantCaller): CreatableAgentFlavor => {
         const preferred = store.workspaceUsers.getPreferences(caller.user.id, caller.session.namespace)?.preferences.lastFlavor
         const parsedPreferred = CreatableAgentFlavorSchema.safeParse(preferred)
@@ -500,14 +1175,36 @@ export function createCliAssistantRoutes(options: {
         return c.json({ outcome: 'canceled' })
     })
 
-    // Goals: the assistant can read them; each goal's own lead conversation
-    // drives it, and only the owner starts one (+ → 目标).
+    // Goals: read and create goals within the person's bound workspace directories.
     const requireGoalCaller = (c: Context<CliEnv>, sessionId: string | undefined): AssistantCaller | Response => {
         const caller = resolveCaller(c, sessionId)
         if (caller instanceof Response) return caller
         if (pilot && !pilot.includesUser(caller.user)) return c.json({ error: 'Workspace user is disabled' }, 403)
         return caller
     }
+
+    const routeCtx: CliAssistantRouteContext = {
+        store,
+        getSyncEngine,
+        getTaskOrchestrator,
+        getQuotaHealth,
+        getTaskScheduler,
+        getTaskReview,
+        isReviewing,
+        publish,
+        onHandoffRejected,
+        getGoalLead,
+        resolveCaller,
+        requireGoalCaller,
+        ownsTask,
+        requireOwnTask,
+        resolveDefaultFlavor
+    }
+    registerAssistantScheduleRoutes(app, routeCtx)
+    registerAssistantHandoffRoutes(app, routeCtx)
+    registerAssistantPrRoutes(app, routeCtx)
+    registerAssistantHandoffAgentRoute(app, routeCtx)
+    registerAssistantGoalCreateRoute(app, routeCtx)
 
     app.get('/assistant/tools/goals', (c) => {
         const caller = requireGoalCaller(c, c.req.query('sessionId'))

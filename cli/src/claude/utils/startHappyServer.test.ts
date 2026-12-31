@@ -401,8 +401,16 @@ describe('startHappyServer skill_lookup', () => {
             'task_move',
             'task_start',
             'task_cancel',
+            'task_schedule_list',
+            'task_schedule_set',
+            'task_handoff_accept',
+            'task_handoff_reject',
+            'task_pr_open',
+            'task_pr_merge',
+            'task_handoff_agent',
             'goal_list',
             'goal_get',
+            'goal_create',
             'peer_respond',
             'question_add',
             'question_list',
@@ -484,12 +492,16 @@ describe('toClaudeAllowedHapiMcpTools', () => {
     it('lets a task assistant look at sessions freely but asks before it acts on other work', () => {
         const allowed = toClaudeAllowedHapiMcpTools([
             'inspect_peer', 'list_peers', 'memory_list', 'memory_read', 'memory_write', 'memory_delete',
-            'task_list', 'task_get', 'ping_peer', 'task_create', 'task_move', 'task_start', 'task_cancel', 'peer_respond'
+            'task_list', 'task_get', 'task_schedule_list', 'goal_list', 'goal_get', 'propose_action',
+            'ping_peer', 'task_create', 'task_move', 'task_start', 'task_cancel', 'task_schedule_set',
+            'task_handoff_accept', 'task_handoff_reject', 'task_pr_open', 'task_pr_merge',
+            'task_handoff_agent', 'goal_create', 'peer_respond'
         ], { assistant: true })
         expect(allowed).toEqual([
             'mcp__dugong__inspect_peer', 'mcp__dugong__list_peers',
             'mcp__dugong__memory_list', 'mcp__dugong__memory_read', 'mcp__dugong__memory_write', 'mcp__dugong__memory_delete',
-            'mcp__dugong__task_list', 'mcp__dugong__task_get'
+            'mcp__dugong__task_list', 'mcp__dugong__task_get', 'mcp__dugong__task_schedule_list',
+            'mcp__dugong__goal_list', 'mcp__dugong__goal_get', 'mcp__dugong__propose_action'
         ])
     })
 })

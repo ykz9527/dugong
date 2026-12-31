@@ -217,37 +217,41 @@ describe('PermissionHandler — task assistant', () => {
         await expect(pending).resolves.toMatchObject({ behavior: 'deny', message: 'not now' });
     });
 
-    it('asks every time for peer_respond, even with a grant row and in bypassPermissions', async () => {
+    it('asks every time for peer_respond and task_pr_merge, even with a grant row and in bypassPermissions', async () => {
         setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
-        vi.mocked(hasAssistantGrant).mockClear();
-        const { session } = createFakeSession();
-        const handler = new PermissionHandler(session);
-        handler.handleModeChange('bypassPermissions');
-        const input = { targetSessionId: 't', requestId: 'r', decision: 'approve' };
-        handler.onMessage({
-            type: 'assistant',
-            message: {
-                role: 'assistant',
-                content: [{ type: 'tool_use', id: 'call-1', name: 'mcp__dugong__peer_respond', input }]
-            }
-        } as never);
-        const controller = new AbortController();
+        for (const [callId, toolName, input] of [
+            ['call-1', 'mcp__dugong__peer_respond', { targetSessionId: 't', requestId: 'r', decision: 'approve' }],
+            ['call-2', 'mcp__dugong__task_pr_merge', { taskId: 't-1', method: 'squash' }]
+        ] as const) {
+            vi.mocked(hasAssistantGrant).mockClear();
+            const { session } = createFakeSession();
+            const handler = new PermissionHandler(session);
+            handler.handleModeChange('bypassPermissions');
+            handler.onMessage({
+                type: 'assistant',
+                message: {
+                    role: 'assistant',
+                    content: [{ type: 'tool_use', id: callId, name: toolName, input }]
+                }
+            } as never);
+            const controller = new AbortController();
 
-        const result = handler.handleToolCall(
-            'mcp__dugong__peer_respond',
-            input,
-            { permissionMode: 'bypassPermissions' } as never,
-            { signal: controller.signal }
-        );
-        await Promise.resolve();
+            const result = handler.handleToolCall(
+                toolName,
+                input,
+                { permissionMode: 'bypassPermissions' } as never,
+                { signal: controller.signal }
+            );
+            await Promise.resolve();
 
-        expect(hasAssistantGrant).not.toHaveBeenCalled();
-        const updates = vi.mocked(session.client.updateAgentState).mock.calls
-            .map(([update]) => update({ requests: {}, completedRequests: {} } as never) as { requests: Record<string, unknown> });
-        expect(updates.some((state) => 'call-1' in state.requests)).toBe(true);
+            expect(hasAssistantGrant).not.toHaveBeenCalled();
+            const updates = vi.mocked(session.client.updateAgentState).mock.calls
+                .map(([update]) => update({ requests: {}, completedRequests: {} } as never) as { requests: Record<string, unknown> });
+            expect(updates.some((state) => callId in state.requests)).toBe(true);
 
-        controller.abort();
-        await expect(result).rejects.toThrow('aborted');
+            controller.abort();
+            await expect(result).rejects.toThrow('aborted');
+        }
     });
 
     // tiann/hapi#2414: CLI pending map can lose a request without finalize

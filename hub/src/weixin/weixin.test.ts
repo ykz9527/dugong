@@ -2,9 +2,10 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { GOAL_LEAD_FLAVORS, encodeTaskError, formatTaskErrorText, type SyncEvent, type TaskPullRequest } from '@hapi/protocol'
 import { formatWeixinDayKey, Store } from '../store'
 import type { AssistantService } from '../sync/assistantService'
+import type { ProactiveAssistantService } from '../sync/proactiveAssistant'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import { VisibilityTracker } from '../visibility/visibilityTracker'
-import { parseWeixinCommand } from './commands'
+import { formatWeixinHelpText, parseWeixinCommand } from './commands'
 import {
     DEFAULT_ILINK_BASE_URL,
     IlinkClient,
@@ -79,7 +80,24 @@ describe('weixin protocol helpers', () => {
         expect(parseWeixinCommand('允许并记住 #2')).toEqual({ kind: 'approve', index: 2, remember: true })
         expect(parseWeixinCommand('拒绝')).toEqual({ kind: 'deny', index: null })
         expect(parseWeixinCommand('改选 #1 方案B')).toEqual({ kind: 'override_question', index: 1, answer: '方案B' })
+        expect(parseWeixinCommand('/proposals')).toEqual({ kind: 'proposals' })
+        expect(parseWeixinCommand('提案')).toEqual({ kind: 'proposals' })
+        expect(parseWeixinCommand('批准提案')).toEqual({ kind: 'approve_proposal', index: null })
+        expect(parseWeixinCommand('同意提案 #2')).toEqual({ kind: 'approve_proposal', index: 2 })
+        expect(parseWeixinCommand('/approve-proposal 3')).toEqual({ kind: 'approve_proposal', index: 3 })
+        expect(parseWeixinCommand('驳回提案')).toEqual({ kind: 'reject_proposal', index: null, note: null })
+        expect(parseWeixinCommand('驳回提案 #1 暂时不合并')).toEqual({ kind: 'reject_proposal', index: 1, note: '暂时不合并' })
+        expect(parseWeixinCommand('拒绝提案 2 先观察')).toEqual({ kind: 'reject_proposal', index: 2, note: '先观察' })
+        expect(parseWeixinCommand('/reject-proposal 暂不需要')).toEqual({ kind: 'reject_proposal', index: null, note: '暂不需要' })
+        expect(parseWeixinCommand('驳回提案 2026年再说')).toEqual({ kind: 'reject_proposal', index: null, note: '2026年再说' })
+        expect(parseWeixinCommand('驳回提案之后帮我看看代码')).toBeNull()
         expect(parseWeixinCommand('帮我把那个任务重启一下')).toBeNull()
+
+        const help = formatWeixinHelpText()
+        expect(help).toContain('dugong')
+        expect(help).toContain('/proposals')
+        expect(help).toContain('批准提案 #1')
+        expect(help).toContain('驳回提案 #1')
     })
 
     it('handles overnight quiet hours accurately', () => {
@@ -108,6 +126,7 @@ describe('WeixinService end-to-end flows', () => {
         turnTimeoutMs?: number
         visibilityTracker?: VisibilityTracker | null
         isSignInMuted?: (signInKey: string) => boolean
+        proactiveAssistant?: ProactiveAssistantService | null
     }) {
         const store = new Store(':memory:')
         cleanups.push(() => store.close())
@@ -242,11 +261,13 @@ describe('WeixinService end-to-end flows', () => {
             turnTimeoutMs?: number
             visibilityTracker?: VisibilityTracker | null
             isSignInMuted?: (signInKey: string) => boolean
+            proactiveAssistant?: ProactiveAssistantService | null
         }) => {
             const instance = new WeixinService({
                 store,
                 getSyncEngine: () => syncEngine,
                 getAssistantService: () => assistantService,
+                getProactiveAssistant: () => serviceOpts?.proactiveAssistant ?? opts?.proactiveAssistant ?? null,
                 publish: (event) => events.push(event),
                 visibilityTracker: serviceOpts?.visibilityTracker ?? opts?.visibilityTracker,
                 isSignInMuted: serviceOpts?.isSignInMuted ?? opts?.isSignInMuted,
@@ -1685,5 +1706,281 @@ describe('WeixinService end-to-end flows', () => {
         expect(statusText).toContain('待介入目标：')
         expect(statusText).toContain('发布新版本（说明待确认）')
         expect(statusText).not.toContain('历史目标')
+    })
+
+    it('delivers proactive proposal alerts with dedupe, mute, quiet hours, web-active suppression, daily cap, and pre-send stale skip', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai
+        const visibility = new VisibilityTracker()
+        visibility.registerConnection('conn-prop', 'default', 'visible')
+        const h = setupHarness({
+            now: () => nowMs,
+            visibilityTracker: visibility
+        })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-prop-alerts@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-prop-alerts',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-prop-1', nowMs)
+
+        const createOpenProposal = (title: string, dedupeKey: string, severity: 'attention' | 'urgent' = 'attention') =>
+            h.store.assistantProposals.create({
+                namespace: 'default',
+                workspaceUserId: h.alice.id,
+                kind: 'batch_merge',
+                severity,
+                title,
+                summary: `${title} 摘要`,
+                rationale: 'CI 全部通过',
+                action: { type: 'batch_merge', taskIds: ['task-a', 'task-b'], deploy: true },
+                dedupeKey,
+                now: nowMs
+            }).proposal
+
+        // 1) Web active suppresses proposal alert.
+        const p1 = createOpenProposal('合并 2 个绿灯 PR', 'merge:1', 'urgent')
+        h.service.reportProposalAlert(p1)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(0)
+
+        // 2) Web hidden -> delivers once with title, summary, impact scope, #1 and shortcut hint; dedupes by proposal.id.
+        visibility.setVisibility('conn-prop', 'default', 'hidden')
+        h.service.reportProposalAlert(p1)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(1)
+        const alertText = h.sentMessages[0].text
+        expect(alertText).toContain('【dugong 副主厨建议】')
+        expect(alertText).toContain('[副主厨建议·紧急] 合并 2 个绿灯 PR（提案 #1）')
+        expect(alertText).toContain('合并 2 个绿灯 PR 摘要')
+        expect(alertText).toContain('影响范围：批量合并 2 个 PR 并触发部署检查')
+        expect(alertText).toContain('批准提案 #1')
+        expect(alertText).toContain('驳回提案 #1')
+
+        // Same proposal.id never re-alerts.
+        h.service.reportProposalAlert(p1)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(1)
+
+        // 3) Pre-send freshness check: if proposal is decided before buffer flushes, it is skipped cleanly.
+        const p2 = createOpenProposal('修复卡死任务', 'stalled:2')
+        h.service.reportProposalAlert(p2)
+        h.store.assistantProposals.updateDecision(p2.id, 'default', 'rejected', { decisionNote: '已手动处理', now: nowMs })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(1)
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `proposal:${p2.id}`)).toBeNull()
+
+        // 4) Temporary mute queues offline instead of pushing; approving it via Web prunes the stale offline alert.
+        h.store.weixin.updateConfig('default', h.alice.id, { mutedUntil: nowMs + 60 * 60_000 })
+        const p3 = createOpenProposal('固化纠偏规则', 'codify:3')
+        h.service.reportProposalAlert(p3)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(1)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(1)
+
+        h.store.assistantProposals.updateDecision(p3.id, 'default', 'approved', { now: nowMs })
+        h.emitSync({
+            type: 'assistant-proposals-updated',
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            proposalId: p3.id
+        })
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+
+        // 5) Daily proactive cap blocks immediate push and queues offline instead.
+        h.store.weixin.updateConfig('default', h.alice.id, { mutedUntil: null, maxProactivePerDay: 1 })
+        const p4 = createOpenProposal('发起目标', 'goal:4')
+        h.service.reportProposalAlert(p4)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages).toHaveLength(1) // Already hit daily cap of 1 from p1.
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(1)
+
+        // 6) Quiet hours also queue offline without pushing.
+        h.store.weixin.updateConfig('default', h.alice.id, { maxProactivePerDay: 8 })
+        nowMs = Date.UTC(2026, 11, 25, 16, 0, 0) // 00:00 Asia/Shanghai
+        h.store.weixin.recordInbound(binding.id, 'ctx-prop-quiet', nowMs)
+        const p5 = createOpenProposal('夜间巡检提案', 'night:5')
+        h.service.reportProposalAlert(p5)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.some((m) => m.text.includes('夜间巡检提案'))).toBe(false)
+        expect(h.store.weixin.listPendingAlerts(binding.id).some((item) => item.dedupeKey === `proposal:${p5.id}`)).toBe(true)
+    })
+
+    it('handles /proposals, /pending, /status, 批准提案, 驳回提案, bare 批准/驳回 safety, and strict cross-user isolation', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0)
+        const approveCalls: Array<{ namespace: string; proposalId: string; callerId?: string }> = []
+        const rejectCalls: Array<{ namespace: string; proposalId: string; note?: string; callerId?: string }> = []
+
+        const h = setupHarness({ now: () => fixedNow })
+        let failNextApprove = false
+        const mockProactive = {
+            approveProposal: async (namespace: string, proposalId: string, callerWorkspaceUserId?: string) => {
+                approveCalls.push({ namespace, proposalId, callerId: callerWorkspaceUserId })
+                const current = h.store.assistantProposals.get(proposalId, namespace)
+                if (!current) return { ok: false as const, status: 404 as const, error: 'Proposal not found' }
+                if (callerWorkspaceUserId && current.workspaceUserId !== callerWorkspaceUserId) {
+                    return { ok: false as const, status: 403 as const, error: 'Access denied' }
+                }
+                const claimed = h.store.assistantProposals.updateDecision(proposalId, namespace, 'approved', { now: fixedNow })
+                if (!claimed) return { ok: false as const, status: 409 as const, error: 'Proposal is no longer open', proposal: current }
+                if (failNextApprove) {
+                    failNextApprove = false
+                    const res = { ok: false, summary: 'PR #12 有冲突无法合并', error: 'merge conflict' }
+                    const finalRow = h.store.assistantProposals.markFailed(claimed.id, namespace, res, fixedNow)!
+                    return { ok: true as const, proposal: finalRow, result: res }
+                }
+                const res = { ok: true, summary: '已合并 1 个 PR', details: ['修复认证：PR #88 已合并'] }
+                const finalRow = h.store.assistantProposals.markExecuted(claimed.id, namespace, res, fixedNow)!
+                return { ok: true as const, proposal: finalRow, result: res }
+            },
+            rejectProposal: (
+                namespace: string,
+                proposalId: string,
+                options?: { note?: string; callerWorkspaceUserId?: string }
+            ) => {
+                rejectCalls.push({ namespace, proposalId, note: options?.note, callerId: options?.callerWorkspaceUserId })
+                const current = h.store.assistantProposals.get(proposalId, namespace)
+                if (!current) return { ok: false as const, status: 404 as const, error: 'Proposal not found' }
+                if (options?.callerWorkspaceUserId && current.workspaceUserId !== options.callerWorkspaceUserId) {
+                    return { ok: false as const, status: 403 as const, error: 'Access denied' }
+                }
+                const updated = h.store.assistantProposals.updateDecision(proposalId, namespace, 'rejected', {
+                    decisionNote: options?.note ?? null,
+                    now: fixedNow
+                })
+                if (!updated) return { ok: false as const, status: 409 as const, error: 'Proposal is no longer open', proposal: current }
+                return { ok: true as const, proposal: updated }
+            }
+        } as unknown as ProactiveAssistantService
+
+        const service = h.createService({ now: () => fixedNow, proactiveAssistant: mockProactive })
+        const aliceBinding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-alice-prop@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-alice-prop',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        const bobBinding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.bob.id,
+            ilinkBotId: 'bot-bob-prop@im.bot',
+            ilinkUserId: 'bob_wx@im.wechat',
+            botToken: 'tok-bob-prop',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(aliceBinding.id, 'ctx-alice', fixedNow)
+        h.store.weixin.recordInbound(bobBinding.id, 'ctx-bob', fixedNow)
+
+        const sendText = async (bindingId: string, fromUserId: string, text: string) => {
+            await service.handleInboundMessage(bindingId, {
+                from_user_id: fromUserId,
+                message_type: IlinkMessageType.USER,
+                context_token: `ctx-${bindingId}`,
+                item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text } }]
+            })
+            return h.sentMessages.at(-1)?.text ?? ''
+        }
+
+        const p1 = h.store.assistantProposals.create({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            kind: 'batch_merge',
+            severity: 'urgent',
+            title: '合并绿灯 PR #88',
+            summary: '自动审阅与 CI 均通过',
+            rationale: '已通过全部检查',
+            action: { type: 'batch_merge', taskIds: ['task-88'] },
+            dedupeKey: 'merge:88',
+            now: fixedNow
+        }).proposal
+
+        // 1) Cross-user isolation: Bob sees zero proposals and cannot approve/reject Alice's.
+        const bobProposals = await sendText(bobBinding.id, 'bob_wx@im.wechat', '/proposals')
+        expect(bobProposals).toContain('当前没有待处理的副主厨主动提案')
+        const bobApprove = await sendText(bobBinding.id, 'bob_wx@im.wechat', '批准提案 #1')
+        expect(bobApprove).toContain('当前没有待处理的副主厨主动提案')
+        expect(approveCalls).toHaveLength(0)
+
+        // 2) Bare 批准 with 1 open proposal & 0 pending permissions gives friendly guidance without executing or calling LLM.
+        const bareHint = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '批准')
+        expect(bareHint).toContain('提案 #1「合并绿灯 PR #88」')
+        expect(bareHint).toContain('批准提案')
+        expect(approveCalls).toHaveLength(0)
+        expect(h.assistantSends).toHaveLength(0)
+
+        // 3) When a pending permission ALSO exists, /pending groups them distinctly and bare 批准 approves the permission without touching the proposal!
+        h.assistantSession.agentState = {
+            controlledByUser: false,
+            requests: { 'req-perm-1': { tool: 'mcp__dugong__task_start', arguments: { taskId: 'task-1' } } }
+        }
+        const pendingText = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '/pending')
+        expect(pendingText).toContain('#1 [权限]')
+        expect(pendingText).toContain('副主厨主动提案')
+        expect(pendingText).toContain('提案 #1 [紧急] 合并绿灯 PR #88')
+
+        const statusText = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '/status')
+        expect(statusText).toContain('主动提案：1')
+        expect(statusText).toContain('合并绿灯 PR #88')
+
+        await sendText(aliceBinding.id, 'alice_wx@im.wechat', '批准')
+        expect(h.approvedPermissions).toEqual([{ sessionId: h.assistantSession.id, requestId: 'req-perm-1', decision: 'approved' }])
+        expect(approveCalls).toHaveLength(0)
+        expect(h.store.assistantProposals.get(p1.id, 'default')?.status).toBe('open')
+
+        // 4) Single open proposal can omit #n on 批准提案 -> executes and replies structured summary + details.
+        const approvedReply = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '批准提案')
+        expect(approveCalls).toEqual([{ namespace: 'default', proposalId: p1.id, callerId: h.alice.id }])
+        expect(approvedReply).toContain('已批准并执行提案 #1「合并绿灯 PR #88」')
+        expect(approvedReply).toContain('已合并 1 个 PR')
+        expect(approvedReply).toContain('修复认证：PR #88 已合并')
+
+        // 5) Two new proposals: /proposals lists #1 and #2, 驳回提案 #2 [reason] rejects #2 with note, 批准提案 #1 reports execution failure cleanly.
+        const p2 = h.store.assistantProposals.create({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            kind: 'batch_merge',
+            severity: 'urgent',
+            title: '合并冲突 PR #12',
+            summary: '待合并 PR #12',
+            rationale: '已通过单测',
+            action: { type: 'batch_merge', taskIds: ['task-12'] },
+            dedupeKey: 'merge:12',
+            now: fixedNow
+        }).proposal
+        const p3 = h.store.assistantProposals.create({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            kind: 'gardener_fix',
+            severity: 'attention',
+            title: '清理过期测试',
+            summary: '园丁发现 3 项测试债务',
+            rationale: '周巡检发现',
+            action: { type: 'gardener_fix', workdir: '/work/alice/app', title: '清理过期测试', prompt: 'clean' },
+            dedupeKey: 'gardener:clean',
+            now: fixedNow
+        }).proposal
+
+        const listReply = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '提案')
+        expect(listReply).toContain('提案 #1 [紧急] 合并冲突 PR #12')
+        expect(listReply).toContain('提案 #2 清理过期测试')
+
+        const rejectReply = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '驳回提案 #2 本周先不动')
+        expect(rejectCalls).toEqual([{ namespace: 'default', proposalId: p3.id, note: '本周先不动', callerId: h.alice.id }])
+        expect(rejectReply).toContain('已驳回提案 #2「清理过期测试」（原因：本周先不动）')
+        expect(h.store.assistantProposals.get(p3.id, 'default')?.status).toBe('rejected')
+        expect(h.store.assistantProposals.get(p3.id, 'default')?.decisionNote).toBe('本周先不动')
+
+        failNextApprove = true
+        const failedReply = await sendText(aliceBinding.id, 'alice_wx@im.wechat', '批准提案 #1')
+        expect(approveCalls.at(-1)).toEqual({ namespace: 'default', proposalId: p2.id, callerId: h.alice.id })
+        expect(failedReply).toContain('提案 #1「合并冲突 PR #12」执行失败')
+        expect(failedReply).toContain('PR #12 有冲突无法合并')
     })
 })
