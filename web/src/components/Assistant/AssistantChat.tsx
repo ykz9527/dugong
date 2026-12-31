@@ -28,6 +28,7 @@ import { useSessionSSE } from '@/hooks/useSessionSSE'
 import { useHappyRuntime } from '@/lib/assistant-runtime'
 import { useAppContext } from '@/lib/app-context'
 import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
+import { isImeComposing } from '@/lib/ime'
 import { saveDraftAttachments } from '@/lib/composer-attachment-drafts'
 import { handoffComposerDraft } from '@/lib/composer-draft-transfer'
 import { saveDraft } from '@/lib/composer-drafts'
@@ -242,7 +243,8 @@ function FirstMessage(props: {
                         attach(images)
                     }}
                     onKeyDown={(event) => {
-                        if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                        if (isImeComposing(event)) return
+                        if (event.key === 'Enter' && !event.shiftKey) {
                             event.preventDefault()
                             void submit()
                         }

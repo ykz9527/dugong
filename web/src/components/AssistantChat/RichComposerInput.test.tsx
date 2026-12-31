@@ -343,6 +343,34 @@ describe('RichComposerInput controlled synchronization', () => {
         expect(onKeyDown).not.toHaveBeenCalled()
         expect(serializeComposerSegments(segmentsFromEditor(editor))).toBe('hello')
     })
+
+    it('does not forward Enter or insert a line break on Safari IME keyCode 229 after compositionEnd', () => {
+        const onKeyDown = vi.fn()
+        const onValueChange = vi.fn()
+        render(
+            <RichComposerInput
+                value="你好"
+                onValueChange={onValueChange}
+                onMirrorChange={() => {}}
+                onKeyDown={onKeyDown}
+            />
+        )
+
+        const editor = screen.getByTestId('rich-composer-input')
+        const text = editor.firstChild as Text
+        editor.focus()
+        placeCaret(text, text.textContent?.length ?? 0)
+
+        fireEvent.compositionStart(editor)
+        fireEvent.compositionEnd(editor)
+        onValueChange.mockClear()
+
+        fireEvent.keyDown(editor, { key: 'Enter', isComposing: false, keyCode: 229 })
+
+        expect(onKeyDown).not.toHaveBeenCalled()
+        expect(onValueChange).not.toHaveBeenCalled()
+        expect(serializeComposerSegments(segmentsFromEditor(editor))).toBe('你好')
+    })
 })
 
 describe('RichComposerInput paste', () => {

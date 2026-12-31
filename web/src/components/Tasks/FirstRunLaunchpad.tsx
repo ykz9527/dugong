@@ -20,6 +20,7 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
+import { isImeComposing } from '@/lib/ime'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
@@ -368,7 +369,7 @@ export function FirstRunLaunchpad() {
     }
 
     const handlePromptKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-        if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+        if (event.key !== 'Enter' || isImeComposing(event)) return
         if (event.metaKey || event.ctrlKey || (!event.shiftKey && !event.altKey)) {
             event.preventDefault()
             void handleSubmit()

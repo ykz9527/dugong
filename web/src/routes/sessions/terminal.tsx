@@ -3,6 +3,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useParams } from '@tanstack/react-router'
 import type { Terminal } from '@xterm/xterm'
 import { useAppContext } from '@/lib/app-context'
+import { isImeComposing } from '@/lib/ime'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useSession } from '@/hooks/queries/useSession'
 import { useTerminalSocket } from '@/hooks/useTerminalSocket'
@@ -521,9 +522,7 @@ export default function TerminalPage() {
 
     const handleCommandKeyDown = useCallback(
         (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-            const nativeEvent = event.nativeEvent
-            const isImeEvent = nativeEvent.isComposing || nativeEvent.keyCode === 229
-            if (event.key !== 'Enter' || event.shiftKey || isImeEvent) {
+            if (event.key !== 'Enter' || event.shiftKey || isImeComposing(event)) {
                 return
             }
             event.preventDefault()

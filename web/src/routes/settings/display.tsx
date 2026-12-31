@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Navigate } from '@tanstack/react-router'
+import { isImeComposing } from '@/lib/ime'
 import { useTranslation } from '@/lib/use-translation'
 import { getAppearanceOptions, useAppearance } from '@/hooks/useTheme'
 import { getColorThemeOptions, getColorThemePreview, useColorTheme, type ColorThemePreset } from '@/hooks/useColorTheme'
@@ -87,6 +88,7 @@ function SessionPreviewLimitControl() {
                     onChange={(event) => setDraft(event.target.value)}
                     onBlur={commit}
                     onKeyDown={(event) => {
+                        if (isImeComposing(event)) return
                         if (event.key === 'Enter') { commit(); event.currentTarget.blur() }
                         if (event.key === 'Escape') { setDraft(String(sessionPreviewLimit)); event.currentTarget.blur() }
                     }}

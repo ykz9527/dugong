@@ -271,6 +271,11 @@
       },
     },
   },
+  "patchedDependencies": {
+    "micromark-extension-gfm-footnote@2.1.0": "patches/micromark-extension-gfm-footnote@2.1.0.patch",
+    "micromark-extension-gfm-autolink-literal@2.1.0": "patches/micromark-extension-gfm-autolink-literal@2.1.0.patch",
+    "micromark@4.0.2": "patches/micromark@4.0.2.patch",
+  },
   "overrides": {
     "katex": "0.18.2",
     "tslib": "2.8.1",

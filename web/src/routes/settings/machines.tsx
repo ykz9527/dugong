@@ -12,6 +12,7 @@ import type { Machine } from '@/types/api'
 import { Button } from '@/components/ui/button'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
+import { isImeComposing } from '@/lib/ime'
 import { useTranslation } from '@/lib/use-translation'
 import { formatRelativeTime } from '@/lib/relativeTime'
 import { useMachines } from '@/hooks/queries/useMachines'
@@ -426,6 +427,7 @@ function MachineRow(props: {
                             onChange={(event) => setDraft(event.target.value)}
                             onBlur={save}
                             onKeyDown={(event) => {
+                                if (isImeComposing(event)) return
                                 if (event.key === 'Enter') {
                                     event.preventDefault()
                                     save()

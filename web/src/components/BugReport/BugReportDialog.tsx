@@ -20,6 +20,7 @@ import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
 import { closeBugReport, openBugReportDetail, setStoredReporterId, useBugReportRequest, useStoredReporterId } from '@/lib/bugReportOpener'
 import { buildClientContext } from '@/lib/errorRing'
+import { isImeComposing } from '@/lib/ime'
 import { getSessionTitle } from '@/lib/sessionTitle'
 import { useTranslation } from '@/lib/use-translation'
 import { shrinkScreenshot, type ScreenshotType } from './shrinkScreenshot'
@@ -169,6 +170,7 @@ export function BugReportDialog(props: { api: ApiClient | null }) {
     }
 
     const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+        if (isImeComposing(event)) return
         if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault()
             void submit()

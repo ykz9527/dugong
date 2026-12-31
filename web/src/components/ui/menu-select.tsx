@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as Popover from '@radix-ui/react-popover'
+import { isImeComposing } from '@/lib/ime'
 
 /**
  * A dropdown in the app's own style.
@@ -78,6 +79,7 @@ export function MenuSelect<T extends string | number>(props: {
                             placeholder={props.searchPlaceholder}
                             onChange={(event) => setQuery(event.target.value)}
                             onKeyDown={(event) => {
+                                if (isImeComposing(event)) return
                                 const first = filtered[0]
                                 if (event.key === 'Enter' && first) {
                                     event.preventDefault()
