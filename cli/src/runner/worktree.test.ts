@@ -1,12 +1,13 @@
-import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, resolve } from 'node:path';
+import { basename, delimiter, join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     branchHasNewCommits,
     createWorktree,
     deleteMergedBranch,
+    findHiddenModifiedTrackedFiles,
     removeWorktree,
     resolveWorktreeRepoRoot,
     teardownWorktree,
@@ -614,6 +615,313 @@ describe('worktree teardown', () => {
             expect(existsSync(created.info.worktreePath)).toBe(false);
             // Local `main` must remain intact.
             expect(execFileSync('git', ['branch', '--list', 'main'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('main');
+        });
+    });
+
+    describe('read-only --no-optional-locks, index.lock handling, and hidden tracked edits', () => {
+        const originalPath = process.env.PATH;
+
+        afterEach(() => {
+            process.env.PATH = originalPath;
+        });
+
+        function resolveRealGitBinary(): string {
+            return execFileSync('which', ['git'], {
+                encoding: 'utf8',
+                env: { ...process.env, PATH: originalPath }
+            }).trim();
+        }
+
+        function installGitRecorder(): string {
+            const realGit = resolveRealGitBinary();
+            const binDir = tempDir('dugong-worktree-git-shim-');
+            const logFile = join(binDir, 'git-args.log');
+            const shimPath = join(binDir, 'git');
+            writeFileSync(
+                shimPath,
+                `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+                'utf8'
+            );
+            chmodSync(shimPath, 0o755);
+            process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`;
+            return logFile;
+        }
+
+        it('passes --no-optional-locks on read-only git calls while leaving write calls untouched', async () => {
+            const repo = tempDir('dugong-worktree-args-');
+            git(repo, ['init']);
+            const saved = { global: process.env.GIT_CONFIG_GLOBAL, nosystem: process.env.GIT_CONFIG_NOSYSTEM };
+            process.env.GIT_CONFIG_GLOBAL = '/dev/null';
+            process.env.GIT_CONFIG_NOSYSTEM = '1';
+
+            const logFile = installGitRecorder();
+            try {
+                const created = await createWorktree({ basePath: repo, nameHint: 'args-check' });
+                if (!created.ok) throw new Error(created.error);
+                temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+                expect(await worktreeDirtyFileCount(created.info.worktreePath)).toBe(0);
+                expect(await branchHasNewCommits({ repoRoot: repo, branch: created.info.branch })).toBe(false);
+
+                const removed = await teardownWorktree({
+                    worktreePath: created.info.worktreePath,
+                    branch: created.info.branch,
+                    keepUnmerged: true
+                });
+                expect(removed).toEqual({ outcome: 'removed', branch: 'deleted' });
+            } finally {
+                if (saved.global === undefined) delete process.env.GIT_CONFIG_GLOBAL;
+                else process.env.GIT_CONFIG_GLOBAL = saved.global;
+                if (saved.nosystem === undefined) delete process.env.GIT_CONFIG_NOSYSTEM;
+                else process.env.GIT_CONFIG_NOSYSTEM = saved.nosystem;
+            }
+
+            const lines = readFileSync(logFile, 'utf8').trim().split('\n');
+            const readOnlyCommands = new Set([
+                'rev-parse',
+                'show-ref',
+                'config',
+                'status',
+                'ls-files',
+                'symbolic-ref',
+                'reflog',
+                'merge-base',
+                'rev-list',
+                'cherry',
+                'hash-object'
+            ]);
+            const writeCommands = new Set(['commit', 'worktree', 'branch']);
+
+            let sawReadOnly = 0;
+            let sawWrite = 0;
+            for (const line of lines) {
+                const tokens = line.split(' ');
+                if (tokens[0] === '--no-optional-locks') {
+                    const sub = tokens[1] === '-c' ? tokens[3] : tokens[1];
+                    expect(writeCommands.has(sub)).toBe(false);
+                    expect(readOnlyCommands.has(sub)).toBe(true);
+                    sawReadOnly += 1;
+                } else {
+                    // Write commands may have leading `-c key=val` pairs before `commit`.
+                    let idx = 0;
+                    while (tokens[idx] === '-c') {
+                        idx += 2;
+                    }
+                    const sub = tokens[idx];
+                    expect(writeCommands.has(sub)).toBe(true);
+                    sawWrite += 1;
+                }
+            }
+
+            expect(sawReadOnly).toBeGreaterThan(5);
+            expect(sawWrite).toBeGreaterThanOrEqual(4);
+            expect(lines.some((line) => line.startsWith('--no-optional-locks status --porcelain'))).toBe(true);
+            expect(lines.some((line) => line.startsWith('--no-optional-locks ls-files -v'))).toBe(true);
+            expect(lines.some((line) => line.startsWith('-c user.name=dugong -c user.email=dugong@localhost commit '))).toBe(true);
+        });
+
+        it('waits briefly for a recent active index.lock during createWorktree and teardownWorktree and proceeds after release', async () => {
+            const repo = makeRepo();
+            const repoLockPath = join(realpathSync(join(repo, '.git')), 'index.lock');
+            writeFileSync(repoLockPath, '');
+
+            const releaseCreateLock = setTimeout(() => {
+                rmSync(repoLockPath, { force: true });
+            }, 220);
+
+            let createdPath = '';
+            let createdBranch = '';
+            try {
+                const created = await createWorktree({ basePath: repo, nameHint: 'active-lock' });
+                if (!created.ok) throw new Error(created.error);
+                temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+                createdPath = created.info.worktreePath;
+                createdBranch = created.info.branch;
+            } finally {
+                clearTimeout(releaseCreateLock);
+            }
+
+            const wtGitDir = realpathSync(
+                execFileSync('git', ['rev-parse', '--git-dir'], { cwd: createdPath, encoding: 'utf8' }).trim()
+            );
+            const wtLockPath = join(wtGitDir, 'index.lock');
+            writeFileSync(wtLockPath, '');
+
+            const releaseRemoveLock = setTimeout(() => {
+                rmSync(wtLockPath, { force: true });
+            }, 220);
+
+            try {
+                const removed = await teardownWorktree({
+                    worktreePath: createdPath,
+                    branch: createdBranch
+                });
+                expect(removed).toEqual({ outcome: 'removed', branch: 'deleted' });
+                expect(existsSync(createdPath)).toBe(false);
+            } finally {
+                clearTimeout(releaseRemoveLock);
+            }
+        });
+
+        it('reports clear diagnostic and preserves stale (>10m) index.lock without deleting it on create and teardown', async () => {
+            const repo = makeRepo();
+            const worktree = await makeWorktree(repo, 'stale-lock');
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            const wtGitDir = realpathSync(
+                execFileSync('git', ['rev-parse', '--git-dir'], { cwd: worktree.path, encoding: 'utf8' }).trim()
+            );
+            const wtLockPath = join(wtGitDir, 'index.lock');
+            writeFileSync(wtLockPath, '');
+            const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1_000);
+            utimesSync(wtLockPath, fifteenMinutesAgo, fifteenMinutesAgo);
+
+            const teardownResult = await teardownWorktree({
+                worktreePath: worktree.path,
+                branch: worktree.branch,
+                force: true
+            });
+            expect(teardownResult.outcome).toBe('error');
+            if (teardownResult.outcome === 'error') {
+                expect(teardownResult.message).toContain(wtLockPath);
+                expect(teardownResult.message).toContain('不会自动删除');
+            }
+            expect(existsSync(wtLockPath)).toBe(true);
+            expect(existsSync(worktree.path)).toBe(true);
+
+            // Also verify createWorktree fails fast and preserves a stale primary repo index.lock.
+            const repoLockPath = join(realpathSync(join(repo, '.git')), 'index.lock');
+            writeFileSync(repoLockPath, '');
+            utimesSync(repoLockPath, fifteenMinutesAgo, fifteenMinutesAgo);
+
+            const createResult = await createWorktree({ basePath: repo, nameHint: 'stale-create' });
+            expect(createResult.ok).toBe(false);
+            if (!createResult.ok) {
+                expect(createResult.error).toContain(repoLockPath);
+                expect(createResult.error).toContain('不会自动删除');
+            }
+            expect(existsSync(repoLockPath)).toBe(true);
+        });
+
+        it('times out on a persistent active index.lock during removeWorktree without deleting lock or worktree', async () => {
+            const repo = makeRepo();
+            const worktree = await makeWorktree(repo, 'timeout-lock');
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            const wtGitDir = realpathSync(
+                execFileSync('git', ['rev-parse', '--git-dir'], { cwd: worktree.path, encoding: 'utf8' }).trim()
+            );
+            const wtLockPath = join(wtGitDir, 'index.lock');
+            writeFileSync(wtLockPath, '');
+
+            const result = await removeWorktree({ repoRoot: repo, worktreePath: worktree.path });
+            expect(result.ok).toBe(false);
+            if (!result.ok) {
+                expect(result.error).toContain(wtLockPath);
+                expect(result.error).toContain('不会自动删除');
+            }
+            expect(existsSync(wtLockPath)).toBe(true);
+            expect(existsSync(worktree.path)).toBe(true);
+        });
+
+        it('does not false-positive on unmodified assume-unchanged or skip-worktree files', async () => {
+            const repo = makeRepo();
+            writeFileSync(join(repo, 'local.env'), 'KEY=1\n');
+            git(repo, ['add', 'local.env']);
+            git(repo, ['commit', '-m', 'add local.env']);
+
+            const worktree = await makeWorktree(repo, 'hidden-clean');
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            git(worktree.path, ['update-index', '--assume-unchanged', 'README']);
+            git(worktree.path, ['update-index', '--skip-worktree', 'local.env']);
+
+            expect(await findHiddenModifiedTrackedFiles(worktree.path)).toEqual([]);
+            expect(await worktreeDirtyFileCount(worktree.path)).toBe(0);
+
+            const removed = await teardownWorktree({
+                worktreePath: worktree.path,
+                branch: worktree.branch
+            });
+            expect(removed).toEqual({ outcome: 'removed', branch: 'deleted' });
+            expect(existsSync(worktree.path)).toBe(false);
+        });
+
+        it('blocks non-force teardown when skip-worktree or assume-unchanged tracked files have real edits, and allows force: true', async () => {
+            const repo = makeRepo();
+            writeFileSync(join(repo, 'config.json'), '{"mode":"prod"}\n');
+            git(repo, ['add', 'config.json']);
+            git(repo, ['commit', '-m', 'add config']);
+
+            // Case 1: skip-worktree modified file (invisible to `git status --porcelain`).
+            const skipWt = await makeWorktree(repo, 'skip-dirty');
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+            git(skipWt.path, ['update-index', '--skip-worktree', 'config.json']);
+            writeFileSync(join(skipWt.path, 'config.json'), '{"mode":"local-secret-edit"}\n');
+
+            const rawStatusSkip = execFileSync('git', ['status', '--porcelain'], { cwd: skipWt.path, encoding: 'utf8' });
+            expect(rawStatusSkip.trim()).toBe('');
+
+            expect(await findHiddenModifiedTrackedFiles(skipWt.path)).toEqual(['config.json']);
+            expect(await worktreeDirtyFileCount(skipWt.path)).toBe(1);
+            expect(await teardownWorktree({ worktreePath: skipWt.path, branch: skipWt.branch })).toMatchObject({
+                outcome: 'dirty',
+                changedFiles: 1,
+                branch: skipWt.branch
+            });
+            expect(existsSync(skipWt.path)).toBe(true);
+
+            // `force: true` still forcibly cleans up.
+            expect(await teardownWorktree({ worktreePath: skipWt.path, branch: skipWt.branch, force: true }))
+                .toEqual({ outcome: 'removed', branch: 'deleted' });
+            expect(existsSync(skipWt.path)).toBe(false);
+
+            // Case 2: assume-unchanged modified file (invisible to `git status --porcelain`).
+            const assumeWt = await makeWorktree(repo, 'assume-dirty');
+            git(assumeWt.path, ['update-index', '--assume-unchanged', 'README']);
+            writeFileSync(join(assumeWt.path, 'README'), 'unsaved local edit\n');
+
+            const rawStatusAssume = execFileSync('git', ['status', '--porcelain'], { cwd: assumeWt.path, encoding: 'utf8' });
+            expect(rawStatusAssume.trim()).toBe('');
+
+            expect(await findHiddenModifiedTrackedFiles(assumeWt.path)).toEqual(['README']);
+            expect(await worktreeDirtyFileCount(assumeWt.path)).toBe(1);
+            expect(await teardownWorktree({ worktreePath: assumeWt.path, branch: assumeWt.branch })).toMatchObject({
+                outcome: 'dirty',
+                changedFiles: 1,
+                branch: assumeWt.branch
+            });
+            expect(existsSync(assumeWt.path)).toBe(true);
+
+            expect(await teardownWorktree({ worktreePath: assumeWt.path, branch: assumeWt.branch, force: true }))
+                .toEqual({ outcome: 'removed', branch: 'deleted' });
+            expect(existsSync(assumeWt.path)).toBe(false);
+        });
+
+        it('fails closed when hidden tracked file inspection fails unexpectedly', async () => {
+            const repo = makeRepo();
+            const worktree = await makeWorktree(repo, 'hidden-fail-closed');
+            temps.push(join(repo, '..', `${basename(repo)}-worktrees`));
+
+            git(worktree.path, ['update-index', '--skip-worktree', 'README']);
+            const readmePath = join(worktree.path, 'README');
+
+            if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+                chmodSync(readmePath, 0o000);
+                try {
+                    const result = await teardownWorktree({
+                        worktreePath: worktree.path,
+                        branch: worktree.branch
+                    });
+                    expect(result.outcome).toBe('error');
+                    expect(existsSync(worktree.path)).toBe(true);
+                } finally {
+                    chmodSync(readmePath, 0o644);
+                }
+            }
+
+            // Always verify invalid directory fails closed for findHiddenModifiedTrackedFiles.
+            await expect(findHiddenModifiedTrackedFiles(join(tmpdir(), 'dugong-missing-wt-dir'))).rejects.toThrow();
         });
     });
 });

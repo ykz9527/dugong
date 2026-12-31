@@ -1,9 +1,11 @@
 import { execFile } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
-import { access, mkdir } from 'node:fs/promises';
+import { createHash, randomBytes } from 'node:crypto';
+import { createReadStream, type Stats } from 'node:fs';
+import { access, lstat, mkdir, readlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { RemoveWorktreeRequest, RemoveWorktreeResponse } from '@hapi/protocol/apiTypes';
+import { waitForGitIndexLock, waitForGitIndexLockForPaths } from '@/utils/gitIndexLock';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
 
 const execFileAsync = promisify(execFile);
@@ -33,9 +35,9 @@ const MAX_ATTEMPTS = 5;
  */
 const GIT_MAX_BUFFER = 256 * 1024 * 1024;
 
-async function runGit(args: string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+async function runGit(args: readonly string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
   try {
-    const result = await execFileAsync('git', args, { cwd, maxBuffer: GIT_MAX_BUFFER });
+    const result = await execFileAsync('git', [...args], { cwd, maxBuffer: GIT_MAX_BUFFER });
     return {
       stdout: result.stdout ? result.stdout.toString() : '',
       stderr: result.stderr ? result.stderr.toString() : ''
@@ -49,8 +51,13 @@ async function runGit(args: string[], cwd: string): Promise<{ stdout: string; st
   }
 }
 
+async function runGitReadOnly(args: readonly string[], cwd: string): Promise<{ stdout: string; stderr: string }> {
+  const fullArgs = args[0] === '--no-optional-locks' ? args : ['--no-optional-locks', ...args];
+  return await runGit(fullArgs, cwd);
+}
+
 async function resolveRepoRoot(basePath: string): Promise<string> {
-  const result = await runGit(['rev-parse', '--show-toplevel'], basePath);
+  const result = await runGitReadOnly(['rev-parse', '--show-toplevel'], basePath);
   const root = result.stdout.trim();
   if (!root) {
     throw new Error('Unable to resolve Git repository root.');
@@ -100,7 +107,7 @@ async function pathExists(targetPath: string): Promise<boolean> {
 
 async function branchExists(repoRoot: string, branch: string): Promise<boolean> {
   try {
-    await runGit(['show-ref', '--verify', `refs/heads/${branch}`], repoRoot);
+    await runGitReadOnly(['show-ref', '--verify', `refs/heads/${branch}`], repoRoot);
     return true;
   } catch {
     return false;
@@ -109,7 +116,7 @@ async function branchExists(repoRoot: string, branch: string): Promise<boolean> 
 
 async function hasCommits(repoRoot: string): Promise<boolean> {
   try {
-    await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], repoRoot);
+    await runGitReadOnly(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], repoRoot);
     return true;
   } catch {
     return false;
@@ -118,7 +125,7 @@ async function hasCommits(repoRoot: string): Promise<boolean> {
 
 async function hasGitConfig(repoRoot: string, key: string): Promise<boolean> {
   try {
-    const result = await runGit(['config', key], repoRoot);
+    const result = await runGitReadOnly(['config', key], repoRoot);
     return result.stdout.trim().length > 0;
   } catch {
     return false;
@@ -152,7 +159,7 @@ async function ensureInitialCommit(repoRoot: string): Promise<void> {
  */
 async function verifyBaseRef(repoRoot: string, baseRef: string): Promise<string | null> {
   try {
-    await runGit(['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseRef}^{commit}`], repoRoot);
+    await runGitReadOnly(['rev-parse', '--verify', '--quiet', '--end-of-options', `${baseRef}^{commit}`], repoRoot);
     return null;
   } catch {
     return `Base ref "${baseRef}" does not name a commit in ${repoRoot}. Check the branch, tag or sha.`;
@@ -181,6 +188,21 @@ export async function createWorktree(options: {
     return {
       ok: false,
       error: `Path is not a Git repository: ${message}`
+    };
+  }
+
+  try {
+    const lockCheck = await waitForGitIndexLock(repoRoot);
+    if (!lockCheck.ok) {
+      return {
+        ok: false,
+        error: lockCheck.message
+      };
+    }
+  } catch (error) {
+    return {
+      ok: false,
+      error: `Failed to check Git index lock: ${errorMessage(error)}`
     };
   }
 
@@ -262,6 +284,10 @@ export async function removeWorktree(options: {
   worktreePath: string;
 }): Promise<RemoveWorktreeResult> {
   try {
+    const lockCheck = await waitForGitIndexLockForPaths([options.worktreePath, options.repoRoot]);
+    if (!lockCheck.ok) {
+      return { ok: false, error: lockCheck.message };
+    }
     await runGit(['worktree', 'remove', '--force', options.worktreePath], options.repoRoot);
     return { ok: true };
   } catch (error) {
@@ -270,8 +296,206 @@ export async function removeWorktree(options: {
   }
 }
 
+type HiddenIndexEntry = {
+  tag: string;
+  mode: string;
+  oid: string;
+  filePath: string;
+};
+
+function parsePorcelainStatus(stdout: string): { count: number; paths: Set<string> } {
+  const paths = new Set<string>();
+  if (stdout.length === 0) {
+    return { count: 0, paths };
+  }
+  if (!stdout.endsWith('\0')) {
+    throw new Error('Incomplete git status output.');
+  }
+
+  const tokens = stdout.slice(0, -1).split('\0');
+  let count = 0;
+  let index = 0;
+  while (index < tokens.length) {
+    const entry = tokens[index];
+    if (entry.length < 4 || entry[2] !== ' ') {
+      throw new Error(`Unexpected git status record: ${entry.slice(0, 80)}`);
+    }
+    const x = entry[0];
+    const y = entry[1];
+    paths.add(entry.slice(3));
+    count += 1;
+    if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
+      if (index + 1 >= tokens.length) {
+        throw new Error('Incomplete git status rename record.');
+      }
+      index += 2;
+    } else {
+      index += 1;
+    }
+  }
+  return { count, paths };
+}
+
+async function computeRawGitBlobHash(
+  filePath: string,
+  expectedSize: number,
+  algorithm: 'sha1' | 'sha256'
+): Promise<string> {
+  const hash = createHash(algorithm);
+  hash.update(`blob ${expectedSize}\0`);
+  let bytesRead = 0;
+  await new Promise<void>((resolvePromise, reject) => {
+    const stream = createReadStream(filePath);
+    stream.on('data', (chunk) => {
+      const buffer = typeof chunk === 'string' ? Buffer.from(chunk) : chunk;
+      bytesRead += buffer.length;
+      hash.update(buffer);
+    });
+    stream.on('end', () => resolvePromise());
+    stream.on('error', reject);
+  });
+  if (bytesRead !== expectedSize) {
+    return '';
+  }
+  return hash.digest('hex');
+}
+
 /**
- * Uncommitted work in a worktree, as `git status --porcelain` lines.
+ * Find tracked files marked `skip-worktree` (`S`/`s`) or `assume-unchanged`
+ * (lowercase tag such as `h`) that have real working-tree modifications
+ * hidden from `git status`.
+ *
+ * Unmodified flagged files are ignored (no false positives); command or
+ * filesystem read errors throw so callers fail closed.
+ */
+export async function findHiddenModifiedTrackedFiles(worktreePath: string): Promise<string[]> {
+  const result = await runGitReadOnly(['ls-files', '-v', '--stage', '-z'], worktreePath);
+  if (result.stdout.length === 0) {
+    return [];
+  }
+  if (!result.stdout.endsWith('\0')) {
+    throw new Error('Incomplete git ls-files output.');
+  }
+
+  const flagged: HiddenIndexEntry[] = [];
+  const records = result.stdout.slice(0, -1).split('\0');
+  for (const record of records) {
+    const tag = record[0] ?? '';
+    const isSkipWorktree = tag === 'S' || tag === 's';
+    const isAssumeUnchanged = tag >= 'a' && tag <= 'z';
+    if (!isSkipWorktree && !isAssumeUnchanged) {
+      continue;
+    }
+
+    const match = /^([Sa-z]) (\d{6}) ([0-9a-f]{40,64}) (\d+)\t([\s\S]+)$/.exec(record);
+    if (!match) {
+      throw new Error(`Unexpected git ls-files record: ${record.slice(0, 80)}`);
+    }
+    const [, matchedTag, mode, oid, stage, filePath] = match;
+    if (stage !== '0' || mode === '160000' || mode === '040000') {
+      continue;
+    }
+    flagged.push({ tag: matchedTag, mode, oid, filePath });
+  }
+
+  if (flagged.length === 0) {
+    return [];
+  }
+
+  let coreFileMode: boolean | null = null;
+  let coreSymlinks: boolean | null = null;
+  let coreSparseCheckout: boolean | null = null;
+  const readBoolConfig = async (key: string, defaultValue: 'true' | 'false' = 'true'): Promise<boolean> => {
+    const cfg = await runGitReadOnly(['config', '--bool', '--get', `--default=${defaultValue}`, key], worktreePath);
+    return cfg.stdout.trim() === 'true';
+  };
+
+  const modified: string[] = [];
+  for (const entry of flagged) {
+    const fullPath = join(worktreePath, entry.filePath);
+    let info: Stats;
+    try {
+      info = await lstat(fullPath);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        // Sparse-checkout omits skip-worktree ('S'/'s') files outside the cone;
+        // missing files otherwise represent hidden working-tree deletions.
+        if (entry.tag === 'S' || entry.tag === 's') {
+          coreSparseCheckout ??= await readBoolConfig('core.sparseCheckout', 'false');
+          if (coreSparseCheckout) {
+            continue;
+          }
+        }
+        modified.push(entry.filePath);
+        continue;
+      }
+      throw error;
+    }
+
+    const algorithm: 'sha1' | 'sha256' = entry.oid.length === 64 ? 'sha256' : 'sha1';
+
+    if (entry.mode === '120000') {
+      if (info.isSymbolicLink()) {
+        const target = await readlink(fullPath, { encoding: 'buffer' });
+        const linkOid = createHash(algorithm)
+          .update(`blob ${target.length}\0`)
+          .update(target)
+          .digest('hex');
+        if (linkOid !== entry.oid) {
+          modified.push(entry.filePath);
+        }
+        continue;
+      }
+      if (info.isFile()) {
+        coreSymlinks ??= await readBoolConfig('core.symlinks');
+        if (!coreSymlinks) {
+          const rawOid = await computeRawGitBlobHash(fullPath, info.size, algorithm);
+          if (rawOid !== entry.oid) {
+            modified.push(entry.filePath);
+          }
+          continue;
+        }
+      }
+      modified.push(entry.filePath);
+      continue;
+    }
+
+    if (!info.isFile()) {
+      modified.push(entry.filePath);
+      continue;
+    }
+
+    if (process.platform !== 'win32') {
+      const isExecutable = Boolean(info.mode & 0o100);
+      const indexExecutable = entry.mode === '100755';
+      if (isExecutable !== indexExecutable) {
+        coreFileMode ??= await readBoolConfig('core.fileMode');
+        if (coreFileMode) {
+          modified.push(entry.filePath);
+          continue;
+        }
+      }
+    }
+
+    const rawOid = await computeRawGitBlobHash(fullPath, info.size, algorithm);
+    if (rawOid === entry.oid) {
+      continue;
+    }
+
+    // Re-hash through git so CRLF / .gitattributes text normalization does not false-positive.
+    const normalizedOid = (await runGitReadOnly(['hash-object', '--', entry.filePath], worktreePath)).stdout.trim();
+    if (!normalizedOid || normalizedOid !== entry.oid) {
+      modified.push(entry.filePath);
+    }
+  }
+
+  return modified;
+}
+
+/**
+ * Uncommitted work in a worktree, combining `git status --porcelain` entries
+ * with tracked files modified behind `skip-worktree` or `assume-unchanged`.
  *
  * Checked before tearing a worktree down on request: `git worktree remove
  * --force` discards changes silently, and deleting a task is not consent to
@@ -279,8 +503,16 @@ export async function removeWorktree(options: {
  * cannot be read: an unknown answer must stop the removal, not allow it.
  */
 export async function worktreeDirtyFileCount(worktreePath: string): Promise<number> {
-  const result = await runGit(['status', '--porcelain'], worktreePath);
-  return result.stdout.split('\n').filter((line) => line.trim().length > 0).length;
+  const result = await runGitReadOnly(['status', '--porcelain', '-z', '--untracked-files=normal'], worktreePath);
+  const { count, paths } = parsePorcelainStatus(result.stdout);
+  const hiddenModified = await findHiddenModifiedTrackedFiles(worktreePath);
+  let extraHidden = 0;
+  for (const filePath of hiddenModified) {
+    if (!paths.has(filePath)) {
+      extraHidden += 1;
+    }
+  }
+  return count + extraHidden;
 }
 
 /**
@@ -290,7 +522,7 @@ export async function worktreeDirtyFileCount(worktreePath: string): Promise<numb
  * hostile path cannot point `worktree remove` / `branch -d` at another repo.
  */
 export async function resolveWorktreeRepoRoot(worktreePath: string): Promise<string> {
-  const raw = (await runGit(['rev-parse', '--git-common-dir'], worktreePath)).stdout.trim();
+  const raw = (await runGitReadOnly(['rev-parse', '--git-common-dir'], worktreePath)).stdout.trim();
   if (!raw) {
     throw new Error('Unable to resolve the repository of this worktree.');
   }
@@ -316,14 +548,14 @@ export type WorktreeHead = {
  * can fail closed instead of guessing from stale task metadata.
  */
 export async function readWorktreeHead(worktreePath: string): Promise<WorktreeHead> {
-  const headSha = (await runGit(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], worktreePath)).stdout.trim();
+  const headSha = (await runGitReadOnly(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], worktreePath)).stdout.trim();
   if (!headSha) {
     throw new Error('Unable to resolve worktree HEAD commit.');
   }
 
   let branch: string | null = null;
   try {
-    const sym = (await runGit(['symbolic-ref', '--quiet', 'HEAD'], worktreePath)).stdout.trim();
+    const sym = (await runGitReadOnly(['symbolic-ref', '--quiet', 'HEAD'], worktreePath)).stdout.trim();
     const prefix = 'refs/heads/';
     if (sym.startsWith(prefix)) {
       branch = sym.slice(prefix.length) || null;
@@ -364,6 +596,17 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
     repoRoot = await resolveWorktreeRepoRoot(worktreePath);
   } catch (error) {
     return { outcome: 'error', message: errorMessage(error) };
+  }
+
+  if (request.probe !== true) {
+    try {
+      const lockCheck = await waitForGitIndexLockForPaths([worktreePath, repoRoot]);
+      if (!lockCheck.ok) {
+        return { outcome: 'error', message: lockCheck.message };
+      }
+    } catch (error) {
+      return { outcome: 'error', message: `Failed to check Git index lock: ${errorMessage(error)}` };
+    }
   }
 
   if (request.probe === true || request.force !== true) {
@@ -442,8 +685,8 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
  */
 export async function branchHasNewCommits(options: { repoRoot: string; branch: string }): Promise<boolean> {
   try {
-    const tip = (await runGit(['rev-parse', `refs/heads/${options.branch}`], options.repoRoot)).stdout.trim();
-    const log = await runGit(['reflog', 'show', '--format=%H', `refs/heads/${options.branch}`], options.repoRoot);
+    const tip = (await runGitReadOnly(['rev-parse', `refs/heads/${options.branch}`], options.repoRoot)).stdout.trim();
+    const log = await runGitReadOnly(['reflog', 'show', '--format=%H', `refs/heads/${options.branch}`], options.repoRoot);
     const entries = log.stdout.split('\n').map((line) => line.trim()).filter(Boolean);
     const created = entries.at(-1);
     return !created || created !== tip;
@@ -463,7 +706,7 @@ const RECLAIM_TARGET_REFS = [
 
 async function resolveCommitSha(repoRoot: string, ref: string): Promise<string | null> {
   try {
-    const sha = (await runGit(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], repoRoot)).stdout.trim();
+    const sha = (await runGitReadOnly(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`], repoRoot)).stdout.trim();
     return sha || null;
   } catch {
     return null;
@@ -472,7 +715,7 @@ async function resolveCommitSha(repoRoot: string, ref: string): Promise<string |
 
 async function resolveTreeSha(repoRoot: string, ref: string): Promise<string | null> {
   try {
-    const sha = (await runGit(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{tree}`], repoRoot)).stdout.trim();
+    const sha = (await runGitReadOnly(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{tree}`], repoRoot)).stdout.trim();
     return sha || null;
   } catch {
     return null;
@@ -481,7 +724,7 @@ async function resolveTreeSha(repoRoot: string, ref: string): Promise<string | n
 
 async function isAncestor(repoRoot: string, ancestorRef: string, descendantRef: string): Promise<boolean> {
   try {
-    await runGit(['merge-base', '--is-ancestor', ancestorRef, descendantRef], repoRoot);
+    await runGitReadOnly(['merge-base', '--is-ancestor', ancestorRef, descendantRef], repoRoot);
     return true;
   } catch {
     return false;
@@ -490,7 +733,7 @@ async function isAncestor(repoRoot: string, ancestorRef: string, descendantRef: 
 
 async function resolveSymbolicRef(repoRoot: string, ref: string): Promise<string | null> {
   try {
-    const target = (await runGit(['symbolic-ref', '--quiet', ref], repoRoot)).stdout.trim();
+    const target = (await runGitReadOnly(['symbolic-ref', '--quiet', ref], repoRoot)).stdout.trim();
     return target || null;
   } catch {
     return null;
@@ -524,7 +767,7 @@ async function isCommitIntegratedIntoRef(repoRoot: string, headSha: string, targ
 
   let mergeBase: string | null = null;
   try {
-    mergeBase = (await runGit(['merge-base', targetSha, headSha], repoRoot)).stdout.trim() || null;
+    mergeBase = (await runGitReadOnly(['merge-base', targetSha, headSha], repoRoot)).stdout.trim() || null;
   } catch {
     return false;
   }
@@ -541,10 +784,10 @@ async function isCommitIntegratedIntoRef(repoRoot: string, headSha: string, targ
   }
 
   try {
-    const mergeCount = (await runGit(['rev-list', '--merges', '--count', `${targetSha}..${headSha}`], repoRoot)).stdout.trim();
+    const mergeCount = (await runGitReadOnly(['rev-list', '--merges', '--count', `${targetSha}..${headSha}`], repoRoot)).stdout.trim();
     if (mergeCount !== '0') return false;
 
-    const cherry = (await runGit(['cherry', targetSha, headSha], repoRoot)).stdout;
+    const cherry = (await runGitReadOnly(['cherry', targetSha, headSha], repoRoot)).stdout;
     const lines = cherry.split('\n').map((line) => line.trim()).filter(Boolean);
     if (lines.length > 0 && lines.every((line) => line.startsWith('- '))) {
       return true;
@@ -673,7 +916,7 @@ export async function deleteMergedBranch(options: {
   branch: string;
 }): Promise<DeleteBranchOutcome> {
   try {
-    await runGit(['rev-parse', '--verify', `refs/heads/${options.branch}`], options.repoRoot);
+    await runGitReadOnly(['rev-parse', '--verify', `refs/heads/${options.branch}`], options.repoRoot);
   } catch {
     return 'not-found';
   }
@@ -698,7 +941,7 @@ export async function fetchBaseRef(basePath: string, baseRef: string | undefined
   if (!match) return null;
   const [, remote, branch] = match as unknown as [string, string, string];
   try {
-    const remotes = (await runGit(['remote'], basePath)).stdout.split('\n').map((line) => line.trim());
+    const remotes = (await runGitReadOnly(['remote'], basePath)).stdout.split('\n').map((line) => line.trim());
     if (!remotes.includes(remote)) return null;
     await runGit(['fetch', '--no-tags', remote, `refs/heads/${branch}:refs/remotes/${remote}/${branch}`], basePath);
     return null;

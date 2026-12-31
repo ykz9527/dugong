@@ -1,9 +1,13 @@
 import { Database } from 'bun:sqlite'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it, spyOn } from 'bun:test'
 import { Store } from '../store'
 import { logUnhandledRejection } from '../startHub'
 import { RpcTargetMissingError } from '../sync/rpcGateway'
-import { extractDryRunErrorLines, sanitizeDryRunDatabase } from './run'
+import { extractDryRunErrorLines, isCommitAncestorOfLive, sanitizeDryRunDatabase } from './run'
 
 describe('dry-run error line detection', () => {
     it('ignores expected offline-runner RpcTargetMissingError dumps in minified and dev Bun logs', () => {
@@ -169,6 +173,66 @@ describe('logUnhandledRejection', () => {
         } finally {
             warn.mockRestore()
             error.mockRestore()
+        }
+    })
+})
+
+describe('deploy read-only git calls', () => {
+    it('passes --no-optional-locks when checking commit ancestry and works while index.lock exists', async () => {
+        const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim()
+        const repo = mkdtempSync(join(tmpdir(), 'dugong-deploy-git-'))
+        const binDir = mkdtempSync(join(tmpdir(), 'dugong-deploy-shim-'))
+        const logFile = join(binDir, 'git-args.log')
+        const originalPath = process.env.PATH
+
+        const runRealGit = (args: string[]) => execFileSync(realGit, args, {
+            cwd: repo,
+            encoding: 'utf8',
+            env: {
+                ...process.env,
+                GIT_AUTHOR_NAME: 'test',
+                GIT_AUTHOR_EMAIL: 'test@example.com',
+                GIT_COMMITTER_NAME: 'test',
+                GIT_COMMITTER_EMAIL: 'test@example.com'
+            }
+        }).trim()
+
+        try {
+            runRealGit(['init'])
+            writeFileSync(join(repo, 'README.md'), 'v1\n')
+            runRealGit(['add', 'README.md'])
+            runRealGit(['commit', '-m', 'c1'])
+            const firstSha = runRealGit(['rev-parse', 'HEAD'])
+
+            writeFileSync(join(repo, 'README.md'), 'v2\n')
+            runRealGit(['add', 'README.md'])
+            runRealGit(['commit', '-m', 'c2'])
+            const secondSha = runRealGit(['rev-parse', 'HEAD'])
+
+            // Simulate concurrent index.lock in repo.
+            writeFileSync(join(repo, '.git', 'index.lock'), '')
+
+            const shimPath = join(binDir, 'git')
+            writeFileSync(
+                shimPath,
+                `#!/bin/sh\nprintf '%s\\n' "$*" >> "${logFile}"\nexec "${realGit}" "$@"\n`,
+                'utf8'
+            )
+            chmodSync(shimPath, 0o755)
+            process.env.PATH = `${binDir}${delimiter}${originalPath ?? ''}`
+
+            expect(await isCommitAncestorOfLive(repo, secondSha, firstSha)).toBe(true)
+            expect(await isCommitAncestorOfLive(repo, firstSha, secondSha)).toBe(false)
+
+            const lines = readFileSync(logFile, 'utf8').trim().split('\n')
+            expect(lines.length).toBeGreaterThanOrEqual(6)
+            for (const line of lines) {
+                expect(line.startsWith('--no-optional-locks ')).toBe(true)
+            }
+        } finally {
+            process.env.PATH = originalPath
+            rmSync(repo, { recursive: true, force: true })
+            rmSync(binDir, { recursive: true, force: true })
         }
     })
 })

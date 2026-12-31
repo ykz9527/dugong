@@ -45,8 +45,12 @@ function validateFilePath(filePath: string, workingDirectory: string): string | 
     return null
 }
 
-async function runGitCommand(
-    args: string[],
+export function buildReadOnlyGitArgs(args: readonly string[]): string[] {
+    return args[0] === '--no-optional-locks' ? [...args] : ['--no-optional-locks', ...args]
+}
+
+async function runReadOnlyGitCommand(
+    args: readonly string[],
     cwd: string,
     timeout?: number
 ): Promise<GitCommandResponse> {
@@ -55,7 +59,7 @@ async function runGitCommand(
             cwd,
             timeout: timeout ?? 10_000
         }
-        const { stdout, stderr } = await execFileAsync('git', args, options)
+        const { stdout, stderr } = await execFileAsync('git', buildReadOnlyGitArgs(args), options)
         return {
             success: true,
             stdout: stdout ? stdout.toString() : '',
@@ -92,7 +96,7 @@ export function registerGitHandlers(rpcHandlerManager: RpcHandlerManager, workin
         if (resolved.error) {
             return rpcError(resolved.error)
         }
-        return await runGitCommand(
+        return await runReadOnlyGitCommand(
             ['status', '--porcelain=v2', '--branch', '--untracked-files=all'],
             resolved.cwd,
             data.timeout
@@ -107,7 +111,7 @@ export function registerGitHandlers(rpcHandlerManager: RpcHandlerManager, workin
         const args = data.staged
             ? ['diff', '--cached', '--numstat']
             : ['diff', '--numstat']
-        return await runGitCommand(args, resolved.cwd, data.timeout)
+        return await runReadOnlyGitCommand(args, resolved.cwd, data.timeout)
     })
 
     rpcHandlerManager.registerHandler<GitDiffFileRequest, GitCommandResponse>(RPC_METHODS.GitDiffFile, async (data) => {
@@ -123,6 +127,6 @@ export function registerGitHandlers(rpcHandlerManager: RpcHandlerManager, workin
         const args = data.staged
             ? ['diff', '--cached', '--no-ext-diff', '--', data.filePath]
             : ['diff', '--no-ext-diff', '--', data.filePath]
-        return await runGitCommand(args, resolved.cwd, data.timeout)
+        return await runReadOnlyGitCommand(args, resolved.cwd, data.timeout)
     })
 }
