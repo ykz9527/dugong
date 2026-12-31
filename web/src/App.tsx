@@ -9,6 +9,7 @@ import { useAuth } from '@/hooks/useAuth'
 import { useAuthSource } from '@/hooks/useAuthSource'
 import { useServerUrl } from '@/hooks/useServerUrl'
 import { useSSE } from '@/hooks/useSSE'
+import { useSessionSSE } from '@/hooks/useSessionSSE'
 import { useConsoleOpenSessionId } from '@/lib/consoleChrome'
 import { useWorkspaceUserScopeSync } from '@/hooks/useWorkspaceUserScope'
 import { useFuePreferencesSync } from '@/lib/use-fue'
@@ -19,13 +20,12 @@ import { useViewportHeight } from '@/hooks/useViewportHeight'
 import { useVisibilityReporter } from '@/hooks/useVisibilityReporter'
 import { queryKeys } from '@/lib/query-keys'
 import { AppContextProvider } from '@/lib/app-context'
-import { clearMessageWindow, syncTailMessages } from '@/lib/message-window-store'
+import { syncTailMessages } from '@/lib/message-window-store'
 import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { useTranslation } from '@/lib/use-translation'
 import { VoiceProvider } from '@/lib/voice-context'
 import { requireHubUrlForLogin } from '@/lib/runtime-config'
-import { getAppGlobalSseSubscription, getAppSessionSseSubscription } from '@/lib/appSseSubscriptions'
-import { reconcileQueuedStateAfterConnect } from '@/lib/queued-state-reconciliation'
+import { getAppGlobalSseSubscription } from '@/lib/appSseSubscriptions'
 import { LoginPrompt } from '@/components/LoginPrompt'
 import { ForcePasswordChangeScreen } from '@/components/ForcePasswordChangeScreen'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
@@ -340,31 +340,6 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         }
     }, [reportSseDisconnect])
 
-    const handleSseEvent = useCallback((event: SyncEvent) => {
-        if (event.type !== 'messages-invalidated') {
-            return
-        }
-        if (!api || event.sessionId !== selectedSessionId) {
-            return
-        }
-        clearMessageWindow(event.sessionId)
-        void syncTailMessages(api, event.sessionId)
-    }, [api, selectedSessionId])
-
-    const handleSessionSseConnect = useCallback((info: { resumed: boolean }) => {
-        if (!api || !selectedSessionId) {
-            return
-        }
-        // A resumed connection replayed messages-consumed/message events for
-        // this session, so the queued-state snapshot cannot have drifted.
-        if (info.resumed) {
-            return
-        }
-        void reconcileQueuedStateAfterConnect(api, selectedSessionId).catch((error) => {
-            console.error('Failed to reconcile queued state after SSE connect:', error)
-        })
-    }, [api, selectedSessionId])
-
     const translateIncomingToast = useCallback((title: string, body: string): { title: string; body: string } => {
         const normalizedTitle = title.trim()
         const normalizedBody = body.trim()
@@ -420,10 +395,6 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
     }, [addToast, translateIncomingToast])
 
     const globalEventSubscription = useMemo(() => getAppGlobalSseSubscription(), [])
-    const sessionEventSubscription = useMemo(
-        () => getAppSessionSseSubscription(selectedSessionId),
-        [selectedSessionId]
-    )
     const sseEnabled = Boolean(api && token)
     const showReconnectingBanner = sseDisconnected && !isSyncing
 
@@ -444,14 +415,12 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         onToast: handleToast
     })
 
-    const { subscriptionId: sessionSubscriptionId, reconnect: reconnectSessionSse } = useSSE({
-        enabled: sseEnabled && Boolean(sessionEventSubscription),
+    useSessionSSE({
+        api,
         token: token ?? '',
         baseUrl,
-        subscription: sessionEventSubscription ?? undefined,
-        scope: 'full',
-        onConnect: handleSessionSseConnect,
-        onEvent: handleSseEvent
+        sessionId: selectedSessionId,
+        enabled: sseEnabled
     })
 
     useVisibilityReporter({
@@ -459,13 +428,6 @@ function AppInner(props: { workspaceLayout?: ComponentType }) {
         subscriptionId: globalSubscriptionId,
         enabled: sseEnabled,
         onSubscriptionLost: () => reconnectGlobalSse('subscription-lost')
-    })
-
-    useVisibilityReporter({
-        api,
-        subscriptionId: sessionSubscriptionId,
-        onSubscriptionLost: () => reconnectSessionSse('subscription-lost'),
-        enabled: sseEnabled && Boolean(sessionEventSubscription)
     })
 
     // Loading auth source

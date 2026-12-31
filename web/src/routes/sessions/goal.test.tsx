@@ -11,12 +11,15 @@ import {
     type WorkspaceUserPreferences
 } from '@hapi/protocol'
 import { I18nProvider } from '@/lib/i18n-context'
+import { clearMessageWindow } from '@/lib/message-window-store'
 import { queryKeys } from '@/lib/query-keys'
 
 const state = vi.hoisted(() => ({
     goalId: 'goal-1',
     goals: [] as TaskGoal[],
     tasks: [] as TaskSummary[],
+    token: undefined as string | undefined,
+    baseUrl: undefined as string | undefined,
     lastUseTasksFilter: undefined as { includeArchived?: boolean } | undefined,
     lastSessionViewProps: null as { sessionId: string; embedded?: boolean; hideTaskHandoffBanner?: boolean } | null,
     activeUser: {
@@ -34,6 +37,22 @@ const state = vi.hoisted(() => ({
 const apiMocks = vi.hoisted(() => ({
     taskGoalAction: vi.fn(async () => ({})),
     answerTaskGoalAsk: vi.fn(async () => ({})),
+    getMessages: vi.fn(async () => ({
+        messages: [],
+        page: {
+            direction: 'latest' as const,
+            limit: 30,
+            epoch: 0,
+            reset: false,
+            nextBeforeAt: null,
+            nextBeforeSeq: null,
+            nextAfterAt: null,
+            nextAfterSeq: null,
+            snapshotHeadAt: null,
+            snapshotHeadSeq: null,
+            hasMore: false
+        }
+    })),
     updateWorkspaceUserPreferences: vi.fn(async (id: string, patch: UpdateWorkspaceUserPreferencesRequest) => ({
         workspaceUserId: id,
         preferences: { ...(state.preferences ?? {}), ...patch },
@@ -85,7 +104,9 @@ vi.mock('@/hooks/queries/useWorkspaceUsers', () => ({
 
 vi.mock('@/lib/app-context', () => ({
     useAppContext: () => ({
-        api: apiMocks
+        api: apiMocks,
+        token: state.token,
+        baseUrl: state.baseUrl
     })
 }))
 
@@ -170,8 +191,28 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         window.sessionStorage.clear()
         state.goalId = 'goal-1'
         state.tasks = [makeLeadTask()]
+        state.token = undefined
+        state.baseUrl = undefined
         state.lastUseTasksFilter = undefined
         state.lastSessionViewProps = null
+        clearMessageWindow('session-lead')
+        apiMocks.getMessages.mockReset()
+        apiMocks.getMessages.mockResolvedValue({
+            messages: [],
+            page: {
+                direction: 'latest' as const,
+                limit: 30,
+                epoch: 0,
+                reset: false,
+                nextBeforeAt: null,
+                nextBeforeSeq: null,
+                nextAfterAt: null,
+                nextAfterSeq: null,
+                snapshotHeadAt: null,
+                snapshotHeadSeq: null,
+                hasMore: false
+            }
+        })
         state.activeUser = {
             id: 'user-1',
             namespace: 'default',
@@ -497,5 +538,54 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         const strip = screen.getByTestId('goal-strip')
         expect(strip.textContent).toContain('活跃子卡')
         expect(strip.textContent).not.toContain('已归档子卡')
+    })
+
+    it('subscribes to the lead session SSE stream and resyncs messages on non-resumed connect', async () => {
+        class StubEventSource {
+            static instances: StubEventSource[] = []
+            static readonly CONNECTING = 0
+            static readonly OPEN = 1
+            static readonly CLOSED = 2
+            url: string
+            readyState = StubEventSource.CONNECTING
+            onopen: (() => void) | null = null
+            onmessage: ((event: MessageEvent<string>) => void) | null = null
+            onerror: ((error: unknown) => void) | null = null
+            constructor(url: string) {
+                this.url = url
+                StubEventSource.instances.push(this)
+            }
+            close() { this.readyState = StubEventSource.CLOSED }
+        }
+        vi.stubGlobal('EventSource', StubEventSource)
+        try {
+            state.goals = [makeGoal({ status: 'active' })]
+            state.token = 'goal-token'
+            state.baseUrl = 'http://localhost'
+            renderGoalPage()
+
+            await waitFor(() => {
+                expect(StubEventSource.instances).toHaveLength(1)
+            })
+            const source = StubEventSource.instances[0]!
+            expect(new URL(source.url).searchParams.get('sessionId')).toBe('session-lead')
+
+            source.readyState = StubEventSource.OPEN
+            source.onopen?.()
+            source.onmessage?.({
+                data: JSON.stringify({
+                    type: 'connection-changed',
+                    data: { status: 'connected', subscriptionId: 'sub-lead', resume: 'gap', serverTime: 1000 }
+                }),
+                lastEventId: ''
+            } as MessageEvent<string>)
+
+            await waitFor(() => {
+                expect(apiMocks.getMessages).toHaveBeenCalledWith('session-lead', { limit: 30 })
+            })
+        } finally {
+            vi.unstubAllGlobals()
+            clearMessageWindow('session-lead')
+        }
     })
 })

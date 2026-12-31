@@ -1802,3 +1802,301 @@ describe('reasoning snapshot compaction', () => {
         expect(state.newestSeq).toBe(3)
     })
 })
+
+describe('live SSE seq gap detection and self-healing', () => {
+    it('keeps the cursor pinned before a seq jump (8710 -> 8745) and heals missed messages via tail sync', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-heal-8710-8745')
+            const msg8710 = makeAgentMessage({ id: 'msg-8710', seq: 8710, at: 8_710_000 })
+            const msg8712 = makeAgentMessage({ id: 'msg-8712-result', seq: 8712, at: 8_712_000 })
+            const msg8744 = makeAgentMessage({ id: 'msg-8744-report', seq: 8744, at: 8_744_000 })
+            const msg8745 = makeAgentMessage({ id: 'msg-8745-user', seq: 8745, at: 8_745_000 })
+
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([msg8710], { epoch: 1 }))
+                .mockResolvedValueOnce(afterResponse([msg8712, msg8744, msg8745], {
+                    epoch: 1,
+                    nextAfterAt: 8_745_000,
+                    nextAfterSeq: 8745,
+                    snapshotHeadAt: 8_745_000,
+                    snapshotHeadSeq: 8745
+                }))
+                .mockResolvedValueOnce(afterResponse([], {
+                    epoch: 1,
+                    nextAfterAt: 8_746_000,
+                    nextAfterSeq: 8746,
+                    snapshotHeadAt: 8_746_000,
+                    snapshotHeadSeq: 8746
+                }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            // Live SSE jumps straight from 8710 to 8745 without delivering 8711..8744.
+            ingestIncomingMessages(id, [msg8745])
+            expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual([
+                'msg-8710',
+                'msg-8745-user'
+            ])
+
+            // Debounced gap heal queries strictly from the pre-gap cursor (8710), not 8745.
+            await vi.advanceTimersByTimeAsync(60)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+            expect(getMessages.mock.calls[1]?.[1]).toEqual({
+                afterAt: 8_710_000,
+                afterSeq: 8710,
+                untilAt: null,
+                untilSeq: null,
+                epoch: 1,
+                limit: 200
+            })
+            expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual([
+                'msg-8710',
+                'msg-8712-result',
+                'msg-8744-report',
+                'msg-8745-user'
+            ])
+
+            // Next contiguous SSE message (8746) does not trigger any further gap heal.
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'msg-8746', seq: 8746, at: 8_746_000 })])
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+
+            // Explicit tail sync now advances from 8746.
+            await syncTailMessages(api, id)
+            expect(getMessages.mock.calls[2]?.[1]).toEqual({
+                afterAt: 8_746_000,
+                afterSeq: 8746,
+                untilAt: null,
+                untilSeq: null,
+                epoch: 1,
+                limit: 200
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('coalesces a burst of post-gap SSE frames into one gap-heal request and rolls cursor forward', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-burst')
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([makeAgentMessage({ id: 'm-10', seq: 10, at: 10_000 })], { epoch: 2 }))
+                .mockResolvedValueOnce(afterResponse([
+                    makeAgentMessage({ id: 'm-11', seq: 11, at: 11_000 }),
+                    makeAgentMessage({ id: 'm-12', seq: 12, at: 12_000 })
+                ], {
+                    epoch: 2,
+                    nextAfterAt: 12_000,
+                    nextAfterSeq: 12,
+                    snapshotHeadAt: 12_000,
+                    snapshotHeadSeq: 12
+                }))
+                .mockResolvedValueOnce(afterResponse([], {
+                    epoch: 2,
+                    nextAfterAt: 14_000,
+                    nextAfterSeq: 14,
+                    snapshotHeadAt: 14_000,
+                    snapshotHeadSeq: 14
+                }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            // 12, 13, 14 arrive back-to-back while 11 was missed.
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-12', seq: 12, at: 12_000 })])
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-13', seq: 13, at: 13_000 })])
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-14', seq: 14, at: 14_000 })])
+
+            await vi.advanceTimersByTimeAsync(60)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+            expect(getMessageWindowState(id).messages.map((m) => m.id)).toEqual([
+                'm-10',
+                'm-11',
+                'm-12',
+                'm-13',
+                'm-14'
+            ])
+
+            // 13 and 14 were contiguous with 12, so the cursor rolled forward to 14 with no follow-up fetch.
+            await vi.advanceTimersByTimeAsync(5_000)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+
+            await syncTailMessages(api, id)
+            expect(getMessages.mock.calls[2]?.[1]).toEqual({
+                afterAt: 14_000,
+                afterSeq: 14,
+                untilAt: null,
+                untilSeq: null,
+                epoch: 2,
+                limit: 200
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('settles cleanly without looping when skipped seqs naturally do not exist on the server', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-deleted-server-rows')
+            const msg10 = makeAgentMessage({ id: 'm-10', seq: 10, at: 10_000 })
+            const msg15 = makeAgentMessage({ id: 'm-15', seq: 15, at: 15_000 })
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([msg10], { epoch: 1 }))
+                // Rows 11..14 were retired on the hub (e.g. live reasoning snapshots); only 15 exists.
+                .mockResolvedValueOnce(afterResponse([msg15], {
+                    epoch: 1,
+                    nextAfterAt: 15_000,
+                    nextAfterSeq: 15,
+                    snapshotHeadAt: 15_000,
+                    snapshotHeadSeq: 15
+                }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            ingestIncomingMessages(id, [msg15])
+            await vi.advanceTimersByTimeAsync(60)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+
+            // No repeated retries, and subsequent contiguous seq 16 causes zero extra fetches.
+            await vi.advanceTimersByTimeAsync(10_000)
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-16', seq: 16, at: 16_000 })])
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('bounds retries and never loops infinitely if the server head stays behind an ahead SSE seq', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-bounded-retries')
+            const msg10 = makeAgentMessage({ id: 'm-10', seq: 10, at: 10_000 })
+            const stagnantAfter = afterResponse([], {
+                epoch: 1,
+                nextAfterAt: 10_000,
+                nextAfterSeq: 10,
+                snapshotHeadAt: 10_000,
+                snapshotHeadSeq: 10
+            })
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([msg10], { epoch: 1 }))
+                .mockResolvedValue(stagnantAfter)
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            // Attempt 1 triggered by seq 15
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-15', seq: 15, at: 15_000 })])
+            await vi.advanceTimersByTimeAsync(60)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+
+            // Stagnant result does not self-loop in finish()
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(getMessages).toHaveBeenCalledTimes(2)
+
+            // Another SSE jump after cooldown allows at most one retry (Attempt 2)
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-16', seq: 16, at: 16_000 })])
+            await vi.advanceTimersByTimeAsync(2_100)
+            expect(getMessages).toHaveBeenCalledTimes(3)
+
+            // Further SSE messages at the same stagnant anchor never trigger a 3rd automatic attempt
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-17', seq: 17, at: 17_000 })])
+            await vi.advanceTimersByTimeAsync(10_000)
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-18', seq: 18, at: 18_000 })])
+            await vi.advanceTimersByTimeAsync(10_000)
+            expect(getMessages).toHaveBeenCalledTimes(3)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('cancels a scheduled gap heal when out-of-order SSE fills the gap in time', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-ooo-self-close')
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([makeAgentMessage({ id: 'm-10', seq: 10, at: 10_000 })], { epoch: 1 }))
+                .mockResolvedValueOnce(afterResponse([], {
+                    epoch: 1,
+                    nextAfterAt: 12_000,
+                    nextAfterSeq: 12,
+                    snapshotHeadAt: 12_000,
+                    snapshotHeadSeq: 12
+                }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-12', seq: 12, at: 12_000 })])
+            await vi.advanceTimersByTimeAsync(20)
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'm-11', seq: 11, at: 11_000 })])
+            await vi.advanceTimersByTimeAsync(5_000)
+
+            expect(getMessages).toHaveBeenCalledTimes(1)
+
+            await syncTailMessages(api, id)
+            expect(getMessages.mock.calls[1]?.[1]).toEqual({
+                afterAt: 12_000,
+                afterSeq: 12,
+                untilAt: null,
+                untilSeq: null,
+                epoch: 1,
+                limit: 200
+            })
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
+    it('does not false-trigger gap healing when a queued user message is invoked with a lower seq than newer agent rows', async () => {
+        vi.useFakeTimers()
+        try {
+            const id = sessionId('seq-gap-queued-invoked-order')
+            const queuedUser = makeUserMessage({
+                id: 'u-101',
+                seq: 101,
+                localId: 'local-101',
+                createdAt: 1_050,
+                invokedAt: null,
+                status: 'queued'
+            })
+            const agent102 = makeAgentMessage({ id: 'a-102', seq: 102, at: 1_100 })
+            const agent103 = makeAgentMessage({ id: 'a-103', seq: 103, at: 1_150 })
+            const invokedUser = makeUserMessage({
+                id: 'u-101',
+                seq: 101,
+                localId: 'local-101',
+                createdAt: 1_050,
+                invokedAt: 1_200,
+                status: 'sent'
+            })
+
+            const getMessages = vi.fn()
+                .mockResolvedValueOnce(latestResponse([queuedUser, agent102, agent103], {
+                    epoch: 1,
+                    snapshotHeadAt: 1_150,
+                    snapshotHeadSeq: 103
+                }))
+                .mockResolvedValueOnce(afterResponse([invokedUser], {
+                    epoch: 1,
+                    nextAfterAt: 1_200,
+                    nextAfterSeq: 101,
+                    snapshotHeadAt: 1_200,
+                    snapshotHeadSeq: 101
+                }))
+            const api = createApi(getMessages)
+            await syncTailMessages(api, id)
+            await syncTailMessages(api, id)
+
+            // Display cursor is now (1200, seq=101), but confirmedMaxSeq stayed 103,
+            // so agent reply seq=104 is contiguous and must not trigger gap healing.
+            ingestIncomingMessages(id, [makeAgentMessage({ id: 'a-104', seq: 104, at: 1_250 })])
+            await vi.advanceTimersByTimeAsync(5_000)
+
+            expect(getMessages).toHaveBeenCalledTimes(2)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+})

@@ -19,6 +19,7 @@ import { Button } from '@/components/ui/button'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
+import { useSessionSSE } from '@/hooks/useSessionSSE'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
@@ -74,7 +75,7 @@ function resolveDefaultGrant(
  */
 export default function GoalPage() {
     const { t } = useTranslation()
-    const { api } = useAppContext()
+    const { api, token, baseUrl } = useAppContext()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
     const { goalId } = useParams({ from: '/sessions/goals/$goalId' })
@@ -89,6 +90,16 @@ export default function GoalPage() {
         () => goal ? buildGoalView(goal, new Map(tasks.map((task) => [task.id, task]))) : null,
         [goal, tasks]
     )
+    const leadSessionId = view?.lead?.currentSessionId ?? null
+    // GoalPage embeds the lead session directly instead of using `/sessions/$sessionId`,
+    // so it owns its own session-scoped SSE stream and reconnect catch-up.
+    useSessionSSE({
+        api,
+        token: token ?? '',
+        baseUrl: baseUrl ?? '',
+        sessionId: leadSessionId,
+        enabled: Boolean(api && token && leadSessionId)
+    })
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [finishing, setFinishing] = useState(false)
@@ -214,7 +225,6 @@ export default function GoalPage() {
             saveDefaultGrantPreference(grantLevel)
         })
 
-    const leadSessionId = view.lead?.currentSessionId ?? null
     const repo = goal.workdir.split('/').filter(Boolean).pop() ?? goal.workdir
     const leadAgent = view.lead?.spawn.flavor
         ? `${getFlavorLabel(view.lead.spawn.flavor)}${view.lead.spawn.model ? ` · ${view.lead.spawn.model}` : ''}`
