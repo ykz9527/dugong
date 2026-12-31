@@ -850,3 +850,32 @@ describe('ApiSessionClient user shells across a lost connection', () => {
         client.close()
     })
 })
+
+describe('ApiSessionClient agent terminal local scrollback', () => {
+    it('safely truncates local scrollback at 256KB on replay and clears on reset', () => {
+        socketHarness.sockets.length = 0
+        const session = createSession({ id: 'session-term-1', namespace: 'default', active: true })
+        const client = new ApiSessionClient('token', session)
+        const socket = socketHarness.sockets[0]!
+        const MAX = 256 * 1024
+
+        client.emitAgentTerminalOutput(`${'x'.repeat(50)}\x1b[38;5;196m`)
+        client.emitAgentTerminalOutput('y'.repeat(MAX - 5))
+
+        expect(socket.emitted.filter((entry) => entry.event === 'agent-terminal:output')).toHaveLength(0)
+
+        socket.trigger('agent-terminal:refresh', { sessionId: 'session-term-1' })
+        const replayed = socket.emitted.filter((entry) => entry.event === 'agent-terminal:output')
+        expect(replayed).toHaveLength(1)
+        const payload = replayed[0]!.args[0] as { data: string }
+        expect(payload.data.length).toBeLessThanOrEqual(MAX)
+        expect(payload.data.startsWith('yyyy')).toBe(true)
+
+        socket.emitted.length = 0
+        client.resetAgentTerminal()
+        socket.trigger('agent-terminal:refresh', { sessionId: 'session-term-1' })
+        expect(socket.emitted.filter((entry) => entry.event === 'agent-terminal:output')).toHaveLength(0)
+
+        client.close()
+    })
+})

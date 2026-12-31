@@ -10,24 +10,27 @@
 // PTY, up to maxTerminalsPerSession), so keying by session alone would mix one
 // shell's output into another and replay it into a terminal that never ran it.
 
+import { TerminalScrollbackBuffer } from '@hapi/protocol'
+
 const MAX_BUFFER_BYTES = 256 * 1024
 
-const buffers = new Map<string, string>()
+const buffers = new Map<string, TerminalScrollbackBuffer>()
 
 const keyFor = (sessionId: string, terminalId: string): string => `${sessionId}:${terminalId}`
 
 export function appendUserTerminalOutput(sessionId: string, terminalId: string, data: string): void {
     if (!data) return
     const key = keyFor(sessionId, terminalId)
-    const next = (buffers.get(key) ?? '') + data
-    buffers.set(
-        key,
-        next.length > MAX_BUFFER_BYTES ? next.slice(next.length - MAX_BUFFER_BYTES) : next
-    )
+    let buffer = buffers.get(key)
+    if (!buffer) {
+        buffer = new TerminalScrollbackBuffer(MAX_BUFFER_BYTES)
+        buffers.set(key, buffer)
+    }
+    buffer.append(data)
 }
 
 export function getUserTerminalBuffer(sessionId: string, terminalId: string): string {
-    return buffers.get(keyFor(sessionId, terminalId)) ?? ''
+    return buffers.get(keyFor(sessionId, terminalId))?.read() ?? ''
 }
 
 export function clearUserTerminalBuffer(sessionId: string, terminalId: string): void {

@@ -1,11 +1,13 @@
 import { logger } from '@/ui/logger'
 import { getInvokedCwd } from '@/utils/invokedCwd'
-import type {
-    TerminalErrorPayload,
-    TerminalExitPayload,
-    TerminalOutputPayload,
-    TerminalReadyPayload
+import {
+    TerminalScrollbackBuffer,
+    type TerminalErrorPayload,
+    type TerminalExitPayload,
+    type TerminalOutputPayload,
+    type TerminalReadyPayload
 } from '@hapi/protocol'
+import { createTerminalOutputBatcher, type TerminalOutputBatcher } from './outputBatcher'
 import type { TerminalSession } from './types'
 
 type TerminalRuntime = TerminalSession & {
@@ -13,7 +15,9 @@ type TerminalRuntime = TerminalSession & {
     terminal: Bun.Terminal
     idleTimer: ReturnType<typeof setTimeout> | null
     repaintTimer: ReturnType<typeof setTimeout> | null
-    outputBuffer: string
+    outputBuffer: TerminalScrollbackBuffer
+    outputBatcher: TerminalOutputBatcher
+    flushOutput: () => void
 }
 
 type TerminalManagerOptions = {
@@ -157,10 +161,11 @@ export class TerminalManager {
         const existing = this.terminals.get(terminalId)
         if (existing) {
             const sameSize = existing.cols === cols && existing.rows === rows
+            const buffered = existing.outputBuffer.read()
             this.clearRepaintTimer(existing)
             existing.cols = cols
             existing.rows = rows
-            if (!options?.skipReplay && !existing.outputBuffer && sameSize) {
+            if (!options?.skipReplay && !buffered && sameSize) {
                 // Reattaching with no buffered scrollback and unchanged dimensions:
                 // TIOCSWINSZ with the same size is a kernel no-op, so nudge rows by 1
                 // and restore to deliver SIGWINCH and make interactive shells repaint.
@@ -177,8 +182,11 @@ export class TerminalManager {
                 existing.terminal.resize(cols, rows)
             }
             this.markActivity(existing)
-            if (!options?.skipReplay && existing.outputBuffer) {
-                this.onOutput({ sessionId: this.sessionId, terminalId, data: existing.outputBuffer })
+            if (!options?.skipReplay && buffered) {
+                // Pending sub-5ms chunks are already present in outputBuffer, so clear the
+                // batcher before replaying to avoid sending the same tail twice.
+                existing.outputBatcher.clear()
+                this.onOutput({ sessionId: this.sessionId, terminalId, data: buffered })
             }
             this.onReady({ sessionId: this.sessionId, terminalId })
             return
@@ -198,6 +206,18 @@ export class TerminalManager {
         const sessionPath = this.getSessionPath() ?? getInvokedCwd()
         const shellCommand = resolveShellCommand()
         const decoder = new TextDecoder()
+        const outputBuffer = new TerminalScrollbackBuffer(MAX_LOCAL_OUTPUT_BUFFER_CHARS)
+        const outputBatcher = createTerminalOutputBatcher((text) => {
+            this.onOutput({ sessionId: this.sessionId, terminalId, data: text })
+        })
+        const flushOutput = (): void => {
+            const trailing = decoder.decode()
+            if (trailing) {
+                outputBuffer.append(trailing)
+                outputBatcher.push(trailing)
+            }
+            outputBatcher.flush()
+        }
 
         try {
             const proc = bun.spawn(shellCommand, {
@@ -206,29 +226,26 @@ export class TerminalManager {
                 terminal: {
                     cols,
                     rows,
-                    data: (terminal, data) => {
+                    data: (_terminal, data) => {
                         const text = decoder.decode(data, { stream: true })
                         const active = this.terminals.get(terminalId)
                         if (text) {
-                            if (active) {
-                                const next = active.outputBuffer + text
-                                active.outputBuffer = next.length > MAX_LOCAL_OUTPUT_BUFFER_CHARS
-                                    ? next.slice(next.length - MAX_LOCAL_OUTPUT_BUFFER_CHARS)
-                                    : next
-                            }
-                            this.onOutput({ sessionId: this.sessionId, terminalId, data: text })
+                            outputBuffer.append(text)
+                            outputBatcher.push(text)
                         }
                         if (active) {
                             this.markActivity(active)
                         }
                     },
-                    exit: (terminal, exitCode) => {
+                    exit: (_terminal, exitCode) => {
+                        flushOutput()
                         if (exitCode === 1) {
                             this.emitError(terminalId, 'Terminal stream closed unexpectedly.')
                         }
                     }
                 },
                 onExit: (subprocess, exitCode) => {
+                    flushOutput()
                     const signal = subprocess.signalCode ?? null
                     this.onExit({
                         sessionId: this.sessionId,
@@ -237,11 +254,13 @@ export class TerminalManager {
                         signal
                     })
                     this.cleanup(terminalId)
+                    outputBatcher.dispose()
                 }
             })
 
             const terminal = proc.terminal
             if (!terminal) {
+                outputBatcher.dispose()
                 try {
                     proc.kill()
                 } catch (error) {
@@ -259,13 +278,16 @@ export class TerminalManager {
                 terminal,
                 idleTimer: null,
                 repaintTimer: null,
-                outputBuffer: ''
+                outputBuffer,
+                outputBatcher,
+                flushOutput
             }
 
             this.terminals.set(terminalId, runtime)
             this.markActivity(runtime)
             this.onReady({ sessionId: this.sessionId, terminalId })
         } catch (error) {
+            outputBatcher.dispose()
             logger.debug('[TERMINAL] Failed to spawn terminal', { error })
             const message = process.platform === 'win32'
                 && error instanceof Error
@@ -322,6 +344,7 @@ export class TerminalManager {
         }
 
         runtime.idleTimer = setTimeout(() => {
+            runtime.flushOutput()
             this.emitError(runtime.terminalId, 'Terminal closed due to inactivity.')
             this.cleanup(runtime.terminalId)
         }, this.idleTimeoutMs)
@@ -338,6 +361,9 @@ export class TerminalManager {
         if (runtime.idleTimer) {
             clearTimeout(runtime.idleTimer)
         }
+
+        runtime.flushOutput()
+        runtime.outputBatcher.dispose()
 
         if (!runtime.proc.killed && runtime.proc.exitCode === null) {
             try {
