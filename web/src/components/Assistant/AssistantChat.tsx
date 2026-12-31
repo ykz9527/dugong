@@ -24,7 +24,7 @@ import { useCodexModels } from '@/hooks/queries/useCodexModels'
 import { useMessages } from '@/hooks/queries/useMessages'
 import { useSession } from '@/hooks/queries/useSession'
 import { useDragOver } from '@/hooks/useDragOver'
-import { useSSE } from '@/hooks/useSSE'
+import { useSessionSSE } from '@/hooks/useSessionSSE'
 import { useHappyRuntime } from '@/lib/assistant-runtime'
 import { useAppContext } from '@/lib/app-context'
 import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
@@ -312,14 +312,14 @@ function AssistantThread(props: {
     } = useMessages(props.api, props.sessionId)
 
     // Live updates for this session alone; the app-level subscription follows
-    // whichever task is open in the main view.
-    useSSE({
-        enabled: Boolean(token),
+    // whichever task is open in the main view. Non-resumed reconnects catch up
+    // missed tail messages, queued state, and session detail automatically.
+    useSessionSSE({
+        api: props.api,
         token,
         baseUrl,
-        subscription: { sessionId: props.sessionId },
-        scope: 'full',
-        onEvent: () => {}
+        sessionId: props.sessionId,
+        enabled: Boolean(token)
     })
 
     if (!session) {

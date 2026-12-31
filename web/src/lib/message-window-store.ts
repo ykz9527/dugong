@@ -63,6 +63,8 @@ type InternalState = MessageWindowState & {
     oldestPositionSeq: number | null
     newestPositionAt: number | null
     newestPositionSeq: number | null
+    confirmedMaxSeq: number | null
+    pendingAheadPositions: MessagePosition[]
     requiresLatestReset: boolean
     preferLatestOnActivation: boolean
     tailWindowLimit: number
@@ -85,7 +87,16 @@ type TailSyncController = {
     running: Promise<void> | null
     trailingRequested: boolean
     runningPrefersLatest: boolean
+    gapHealTimer: ReturnType<typeof setTimeout> | null
+    gapHealAnchorKey: string | null
+    gapHealAttempts: number
+    lastGapHealAt: number
 }
+
+const GAP_HEAL_DEBOUNCE_MS = 50
+const GAP_HEAL_RETRY_COOLDOWN_MS = 2_000
+const MAX_GAP_HEAL_ATTEMPTS = 2
+const MAX_PENDING_AHEAD_POSITIONS = 1_000
 
 const states = new Map<string, InternalState>()
 const listeners = new Map<string, Set<() => void>>()
@@ -299,6 +310,8 @@ function createState(sessionId: string): InternalState {
         oldestPositionSeq: null,
         newestPositionAt: null,
         newestPositionSeq: null,
+        confirmedMaxSeq: null,
+        pendingAheadPositions: [],
         requiresLatestReset: false,
         preferLatestOnActivation: false,
         tailWindowLimit: VISIBLE_WINDOW_SIZE,
@@ -335,15 +348,23 @@ function hydrateState(sessionId: string): InternalState | null {
         const epoch = typeof parsed.epoch === 'number' && Number.isInteger(parsed.epoch) && parsed.epoch >= 0
             ? parsed.epoch
             : null
+        const restoredMessages = mergeMessages([], parsed.messages.map(restoreMessage))
+        const restoredBounds = deriveSeqBounds(restoredMessages)
+        const requiresLatestReset = parsed.messages.length > 0 && (newest === null || epoch === null)
+        const confirmedMaxSeq = requiresLatestReset || epoch === null
+            ? null
+            : maxNullableSeq(newest?.seq ?? null, restoredBounds.newestSeq)
         return buildState(createState(sessionId), {
-            messages: mergeMessages([], parsed.messages.map(restoreMessage)),
+            messages: restoredMessages,
             hasMore: parsed.hasMore === true,
             oldestPositionAt: oldest?.at ?? null,
             oldestPositionSeq: oldest?.seq ?? null,
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null,
+            confirmedMaxSeq,
+            pendingAheadPositions: [],
             epoch,
-            requiresLatestReset: parsed.messages.length > 0 && (newest === null || epoch === null)
+            requiresLatestReset
         })
     } catch {
         clearPersistedState(sessionId)
@@ -436,6 +457,206 @@ function getNewestCursor(state: InternalState): MessagePosition | null {
     return readPosition(state.newestPositionAt, state.newestPositionSeq)
 }
 
+function maxNullableSeq(left: number | null, right: number | null): number | null {
+    if (left === null) return right
+    if (right === null) return left
+    return Math.max(left, right)
+}
+
+function maxPosition(left: MessagePosition | null, right: MessagePosition | null): MessagePosition | null {
+    if (!left) return right
+    if (!right) return left
+    return comparePosition(left, right) >= 0 ? left : right
+}
+
+function deriveMaxSeq(messages: readonly DecryptedMessage[]): number | null {
+    let maxSeq: number | null = null
+    for (const message of messages) {
+        if (typeof message.seq !== 'number') continue
+        maxSeq = maxSeq === null ? message.seq : Math.max(maxSeq, message.seq)
+    }
+    return maxSeq
+}
+
+function extractMessagePositions(messages: readonly DecryptedMessage[]): MessagePosition[] {
+    const positions: MessagePosition[] = []
+    for (const message of messages) {
+        const position = messagePosition(message)
+        if (position) positions.push(position)
+    }
+    return positions
+}
+
+function capPendingAheadPositions(positions: MessagePosition[]): MessagePosition[] {
+    if (positions.length <= MAX_PENDING_AHEAD_POSITIONS) {
+        return positions
+    }
+    const head = positions.slice(0, MAX_PENDING_AHEAD_POSITIONS - 1)
+    let newest = positions[MAX_PENDING_AHEAD_POSITIONS - 1]!
+    for (let index = MAX_PENDING_AHEAD_POSITIONS; index < positions.length; index += 1) {
+        const candidate = positions[index]!
+        if (comparePosition(candidate, newest) > 0) {
+            newest = candidate
+        }
+    }
+    head.push(newest)
+    return head
+}
+
+/**
+ * Advance the tail cursor (`newestPosition`) and contiguous `confirmedMaxSeq`
+ * only across rows with no unexplained `seq` gap. Any row whose `seq` jumps
+ * past `confirmedMaxSeq + 1` stays in `pendingAheadPositions` so the tail
+ * cursor remains pinned before the gap until a tail sync or missing live row
+ * closes it (or an authoritative REST scan proves the missing seqs do not
+ * exist on the hub).
+ */
+function advanceContiguousCursor(
+    baseCursor: MessagePosition | null,
+    baseConfirmedMaxSeq: number | null,
+    existingPending: readonly MessagePosition[],
+    additions: readonly MessagePosition[],
+    options: {
+        authoritativeHead?: MessagePosition | null
+        confirmedSeqFloor?: number | null
+    } = {}
+): {
+    newestCursor: MessagePosition | null
+    confirmedMaxSeq: number | null
+    pendingAheadPositions: MessagePosition[]
+} {
+    let cursor = baseCursor
+    let confirmedMaxSeq = maxNullableSeq(
+        maxNullableSeq(baseConfirmedMaxSeq, baseCursor?.seq ?? null),
+        options.confirmedSeqFloor ?? null
+    )
+    if (options.authoritativeHead) {
+        cursor = maxPosition(cursor, options.authoritativeHead)
+        confirmedMaxSeq = maxNullableSeq(confirmedMaxSeq, options.authoritativeHead.seq)
+    }
+
+    const bySeq = new Map<number, MessagePosition>()
+    for (const position of existingPending) {
+        const previous = bySeq.get(position.seq)
+        bySeq.set(position.seq, previous ? maxPosition(previous, position)! : position)
+    }
+    for (const position of additions) {
+        const previous = bySeq.get(position.seq)
+        bySeq.set(position.seq, previous ? maxPosition(previous, position)! : position)
+    }
+
+    const sorted = [...bySeq.values()].sort((left, right) => left.seq - right.seq)
+    const remaining: MessagePosition[] = []
+
+    for (const position of sorted) {
+        if (options.authoritativeHead && comparePosition(position, options.authoritativeHead) <= 0) {
+            confirmedMaxSeq = maxNullableSeq(confirmedMaxSeq, position.seq)
+            cursor = maxPosition(cursor, position)
+            continue
+        }
+        if (confirmedMaxSeq === null) {
+            if (position.seq <= 1) {
+                confirmedMaxSeq = position.seq
+                cursor = maxPosition(cursor, position)
+            } else {
+                remaining.push(position)
+            }
+            continue
+        }
+        if (position.seq <= confirmedMaxSeq + 1) {
+            confirmedMaxSeq = Math.max(confirmedMaxSeq, position.seq)
+            cursor = maxPosition(cursor, position)
+        } else {
+            remaining.push(position)
+        }
+    }
+
+    return {
+        newestCursor: cursor,
+        confirmedMaxSeq,
+        pendingAheadPositions: capPendingAheadPositions(remaining)
+    }
+}
+
+function getGapHealAnchorKey(state: InternalState): string {
+    return `${state.epoch ?? 'none'}:${state.confirmedMaxSeq ?? 'none'}`
+}
+
+function clearGapHealTimer(controller: TailSyncController | undefined): void {
+    if (controller?.gapHealTimer != null) {
+        clearTimeout(controller.gapHealTimer)
+        controller.gapHealTimer = null
+    }
+}
+
+function resetGapHealBudget(controller: TailSyncController | undefined): void {
+    if (!controller) return
+    clearGapHealTimer(controller)
+    controller.gapHealAnchorKey = null
+    controller.gapHealAttempts = 0
+    controller.lastGapHealAt = 0
+}
+
+function canAttemptGapHeal(controller: TailSyncController, anchorKey: string): boolean {
+    if (controller.gapHealAnchorKey !== anchorKey) {
+        return true
+    }
+    return controller.gapHealAttempts < MAX_GAP_HEAL_ATTEMPTS
+}
+
+function scheduleGapHeal(sessionId: string): void {
+    const controller = tailSyncControllers.get(sessionId)
+    if (!controller) return
+    const state = getState(sessionId)
+    if (
+        state.pendingAheadPositions.length === 0
+        || state.epoch === null
+        || state.requiresLatestReset
+        || state.preferLatestOnActivation
+    ) {
+        clearGapHealTimer(controller)
+        return
+    }
+    if (controller.running || controller.gapHealTimer !== null) {
+        return
+    }
+    const anchorKey = getGapHealAnchorKey(state)
+    if (!canAttemptGapHeal(controller, anchorKey)) {
+        return
+    }
+    const retryWaitMs = controller.gapHealAnchorKey === anchorKey && controller.gapHealAttempts > 0
+        ? Math.max(0, GAP_HEAL_RETRY_COOLDOWN_MS - (Date.now() - controller.lastGapHealAt))
+        : 0
+    const delayMs = Math.max(GAP_HEAL_DEBOUNCE_MS, retryWaitMs)
+    controller.gapHealTimer = setTimeout(() => {
+        controller.gapHealTimer = null
+        if (tailSyncControllers.get(sessionId) !== controller || controller.running) {
+            return
+        }
+        const current = getState(sessionId)
+        if (
+            current.pendingAheadPositions.length === 0
+            || current.epoch === null
+            || current.requiresLatestReset
+            || current.preferLatestOnActivation
+        ) {
+            return
+        }
+        const currentAnchorKey = getGapHealAnchorKey(current)
+        if (!canAttemptGapHeal(controller, currentAnchorKey)) {
+            return
+        }
+        if (controller.gapHealAnchorKey === currentAnchorKey) {
+            controller.gapHealAttempts += 1
+        } else {
+            controller.gapHealAnchorKey = currentAnchorKey
+            controller.gapHealAttempts = 1
+        }
+        controller.lastGapHealAt = Date.now()
+        void startTailSync(sessionId, controller)
+    }, delayMs)
+}
+
 function buildState(
     previous: InternalState,
     updates: Partial<Pick<InternalState,
@@ -450,6 +671,8 @@ function buildState(
         | 'oldestPositionSeq'
         | 'newestPositionAt'
         | 'newestPositionSeq'
+        | 'confirmedMaxSeq'
+        | 'pendingAheadPositions'
         | 'requiresLatestReset'
         | 'preferLatestOnActivation'
         | 'tailWindowLimit'
@@ -659,7 +882,9 @@ function mergeIntoWindow(
     next = buildState(next, {
         requiresLatestReset: true,
         newestPositionAt: newest?.at ?? null,
-        newestPositionSeq: newest?.seq ?? null
+        newestPositionSeq: newest?.seq ?? null,
+        confirmedMaxSeq: null,
+        pendingAheadPositions: []
     })
     return next
 }
@@ -711,10 +936,16 @@ function applyLatestResponse(
     const { kept, dropped, oldest: oldestKept } = trimPreservingQueued(incoming, nextTailWindowLimit, 'append')
     const snapshotHead = pagePosition(response.page.snapshotHeadAt, response.page.snapshotHeadSeq)
         ?? derivePosition(response.messages, 'newest')
-    const newestKept = derivePosition(kept, 'newest')
-    const newest = snapshotHead && newestKept
-        ? (comparePosition(snapshotHead, newestKept) >= 0 ? snapshotHead : newestKept)
-        : snapshotHead ?? newestKept
+    const cursorUpdate = advanceContiguousCursor(
+        snapshotHead,
+        maxNullableSeq(snapshotHead?.seq ?? null, deriveMaxSeq(response.messages)),
+        options.replaceServerRows ? [] : previous.pendingAheadPositions,
+        extractMessagePositions(concurrentServerRows),
+        {
+            authoritativeHead: snapshotHead,
+            confirmedSeqFloor: deriveMaxSeq(response.messages)
+        }
+    )
     const responseOldest = pagePosition(response.page.nextBeforeAt, response.page.nextBeforeSeq)
     const previousOldest = readPosition(previous.oldestPositionAt, previous.oldestPositionSeq)
     const oldest = dropped.length > 0
@@ -728,8 +959,10 @@ function applyLatestResponse(
         epoch: response.page.epoch,
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
-        newestPositionAt: newest?.at ?? null,
-        newestPositionSeq: newest?.seq ?? null,
+        newestPositionAt: cursorUpdate.newestCursor?.at ?? null,
+        newestPositionSeq: cursorUpdate.newestCursor?.seq ?? null,
+        confirmedMaxSeq: cursorUpdate.confirmedMaxSeq,
+        pendingAheadPositions: cursorUpdate.pendingAheadPositions,
         tailRevision: previous.tailRevision + 1,
         tailWindowLimit: nextTailWindowLimit,
         requiresLatestReset: false,
@@ -863,6 +1096,11 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 until = snapshotHead
             }
 
+            const isFinalPage = !response.page.hasMore
+            const authoritativeHead = isFinalPage
+                ? maxPosition(nextAfter, snapshotHead)
+                : nextAfter
+            const responseMaxSeq = deriveMaxSeq(response.messages)
             updateState(sessionId, (previous) => {
                 if (previous.syncGeneration !== generation) return previous
                 const merged = mergeIntoWindow(previous, response.messages, {
@@ -872,17 +1110,27 @@ async function runTailSync(api: ApiClient, sessionId: string): Promise<void> {
                 if (merged.requiresLatestReset) {
                     return buildState(merged, {
                         epoch: response.page.epoch,
+                        confirmedMaxSeq: null,
+                        pendingAheadPositions: [],
                         warning: null
                     })
                 }
-                const currentNewest = getNewestCursor(merged)
-                const newest = nextAfter && currentNewest
-                    ? (comparePosition(nextAfter, currentNewest) >= 0 ? nextAfter : currentNewest)
-                    : nextAfter ?? currentNewest
+                const cursorUpdate = advanceContiguousCursor(
+                    getNewestCursor(merged),
+                    merged.confirmedMaxSeq,
+                    merged.pendingAheadPositions,
+                    extractMessagePositions(response.messages),
+                    {
+                        authoritativeHead,
+                        confirmedSeqFloor: maxNullableSeq(responseMaxSeq, nextAfter?.seq ?? null)
+                    }
+                )
                 return buildState(merged, {
                     epoch: response.page.epoch,
-                    newestPositionAt: newest?.at ?? null,
-                    newestPositionSeq: newest?.seq ?? null,
+                    newestPositionAt: cursorUpdate.newestCursor?.at ?? null,
+                    newestPositionSeq: cursorUpdate.newestCursor?.seq ?? null,
+                    confirmedMaxSeq: cursorUpdate.confirmedMaxSeq,
+                    pendingAheadPositions: cursorUpdate.pendingAheadPositions,
                     warning: null
                 })
             })
@@ -924,11 +1172,23 @@ function startTailSync(sessionId: string, controller: TailSyncController): Promi
         }
         controller.running = null
         controller.runningPrefersLatest = false
-        if (!controller.trailingRequested) {
+        if (controller.trailingRequested) {
+            controller.trailingRequested = false
+            startTailSync(sessionId, controller)
             return
         }
-        controller.trailingRequested = false
-        startTailSync(sessionId, controller)
+        const settled = getState(sessionId)
+        if (settled.pendingAheadPositions.length === 0) {
+            resetGapHealBudget(controller)
+            return
+        }
+        if (settled.warning !== null) {
+            return
+        }
+        const anchorKey = getGapHealAnchorKey(settled)
+        if (controller.gapHealAnchorKey !== anchorKey || controller.gapHealAttempts === 0) {
+            scheduleGapHeal(sessionId)
+        }
     }
     void running.then(finish, finish)
     return running
@@ -964,7 +1224,9 @@ function enterTailMode(previous: InternalState): InternalState {
         oldestPositionAt: oldest?.at ?? null,
         oldestPositionSeq: oldest?.seq ?? null,
         newestPositionAt: forceLatest ? null : previous.newestPositionAt,
-        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq
+        newestPositionSeq: forceLatest ? null : previous.newestPositionSeq,
+        confirmedMaxSeq: forceLatest ? null : previous.confirmedMaxSeq,
+        pendingAheadPositions: forceLatest ? [] : previous.pendingAheadPositions
     })
 }
 
@@ -1010,6 +1272,7 @@ export function activateMessageWindow(sessionId: string): void {
     }, true)
     if (requestedLatest) {
         const controller = tailSyncControllers.get(sessionId)
+        clearGapHealTimer(controller)
         if (controller?.running) {
             controller.trailingRequested = true
         }
@@ -1027,11 +1290,16 @@ export function syncTailMessages(
             api,
             running: null,
             trailingRequested: false,
-            runningPrefersLatest: false
+            runningPrefersLatest: false,
+            gapHealTimer: null,
+            gapHealAnchorKey: null,
+            gapHealAttempts: 0,
+            lastGapHealAt: 0
         }
         tailSyncControllers.set(sessionId, controller)
     }
     controller.api = api
+    resetGapHealBudget(controller)
     if (!controller.running) {
         return startTailSync(sessionId, controller)
     }
@@ -1093,6 +1361,8 @@ export async function fetchOlderMessages(
                     epoch: null,
                     newestPositionAt: null,
                     newestPositionSeq: null,
+                    confirmedMaxSeq: null,
+                    pendingAheadPositions: [],
                     requiresLatestReset: true
                 })
             })
@@ -1237,11 +1507,15 @@ export async function loadTurnWindow(
     }
 
     const page = last
+    clearGapHealTimer(tailSyncControllers.get(sessionId))
     updateState(sessionId, (previous) => {
         if (previous.olderGeneration !== generation || !page) return previous
         const oldest = pagePosition(page.page.nextBeforeAt, page.page.nextBeforeSeq)
         const newest = end === null
             ? pagePosition(page.page.snapshotHeadAt, page.page.snapshotHeadSeq) ?? derivePosition(rows, 'newest')
+            : null
+        const confirmedMaxSeq = end === null
+            ? maxNullableSeq(newest?.seq ?? null, deriveMaxSeq(rows))
             : null
         return buildState(previous, {
             // Unsent and queued rows stay pinned, as every other window keeps them.
@@ -1257,6 +1531,8 @@ export async function loadTurnWindow(
             oldestPositionSeq: oldest?.seq ?? null,
             newestPositionAt: newest?.at ?? null,
             newestPositionSeq: newest?.seq ?? null,
+            confirmedMaxSeq,
+            pendingAheadPositions: [],
             // Cut off from the latest messages until the person goes back down.
             requiresLatestReset: end !== null,
             preferLatestOnActivation: false,
@@ -1295,6 +1571,7 @@ export function setMessageViewMode(sessionId: string, mode: MessageViewMode): vo
 
 export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMessage[]): void {
     if (incoming.length === 0) return
+    let hasUnresolvedGap = false
     updateState(sessionId, (previous) => {
         const reading = previous.viewMode === 'history'
         // A history window already cut off from the latest messages has a gap
@@ -1310,17 +1587,33 @@ export function ingestIncomingMessages(sessionId: string, incoming: DecryptedMes
         if (merged.epoch === null || merged.requiresLatestReset) {
             return merged
         }
-        const incomingNewest = derivePosition(incoming, 'newest')
-        const currentNewest = getNewestCursor(merged)
-        const newest = incomingNewest && (!currentNewest || comparePosition(incomingNewest, currentNewest) > 0)
-            ? incomingNewest
-            : currentNewest
+        const incomingPositions = extractMessagePositions(incoming)
+        if (incomingPositions.length === 0) {
+            return merged
+        }
+        const cursorUpdate = advanceContiguousCursor(
+            getNewestCursor(merged),
+            merged.confirmedMaxSeq,
+            merged.pendingAheadPositions,
+            incomingPositions
+        )
+        hasUnresolvedGap = cursorUpdate.pendingAheadPositions.length > 0
         merged = buildState(merged, {
-            newestPositionAt: newest?.at ?? null,
-            newestPositionSeq: newest?.seq ?? null
+            newestPositionAt: cursorUpdate.newestCursor?.at ?? null,
+            newestPositionSeq: cursorUpdate.newestCursor?.seq ?? null,
+            confirmedMaxSeq: cursorUpdate.confirmedMaxSeq,
+            pendingAheadPositions: cursorUpdate.pendingAheadPositions
         })
         return merged
     })
+    if (hasUnresolvedGap) {
+        scheduleGapHeal(sessionId)
+    } else {
+        const controller = tailSyncControllers.get(sessionId)
+        if (controller && getState(sessionId).pendingAheadPositions.length === 0) {
+            resetGapHealBudget(controller)
+        }
+    }
 }
 
 export function getMessageWindowState(sessionId: string): MessageWindowState {
@@ -1342,6 +1635,7 @@ export function subscribeMessageWindow(sessionId: string, listener: () => void):
 }
 
 export function clearMessageWindow(sessionId: string): void {
+    clearGapHealTimer(tailSyncControllers.get(sessionId))
     tailSyncControllers.delete(sessionId)
     clearPersistedState(sessionId)
     const previous = states.get(sessionId)
@@ -1367,6 +1661,7 @@ export function seedMessageWindowFromSession(fromSessionId: string, toSessionId:
         syncGeneration: target.syncGeneration + 1,
         olderGeneration: target.olderGeneration + 1
     })
+    clearGapHealTimer(tailSyncControllers.get(toSessionId))
     tailSyncControllers.delete(toSessionId)
     setState(toSessionId, seeded, true)
 }
