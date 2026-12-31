@@ -7,6 +7,7 @@ import {
     deleteWorkspaceUser,
     getWorkspaceUser,
     getWorkspaceUserPreferences,
+    listAllWorkspaceUsers,
     listWorkspaceUsers,
     patchWorkspaceUserPreferences,
     updateWorkspaceUser,
@@ -22,6 +23,10 @@ export class WorkspaceUserStore {
 
     list(namespace: string): StoredWorkspaceUser[] {
         return listWorkspaceUsers(this.db, namespace)
+    }
+
+    listAll(): StoredWorkspaceUser[] {
+        return listAllWorkspaceUsers(this.db)
     }
 
     get(id: string, namespace: string): StoredWorkspaceUser | null {

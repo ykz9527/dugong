@@ -34,6 +34,10 @@ import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectio
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
 import { GardenerStore, GARDENER_SCHEMA_SQL } from './gardenerStore'
 import { WeixinStore, WEIXIN_ACTIVE_TURNS_SCHEMA_SQL, WEIXIN_SCHEMA_SQL } from './weixinStore'
+import {
+    AssistantProposalStore,
+    ASSISTANT_PROPOSALS_SCHEMA_SQL
+} from './assistantProposalStore'
 
 export type {
     NativeDevicePlatform,
@@ -108,8 +112,20 @@ export {
     type StoredWeixinBinding,
     type StoredWeixinPendingAlert
 } from './weixinStore'
+export {
+    AssistantProposalStore,
+    DEFAULT_PROPOSAL_REJECT_COOLDOWN_MS,
+    DEFAULT_PROPOSAL_TTL_MS,
+    formatAssistantProactiveDayKey,
+    type CreateAssistantProposalInput,
+    type CreateAssistantProposalResult,
+    type ListAssistantProposalsOptions,
+    type StoredAssistantProactiveState,
+    type StoredAssistantProposal,
+    type TryConsumeWakeResult
+} from './assistantProposalStore'
 
-export const SCHEMA_VERSION: number = 57
+export const SCHEMA_VERSION: number = 58
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -130,6 +146,8 @@ const REQUIRED_TABLES = [
     'assistant_memories',
     'assistant_grants',
     'assistant_questions',
+    'assistant_proposals',
+    'assistant_proactive_state',
     'task_schedules',
     'task_schedule_slots',
     'bug_reports',
@@ -393,6 +411,7 @@ export class Store {
     readonly usage: UsageStore
     readonly workGraph: WorkGraphStore
     readonly assistant: AssistantStore
+    readonly assistantProposals: AssistantProposalStore
     readonly bugReports: BugReportStore
     readonly taskFeedback: TaskFeedbackStore
     readonly deployRuns: DeployRunStore
@@ -463,6 +482,7 @@ export class Store {
         this.workGraph = new WorkGraphStore(this.db)
         renameLegacyAssistantGrants(this.db)
         this.assistant = new AssistantStore(this.db)
+        this.assistantProposals = new AssistantProposalStore(this.db)
         this.bugReports = new BugReportStore(this.db)
         this.taskFeedback = new TaskFeedbackStore(this.db)
         this.deployRuns = new DeployRunStore(this.db)
@@ -732,6 +752,7 @@ export class Store {
             54: () => this.migrateFromV54ToV55(),
             55: () => this.migrateFromV55ToV56(),
             56: () => this.migrateFromV56ToV57(),
+            57: () => this.migrateFromV57ToV58(),
         })
 
         if (currentVersion === 0) {
@@ -1021,6 +1042,7 @@ export class Store {
         this.db.exec(BUG_REPORT_FIX_INDEX_SQL)
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
         this.db.exec(DEPLOY_PENDING_PULLS_SCHEMA_SQL)
+        this.db.exec(ASSISTANT_PROPOSALS_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1643,6 +1665,11 @@ export class Store {
     /** v56->v57: durable pending merged-PR queue for automatic batched deploy checks after busy runs finish. */
     private migrateFromV56ToV57(): void {
         this.db.exec(DEPLOY_PENDING_PULLS_SCHEMA_SQL)
+    }
+
+    /** v57->v58: proactive personal assistant proposals and persistent daily wake budget state. */
+    private migrateFromV57ToV58(): void {
+        this.db.exec(ASSISTANT_PROPOSALS_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

@@ -25,6 +25,7 @@ import type { TaskScheduler } from '../sync/taskScheduler'
 import type { TaskTriggerService } from '../sync/taskTriggerService'
 import type { GardenerService } from '../gardener/service'
 import type { HubEventRouter } from '../sync/hubEventRouter'
+import type { ProactiveAssistantService } from '../sync/proactiveAssistant'
 import { getSettingsFile, readSettingsOrThrow } from '../config/settings'
 import type { DugongAuth } from '../auth'
 import { createAuthMiddleware, type WebAppEnv } from './middleware/auth'
@@ -65,6 +66,7 @@ import { createWorkspaceUserRoutes } from './routes/workspaceUsers'
 import { createPilot, type Pilot } from '../pilot'
 import { createBugReportIntakeRoutes, createBugReportRoutes, type BugReportRoutesOptions } from './routes/bugReports'
 import { createAssistantRoutes } from './routes/assistant'
+import { createAssistantProposalsRoutes } from './routes/assistantProposals'
 import { createCorrectionRoutes } from './routes/corrections'
 import { createTrustRoutes } from './routes/trust'
 import { createTaskTriggerRoutes } from './routes/taskTriggers'
@@ -325,6 +327,7 @@ export function createWebApp(options: {
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
     getHubEventRouter?: () => HubEventRouter | null
+    getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -428,7 +431,8 @@ export function createWebApp(options: {
         isReviewing: options.isTaskAutoReviewing,
         publish: publishAndNotify,
         pilot: activePilot,
-        getGoalLead: options.getGoalLead
+        getGoalLead: options.getGoalLead,
+        getProactiveAssistant: options.getProactiveAssistant
     }))
     app.route('/cli', createCliWeixinRoutes({
         store: options.store,
@@ -593,6 +597,11 @@ export function createWebApp(options: {
         store: options.store,
         publish: publishAndNotify,
         getAssistantService: options.getAssistantService ?? (() => null)
+    }))
+    app.route('/api', createAssistantProposalsRoutes({
+        store: options.store,
+        publish: publishAndNotify,
+        getProactiveAssistant: options.getProactiveAssistant ?? (() => null)
     }))
     app.route('/api', createWeixinRoutes({
         store: options.store,
@@ -776,6 +785,7 @@ export async function startWebServer(options: {
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
     getHubEventRouter?: () => HubEventRouter | null
+    getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
     jwtSecret: Uint8Array
@@ -807,6 +817,7 @@ export async function startWebServer(options: {
         getGardenerService: options.getGardenerService,
         getWeixinService: options.getWeixinService,
         getHubEventRouter: options.getHubEventRouter,
+        getProactiveAssistant: options.getProactiveAssistant,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
         jwtSecret: options.jwtSecret,

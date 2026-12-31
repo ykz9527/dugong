@@ -5,6 +5,7 @@ import {
     AssistantToolMemoryRefSchema,
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
+    AssistantToolProposeActionSchema,
     AssistantToolQuestionAddSchema,
     AssistantToolTaskCreateSchema,
     MoveTaskRequestSchema,
@@ -40,7 +41,8 @@ export const ASSISTANT_TOOL_NAMES = [
     'peer_respond',
     'question_add',
     'question_list',
-    'question_withdraw'
+    'question_withdraw',
+    'propose_action'
 ] as const
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError: boolean }
@@ -256,5 +258,13 @@ export function registerAssistantTools(mcp: AssistantToolRegistrar, sessionId: s
         'Approve or deny a permission request (or answer a question) that one of the person\'s task sessions is waiting on. Inspect the session first so you know what you are approving. Always asks the person to confirm, every time.',
         AssistantToolPeerRespondSchema,
         async (args) => await post('/peer-respond', args)
+    )
+
+    register(
+        'propose_action',
+        'Propose an action for one-click approval',
+        'File a structured pre-execution proposal card for the person to approve or dismiss with one click (e.g. batch_merge green PRs, recover_stalled, recover_quota handoff, codify_correction, gardener_fix, create_goal, or custom instruction). Safe and non-destructive: nothing runs until the person clicks Approve. Supply a stable dedupeKey to avoid duplicates.',
+        AssistantToolProposeActionSchema,
+        async (args) => await post('/proposals', args)
     )
 }

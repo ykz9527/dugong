@@ -164,7 +164,10 @@ import type {
 } from '@hapi/protocol'
 import type {
     AnswerAssistantQuestionResponse,
+    ApproveAssistantProposalResponse,
     AssistantGrantListResponse,
+    AssistantProposalListResponse,
+    AssistantProposalStatus,
     AssistantQuestionListResponse,
     AssistantMemoryListResponse,
     AssistantMemoryResponse,
@@ -173,6 +176,7 @@ import type {
     CreateAssistantMemoryRequest,
     OpenAssistantSessionRequest,
     OpenAssistantSessionResponse,
+    RejectAssistantProposalResponse,
     SendAssistantMessageRequest,
     SendAssistantMessageResponse,
     SetAssistantAgentRequest,
@@ -750,6 +754,30 @@ export class ApiClient {
         return await this.request<AnswerAssistantQuestionResponse>(
             `/api/assistant/questions/${encodeURIComponent(id)}/answer`,
             { method: 'POST', body: JSON.stringify({ answer }) }
+        )
+    }
+
+    async getAssistantProposals(
+        workspaceUserId: string,
+        options?: { status?: AssistantProposalStatus | 'all'; limit?: number }
+    ): Promise<AssistantProposalListResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        if (options?.status) params.set('status', options.status)
+        if (options?.limit !== undefined) params.set('limit', String(options.limit))
+        return await this.request<AssistantProposalListResponse>(`/api/assistant/proposals?${params.toString()}`)
+    }
+
+    async approveAssistantProposal(id: string): Promise<ApproveAssistantProposalResponse> {
+        return await this.request<ApproveAssistantProposalResponse>(
+            `/api/assistant/proposals/${encodeURIComponent(id)}/approve`,
+            { method: 'POST' }
+        )
+    }
+
+    async rejectAssistantProposal(id: string, note?: string): Promise<RejectAssistantProposalResponse> {
+        return await this.request<RejectAssistantProposalResponse>(
+            `/api/assistant/proposals/${encodeURIComponent(id)}/reject`,
+            { method: 'POST', body: JSON.stringify(note ? { note } : {}) }
         )
     }
 

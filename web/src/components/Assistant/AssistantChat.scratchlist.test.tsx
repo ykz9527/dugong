@@ -83,6 +83,7 @@ function makeApi(overrides: Partial<Record<keyof ApiClient, unknown>> = {}): Api
         getAssistantMemories: vi.fn(async () => ({ memories: [] })),
         getAssistantGrants: vi.fn(async () => ({ grants: [] })),
         getAssistantQuestions: vi.fn(async () => ({ questions: [] })),
+        getAssistantProposals: vi.fn(async () => ({ proposals: [] })),
         getWeixinBinding: vi.fn(async () => ({ binding: null })),
         getTasks: vi.fn(async () => ({ tasks: [], counts: {} })),
         ...overrides,

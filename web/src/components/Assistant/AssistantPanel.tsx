@@ -10,11 +10,14 @@ import { getMachineTitle, useMachineLabels } from '@/hooks/useMachineLabels'
 import { useMachinePathsExists } from '@/hooks/useMachinePathsExists'
 import {
     useAnswerAssistantQuestion,
+    useApproveAssistantProposal,
     useAssistantActions,
     useAssistantGrants,
     useAssistantMemories,
+    useAssistantProposals,
     useAssistantQuestions,
-    useAssistantSessionId
+    useAssistantSessionId,
+    useRejectAssistantProposal
 } from '@/hooks/queries/useAssistant'
 import { useWeixinBinding } from '@/hooks/queries/useWeixin'
 import { useTasks } from '@/hooks/queries/useTasks'
@@ -318,9 +321,13 @@ function PanelBody(props: {
     const actions = useAssistantActions(props.api, props.workspaceUserId)
     const { questions } = useAssistantQuestions(props.api, props.workspaceUserId)
     const answer = useAnswerAssistantQuestion(props.api, props.workspaceUserId)
+    const { proposals } = useAssistantProposals(props.api, props.workspaceUserId)
+    const approveProposal = useApproveAssistantProposal(props.api, props.workspaceUserId)
+    const rejectProposal = useRejectAssistantProposal(props.api, props.workspaceUserId)
     const { tasks } = useTasks(props.api, { includeArchived: true })
     const taskTitles = new Map(tasks.map((task) => [task.id, task.title]))
     const openQuestions = questions.filter((question) => question.status === 'open').length
+        + proposals.filter((proposal) => proposal.status === 'open').length
     const [seenAt, setSeenAt] = useState(() => readSeenAt(props.workspaceUserId))
     const [openMemoryId, setOpenMemoryId] = useState<string | null>(null)
 
@@ -515,7 +522,15 @@ function PanelBody(props: {
                         onSent={() => setConversationTaskId(task?.id ?? null)}
                     />
                 ) : tab === 'questions' ? (
-                    <AssistantQuestionsTab questions={questions} grants={grants} taskTitles={taskTitles} answer={answer} />
+                    <AssistantQuestionsTab
+                        proposals={proposals}
+                        approveProposal={approveProposal}
+                        rejectProposal={rejectProposal}
+                        questions={questions}
+                        grants={grants}
+                        taskTitles={taskTitles}
+                        answer={answer}
+                    />
                 ) : (
                     <AssistantMemoryTab
                         workspaceUserId={props.workspaceUserId}

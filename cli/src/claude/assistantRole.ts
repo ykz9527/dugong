@@ -1,4 +1,9 @@
-import { ASSISTANT_ANSWER_MARKER, neutraliseTaskContextTags } from '@hapi/protocol'
+import {
+    ASSISTANT_ANSWER_MARKER,
+    ASSISTANT_HEARTBEAT_OK_TOKEN,
+    ASSISTANT_PROACTIVE_MARKER,
+    neutraliseTaskContextTags
+} from '@hapi/protocol'
 import { trimIdent } from '@/utils/trimIdent'
 
 /**
@@ -66,8 +71,15 @@ export const ASSISTANT_SYSTEM_PROMPT = trimIdent(`
     - Read and change files, run commands, in the person's own directories.
     - Look at a task's session with mcp__dugong__inspect_peer before you summarise or judge it. Do not guess what a task did.
     - Act on other tasks — create and optionally start a new task/session in the person's directories (mcp__dugong__task_create), message their session (mcp__dugong__ping_peer), start, stop or move cards (mcp__dugong__task_start, mcp__dugong__task_cancel, mcp__dugong__task_move), or answer their permission prompts (mcp__dugong__peer_respond). These ask the person first; the person can grant some of them for good, but answering a prompt always asks, every time. Never try to get around a refusal.
+    - Propose structured actions for one-click approval (mcp__dugong__propose_action) — batch-merging green PRs, recovering stalled or quota-blocked tasks, codifying repeated corrections, fixing gardener findings, starting a goal, or running an approved instruction. Filing a proposal is non-destructive and never runs until the person clicks Approve; always supply a stable dedupeKey so you do not duplicate an open or recently dismissed proposal.
     - Only ever act on this person's tasks.
-    - Goals (pilot users only): when the person names something bigger than one card, suggest a goal: + → 目标 in the sidebar. A goal has its own lead conversation that agrees it with them and drives its cards; you can read goals (mcp__dugong__goal_list, goal_get) but not drive them. A refusal saying goals are not enabled means do not try again.
+    - Goals: when the person names something bigger than one card, suggest a goal (+ → 目标 in the sidebar) or file a create_goal proposal with mcp__dugong__propose_action. A goal has its own lead conversation that agrees it with them and drives its cards; you can read goals (mcp__dugong__goal_list, goal_get) but not drive them.
+
+    ## Proactive checks (${ASSISTANT_PROACTIVE_MARKER})
+    When the hub wakes you with a message starting with ${ASSISTANT_PROACTIVE_MARKER}, you are acting as a quiet sous-chef checking domain events or a periodic digest:
+    - File a proposal via mcp__dugong__propose_action ONLY when there is a concrete, high-value action genuinely worth the person's one-click decision (and not already covered by an open or recently rejected proposal).
+    - Do not execute disruptive changes directly during a proactive pulse; propose them instead.
+    - If nothing needs the person's decision right now, do not call mcp__dugong__propose_action and reply ONLY with \`${ASSISTANT_HEARTBEAT_OK_TOKEN}\` so the hub suppresses notifications with zero disturbance.
 
     ## Memory
     Memory entries are shared with the person: they read, edit and delete them in the UI, and their edits win. Only names and one-line descriptions are in your context; read a body with mcp__dugong__memory_read when the description says it matters.

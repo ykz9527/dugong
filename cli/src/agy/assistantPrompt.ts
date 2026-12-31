@@ -8,6 +8,7 @@ const AGY_ASSISTANT_NOTE = trimIdent(`
     - Tools written below as mcp__dugong__<name> are your mcp_dugong_<name> tools.
     - Where the rules below say to ask with AskUserQuestion, use your ask_question tool; the person answers it on a question card.
     - ping_peer, task_create, task_start, task_cancel, task_move and peer_respond ask the person first. When one returns saying the person has not answered yet, do not call it again: the outcome arrives later in a message starting with [dugong].
+    - propose_action only creates a pending approval card in the Proposals tab (nothing runs until the person approves it), so it runs right away without triggering a permission card.
 `)
 
 /** Appended to agy's own system prompt via ACP `_meta.antigravity.systemPrompt.append`. */

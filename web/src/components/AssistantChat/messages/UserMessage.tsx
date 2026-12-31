@@ -1,5 +1,5 @@
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
-import { assistantAnswerSummary, assistantSystemNoticeKind, parseGoalLeadMessage } from '@hapi/protocol'
+import { assistantAnswerSummary, assistantProactiveSummary, assistantSystemNoticeKind, parseGoalLeadMessage } from '@hapi/protocol'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
 import type { HappyChatMessageMetadata } from '@/lib/assistant-runtime'
 import { MessageStatusIndicator } from '@/components/AssistantChat/messages/MessageStatusIndicator'
@@ -79,12 +79,17 @@ export function HappyUserMessage() {
     // a notice, not something the person said.
     const systemNotice = ctx.metadata?.role === 'assistant' ? assistantSystemNoticeKind(text) : null
     if (systemNotice) {
+        const proactiveSummary = systemNotice === 'proactive' ? assistantProactiveSummary(text) : ''
         return (
-            <MessagePrimitive.Root className="flex justify-center py-1">
+            <MessagePrimitive.Root className="flex justify-center py-1" data-hapi-assistant-notice={systemNotice}>
                 <span className="rounded-full bg-[var(--app-subtle-bg)] px-3 py-0.5 text-xs text-[var(--app-hint)]">
                     {systemNotice === 'answer'
                         ? t('assistant.system.answer', { summary: assistantAnswerSummary(text) })
-                        : t(`assistant.system.${systemNotice}`)}
+                        : systemNotice === 'proactive'
+                            ? (proactiveSummary
+                                ? t('assistant.system.proactiveWithSummary', { summary: proactiveSummary })
+                                : t('assistant.system.proactive'))
+                            : t(`assistant.system.${systemNotice}`)}
                 </span>
             </MessagePrimitive.Root>
         )
