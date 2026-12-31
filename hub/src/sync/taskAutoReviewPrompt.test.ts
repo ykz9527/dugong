@@ -7,7 +7,8 @@ import {
     parseAutoReview,
     readAutoReviewConfig,
     reviewModelFor,
-    reviewTargetsFor
+    reviewTargetsFor,
+    summarizeTestDiff
 } from './taskAutoReviewPrompt'
 
 const DIFF = [
@@ -144,5 +145,45 @@ describe('auto review prompt', () => {
             modelOverride: 'sonnet'
         })
         expect(warnings).toHaveLength(2)
+    })
+
+    it('summarizes test diff signals only when PR adds test lines and injects them into the prompt', () => {
+        expect(summarizeTestDiff(DIFF)).toBeNull()
+
+        const testHeavyDiff = [
+            'diff --git a/src/widget.ts b/src/widget.ts',
+            '--- a/src/widget.ts',
+            '+++ b/src/widget.ts',
+            '@@ -1,2 +1,5 @@',
+            '+export function orphanHelper() { return 1 }',
+            '+export function _resetForTests() {}',
+            'diff --git a/src/widget.feature.test.ts b/src/widget.feature.test.ts',
+            'new file mode 100644',
+            '--- /dev/null',
+            '+++ b/src/widget.feature.test.ts',
+            '@@ -0,0 +1,9 @@',
+            '+vi.mock("./a")',
+            '+vi.mock("./b")',
+            '+vi.mock("./c")',
+            '+import { orphanHelper } from "./widget"',
+            '+it("pushes keepAlive", async () => {',
+            '+    const keepAlive = vi.fn()',
+            '+    await new Promise((r) => setTimeout(r, 120))',
+            '+    expect(orphanHelper()).toBe(1)',
+            '+})',
+            ''
+        ].join('\n')
+
+        const summary = summarizeTestDiff(testHeavyDiff)
+        expect(summary).toContain('+9 test lines / +2 prod lines')
+        expect(summary).toContain('1 new test file(s): src/widget.feature.test.ts')
+        expect(summary).toContain('3 added module mocks')
+        expect(summary).toContain('1 raw setTimeout sleep(s) >= 50ms')
+        expect(summary).toContain('unasserted spy candidate(s): src/widget.feature.test.ts:keepAlive')
+        expect(summary).toContain('new export(s) only referenced in PR tests (verify prod caller): orphanHelper')
+        expect(summary).not.toContain('_resetForTests')
+
+        const prompt = buildAutoReviewPrompt({ taskTitle: 'T', taskPrompt: 'do it', prTitle: 'P', diff: testHeavyDiff })
+        expect(prompt).toContain('Test diff summary (deterministic):')
     })
 })

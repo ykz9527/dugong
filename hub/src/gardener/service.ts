@@ -96,13 +96,20 @@ export function buildGardenerCleanupPrompt(
             lines.push(`  - ${sample}`)
         }
     }
+    const hasTestHygiene = findings.some((finding) => finding.check === 'test_hygiene')
     lines.push(
         '',
         'Workflow:',
         '1. Keep the change focused and small — one clean PR for these hygiene items only.',
-        '2. If fixing recurring anti-patterns or hardening memories, add or tighten a lint/ast-grep rule or repo guide alongside the cleanup.',
-        '3. Run the relevant checks/tests locally and attach concrete evidence using `attach_evidence`.',
-        '4. Open a pull request and finish with `submit_handoff`.'
+        ...(hasTestHygiene ? [
+            '2. Regression-guard safety for test hygiene: check git history (`fix:` / issue refs) before removing any test; never blindly delete concurrency, security, state-machine, or wire-contract regression guards.',
+            '3. For `dead-exports`, verify no dynamic/external caller exists, then delete dead production code and tests together; for `bloated-files` / `fragmented-suites`, preserve all real behavioral invariants while hoisting shared fixtures/DSL and collapsing duplicate branches with `it.each`.',
+            '4. Run typecheck and the affected test suites locally, open a pull request, and finish with `submit_handoff`.'
+        ] : [
+            '2. If fixing recurring anti-patterns or hardening memories, add or tighten a lint/ast-grep rule or repo guide alongside the cleanup.',
+            '3. Run the relevant checks/tests locally and attach concrete evidence using `submit_handoff`.',
+            '4. Open a pull request and finish with `submit_handoff`.'
+        ])
     )
     return lines.join('\n')
 }

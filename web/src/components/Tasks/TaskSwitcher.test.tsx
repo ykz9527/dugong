@@ -6,7 +6,7 @@ import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
-import { TaskSwitcher, collectArchivedTasks, countAttentionTasks, groupTasksForSwitcher } from './TaskSwitcher'
+import { TaskSwitcher, collectArchivedTasks, countAttentionTasks } from './TaskSwitcher'
 
 // Rows are links; a full router is more machinery than these assertions need.
 vi.mock('@tanstack/react-router', () => ({
@@ -442,29 +442,6 @@ describe('dugong 2.0 lanes', () => {
     })
 })
 
-describe('groupTasksForSwitcher', () => {
-    it('leads with the columns that wait on a human', () => {
-        const groups = groupTasksForSwitcher([
-            makeTask({ id: 'a', column: 'done' }),
-            makeTask({ id: 'b', column: 'running' }),
-            makeTask({ id: 'c', column: 'review' }),
-            makeTask({ id: 'd', column: 'blocked' })
-        ])
-
-        expect(groups.map((group) => group.column)).toEqual(['blocked', 'review', 'running', 'done'])
-    })
-
-    it('drops empty columns and orders each group newest first', () => {
-        const groups = groupTasksForSwitcher([
-            makeTask({ id: 'old', column: 'review', updatedAt: 10 }),
-            makeTask({ id: 'new', column: 'review', updatedAt: 20 })
-        ])
-
-        expect(groups).toHaveLength(1)
-        expect(groups[0]?.tasks.map((task) => task.id)).toEqual(['new', 'old'])
-    })
-})
-
 describe('collectArchivedTasks', () => {
     it('keeps only archived cards, most recently archived first', () => {
         const archived = collectArchivedTasks([
@@ -666,7 +643,7 @@ describe('TaskSwitcher', () => {
 
         fireEvent.click(within(panel).getByRole('button', { name: 'Confirm delete' }))
         await waitFor(() => expect(api.deleteTask).toHaveBeenCalledWith('a', { force: false, stopRun: false }))
-        await waitFor(() => expect(screen.queryByRole('complementary')).toBeNull())
+        await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     })
 
     it('shows the pending-request count of the row\'s session', async () => {

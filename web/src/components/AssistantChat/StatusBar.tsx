@@ -11,7 +11,6 @@ import { useMemo } from 'react'
 import type { AgentState, CodexCollaborationMode, PermissionMode } from '@/types/api'
 import type { ConversationStatus } from '@/realtime/types'
 import { getContextBudgetTokens } from '@/chat/modelConfig'
-import { isFastServiceTier } from './codexFastMode'
 import { useTranslation } from '@/lib/use-translation'
 
 // Vibing messages for thinking state
@@ -199,13 +198,6 @@ export function getContextUsageDetails(
         remaining: formatTokenCount(Math.max(0, maxContextSize - contextSize)),
         remainingPercentage
     }
-}
-
-export function shouldShowCodexFastBadge(
-    agentFlavor: string | null | undefined,
-    serviceTier: string | null | undefined
-): boolean {
-    return agentFlavor === 'codex' && isFastServiceTier(serviceTier)
 }
 
 export function StatusBar(props: {

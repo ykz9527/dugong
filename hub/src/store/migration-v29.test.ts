@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -39,7 +39,7 @@ describe('schema migration v28 to v29', () => {
 
         expect(columns(db, 'push_subscriptions')).toContain('workspace_user_id')
         expect(columns(db, 'fcm_devices')).toContain('workspace_user_id')
-        expect(userVersion(db)).toBe(57)
+        expect(userVersion(db)).toBe(SCHEMA_VERSION)
 
         store.close()
     })
@@ -61,7 +61,7 @@ describe('schema migration v28 to v29', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        expect(userVersion(internalDb(migrated))).toBe(57)
+        expect(userVersion(internalDb(migrated))).toBe(SCHEMA_VERSION)
 
         // Null, not "nobody": a device registered before the column existed
         // made no claim about whose work it wants, and muting it would be a

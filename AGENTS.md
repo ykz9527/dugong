@@ -54,7 +54,10 @@ Bun workspaces; `shared` consumed by cli, hub, web. Web only — no native apps.
 
 - No backward compatibility: breaking old formats freely
 - Prioritize Pragmatism, and Avoid Overengineering.
-- Write necessary tests ONLY.
+- Write necessary tests ONLY:
+  - Test observable behavior, invariants, edge cases, and regressions — never mirror static constant tables, Tailwind/CSS utility classes, DOM parent chains, or your own mock's hardcoded return values.
+  - Extend the module's existing test file and reuse its fixtures/DSL rather than spawning fragmented single-PR test files or copy-pasting setup blocks.
+  - Never export internal helpers solely for tests (suffix intentional test hooks with `ForTests`).
 - TypeScript strict; no untyped code
 - Bun workspaces; run `bun` commands from repo root
 - Path alias `@/*` maps to `./src/*` per package

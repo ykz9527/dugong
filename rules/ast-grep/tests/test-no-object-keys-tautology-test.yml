@@ -1,0 +1,11 @@
+id: test-no-object-keys-tautology
+valid:
+  - |
+    for (const flavor of CREATABLE_AGENT_FLAVORS) {
+      expect(isPermissionModeAllowedForFlavor(defaultMode(flavor), flavor)).toBe(true)
+    }
+invalid:
+  - |
+    for (const preset of CLAUDE_MODEL_PRESETS) {
+      expect(CLAUDE_MODEL_LABELS[preset]).toBeDefined()
+    }

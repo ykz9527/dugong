@@ -15,11 +15,12 @@ import {
     type GuiRegressionCheckMeta,
     type GuiRegressionCheckRunner
 } from './guiRegression'
+import { scanTestHygiene, type TestHygieneRunner } from './testHygiene'
 
 /**
  * dugong 2.0 F11 deterministic repository hygiene scanner.
  *
- * Runs six zero-token, repeatable checks on a watched repo directory:
+ * Runs seven zero-token, repeatable checks on a watched repo directory:
  *  1. `ast_grep`       — scans the repo against its `sgconfig.yml` rule set.
  *  2. `docs`           — detects broken relative markdown links in repo guides
  *                        and missing `components:` paths in `docs/verify/references/features/*.md`.
@@ -28,6 +29,7 @@ import {
  *                        and stale backlog learning cards untouched for >= 7 days.
  *  5. `stale_tasks`    — flags active review/blocked cards in this repo idle for >= 7 days.
  *  6. `gui_regression` — runs matching external Playwright regression suite (e.g. cokep-qa) in isolation.
+ *  7. `test_hygiene`   — detects test-only dead exports, fragmented/bloated suites, and structural test smells.
  */
 
 const DAY_MS = 86_400_000
@@ -261,6 +263,7 @@ export async function scanRepositoryHygiene(input: {
     astGrepBin?: string
     runAstGrep?: AstGrepRunner
     runGuiRegression?: GuiRegressionCheckRunner
+    runTestHygiene?: TestHygieneRunner
     guiQaDir?: string | null
     guiQaEnv?: NodeJS.ProcessEnv
     now?: number
@@ -461,6 +464,11 @@ export async function scanRepositoryHygiene(input: {
             detail: 'GUI regression report directory not configured'
         })
     }
+
+    // 7. Zero-token test hygiene (dead test-only exports, fragmented/bloated suites, smell hotspots)
+    const testHygieneResult = (input.runTestHygiene ?? scanTestHygiene)(input.workdir)
+    checks.push(testHygieneResult.summary)
+    findings.push(...testHygieneResult.findings)
 
     return { checks, findings, guiRegressionMeta }
 }

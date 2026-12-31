@@ -1,0 +1,13 @@
+id: test-no-raw-wallclock-sleep
+valid:
+  - |
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  - |
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  - |
+    vi.advanceTimersByTime(1000)
+invalid:
+  - |
+    await new Promise((resolve) => setTimeout(resolve, 1200))
+  - |
+    await new Promise((r) => setTimeout(r, 50))

@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -48,7 +48,7 @@ describe('schema migration v50 to v51', () => {
         const check = new Database(dbPath)
         const tables = (check.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'task_goal%'").all() as Array<{ name: string }>).map((row) => row.name).sort()
         expect(tables).toEqual(['task_goal_asks', 'task_goal_cards', 'task_goal_events', 'task_goals'])
-        expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(57)
+        expect((check.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION)
         check.close()
     })
 })

@@ -1,6 +1,6 @@
 import { Suspense, lazy, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Link, useRouterState } from '@tanstack/react-router'
-import type { TaskColumn, TaskKind, TaskSchedule, TaskSummary } from '@hapi/protocol'
+import type { TaskKind, TaskSchedule, TaskSummary } from '@hapi/protocol'
 import { getTaskKind } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { InfoIcon } from '@/components/icons'
@@ -41,47 +41,6 @@ const BugReportDetailPanel = lazy(() => import('@/components/BugReport/BugReport
  * question is "what else is waiting on me", and a grouped list answers it by
  * shape — the two columns that wait on a human are the two at the top.
  */
-
-/**
- * Columns, in the order someone triaging works through them.
- *
- * Leads with the two columns `TASK_ATTENTION_COLUMNS` calls out, not with
- * `running` (as agetor's dashboard does), because a sidebar is opened to pick
- * the next thing to deal with, and a running task is precisely the one that
- * needs nothing. `done` sits last: it is history, kept visible only so a task
- * that was just finished does not appear to vanish.
- */
-const TASK_SWITCHER_COLUMN_ORDER = [
-    'blocked',
-    'review',
-    'running',
-    'ready',
-    'backlog',
-    'done'
-] as const satisfies readonly TaskColumn[]
-
-export type TaskSwitcherGroup = {
-    column: TaskColumn
-    tasks: TaskSummary[]
-}
-
-/** Group into `TASK_SWITCHER_COLUMN_ORDER`, newest first inside each column,
- *  dropping archived tasks and the columns that have nothing left in them. */
-export function groupTasksForSwitcher(tasks: TaskSummary[]): TaskSwitcherGroup[] {
-    const byColumn = new Map<TaskColumn, TaskSummary[]>(
-        TASK_SWITCHER_COLUMN_ORDER.map((column) => [column, []])
-    )
-    for (const task of tasks) {
-        if (task.archivedAt !== null) continue
-        byColumn.get(task.column)?.push(task)
-    }
-    return TASK_SWITCHER_COLUMN_ORDER
-        .map((column) => ({
-            column,
-            tasks: (byColumn.get(column) ?? []).sort((a, b) => b.updatedAt - a.updatedAt)
-        }))
-        .filter((group) => group.tasks.length > 0)
-}
 
 /** Archived tasks, most recently archived first. Kept apart from the column
  *  groups: an archived task's column is where it stopped, not where it is. */

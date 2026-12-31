@@ -1,0 +1,15 @@
+id: test-no-dom-parent-chain
+language: tsx
+severity: warning
+files:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Chained parentElement traversal in component test
+note: >-
+  Query elements by accessible role, label, or test id instead of walking
+  multiple parentElement hops, which breaks on harmless wrapper refactors.
+rule:
+  any:
+    - pattern: $EL.parentElement.parentElement
+    - pattern: $EL.parentElement?.parentElement
+    - pattern: $EL.parentElement!.parentElement

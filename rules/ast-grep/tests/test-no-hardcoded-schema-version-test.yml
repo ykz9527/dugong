@@ -1,0 +1,11 @@
+id: test-no-hardcoded-schema-version
+valid:
+  - |
+    expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION)
+  - |
+    expect(count('usage_events')).toBe(57)
+invalid:
+  - |
+    expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(57)
+  - |
+    expect(row.user_version).toBe(46)

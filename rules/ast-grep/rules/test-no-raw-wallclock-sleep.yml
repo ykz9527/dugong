@@ -1,0 +1,35 @@
+id: test-no-raw-wallclock-sleep
+language: ts
+severity: warning
+files:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+ignores:
+  - "**/*.integration.test.ts"
+  - "**/*.e2e.test.ts"
+  - "e2e/**"
+  - "scripts/verify/**"
+message: Wall-clock setTimeout sleep in unit test
+note: >-
+  Prefer fake timers, deferred promises, or event/state polling helpers instead
+  of fixed wall-clock sleeps (>= 50ms), which slow CI and flake under load.
+rule:
+  kind: new_expression
+  all:
+    - has:
+        field: constructor
+        regex: '^Promise$'
+    - has:
+        field: arguments
+        has:
+          kind: call_expression
+          all:
+            - has:
+                field: function
+                regex: '^setTimeout$'
+            - has:
+                field: arguments
+                has:
+                  kind: number
+                  regex: '^(?:[5-9]\d|[1-9]\d{2,}|[1-9]\d*_\d+)$'
+          stopBy: end

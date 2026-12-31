@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -50,7 +50,7 @@ describe('schema migration v32 to v33', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        expect(userVersion(internalDb(migrated))).toBe(57)
+        expect(userVersion(internalDb(migrated))).toBe(SCHEMA_VERSION)
         expect(migrated.tasks.get(task.id)?.title).toBe('Nightly')
 
         const schedule = migrated.taskSchedules.upsert({

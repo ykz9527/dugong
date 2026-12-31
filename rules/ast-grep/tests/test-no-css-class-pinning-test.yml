@@ -1,0 +1,13 @@
+id: test-no-css-class-pinning
+valid:
+  - |
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveAttribute('aria-pressed', 'true')
+  - |
+    expect(screen.getByRole('status')).toHaveTextContent('Saved')
+invalid:
+  - |
+    expect(header).toHaveClass('bg-[var(--app-bg)]', 'px-2')
+  - |
+    expect(badge.className).toContain('border-current')
+  - |
+    expect(dot.className).toContain('text-amber-500')

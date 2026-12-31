@@ -14,7 +14,7 @@ import { TaskSchema, TaskSpawnConfigSchema } from './task'
 export const GARDENER_CADENCE_OPTIONS = [1, 7, 14] as const
 export const GARDENER_DEFAULT_CADENCE_DAYS = 7
 
-export const GARDENER_CHECK_KINDS = ['ast_grep', 'docs', 'worktrees', 'lessons', 'stale_tasks', 'gui_regression'] as const
+export const GARDENER_CHECK_KINDS = ['ast_grep', 'docs', 'worktrees', 'lessons', 'stale_tasks', 'gui_regression', 'test_hygiene'] as const
 export type GardenerCheckKind = typeof GARDENER_CHECK_KINDS[number]
 export const GardenerCheckKindSchema = z.enum(GARDENER_CHECK_KINDS)
 

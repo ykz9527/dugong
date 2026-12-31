@@ -20,7 +20,8 @@ describe('gardener shared contract', () => {
             'worktrees',
             'lessons',
             'stale_tasks',
-            'gui_regression'
+            'gui_regression',
+            'test_hygiene'
         ])
 
         const legacyFinding = GardenerFindingSchema.parse({

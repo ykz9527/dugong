@@ -1,0 +1,32 @@
+id: test-no-css-class-pinning
+language: tsx
+severity: warning
+files:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Brittle CSS utility class assertion in component test
+note: >-
+  Assert accessible roles, text, attributes, or user-visible behavior instead
+  of pinning Tailwind utility class names, which breaks on routine styling tweaks.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        kind: member_expression
+        all:
+          - has:
+              field: property
+              regex: '^(?:toHaveClass|toContain|toMatch)$'
+          - has:
+              field: object
+              kind: call_expression
+              has:
+                field: function
+                regex: '^expect$'
+    - has:
+        field: arguments
+        has:
+          kind: string_fragment
+          regex: '(?:^|\s)(?:bg-\[var|text-\[var|hover:|dark:|rounded-(?:sm|md|lg|xl|full)|px-\d|py-\d|pt-\d|pb-\d|pr-\d|pl-\d|gap-\d|top-px|top-\d|border-current|opacity-\d|badge-success|text-(?:amber|red|green|emerald|slate|zinc|gray)-\d)'
+          stopBy: end
