@@ -30,9 +30,16 @@ import { useSessionHeaderMetadata } from '@/hooks/useSessionHeaderMetadata'
 import { formatSessionHeaderTimestamp } from '@/lib/sessionHeaderTimestamp'
 import { selectMobileSessionHeaderSecondary } from '@/lib/sessionHeaderMobileMetadata'
 import { useMinuteTick } from '@/hooks/useMinuteTick'
-import { markSessionUnread } from '@/lib/sessionLastSeen'
+import {
+    getSessionLastSeenAt,
+    getSessionManualUnreadAt,
+    markSessionUnread,
+    useSessionLastSeenVersion
+} from '@/lib/sessionLastSeen'
+import { buildGoalViewForSession } from '@/components/Goals/goalView'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 
 /** Same preference order as session-list chips: display label → host → short id. */
@@ -196,13 +203,26 @@ export function SessionHeader(props: {
     // fetched it, which is exactly when the count is worth showing.
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const pendingBySession = useMemo(
         () => new Map(sessions.map((item) => [item.id, item.pendingRequestsCount ?? 0])),
         [sessions]
     )
+    const goalViews = useMemo(() => {
+        if (goals.length === 0) return []
+        const tasksById = new Map(tasks.map((task) => [task.id, task]))
+        const sessionsById = new Map(sessions.map((item) => [item.id, item]))
+        const selectedGoalId = goals.find((goal) => tasksById.get(goal.leadTaskId)?.currentSessionId === session.id)?.id ?? null
+        return goals.map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+            selectedGoalId,
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+    }, [goals, tasks, sessions, session.id, lastSeenVersion])
     const attentionTaskCount = useMemo(
-        () => countAttentionTasks(tasks, { pendingBySession }),
-        [tasks, pendingBySession]
+        () => countAttentionTasks(tasks, { pendingBySession, goalViews }),
+        [tasks, pendingBySession, goalViews]
     )
     const title = useMemo(() => getSessionTitle(session), [session])
     const worktreeBranch = session.metadata?.worktree?.branch?.trim() || null

@@ -5,15 +5,18 @@ import {
     countInProgressDeployRuns,
     summarizeAdminBugReports
 } from '@/components/BugReport/bugReportStatus'
+import { buildGoalViewForSession, countAttentionGoals, goalTaskIds } from '@/components/Goals/goalView'
 import { resolveIsAdmin, resolveNamespace } from '@/components/settings/SettingsNav'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useConsoleChrome } from '@/lib/consoleChrome'
+import { getSessionLastSeenAt, getSessionManualUnreadAt, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import { usePageEnter } from '@/lib/use-page-enter'
 import { useTranslation } from '@/lib/use-translation'
 import { buildReviewInbox } from './inboxScoring'
@@ -48,6 +51,8 @@ export default function ConsoleLayout() {
     const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const reporterId = useBugReporterId()
     const mainRef = useRef<HTMLElement>(null)
     usePageEnter(mainRef, pathname)
@@ -57,12 +62,21 @@ export default function ConsoleLayout() {
 
     const inboxSummary = useMemo(() => {
         const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
-        const items = buildReviewInbox(tasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
+        const tasksById = new Map(tasks.map((task) => [task.id, task]))
+        const sessionsById = new Map(sessions.map((session) => [session.id, session]))
+        const goalViews = goals.map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+        const attentionGoals = countAttentionGoals(goalViews)
+        const heldTaskIds = goalViews.length > 0 ? goalTaskIds(goals) : null
+        const standaloneTasks = heldTaskIds ? tasks.filter((task) => !heldTaskIds.has(task.id)) : tasks
+        const items = buildReviewInbox(standaloneTasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
         return {
-            count: items.length,
-            hasHighRisk: items.some((item) => item.riskLevel === 'high'),
+            count: items.length + attentionGoals,
+            hasHighRisk: attentionGoals > 0 || items.some((item) => item.riskLevel === 'high'),
         }
-    }, [sessions, tasks])
+    }, [sessions, tasks, goals, lastSeenVersion])
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
     const isAdmin = authUser ? isHubAdmin : mineReports.data?.isAdmin === true

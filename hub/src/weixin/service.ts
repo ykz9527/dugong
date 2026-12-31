@@ -39,10 +39,12 @@ import {
     type StoredAssistantQuestion,
     type StoredMessage,
     type StoredTask,
+    type StoredTaskGoal,
     type StoredWeixinBinding,
     type StoredWorkspaceUser
 } from '../store'
 import { reworkPrompt, type AssistantService } from '../sync/assistantService'
+import { isGoalAttentionKind, type GoalAttentionKind, type GoalAttentionNotice } from '../sync/goalLead'
 import { RpcTargetMissingError } from '../sync/rpcGateway'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -152,6 +154,7 @@ type QueuedAlert = {
     pendingQuestionId?: string
     signInKey?: string
     quotaAlertKind?: string
+    goalTarget?: { goalId: string; kind: GoalAttentionKind; key: string }
 }
 
 type ResolvedAlertTarget =
@@ -160,7 +163,25 @@ type ResolvedAlertTarget =
     | { type: 'permission'; sessionId: string; requestId: string }
     | { type: 'question'; questionId: string }
     | { type: 'quota'; dedupeKey: string; signInKey?: string; alertKind?: string }
+    | { type: 'goal'; goalId: string; kind: GoalAttentionKind; key: string }
     | { type: 'unknown' }
+
+function weixinAlertTypeForGoalKind(kind: GoalAttentionKind): WeixinAlertType {
+    if (kind === 'paused' || kind === 'lead_disconnected') return 'blocked'
+    if (kind === 'lead_permission') return 'permission'
+    return 'question'
+}
+
+function formatGoalAlertDedupeKey(goalId: string, kind: GoalAttentionKind, key: string): string {
+    const safeKey = key.trim() || kind
+    return `goal:${goalId}:${kind}:${safeKey}`
+}
+
+function alertTypeForResolvedTarget(target: ResolvedAlertTarget): WeixinAlertType | null {
+    if (target.type === 'unknown') return null
+    if (target.type === 'goal') return weixinAlertTypeForGoalKind(target.kind)
+    return target.type
+}
 
 function parseQuotaDedupeKey(dedupeKey: string): { signInKey?: string; alertKind?: string } {
     if (!dedupeKey.startsWith('quota:')) return {}
@@ -205,6 +226,16 @@ function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget
             dedupeKey,
             ...(parsed.signInKey ? { signInKey: parsed.signInKey } : {}),
             ...(parsed.alertKind ? { alertKind: parsed.alertKind } : {})
+        }
+    }
+
+    const goalMatch = dedupeKey.match(/^goal:([^:]+):([^:]+):(.+)$/)
+    if (goalMatch && isGoalAttentionKind(goalMatch[2])) {
+        return {
+            type: 'goal',
+            goalId: goalMatch[1],
+            kind: goalMatch[2],
+            key: goalMatch[3]
         }
     }
 
@@ -910,6 +941,9 @@ export class WeixinService {
         }
 
         if (enteredReview) {
+            if (this.deps.store.taskGoals.getByLeadTask(task.id) !== null) {
+                return
+            }
             const latestHandoff = this.deps.store.taskHandoffs.latest(task.id)
             const activeHandoff = latestHandoff && latestHandoff.decision === null ? latestHandoff : null
             const dedupeParts = [activeHandoff?.id, task.lastRunId].filter((part): part is string => Boolean(part))
@@ -926,6 +960,65 @@ export class WeixinService {
                     ...(activeHandoff ? { handoffId: activeHandoff.id } : {})
                 })
             }
+        }
+    }
+
+    reportGoalAlert(notice: GoalAttentionNotice): void {
+        const { goal, kind, key, title, body, urgent } = notice
+        if (goal.status === 'done') return
+        const binding = this.deps.store.weixin.getByWorkspaceUser(goal.namespace, goal.workspaceUserId)
+        if (!binding || binding.status !== 'active') return
+
+        const dedupeKey = formatGoalAlertDedupeKey(goal.id, kind, key)
+        const alertType = weixinAlertTypeForGoalKind(kind)
+        let pendingPermission: { sessionId: string; requestId: string } | undefined
+        if (kind === 'lead_permission') {
+            const leadTask = this.deps.store.tasks.getByNamespace(goal.leadTaskId, goal.namespace)
+            if (leadTask?.currentSessionId) {
+                pendingPermission = { sessionId: leadTask.currentSessionId, requestId: key }
+            }
+        }
+
+        const formattedTitle = title.startsWith('[目标]') ? title : `[目标] ${title}`
+        this.queueAlert(binding, {
+            type: alertType,
+            dedupeKey,
+            title: formattedTitle,
+            body,
+            urgent,
+            goalTarget: { goalId: goal.id, kind, key: key.trim() || kind },
+            ...(pendingPermission ? { pendingPermission } : {})
+        })
+    }
+
+    onGoalChanged(goal: StoredTaskGoal): void {
+        const binding = this.deps.store.weixin.getByWorkspaceUser(goal.namespace, goal.workspaceUserId)
+        if (!binding) return
+        const user = this.deps.store.workspaceUsers.get(binding.workspaceUserId, binding.namespace)
+        if (!user) return
+
+        this.pruneAlertBuffer(binding.id, (item) => {
+            const target = this.resolveQueuedAlertTarget(item)
+            return target.type === 'goal'
+                && target.goalId === goal.id
+                && !this.isAlertTargetStillActive(binding, user, target)
+        })
+
+        const pending = this.deps.store.weixin.listPendingAlerts(binding.id)
+        const staleIds: string[] = []
+        for (const item of pending) {
+            const target = resolveAlertTargetFromDedupeKey(item.dedupeKey)
+            if (
+                target.type === 'goal'
+                && target.goalId === goal.id
+                && !this.isAlertTargetStillActive(binding, user, target)
+            ) {
+                staleIds.push(item.id)
+            }
+        }
+        if (staleIds.length > 0) {
+            this.deps.store.weixin.deletePendingAlertsByIds(binding.id, staleIds)
+            this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
         }
     }
 
@@ -1024,6 +1117,11 @@ export class WeixinService {
         if (event.type === 'task-updated' && event.taskId && event.namespace) {
             const task = this.deps.store.tasks.getByNamespace(event.taskId, event.namespace)
             if (task) this.onTaskChanged(task)
+            return
+        }
+        if (event.type === 'goals-updated' && event.goalId && event.namespace) {
+            const goal = this.deps.store.taskGoals.getByNamespace(event.goalId, event.namespace)
+            if (goal) this.onGoalChanged(goal)
             return
         }
     }
@@ -1523,8 +1621,9 @@ export class WeixinService {
         const staleIds: string[] = []
         for (const item of pending) {
             const target = resolveAlertTargetFromDedupeKey(item.dedupeKey)
+            const requiredType = alertTypeForResolvedTarget(target)
             const typeAllowed = binding.config.alertsEnabled
-                && (target.type === 'unknown' || binding.config.alertTypes.includes(target.type))
+                && (requiredType === null || binding.config.alertTypes.includes(requiredType))
             if (typeAllowed && this.isAlertTargetStillActive(binding, user, target)) {
                 stillValid.push(this.refreshPendingAlertText(binding, target, item))
             } else {
@@ -1546,10 +1645,15 @@ export class WeixinService {
         const onlyReview = stillValid.every(
             (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'review'
         )
+        const onlyGoal = stillValid.every(
+            (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'goal'
+        )
         const lines = [
-            onlyReview
-                ? `【离线期间有 ${stillValid.length} 条待审阅提醒】`
-                : `【离线期间有 ${stillValid.length} 条未读异常】`,
+            onlyGoal
+                ? `【离线期间有 ${stillValid.length} 条目标提醒】`
+                : onlyReview
+                    ? `【离线期间有 ${stillValid.length} 条待审阅提醒】`
+                    : `【离线期间有 ${stillValid.length} 条未读异常】`,
             ...stillValid.slice(-8).map((item, idx) => `${idx + 1}. ${item.title}\n   ${item.body}`)
         ]
         try {
@@ -1640,6 +1744,7 @@ export class WeixinService {
                 const refs = this.collectPendingRefs(binding, user)
                 const permCount = refs.filter((r) => r.kind === 'permission').length
                 const qCount = refs.filter((r) => r.kind === 'question').length
+                const goalStatus = this.summarizeUserGoals(user)
                 const summary = this.deps.store.weixin.toSummary(binding, this.now())
                 const muteLine = binding.config.mutedUntil && binding.config.mutedUntil > this.now()
                     ? `汇报：已静音至 ${new Date(binding.config.mutedUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', timeZone: binding.config.timeZone })}`
@@ -1648,9 +1753,18 @@ export class WeixinService {
                 const lines = [
                     `【dugong 状态 · ${user.name}】`,
                     `阻塞/失败：${blocked.length} · 进行中：${running.length} · 待审阅：${review.length}`,
-                    `待审批权限：${permCount} · 助手待答：${qCount}`,
-                    muteLine
+                    `待审批权限：${permCount} · 助手待答：${qCount}`
                 ]
+                if (goalStatus.summaryLine) {
+                    lines.push(goalStatus.summaryLine)
+                }
+                lines.push(muteLine)
+                if (goalStatus.attentionGoals.length > 0) {
+                    lines.push('', '待介入目标：')
+                    for (const g of goalStatus.attentionGoals.slice(0, 4)) {
+                        lines.push(`• ${g.title}（${g.reason}）`)
+                    }
+                }
                 if (blocked.length > 0) {
                     lines.push('', '阻塞任务：')
                     for (const t of blocked.slice(0, 4)) {
@@ -2692,8 +2806,10 @@ export class WeixinService {
     private handleSessionUpdated(sessionId: string): void {
         const engine = this.deps.getSyncEngine()
         const session = engine?.getSession(sessionId)
+        const liveLeadGoal = this.findLiveGoalForLeadSession(sessionId)
         if (!session || !session.active) {
             this.clearSessionPermissionTimers(sessionId)
+            if (liveLeadGoal) this.onGoalChanged(liveLeadGoal)
             return
         }
 
@@ -2712,6 +2828,10 @@ export class WeixinService {
                 this.permissionTimers.delete(key)
                 this.knownRequestKeys.delete(key)
             }
+        }
+
+        if (liveLeadGoal) {
+            this.onGoalChanged(liveLeadGoal)
         }
 
         if (!requests) return
@@ -2743,6 +2863,11 @@ export class WeixinService {
                     )
                 }
             }
+            return
+        }
+
+        // Goal lead permissions are already reported via `GoalLead.onLeadSessionUpdated` -> `reportGoalAlert`.
+        if (liveLeadGoal) {
             return
         }
 
@@ -2881,6 +3006,14 @@ export class WeixinService {
     }
 
     private resolveQueuedAlertTarget(alert: QueuedAlert): ResolvedAlertTarget {
+        if (alert.goalTarget) {
+            return {
+                type: 'goal',
+                goalId: alert.goalTarget.goalId,
+                kind: alert.goalTarget.kind,
+                key: alert.goalTarget.key
+            }
+        }
         if (alert.type === 'blocked' && alert.taskId) return { type: 'blocked', taskId: alert.taskId }
         if (alert.type === 'review' && alert.taskId) {
             return {
@@ -2968,6 +3101,60 @@ export class WeixinService {
                     return false
                 }
                 return true
+            }
+            case 'goal': {
+                const goal = this.deps.store.taskGoals.getByNamespace(target.goalId, binding.namespace)
+                if (!goal || goal.workspaceUserId !== user.id || goal.status === 'done') {
+                    return false
+                }
+                switch (target.kind) {
+                    case 'brief_draft':
+                        return goal.status === 'aligning' && goal.brief !== null && goal.briefConfirmedAt === null
+                    case 'brief_pending':
+                        return goal.pendingBrief !== null
+                    case 'ask':
+                    case 'merge_ask':
+                    case 'deploy_ask':
+                        return goal.asks.some((ask) => ask.id === target.key)
+                    case 'paused':
+                        return goal.status === 'paused'
+                    case 'review':
+                        return goal.status === 'review'
+                    case 'lead_disconnected': {
+                        if (goal.status === 'paused') return false
+                        const leadTask = this.deps.store.tasks.getByNamespace(goal.leadTaskId, binding.namespace)
+                        const leadSession = leadTask?.currentSessionId
+                            ? this.deps.getSyncEngine()?.getSessionByNamespace(leadTask.currentSessionId, binding.namespace) ?? null
+                            : null
+                        return !leadSession?.active
+                    }
+                    case 'lead_permission': {
+                        const leadTask = this.deps.store.tasks.getByNamespace(goal.leadTaskId, binding.namespace)
+                        const leadSession = leadTask?.currentSessionId
+                            ? this.deps.getSyncEngine()?.getSessionByNamespace(leadTask.currentSessionId, binding.namespace) ?? null
+                            : null
+                        return Boolean(leadSession?.active && leadSession.agentState?.requests?.[target.key])
+                    }
+                    case 'lead_reply': {
+                        if (goal.status !== 'aligning' || goal.brief !== null) return false
+                        const leadTask = this.deps.store.tasks.getByNamespace(goal.leadTaskId, binding.namespace)
+                        const leadSessionId = leadTask?.currentSessionId ?? null
+                        const leadSession = leadSessionId
+                            ? this.deps.getSyncEngine()?.getSessionByNamespace(leadSessionId, binding.namespace) ?? null
+                            : null
+                        if (leadSession?.thinking === true) return false
+                        if (leadSessionId) {
+                            const afterSeq = Number.parseInt(target.key, 10)
+                            if (Number.isFinite(afterSeq) && afterSeq >= 0) {
+                                const newer = this.deps.store.messages.getMessagesAfterSeq(leadSessionId, afterSeq)
+                                if (newer.some((msg) => isUserTurnMessage(msg.content))) return false
+                            }
+                        }
+                        return true
+                    }
+                    default:
+                        return false
+                }
             }
             case 'unknown':
                 return true
@@ -3078,14 +3265,17 @@ export class WeixinService {
 
         const hasActionable = eligible.some((i) => i.pendingPermission || i.pendingQuestionId)
         const onlyReview = eligible.every((i) => i.type === 'review')
+        const onlyGoal = eligible.every((i) => Boolean(i.goalTarget))
         const header = eligible.length === 1
-            ? (onlyReview ? '【dugong 待审阅提醒】' : '【dugong 异常提醒】')
-            : (onlyReview ? `【dugong 待审阅汇总 · ${eligible.length} 项】` : `【dugong 异常汇总 · ${eligible.length} 项】`)
+            ? (onlyGoal ? '【dugong 目标提醒】' : onlyReview ? '【dugong 待审阅提醒】' : '【dugong 异常提醒】')
+            : (onlyGoal ? `【dugong 目标提醒汇总 · ${eligible.length} 项】` : onlyReview ? `【dugong 待审阅汇总 · ${eligible.length} 项】` : `【dugong 异常汇总 · ${eligible.length} 项】`)
         const footer = hasActionable
             ? '\n回复“批准 #编号”“拒绝 #编号”“保持 #编号”，或直接发消息让个人助手排查。'
-            : onlyReview
-                ? '\n可在 dugong 查看审阅，或直接回复消息让个人助手处理。'
-                : '\n直接回复消息可让个人助手继续排查。'
+            : onlyGoal
+                ? '\n可在 dugong 目标页查看处理，或直接回复消息让个人助手协助。'
+                : onlyReview
+                    ? '\n可在 dugong 查看审阅，或直接回复消息让个人助手处理。'
+                    : '\n直接回复消息可让个人助手继续排查。'
         const messageText = `${header}\n${formattedLines.join('\n')}${footer}`
 
         try {
@@ -3158,6 +3348,83 @@ export class WeixinService {
     }
 
     // --- Ownership helpers ---
+
+    private findLiveGoalForLeadSession(sessionId: string): StoredTaskGoal | null {
+        const task = this.deps.store.tasks.getBySession(sessionId)
+        if (!task || task.currentSessionId !== sessionId) return null
+        const goal = this.deps.store.taskGoals.getByLeadTask(task.id)
+        return goal && goal.status !== 'done' ? goal : null
+    }
+
+    private summarizeUserGoals(user: StoredWorkspaceUser): {
+        summaryLine: string | null
+        attentionGoals: Array<{ title: string; reason: string }>
+    } {
+        const liveGoals = this.deps.store.taskGoals
+            .list(user.namespace, user.id)
+            .filter((goal) => goal.status !== 'done')
+        if (liveGoals.length === 0) {
+            return { summaryLine: null, attentionGoals: [] }
+        }
+
+        const engine = this.deps.getSyncEngine()
+        let attentionCount = 0
+        let workingCount = 0
+        let idleCount = 0
+        const attentionGoals: Array<{ title: string; reason: string }> = []
+
+        for (const goal of liveGoals) {
+            const leadTask = this.deps.store.tasks.getByNamespace(goal.leadTaskId, user.namespace)
+            const leadSession = leadTask?.currentSessionId
+                ? engine?.getSessionByNamespace(leadTask.currentSessionId, user.namespace) ?? null
+                : null
+            const leadPending = leadSession?.active
+                ? Object.keys(leadSession.agentState?.requests ?? {}).length
+                : 0
+            const leadThinking = Boolean(leadSession?.active && leadSession.thinking)
+            const runningCards = goal.taskIds.filter((taskId) => {
+                const task = this.deps.store.tasks.getByNamespace(taskId, user.namespace)
+                return Boolean(task && task.archivedAt === null && task.column === 'running')
+            }).length
+
+            const needsAttention = goal.status === 'paused'
+                || goal.status === 'review'
+                || goal.pendingBrief !== null
+                || goal.asks.length > 0
+                || (goal.status === 'aligning' && goal.brief !== null)
+                || leadPending > 0
+
+            if (needsAttention) {
+                attentionCount += 1
+                const reason = goal.status === 'paused'
+                    ? (goal.pauseReason ? `暂停：${goal.pauseReason}` : '已暂停')
+                    : goal.status === 'review'
+                        ? '待验收'
+                        : goal.status === 'aligning' && goal.brief !== null
+                            ? '说明待确认'
+                            : goal.pendingBrief !== null
+                                ? '说明修改待确认'
+                                : goal.asks.length > 0
+                                    ? `${goal.asks.length} 项待处理`
+                                    : '主对话待审批'
+                attentionGoals.push({ title: goal.title, reason })
+            } else if (leadThinking || leadTask?.column === 'running' || runningCards > 0) {
+                workingCount += 1
+            } else {
+                idleCount += 1
+            }
+        }
+
+        const parts: string[] = []
+        if (attentionCount > 0) parts.push(`${attentionCount} 个待你确认`)
+        if (workingCount > 0) parts.push(`${workingCount} 个推进中`)
+        if (parts.length === 0 && idleCount > 0) parts.push(`${idleCount} 个对齐中`)
+
+        return {
+            summaryLine: parts.length > 0 ? `目标：${parts.join(' · ')}` : null,
+            attentionGoals
+        }
+    }
 
     private listUserTasks(user: StoredWorkspaceUser): StoredTask[] {
         return this.deps.store.tasks

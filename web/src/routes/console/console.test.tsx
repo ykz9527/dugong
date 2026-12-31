@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -1299,6 +1300,80 @@ describe('console workspace', () => {
                 search: { report: 'rep-lee' },
                 replace: true
             })
+        })
+    })
+
+    it('counts attention goals on ConsoleLayout Dispatch tab badge without double-counting goal tasks', async () => {
+        setActiveWorkspaceUserId('u-pilot')
+        const api = makeApi({ pilot: true, isAdmin: false })
+        api.getTasks = vi.fn(async () => ({
+            tasks: [
+                {
+                    id: 'lead-1',
+                    namespace: 'default',
+                    title: 'Goal lead',
+                    column: 'review',
+                    machineId: 'm1',
+                    workdir: '/workspace/demo-app',
+                    isolation: 'simple',
+                    worktreeName: null,
+                    baseRef: null,
+                    branch: null,
+                    worktreePath: null,
+                    spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+                    currentSessionId: 's-lead',
+                    lastRunId: null,
+                    lastRunStatus: 'succeeded',
+                    lastError: null,
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 5000,
+                    seq: 1
+                }
+            ],
+            counts: {}
+        })) as unknown as ApiClient['getTasks']
+        api.getSessions = vi.fn(async () => ({
+            sessions: [{
+                id: 's-lead',
+                active: true,
+                thinking: false,
+                pendingRequestsCount: 0,
+                updatedAt: 5000
+            }]
+        })) as unknown as ApiClient['getSessions']
+        api.getTaskGoals = vi.fn(async () => ({
+            goals: [{
+                id: 'goal-1',
+                namespace: 'default',
+                workspaceUserId: 'u-pilot',
+                title: 'Demo goal',
+                status: 'aligning',
+                pauseReason: null,
+                machineId: 'm1',
+                workdir: '/workspace/demo-app',
+                isolation: 'worktree',
+                brief: null,
+                briefConfirmedAt: null,
+                pendingBrief: null,
+                grantLevel: 2,
+                leadTaskId: 'lead-1',
+                taskIds: [],
+                cardBudget: 12,
+                wakesToday: 0,
+                asks: [],
+                createdAt: 1,
+                updatedAt: 5000,
+                doneAt: null
+            }]
+        })) as unknown as ApiClient['getTaskGoals']
+
+        renderWithProviders(<ConsoleLayout />, { api })
+
+        const dispatchTab = await screen.findByRole('button', { name: /Dispatch/ })
+        await waitFor(() => {
+            expect(dispatchTab).toHaveTextContent('Dispatch1')
         })
     })
 })

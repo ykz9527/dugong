@@ -13,15 +13,30 @@ import {
 } from '@hapi/protocol'
 import { readableError } from '@/api/client'
 import { GoalIcon } from '@/components/Goals/GoalSidebarSection'
-import { buildGoalView, openCards, type GoalCardView, type GoalView } from '@/components/Goals/goalView'
+import {
+    buildGoalViewForSession,
+    goalStatusColumn,
+    openCards,
+    type GoalCardView,
+    type GoalView
+} from '@/components/Goals/goalView'
+import { StatusDot } from '@/components/Tasks/StatusDot'
 import { SessionView } from '@/components/SessionView'
 import { Button } from '@/components/ui/button'
+import { useSession } from '@/hooks/queries/useSession'
+import { useSessions } from '@/hooks/queries/useSessions'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { useSessionSSE } from '@/hooks/useSessionSSE'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
+import {
+    getSessionLastSeenAt,
+    getSessionManualUnreadAt,
+    markSessionSeen,
+    useSessionLastSeenVersion
+} from '@/lib/sessionLastSeen'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -85,12 +100,53 @@ export default function GoalPage() {
     // Include archived tasks so `view.lead` never vanishes (and shares the sidebar cache),
     // while `buildGoalView` still filters archived child cards out of `view.cards`.
     const { tasks } = useTasks(api, { includeArchived: true })
+    const { sessions } = useSessions(api && typeof api.getSessions === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const goal = goals.find((candidate) => candidate.id === goalId) ?? null
-    const view = useMemo(
-        () => goal ? buildGoalView(goal, new Map(tasks.map((task) => [task.id, task]))) : null,
-        [goal, tasks]
+    const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
+    const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions])
+    const leadTask = goal ? tasksById.get(goal.leadTaskId) ?? null : null
+    const leadSessionId = leadTask?.currentSessionId ?? null
+    const { session: leadSessionDetail } = useSession(
+        api && typeof api.getSession === 'function' ? api : null,
+        leadSessionId
     )
-    const leadSessionId = view?.lead?.currentSessionId ?? null
+    const leadSessionSummary = leadSessionId ? sessionsById.get(leadSessionId) ?? null : null
+    const leadSeenAt = Math.max(
+        leadSessionSummary?.updatedAt ?? 0,
+        leadSessionDetail?.updatedAt ?? 0,
+        leadTask?.updatedAt ?? 0
+    )
+    useEffect(() => {
+        if (!leadSessionId || leadSeenAt <= 0) return
+        markSessionSeen(leadSessionId, leadSeenAt)
+    }, [leadSessionId, leadSeenAt])
+    const effectiveSessionsById = useMemo(() => {
+        if (!leadSessionId || !leadSessionDetail) return sessionsById
+        const existing = sessionsById.get(leadSessionId)
+        const detailPendingCount = leadSessionDetail.agentState?.requests
+            ? Object.keys(leadSessionDetail.agentState.requests).length
+            : 0
+        const merged = {
+            active: leadSessionDetail.active,
+            thinking: leadSessionDetail.thinking,
+            pendingRequestsCount: Math.max(existing?.pendingRequestsCount ?? 0, detailPendingCount),
+            updatedAt: Math.max(existing?.updatedAt ?? 0, leadSessionDetail.updatedAt)
+        }
+        const next = new Map<string, { active?: boolean; thinking?: boolean; pendingRequestsCount?: number; updatedAt?: number }>(sessionsById)
+        next.set(leadSessionId, merged)
+        return next
+    }, [sessionsById, leadSessionId, leadSessionDetail])
+    const view = useMemo(
+        () => goal
+            ? buildGoalViewForSession(goal, tasksById, effectiveSessionsById, {
+                selectedGoalId: goal.id,
+                getLastSeenAt: getSessionLastSeenAt,
+                getManualUnreadAt: getSessionManualUnreadAt
+            })
+            : null,
+        [goal, tasksById, effectiveSessionsById, lastSeenVersion]
+    )
     // GoalPage embeds the lead session directly instead of using `/sessions/$sessionId`,
     // so it owns its own session-scoped SSE stream and reconnect catch-up.
     useSessionSSE({
@@ -260,8 +316,10 @@ export default function GoalPage() {
                     <h1 className="truncate text-[16px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">{goal.title}</h1>
                     <p
                         data-testid="goal-header-subtitle"
+                        data-goal-state={view.state}
                         className={`flex flex-wrap items-center gap-1.5 text-xs font-semibold ${view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}`}
                     >
+                        <StatusDot column={goalStatusColumn(view.state)} />
                         <GoalIcon className="h-3 w-3 shrink-0" />
                         <span>{t(view.note.key, view.note.params)}</span>
                         <span className="text-[var(--app-hint)]">· {repo}</span>

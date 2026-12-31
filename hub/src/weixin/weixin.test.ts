@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { encodeTaskError, formatTaskErrorText, type SyncEvent, type TaskPullRequest } from '@hapi/protocol'
+import { GOAL_LEAD_FLAVORS, encodeTaskError, formatTaskErrorText, type SyncEvent, type TaskPullRequest } from '@hapi/protocol'
 import { formatWeixinDayKey, Store } from '../store'
 import type { AssistantService } from '../sync/assistantService'
 import type { Session, SyncEngine } from '../sync/syncEngine'
@@ -1448,5 +1448,242 @@ describe('WeixinService end-to-end flows', () => {
         expect(statusText).toContain('protected branch hook declined')
         expect(statusText).not.toContain('hapi:')
         expect(statusText).not.toContain('dugong:')
+    })
+
+    it('delivers goal alerts with (goalId, kind, key) dedupe, web-active/quiet-hours/daily-cap guardrails, and stale pruning', async () => {
+        let nowMs = Date.UTC(2026, 11, 25, 6, 0, 0) // 14:00 Asia/Shanghai (daytime)
+        const visibility = new VisibilityTracker()
+        visibility.registerConnection('conn-goal', 'default', 'visible')
+        const h = setupHarness({
+            now: () => nowMs,
+            visibilityTracker: visibility
+        })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-goal-alerts@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-goal-alerts',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-goal-1', nowMs)
+
+        const leadFlavor = GOAL_LEAD_FLAVORS[0]
+        const leadTask = h.store.tasks.create({
+            namespace: 'default',
+            title: '重构任务编排',
+            prompt: 'align goal',
+            workdir: '/workspace/demo-app',
+            column: 'ready',
+            spawn: { flavor: leadFlavor }
+        })
+        const leadSessionRow = h.store.sessions.getOrCreateSession('tag-goal-lead', {
+            path: '/workspace/demo-app',
+            host: 'demo-box',
+            flavor: leadFlavor
+        }, null, 'default')
+        const leadRun = h.store.tasks.startRun({ taskId: leadTask.id, namespace: 'default', origin: 'user' })
+        if (leadRun.outcome !== 'started') throw new Error('lead run not started')
+        h.store.tasks.attachRunSession(leadRun.run.id, leadSessionRow.id)
+        const leadSession: Session = {
+            id: leadSessionRow.id,
+            namespace: 'default',
+            seq: 1,
+            createdAt: nowMs,
+            updatedAt: nowMs,
+            active: true,
+            activeAt: nowMs,
+            metadata: { path: '/workspace/demo-app', host: 'demo-box', flavor: leadFlavor },
+            metadataVersion: 1,
+            agentState: { controlledByUser: false, requests: {} },
+            agentStateVersion: 1,
+            thinking: false,
+            thinkingAt: 0,
+            model: null,
+            modelReasoningEffort: null,
+            effort: null,
+            serviceTier: null
+        }
+        h.sessions.set(leadSession.id, leadSession)
+
+        const goal = h.store.taskGoals.create({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            title: '重构任务编排',
+            machineId: 'm-1',
+            workdir: '/workspace/demo-app',
+            isolation: 'worktree',
+            spawn: { flavor: leadFlavor },
+            leadTaskId: leadTask.id
+        })
+        h.store.taskGoals.setBrief(goal.id, {
+            goal: '实现目标有状态化',
+            accept: '单测与验证全绿',
+            dont: '不改侧栏壳层'
+        })
+
+        // 1. Non-urgent goal alert respects suppressWhenWebActive while web is visible.
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'brief_draft',
+            key: 'v1',
+            title: '目标说明写好了',
+            body: '「重构任务编排」的说明等你确认。',
+            urgent: false
+        })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(0)
+
+        // 2. Once web is hidden, alert delivers and deduplicates repeated (goalId, kind, key).
+        visibility.setVisibility('conn-goal', 'default', 'hidden')
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'brief_draft',
+            key: 'v1',
+            title: '目标说明写好了',
+            body: '「重构任务编排」的说明等你确认。',
+            urgent: false
+        })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.sentMessages[0].text).toContain('【dugong 目标提醒】')
+        expect(h.sentMessages[0].text).toContain('[目标] 目标说明写好了')
+
+        // Duplicate within cooldown is ignored.
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'brief_draft',
+            key: 'v1',
+            title: '目标说明写好了',
+            body: '「重构任务编排」的说明等你确认。',
+            urgent: false
+        })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+
+        // 3. Pre-send freshness check: if owner confirms brief before buffer flushes, stale alert is discarded.
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'brief_draft',
+            key: 'v2',
+            title: '目标说明写好了',
+            body: '「重构任务编排」的说明等你确认。',
+            urgent: false
+        })
+        h.store.taskGoals.confirmBrief(goal.id, 2)
+        h.store.taskGoals.transition(goal.id, ['aligning'], 'active')
+        h.service.onGoalChanged(h.store.taskGoals.get(goal.id)!)
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(1)
+        expect(h.store.weixin.getLastAlertSentAt(binding.id, `goal:${goal.id}:brief_draft:v2`)).toBeNull()
+
+        // 4. Lead permission alert includes actionable #N tag when session request is active.
+        leadSession.agentState = {
+            controlledByUser: false,
+            requests: { 'req-1': { tool: 'Bash', arguments: { command: 'bun run test' } } }
+        }
+        // Align Alice's paths so collectPendingRefs recognizes leadSession ownership.
+        h.store.workspaceUsers.update(h.alice.id, 'default', { paths: ['/work/alice', '/workspace/demo-app'] })
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'lead_permission',
+            key: 'req-1',
+            title: '目标主对话待审批',
+            body: '「重构任务编排」：Bash: bun run test',
+            urgent: false
+        })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.sentMessages.length).toBe(2)
+        expect(h.sentMessages[1].text).toContain('[目标] 目标主对话待审批 #1')
+        leadSession.agentState = { controlledByUser: false, requests: {} }
+
+        // 5. Quiet hours queue offline pending alert; finishing goal to done prunes it before catch-up flush.
+        nowMs = Date.UTC(2026, 11, 25, 16, 0, 0) // 00:00 Asia/Shanghai (inside quiet hours)
+        h.store.weixin.recordInbound(binding.id, 'ctx-goal-quiet', nowMs)
+        const ask = h.store.taskGoals.addAsk(goal.id, {
+            kind: 'ask',
+            title: '是否合并 PR',
+            detail: 'CI 已绿'
+        })
+        h.service.reportGoalAlert({
+            goal: h.store.taskGoals.get(goal.id)!,
+            kind: 'ask',
+            key: ask.id,
+            title: ask.title,
+            body: '「重构任务编排」：CI 已绿',
+            urgent: false
+        })
+        await new Promise((r) => setTimeout(r, 40))
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(1)
+
+        h.store.taskGoals.transition(goal.id, ['active'], 'done')
+        h.store.taskGoals.resolveAllAsks(goal.id)
+        h.service.onGoalChanged(h.store.taskGoals.get(goal.id)!)
+        expect(h.store.weixin.countPendingAlerts(binding.id)).toBe(0)
+    })
+
+    it('reports live attention and working goals in /status while ignoring done goals', async () => {
+        const fixedNow = Date.UTC(2026, 11, 25, 6, 0, 0)
+        const h = setupHarness({ now: () => fixedNow })
+        const binding = h.store.weixin.upsertBinding({
+            namespace: 'default',
+            workspaceUserId: h.alice.id,
+            ilinkBotId: 'bot-goal-status@im.bot',
+            ilinkUserId: 'alice_wx@im.wechat',
+            botToken: 'tok-goal-status',
+            baseUrl: 'https://ilinkai.weixin.qq.com',
+            cdnBaseUrl: 'https://novac2c.cdn.weixin.qq.com/c2c'
+        })
+        h.store.weixin.recordInbound(binding.id, 'ctx-goal-status', fixedNow)
+
+        const leadFlavor = GOAL_LEAD_FLAVORS[0]
+        const createGoalWithLead = (title: string, leadColumn: 'ready' | 'running' | 'done') => {
+            const lead = h.store.tasks.create({
+                namespace: 'default',
+                title,
+                prompt: 'lead',
+                workdir: '/workspace/demo-app',
+                column: leadColumn,
+                spawn: { flavor: leadFlavor }
+            })
+            return h.store.taskGoals.create({
+                namespace: 'default',
+                workspaceUserId: h.alice.id,
+                title,
+                machineId: 'm-1',
+                workdir: '/workspace/demo-app',
+                isolation: 'worktree',
+                spawn: { flavor: leadFlavor },
+                leadTaskId: lead.id
+            })
+        }
+
+        // 1) Waiting goal (aligning with draft brief ready to confirm).
+        const waitingGoal = createGoalWithLead('发布新版本', 'ready')
+        h.store.taskGoals.setBrief(waitingGoal.id, { goal: 'g', accept: 'a', dont: 'd' })
+
+        // 2) Working goal (confirmed active with running lead).
+        const workingGoal = createGoalWithLead('性能优化', 'running')
+        h.store.taskGoals.setBrief(workingGoal.id, { goal: 'g', accept: 'a', dont: 'd' })
+        h.store.taskGoals.confirmBrief(workingGoal.id, 2)
+        h.store.taskGoals.transition(workingGoal.id, ['aligning'], 'active')
+
+        // 3) Done goal (excluded from live status summary).
+        const doneGoal = createGoalWithLead('历史目标', 'done')
+        h.store.taskGoals.transition(doneGoal.id, ['aligning'], 'done')
+
+        await h.service.handleInboundMessage(binding.id, {
+            from_user_id: 'alice_wx@im.wechat',
+            message_type: IlinkMessageType.USER,
+            context_token: 'ctx-goal-status-2',
+            item_list: [{ type: IlinkMessageItemType.TEXT, text_item: { text: '/status' } }]
+        })
+
+        const statusText = h.sentMessages.at(-1)?.text ?? ''
+        expect(statusText).toContain('目标：1 个待你确认 · 1 个推进中')
+        expect(statusText).toContain('待介入目标：')
+        expect(statusText).toContain('发布新版本（说明待确认）')
+        expect(statusText).not.toContain('历史目标')
     })
 })

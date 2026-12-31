@@ -1,6 +1,12 @@
 import { useState } from 'react'
 import type { TaskGoalAsk } from '@hapi/protocol'
-import type { GoalCardView, GoalView } from '@/components/Goals/goalView'
+import {
+    countAttentionGoals,
+    goalStatusColumn,
+    type GoalCardView,
+    type GoalView
+} from '@/components/Goals/goalView'
+import { StatusDot } from '@/components/Tasks/StatusDot'
 import { Button } from '@/components/ui/button'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -26,7 +32,8 @@ export function DispatchGoals(props: {
     const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({})
 
     if (props.views.length === 0 && doneViews.length === 0) return null
-    const active = props.views.filter((view) => view.goal.status === 'active').length
+    const attention = countAttentionGoals(props.views)
+    const working = props.views.filter((view) => view.state === 'working').length
     const toggleCards = (goalId: string) => {
         setExpandedCards((prev) => ({ ...prev, [goalId]: !prev[goalId] }))
     }
@@ -37,17 +44,14 @@ export function DispatchGoals(props: {
             ? t('goals.done.cardsCount', { n: view.cards.length })
             : `${view.merged}/${view.cards.length}`
         return (
-            <div key={view.goal.id} data-goal-row={view.goal.id} className="border-b border-[var(--app-border)]">
+            <div key={view.goal.id} data-goal-row={view.goal.id} data-goal-state={view.state} className="border-b border-[var(--app-border)]">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-2 py-2.5">
                     <button
                         type="button"
                         onClick={() => props.onOpenGoal(view.goal.id)}
                         className="flex min-w-0 flex-1 basis-[55%] cursor-pointer items-center gap-2.5 text-left"
                     >
-                        <span
-                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${view.note.red ? 'bg-[var(--app-accent)]' : view.goal.status === 'active' ? 'bg-[var(--app-fg)]' : 'bg-[var(--p-grey-3)]'}`}
-                            aria-hidden="true"
-                        />
+                        <StatusDot column={goalStatusColumn(view.state)} />
                         <span className="min-w-0 flex-1">
                             <span className="block truncate text-[14px] font-medium text-[var(--app-fg)]">{view.goal.title}</span>
                             <span className="mt-0.5 block truncate text-[12px] text-[var(--app-hint)]">
@@ -121,7 +125,15 @@ export function DispatchGoals(props: {
             <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
                 <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">{t('goals.title')}</h3>
                 <span className="pw-eyebrow tabular-nums text-[var(--app-hint)]">
-                    {t('goals.count', { count: props.views.length })} · {t('goals.dispatch.running', { count: active })}
+                    {t('goals.count', { count: props.views.length })}
+                    {attention > 0 ? (
+                        <>
+                            {' · '}
+                            <span className="text-[var(--app-accent)]">{t('goals.dispatch.attention', { count: attention })}</span>
+                        </>
+                    ) : null}
+                    {' · '}
+                    {t('goals.dispatch.running', { count: working })}
                 </span>
             </div>
             {props.error ? <p role="alert" className="mt-2 text-[12px] text-[var(--app-accent)]">{props.error}</p> : null}

@@ -27,6 +27,7 @@ import { countAttentionDeployRuns, summarizeAdminBugReports } from '@/components
 import { openBugReport, useBugReporterId } from '@/lib/bugReportOpener'
 import { FirstRunLaunchpad } from '@/components/Tasks/FirstRunLaunchpad'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
+import { buildGoalViewForSession, countAttentionGoals } from '@/components/Goals/goalView'
 import { useNewTaskDialog } from '@/components/Tasks/useNewTaskDialog'
 import { LoadingState } from '@/components/LoadingState'
 import { useAppContext } from '@/lib/app-context'
@@ -38,12 +39,19 @@ import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSession } from '@/hooks/queries/useSession'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { queryKeys } from '@/lib/query-keys'
 import { ConsoleChromeProvider, parseConsoleSearch, useConsoleOpenSessionId, type ConsoleChrome } from '@/lib/consoleChrome'
 import { useTranslation } from '@/lib/use-translation'
-import { initializeSessionLastSeen, markSessionSeen } from '@/lib/sessionLastSeen'
+import {
+    getSessionLastSeenAt,
+    getSessionManualUnreadAt,
+    initializeSessionLastSeen,
+    markSessionSeen,
+    useSessionLastSeenVersion
+} from '@/lib/sessionLastSeen'
 import { useSessionBrowserTitle } from '@/hooks/useSessionBrowserTitle'
 import { getSupersedingSessionId, prepareFollowSupersedingSession, shouldFollowSupersedingSession } from '@/routes/sessions/followSupersedingSession'
 import { setSharePendingTransfer } from '@/lib/sharePendingState'
@@ -233,7 +241,12 @@ function SessionsPage() {
     const sidebar = useSidebarResize()
     const newTask = useNewTaskDialog(api)
     const { tasks: sidebarTasks } = useTasks(api, { includeArchived: true })
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const { activeUser } = useActiveWorkspaceUser(api)
+    const selectedGoalId = pathname.startsWith('/sessions/goals/')
+        ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
+        : null
     const reporterId = useBugReporterId()
     const { report: deepLinkedReportId } = useSearch({ strict: false }) as { report?: string }
     const openReportId = isSessionsIndex && typeof deepLinkedReportId === 'string' && deepLinkedReportId
@@ -254,9 +267,21 @@ function SessionsPage() {
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
         [sessions]
     )
+    const goalViews = useMemo(() => {
+        if (goals.length === 0) return []
+        const tasksById = new Map(sidebarTasks.map((task) => [task.id, task]))
+        const sessionsById = new Map(sessions.map((session) => [session.id, session]))
+        return goals.map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+            selectedGoalId,
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+    }, [goals, sidebarTasks, sessions, selectedGoalId, lastSeenVersion])
+    const attentionGoalCount = useMemo(() => countAttentionGoals(goalViews), [goalViews])
+    const consoleAlertCount = adminConsoleAlertCount + attentionGoalCount
     const attentionCount = useMemo(
-        () => countAttentionTasks(sidebarTasks, { pendingBySession }),
-        [sidebarTasks, pendingBySession]
+        () => countAttentionTasks(sidebarTasks, { pendingBySession, goalViews }),
+        [sidebarTasks, pendingBySession, goalViews]
     )
     const split = useIsSplitLayout()
     const browseButton = canBrowse ? (
@@ -304,17 +329,17 @@ function SessionsPage() {
                     void navigate({ to: adminConsoleAlertCount > 0 ? '/console/reports' : '/console' })
                 }}
                 className="relative p-1 rounded-full text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]"
-                title={adminConsoleAlertCount > 0 ? t('console.titleWithAlerts', { count: adminConsoleAlertCount }) : t('console.title')}
-                aria-label={adminConsoleAlertCount > 0 ? t('console.titleWithAlerts', { count: adminConsoleAlertCount }) : t('console.title')}
+                title={consoleAlertCount > 0 ? t('console.titleWithAlerts', { count: consoleAlertCount }) : t('console.title')}
+                aria-label={consoleAlertCount > 0 ? t('console.titleWithAlerts', { count: consoleAlertCount }) : t('console.title')}
             >
                 <ConsoleIcon className="h-5 w-5" />
-                {adminConsoleAlertCount > 0 ? (
+                {consoleAlertCount > 0 ? (
                     <span
                         data-testid="sidebar-console-alert-dot"
                         aria-hidden="true"
                         className="pointer-events-none absolute -right-1 -top-1 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[var(--app-accent)] px-1 text-[10px] font-semibold leading-none tabular-nums text-white"
                     >
-                        {adminConsoleAlertCount > 99 ? '99+' : adminConsoleAlertCount}
+                        {consoleAlertCount > 99 ? '99+' : consoleAlertCount}
                     </span>
                 ) : null}
             </button>

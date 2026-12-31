@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import type { TaskSummary } from '@hapi/protocol'
+import { StatusDot } from '@/components/Tasks/StatusDot'
 import { useTranslation } from '@/lib/use-translation'
-import type { GoalView } from './goalView'
+import { goalStatusColumn, type GoalView } from './goalView'
 
 export function GoalIcon(props: { className?: string }) {
     return (
@@ -66,8 +67,10 @@ export function GoalDoneRow(props: {
                     onClick={props.onNavigate}
                     aria-current={selected ? 'page' : undefined}
                     data-goal-id={view.goal.id}
+                    data-goal-state={view.state}
                     className={`flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-3 text-[15px] ${hasCards ? 'pr-1.5' : 'pr-3'}`}
                 >
+                    <StatusDot column="done" className={selected ? '!bg-current' : ''} />
                     <GoalIcon className={`h-3.5 w-3.5 shrink-0 ${selected ? '' : 'text-[var(--app-hint)]'}`} />
                     <span className="min-w-0 flex-1 truncate">{view.goal.title}</span>
                 </Link>
@@ -150,9 +153,14 @@ export function GoalSidebarSection(props: {
                                 onClick={props.onNavigate}
                                 aria-current={selected ? 'page' : undefined}
                                 data-goal-id={view.goal.id}
+                                data-goal-state={view.state}
                                 className={`flex min-w-0 flex-1 items-center gap-2 py-2.5 pl-3 text-[15px] ${canFold ? 'pr-1.5' : 'pr-3'}`}
                             >
-                                <GoalIcon className="h-3.5 w-3.5 shrink-0" />
+                                <StatusDot
+                                    column={goalStatusColumn(view.state)}
+                                    className={selected && view.state !== 'attention' ? '!bg-current' : ''}
+                                />
+                                <GoalIcon className={`h-3.5 w-3.5 shrink-0 ${selected ? '' : 'text-[var(--app-hint)]'}`} />
                                 <span className="min-w-0 flex-1 truncate">{view.goal.title}</span>
                                 <span className={`shrink-0 whitespace-nowrap text-xs font-semibold ${
                                     selected ? 'opacity-75' : view.note.red ? 'text-[var(--app-accent)]' : 'text-[var(--app-hint)]'

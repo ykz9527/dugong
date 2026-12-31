@@ -14,8 +14,16 @@ import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { GoalDoneRow, GoalSidebarSection } from '@/components/Goals/GoalSidebarSection'
-import { buildGoalView, goalTaskIds, isDoneGoal, isLiveGoal } from '@/components/Goals/goalView'
+import {
+    buildGoalViewForSession,
+    countAttentionGoals,
+    goalTaskIds,
+    isDoneGoal,
+    isLiveGoal,
+    type GoalView
+} from '@/components/Goals/goalView'
 import { useBugReporterId } from '@/lib/bugReportOpener'
+import { getSessionLastSeenAt, getSessionManualUnreadAt, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 import { badgeForTask, countPilotAttentionTasks, groupTasksIntoLanes, laneForTask, noteForTask, type TaskLane, type TaskLaneBadge, type TaskLaneNote } from './lanes'
@@ -50,21 +58,30 @@ export function collectArchivedTasks(tasks: TaskSummary[]): TaskSummary[] {
         .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
 }
 
-/** Cards that are waiting on a human — what the tab badge counts. Follows the
- *  smart intent lanes (`needs-you`, `in-review`, and `mergeable`) for all users,
- *  so a running card waiting on permission or a ready-to-merge PR counts while
- *  a review card waiting on CI stays quiet. */
+/** Cards and live goals that are waiting on a human — what the tab badge counts.
+ *  Follows the smart intent lanes (`needs-you`, `in-review`, and `mergeable`) for
+ *  standalone tasks and `countAttentionGoals` for goals, excluding tasks already
+ *  owned by goals (lead + child cards) so nothing is double-counted. */
 export function countAttentionTasks(
     tasks: TaskSummary[],
     options?: {
         pilot?: boolean
         pendingBySession?: ReadonlyMap<string, number>
+        goalViews?: readonly GoalView[]
     }
 ): number {
     const pendingBySession = options?.pendingBySession
     const pendingFor = (task: TaskSummary) =>
         task.currentSessionId ? pendingBySession?.get(task.currentSessionId) ?? 0 : 0
-    return countPilotAttentionTasks(tasks, pendingFor)
+    const goalViews = options?.goalViews
+    const heldTaskIds = goalViews && goalViews.length > 0
+        ? goalTaskIds(goalViews.map((view) => view.goal))
+        : null
+    const standaloneTasks = heldTaskIds
+        ? tasks.filter((task) => !heldTaskIds.has(task.id))
+        : tasks
+    return countPilotAttentionTasks(standaloneTasks, pendingFor)
+        + (goalViews ? countAttentionGoals(goalViews) : 0)
 }
 
 export function TaskSwitcher(props: {
@@ -105,23 +122,33 @@ export function TaskSwitcher(props: {
     )
     const showGoals = Boolean(activeUser?.id)
     const { goals } = useTaskGoals(props.api)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
+    const sessionsById = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions])
+    const pathname = useRouterState({ select: (state) => state.location.pathname })
+    const selectedGoalId = pathname.startsWith('/sessions/goals/')
+        ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
+        : null
     const goalViews = useMemo(() => {
         if (!showGoals) return []
-        return goals.filter(isLiveGoal).map((goal) => buildGoalView(goal, tasksById))
-    }, [showGoals, goals, tasksById])
+        return goals.filter(isLiveGoal).map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+            selectedGoalId,
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+    }, [showGoals, goals, tasksById, sessionsById, selectedGoalId, lastSeenVersion])
     const doneGoalViews = useMemo(() => {
         if (!showGoals) return []
         return goals
             .filter(isDoneGoal)
             .sort((a, b) => (b.doneAt ?? b.updatedAt) - (a.doneAt ?? a.updatedAt))
-            .map((goal) => buildGoalView(goal, tasksById))
-    }, [showGoals, goals, tasksById])
+            .map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+                selectedGoalId,
+                getLastSeenAt: getSessionLastSeenAt,
+                getManualUnreadAt: getSessionManualUnreadAt
+            }))
+    }, [showGoals, goals, tasksById, sessionsById, selectedGoalId, lastSeenVersion])
     const heldByGoals = useMemo(() => showGoals ? goalTaskIds(goals) : new Set<string>(), [showGoals, goals])
-    const pathname = useRouterState({ select: (state) => state.location.pathname })
-    const selectedGoalId = pathname.startsWith('/sessions/goals/')
-        ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
-        : null
     const groups = useMemo((): Array<{ key: string; label: string; textClass: string; tasks: TaskSummary[]; lane: TaskLane }> => {
         return groupTasksIntoLanes(tasks.filter((task) => !heldByGoals.has(task.id)), pendingFor).map((group) => ({
             key: group.lane,

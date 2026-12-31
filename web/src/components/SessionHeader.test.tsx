@@ -592,4 +592,87 @@ describe('SessionHeader', () => {
 
         expect(await screen.findByText('Could not update pin: Network unavailable')).toBeInTheDocument()
     })
+
+    it('includes attention goals in the mobile task switcher badge without double-counting goal tasks', async () => {
+        localStorage.setItem('hapi.activeWorkspaceUserId', 'u-pilot')
+        const api = {
+            getMachines: vi.fn().mockResolvedValue({ machines: [] }),
+            getScratchlist: vi.fn().mockResolvedValue({ entries: [] }),
+            getWorkspaceUsers: vi.fn().mockResolvedValue({
+                workspaceUsers: [{
+                    id: 'u-pilot',
+                    namespace: 'default',
+                    name: 'Owner',
+                    paths: ['/workspace/demo-app'],
+                    pilot: true,
+                    createdAt: 1,
+                    updatedAt: 1
+                }]
+            }),
+            getTasks: vi.fn().mockResolvedValue({
+                tasks: [
+                    {
+                        id: 'lead-1',
+                        title: 'Goal lead',
+                        column: 'review',
+                        workdir: '/workspace/demo-app',
+                        currentSessionId: 'sess-lead',
+                        archivedAt: null,
+                        updatedAt: 5000
+                    },
+                    {
+                        id: 'standalone-1',
+                        title: 'Standalone review',
+                        column: 'review',
+                        workdir: '/workspace/demo-app',
+                        currentSessionId: 'sess-other',
+                        archivedAt: null,
+                        updatedAt: 4000
+                    }
+                ],
+                counts: {}
+            }),
+            getSessions: vi.fn().mockResolvedValue({
+                sessions: [{
+                    id: 'sess-lead',
+                    active: true,
+                    thinking: false,
+                    pendingRequestsCount: 0,
+                    updatedAt: 5000
+                }]
+            }),
+            getTaskGoals: vi.fn().mockResolvedValue({
+                goals: [{
+                    id: 'goal-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    title: 'Demo goal',
+                    status: 'aligning',
+                    pauseReason: null,
+                    machineId: 'm-1',
+                    workdir: '/workspace/demo-app',
+                    isolation: 'worktree',
+                    brief: null,
+                    briefConfirmedAt: null,
+                    pendingBrief: null,
+                    grantLevel: 2,
+                    leadTaskId: 'lead-1',
+                    taskIds: [],
+                    cardBudget: 12,
+                    wakesToday: 0,
+                    asks: [],
+                    createdAt: 1,
+                    updatedAt: 5000,
+                    doneAt: null
+                }]
+            })
+        } as unknown as ApiClient
+
+        renderHeaderWithApi(baseSession({ id: 'session-active' }), api)
+
+        const switcherButton = screen.getByRole('button', { name: 'Tasks' })
+        await waitFor(() => {
+            expect(switcherButton.textContent).toBe('2')
+        })
+    })
 })

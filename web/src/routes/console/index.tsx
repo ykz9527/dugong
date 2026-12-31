@@ -25,12 +25,13 @@ import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTaskSchedules } from '@/hooks/queries/useTaskSchedules'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
-import { buildGoalView, isDoneGoal, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
+import { buildGoalViewForSession, isDoneGoal, isLiveGoal, type GoalView } from '@/components/Goals/goalView'
 import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { queryKeys } from '@/lib/query-keys'
+import { getSessionLastSeenAt, getSessionManualUnreadAt, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import {
     toMutedSignInsSet,
     useLegacyMutedSignInsMigration,
@@ -352,11 +353,16 @@ export default function ConsoleDispatchPage() {
     )
 
     const inboxByTaskId = useMemo(() => new Map(allInboxItems.map((item) => [item.task.id, item])), [allInboxItems])
-    const { goals } = useTaskGoals(api)
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const allGoalViews = useMemo(() => {
         const byId = new Map(tasks.map((task) => [task.id, task]))
-        return goals.map((goal) => buildGoalView(goal, byId))
-    }, [goals, tasks])
+        const sessionsById = new Map(sessions.map((session) => [session.id, session]))
+        return goals.map((goal) => buildGoalViewForSession(goal, byId, sessionsById, {
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+    }, [goals, tasks, sessions, lastSeenVersion])
     const goalViews = useMemo(
         () => allGoalViews.filter((view) => isLiveGoal(view.goal)),
         [allGoalViews]
