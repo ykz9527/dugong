@@ -61,6 +61,63 @@ describe('task assistant tool cards', () => {
         expect(codex.minimal).toBe(false)
     })
 
+    it('presents the new full-site control tools cleanly for Claude/agy and Codex payloads', () => {
+        const scheduleList = getToolPresentation({
+            toolName: 'mcp__dugong__task_schedule_list',
+            input: {},
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(scheduleList.title).toBe('assistant.tool.task_schedule_list')
+        expect(scheduleList.minimal).toBe(true)
+
+        const scheduleRemove = getToolPresentation({
+            toolName: 'task_schedule_set',
+            input: { serverName: 'dugong', toolParams: { taskId: 't-1', remove: true } },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(scheduleRemove.title).toBe('assistant.tool.task_schedule_set.remove')
+        expect(scheduleRemove.subtitle).toBe('t-1')
+
+        const goalCreate = getToolPresentation({
+            toolName: 'mcp__dugong__goal_create',
+            input: { workdir: '/workspace/demo', text: 'Deliver full automation\nDetails' },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(goalCreate.title).toBe('assistant.tool.goal_create')
+        expect(goalCreate.subtitle).toBe('Deliver full automation')
+
+        const prMerge = getToolPresentation({
+            toolName: 'mcp__dugong__task_pr_merge',
+            input: { taskId: 't-9', method: 'squash' },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(prMerge.title).toBe('assistant.tool.task_pr_merge')
+        expect(prMerge.subtitle).toBe('squash · t-9')
+
+        const handoffAgent = getToolPresentation({
+            toolName: 'mcp__dugong__task_handoff_agent',
+            input: { taskId: 't-9', targetFlavor: 'codex', targetModel: 'gpt-5' },
+            result: null,
+            childrenCount: 0,
+            description: null,
+            metadata: null
+        }, t)
+        expect(handoffAgent.title).toBe('assistant.tool.task_handoff_agent')
+        expect(handoffAgent.subtitle).toBe('codex · gpt-5')
+    })
+
     it('reads the hub\'s JSON out of an MCP text result', () => {
         const result = [{ type: 'text', text: '{"outcome":"created","memory":{"id":"m-1"}}' }]
         expect(parseAssistantToolResult(result)).toEqual({ outcome: 'created', memory: { id: 'm-1' } })

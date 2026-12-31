@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { deriveTaskTitle, isObject, type AssistantMemory } from '@hapi/protocol'
 import { BrainIcon, EyeIcon, SendIcon } from '@/components/Assistant/icons'
-import { ClipboardIcon } from '@/components/ToolCard/icons'
+import { ClipboardIcon, FileDiffIcon, RocketIcon, UsersIcon } from '@/components/ToolCard/icons'
 import type { ToolViewProps } from '@/components/ToolCard/views/_all'
 import { useAppContext } from '@/lib/app-context'
 import { getInputStringAny } from '@/lib/toolInputUtils'
@@ -111,6 +111,94 @@ export const assistantKnownTools: Record<string, Entry> = {
     mcp__dugong__task_cancel: {
         icon: () => <ClipboardIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.task_cancel', 'Stop task')
+    },
+    mcp__dugong__task_schedule_list: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_schedule_list', 'List schedules'),
+        minimal: true
+    },
+    mcp__dugong__task_schedule_set: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            if (isObject(args) && args.remove === true) {
+                return label(opts, 'assistant.tool.task_schedule_set.remove', 'Remove schedule')
+            }
+            return label(opts, 'assistant.tool.task_schedule_set', 'Set schedule')
+        },
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            const cron = getInputStringAny(args, ['cron'])
+            const tz = getInputStringAny(args, ['tz'])
+            if (cron) return tz ? `${cron} (${tz})` : cron
+            if (isObject(args) && typeof args.enabled === 'boolean') {
+                return args.enabled
+                    ? label(opts, 'assistant.tool.task_schedule_set.enable', 'Enable')
+                    : label(opts, 'assistant.tool.task_schedule_set.pause', 'Pause')
+            }
+            return getInputStringAny(args, ['taskId'])
+        }
+    },
+    mcp__dugong__task_handoff_accept: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_handoff_accept', 'Accept delivery'),
+        subtitle: (opts) => getInputStringAny(unwrapAssistantToolInput(opts.input), ['taskId'])
+    },
+    mcp__dugong__task_handoff_reject: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_handoff_reject', 'Send back delivery'),
+        subtitle: (opts) => getInputStringAny(unwrapAssistantToolInput(opts.input), ['reason'])
+    },
+    mcp__dugong__task_pr_open: {
+        icon: () => <FileDiffIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_pr_open', 'Open pull request'),
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            return getInputStringAny(args, ['title', 'baseBranch', 'taskId'])
+        }
+    },
+    mcp__dugong__task_pr_merge: {
+        icon: () => <FileDiffIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_pr_merge', 'Merge pull request'),
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            const method = getInputStringAny(args, ['method']) ?? 'squash'
+            const taskId = getInputStringAny(args, ['taskId'])
+            return taskId ? `${method} · ${taskId}` : method
+        }
+    },
+    mcp__dugong__task_handoff_agent: {
+        icon: () => <UsersIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.task_handoff_agent', 'Hand off to agent'),
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            const parts = [
+                getInputStringAny(args, ['targetFlavor']),
+                getInputStringAny(args, ['targetModel'])
+            ].filter((part): part is string => Boolean(part))
+            return parts.length > 0 ? parts.join(' · ') : getInputStringAny(args, ['taskId'])
+        }
+    },
+    mcp__dugong__goal_list: {
+        icon: () => <RocketIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.goal_list', 'List goals'),
+        minimal: true
+    },
+    mcp__dugong__goal_get: {
+        icon: () => <RocketIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.goal_get', 'Look at goal'),
+        minimal: true
+    },
+    mcp__dugong__goal_create: {
+        icon: () => <RocketIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.goal_create', 'Create goal'),
+        subtitle: (opts) => {
+            const args = unwrapAssistantToolInput(opts.input)
+            const title = getInputStringAny(args, ['title'])
+            if (title) return title
+            const text = getInputStringAny(args, ['text'])
+            return text ? (deriveTaskTitle(text) || null) : null
+        }
     },
     mcp__dugong__peer_respond: {
         icon: () => <SendIcon className={ICON_CLASS} />,
@@ -303,9 +391,85 @@ function TaskCreateView(props: ToolViewProps) {
     )
 }
 
+function GoalCreateView(props: ToolViewProps) {
+    const { t } = useTranslation()
+    const args = unwrapAssistantToolInput(props.block.tool.input)
+    const argsObj = isObject(args) ? args : null
+    const parsedResult = parseAssistantToolResult(props.block.tool.result)
+
+    const text = getInputStringAny(args, ['text'])
+    const explicitTitle = getInputStringAny(args, ['title'])
+        ?? (typeof parsedResult?.title === 'string' && parsedResult.title.trim() ? parsedResult.title.trim() : null)
+    const derivedTitle = text ? (deriveTaskTitle(text) || null) : null
+    const title = explicitTitle ?? derivedTitle
+    const workdir = getInputStringAny(args, ['workdir'])
+        ?? (typeof parsedResult?.workdir === 'string' && parsedResult.workdir.trim() ? parsedResult.workdir.trim() : null)
+    const isolation = getInputStringAny(args, ['isolation'])
+        ?? (typeof parsedResult?.isolation === 'string' ? parsedResult.isolation : null)
+    const flavor = getInputStringAny(args, ['flavor'])
+    const grantLevel = typeof argsObj?.grantLevel === 'number'
+        ? argsObj.grantLevel
+        : (typeof parsedResult?.grantLevel === 'number' ? parsedResult.grantLevel : null)
+    const goalPath = typeof parsedResult?.goalPath === 'string' && parsedResult.goalPath.startsWith('/sessions/goals/')
+        ? parsedResult.goalPath
+        : (typeof parsedResult?.id === 'string' && parsedResult.id.trim() ? `/sessions/goals/${parsedResult.id.trim()}` : null)
+
+    const metaParts = [
+        isolation ?? null,
+        flavor ?? null,
+        grantLevel ? `L${grantLevel}` : null
+    ].filter((part): part is string => Boolean(part))
+
+    if (!title && !text && !workdir) return null
+
+    return (
+        <div className="flex flex-col gap-1.5 text-sm">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--app-hint)]">
+                {metaParts.length > 0 ? (
+                    <span className="font-semibold text-[var(--app-fg)]">{metaParts.join(' · ')}</span>
+                ) : null}
+                {workdir ? (
+                    <span className="min-w-0 truncate font-mono" title={workdir}>
+                        {workdir}
+                    </span>
+                ) : null}
+                {goalPath ? (
+                    <a
+                        href={goalPath}
+                        className="pw-underline shrink-0 font-semibold text-[var(--app-fg)]"
+                        onClick={(event) => event.stopPropagation()}
+                    >
+                        {t('assistant.tool.goal_create.openGoal')}
+                    </a>
+                ) : null}
+            </div>
+            {title && title !== text ? (
+                <div className="font-medium text-[var(--app-fg)]">{title}</div>
+            ) : null}
+            {text ? (
+                <blockquote className={`whitespace-pre-wrap break-words border-l border-[var(--app-md-quote-border)] pl-3 text-sm text-[var(--app-fg)] ${props.surface === 'inline' ? 'line-clamp-4' : ''}`}>
+                    {text}
+                </blockquote>
+            ) : null}
+        </div>
+    )
+}
+
+function HandoffRejectView(props: ToolViewProps) {
+    const reason = getInputStringAny(unwrapAssistantToolInput(props.block.tool.input), ['reason'])
+    if (!reason) return null
+    return (
+        <blockquote className="whitespace-pre-wrap break-words border-l border-[var(--app-md-quote-border)] pl-3 text-sm text-[var(--app-fg)]">
+            {reason}
+        </blockquote>
+    )
+}
+
 export const assistantToolViews: Record<string, (props: ToolViewProps) => ReactNode> = {
     mcp__dugong__memory_write: MemoryWriteView,
     mcp__dugong__memory_delete: MemoryDeleteView,
     mcp__dugong__task_create: TaskCreateView,
+    mcp__dugong__goal_create: GoalCreateView,
+    mcp__dugong__task_handoff_reject: HandoffRejectView,
     mcp__dugong__ping_peer: MessageView
 }

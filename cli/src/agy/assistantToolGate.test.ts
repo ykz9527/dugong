@@ -40,12 +40,17 @@ describe('createAssistantToolGate', () => {
         }
     })
 
-    it('asks about peer_respond every time, whatever the mode or grants', async () => {
-        const s = setup({ alwaysProceed: true, granted: true })
-        const result = s.gate('peer_respond', { requestId: 'r' }, s.run)
-        await vi.waitFor(() => expect(s.asked).toEqual([{ toolId: 'mcp__dugong__peer_respond', input: { requestId: 'r' } }]))
-        s.answer({ status: 'approved' })
-        expect(await result).toEqual(done('moved'))
+    it('asks about peer_respond and task_pr_merge every time, whatever the mode or grants', async () => {
+        for (const [name, input] of [
+            ['peer_respond', { requestId: 'r' }],
+            ['task_pr_merge', { taskId: 't-1', method: 'squash' }]
+        ] as const) {
+            const s = setup({ alwaysProceed: true, granted: true })
+            const result = s.gate(name, input, s.run)
+            await vi.waitFor(() => expect(s.asked).toEqual([{ toolId: `mcp__dugong__${name}`, input }]))
+            s.answer({ status: 'approved' })
+            expect(await result).toEqual(done('moved'))
+        }
     })
 
     it('runs or refuses in the same call when the person answers in time', async () => {

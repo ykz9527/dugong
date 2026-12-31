@@ -973,6 +973,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         store,
         getSyncEngine: () => syncEngine,
         getAssistantService: () => assistantService,
+        getProactiveAssistant: () => proactiveAssistant,
         publish: (event) => sseManager?.broadcast(event),
         visibilityTracker,
         suppressReady: (sessionId) =>
@@ -1319,7 +1320,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             }
         } : null,
         isReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
-        publish: (event) => sseManager?.broadcast(event),
+        publish: (event) => {
+            sseManager?.broadcast(event)
+            if (!dryRunMode) weixinService?.handleSyncEvent(event)
+        },
+        onProposalCreated: (proposal) => {
+            if (!dryRunMode) weixinService?.reportProposalAlert(proposal)
+        },
         dryRunMode
     })
 

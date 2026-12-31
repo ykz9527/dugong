@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    ASSISTANT_ALWAYS_ASK_TOOLS,
     ASSISTANT_CONFIRM_TOOLS,
+    AssistantToolGoalCreateSchema,
     AssistantToolTaskCreateSchema,
+    AssistantToolTaskHandoffAgentSchema,
+    AssistantToolTaskHandoffRejectSchema,
+    AssistantToolTaskPrMergeSchema,
+    AssistantToolTaskPrOpenSchema,
+    AssistantToolTaskScheduleSetSchema,
     assistantRequestToolId,
     isAssistantAlwaysAskTool,
     isAssistantGrantableTool
@@ -34,5 +41,52 @@ describe('hub MCP tool ids', () => {
         expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix login redirect' }).success).toBe(true)
         expect(AssistantToolTaskCreateSchema.safeParse({ prompt: '   ' }).success).toBe(false)
         expect(AssistantToolTaskCreateSchema.safeParse({ prompt: 'Fix', flavor: 'invalid-flavor' }).success).toBe(false)
+    })
+
+    it('enforces confirm-first vs always-ask boundaries for full-site control tools', () => {
+        // Read-only schedule query runs without confirmation.
+        expect((ASSISTANT_CONFIRM_TOOLS as readonly string[]).includes('task_schedule_list')).toBe(false)
+        expect(isAssistantGrantableTool('mcp__dugong__task_schedule_list')).toBe(false)
+        expect(isAssistantAlwaysAskTool('mcp__dugong__task_schedule_list')).toBe(false)
+
+        // Grantable write tools require confirmation first and may be granted.
+        const grantableWriteTools = [
+            'goal_create',
+            'task_schedule_set',
+            'task_handoff_accept',
+            'task_handoff_reject',
+            'task_pr_open',
+            'task_handoff_agent'
+        ] as const
+        for (const name of grantableWriteTools) {
+            expect(ASSISTANT_CONFIRM_TOOLS).toContain(name)
+            expect(isAssistantGrantableTool(`mcp__dugong__${name}`)).toBe(true)
+            expect(isAssistantAlwaysAskTool(`mcp__dugong__${name}`)).toBe(false)
+        }
+
+        // High-risk irreversible PR merge is strictly always-ask (never permanently grantable).
+        expect(ASSISTANT_CONFIRM_TOOLS).toContain('task_pr_merge')
+        expect(ASSISTANT_ALWAYS_ASK_TOOLS).toContain('task_pr_merge')
+        expect(isAssistantAlwaysAskTool('mcp__dugong__task_pr_merge')).toBe(true)
+        expect(isAssistantAlwaysAskTool('mcp__hapi__task_pr_merge')).toBe(true)
+        expect(isAssistantGrantableTool('mcp__dugong__task_pr_merge')).toBe(false)
+        expect(assistantRequestToolId('task_pr_merge', { serverName: 'dugong' })).toBe('mcp__dugong__task_pr_merge')
+
+        // Strict schema checks.
+        expect(AssistantToolGoalCreateSchema.safeParse({ workdir: '/work/demo', text: 'Ship v2' }).success).toBe(true)
+        expect(AssistantToolGoalCreateSchema.safeParse({ workdir: '/work/demo', text: '   ' }).success).toBe(false)
+        expect(AssistantToolGoalCreateSchema.safeParse({ workdir: '/work/demo', text: 'Ship', grantLevel: 4 }).success).toBe(false)
+
+        expect(AssistantToolTaskScheduleSetSchema.safeParse({ taskId: 't-1' }).success).toBe(false)
+        expect(AssistantToolTaskScheduleSetSchema.safeParse({ taskId: 't-1', remove: true }).success).toBe(true)
+        expect(AssistantToolTaskScheduleSetSchema.safeParse({ taskId: 't-1', cron: '0 9 * * *', tz: 'Asia/Shanghai' }).success).toBe(true)
+
+        expect(AssistantToolTaskHandoffRejectSchema.safeParse({ taskId: 't-1', reason: '   ' }).success).toBe(false)
+        expect(AssistantToolTaskHandoffRejectSchema.safeParse({ taskId: 't-1', reason: 'Add edge case tests' }).success).toBe(true)
+
+        expect(AssistantToolTaskPrOpenSchema.safeParse({ taskId: 't-1', draft: true }).success).toBe(true)
+        expect(AssistantToolTaskPrMergeSchema.safeParse({ taskId: 't-1', method: 'squash' }).success).toBe(true)
+        expect(AssistantToolTaskPrMergeSchema.safeParse({ taskId: 't-1', method: 'fast-forward' }).success).toBe(false)
+        expect(AssistantToolTaskHandoffAgentSchema.safeParse({ taskId: 't-1', targetFlavor: 'codex' }).success).toBe(true)
     })
 })

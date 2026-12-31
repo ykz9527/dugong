@@ -271,23 +271,28 @@ describe('CodexPermissionHandler', () => {
             await expect(pending).resolves.toEqual({ decision: 'denied', reason: 'later' });
         });
 
-        it('asks every time for peer_respond, even in yolo with a grant row', async () => {
+        it('asks every time for peer_respond and task_pr_merge, even in yolo with a grant row', async () => {
             setAssistantRole({ workspaceUserId: 'alice', addDirs: [] });
-            vi.mocked(hasAssistantGrant).mockClear();
-            const { handler, rpcHandlers, getAgentState } = createHarness('yolo');
-            const resultPromise = handler.handleToolCall('respond', 'peer_respond', { serverName: 'dugong' });
-            await Promise.resolve();
+            for (const [id, toolName, toolParams] of [
+                ['respond', 'peer_respond', { requestId: 'r-1' }],
+                ['merge-pr', 'task_pr_merge', { taskId: 't-1', method: 'squash' }]
+            ] as const) {
+                vi.mocked(hasAssistantGrant).mockClear();
+                const { handler, rpcHandlers, getAgentState } = createHarness('yolo');
+                const resultPromise = handler.handleToolCall(id, toolName, { serverName: 'dugong', toolParams });
+                await Promise.resolve();
 
-            expect(getAgentState().requests).toMatchObject({ respond: { tool: 'peer_respond' } });
-            expect(hasAssistantGrant).not.toHaveBeenCalled();
+                expect(getAgentState().requests).toMatchObject({ [id]: { tool: toolName } });
+                expect(hasAssistantGrant).not.toHaveBeenCalled();
 
-            await rpcHandlers.get('permission')?.({
-                id: 'respond',
-                approved: true,
-                decision: 'approved_for_session'
-            });
-            // No session approval for Codex to keep: the next call asks again.
-            await expect(resultPromise).resolves.toMatchObject({ decision: 'approved' });
+                await rpcHandlers.get('permission')?.({
+                    id,
+                    approved: true,
+                    decision: 'approved_for_session'
+                });
+                // No session approval for Codex to keep: the next call asks again.
+                await expect(resultPromise).resolves.toMatchObject({ decision: 'approved' });
+            }
         });
     });
 });

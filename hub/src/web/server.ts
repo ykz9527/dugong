@@ -442,8 +442,11 @@ export function createWebApp(options: {
         getTaskOrchestrator: options.getTaskOrchestrator,
         getTaskQueue: options.getTaskQueue,
         getQuotaHealth: options.getQuotaHealth,
+        getTaskScheduler: options.getTaskScheduler,
+        getTaskReview: options.getTaskReview,
         isReviewing: options.isTaskAutoReviewing,
         publish: publishAndNotify,
+        onHandoffRejected: (notice) => options.getHubEventRouter?.()?.onHandoffRejected(notice),
         pilot: activePilot,
         getGoalLead: options.getGoalLead,
         getProactiveAssistant: options.getProactiveAssistant

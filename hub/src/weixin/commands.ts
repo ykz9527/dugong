@@ -10,10 +10,13 @@ export type ParsedWeixinCommand =
     | { kind: 'help' }
     | { kind: 'status' }
     | { kind: 'pending' }
+    | { kind: 'proposals' }
     | { kind: 'mute'; durationMs: number; label: string }
     | { kind: 'unmute' }
     | { kind: 'approve'; index: number | null; remember: boolean }
     | { kind: 'deny'; index: number | null }
+    | { kind: 'approve_proposal'; index: number | null }
+    | { kind: 'reject_proposal'; index: number | null; note: string | null }
     | { kind: 'keep_question'; index: number | null }
     | { kind: 'override_question'; index: number | null; answer: string }
 
@@ -60,6 +63,9 @@ export function parseWeixinCommand(rawText: string): ParsedWeixinCommand | null 
     if (/^(\/pending|pending|待处理)$/i.test(text)) {
         return { kind: 'pending' }
     }
+    if (/^(\/proposals|proposals|提案)$/i.test(text)) {
+        return { kind: 'proposals' }
+    }
     if (/^(\/unmute|unmute|恢复提醒|取消静音)$/i.test(text)) {
         return { kind: 'unmute' }
     }
@@ -69,6 +75,43 @@ export function parseWeixinCommand(rawText: string): ParsedWeixinCommand | null 
         const parsed = parseDurationSpec(muteMatch[1] ?? '')
         if (parsed) {
             return { kind: 'mute', durationMs: parsed.durationMs, label: parsed.label }
+        }
+    }
+
+    const approveProposalMatch = text.match(/^(?:\/approve-proposal|approve-proposal|批准提案|同意提案)(?:\s*#?(\d+))?$/i)
+    if (approveProposalMatch) {
+        return { kind: 'approve_proposal', index: parseOptionalIndex(approveProposalMatch[1]) }
+    }
+
+    const rejectProposalMatch = text.match(/^(?:\/reject-proposal|reject-proposal|驳回提案|拒绝提案)([\s\S]*)$/i)
+    if (rejectProposalMatch) {
+        const tail = rejectProposalMatch[1]
+        if (tail.length === 0 || /^[\s#]/.test(tail)) {
+            const trimmedTail = tail.trim()
+            if (!trimmedTail) {
+                return { kind: 'reject_proposal', index: null, note: null }
+            }
+            const hashIndexMatch = trimmedTail.match(/^#(\d+)(?:\s+([\s\S]+))?$/)
+            if (hashIndexMatch) {
+                return {
+                    kind: 'reject_proposal',
+                    index: parseOptionalIndex(hashIndexMatch[1]),
+                    note: hashIndexMatch[2]?.trim() || null
+                }
+            }
+            const bareIndexMatch = trimmedTail.match(/^(\d+)(?:\s+([\s\S]+))?$/)
+            if (bareIndexMatch) {
+                return {
+                    kind: 'reject_proposal',
+                    index: parseOptionalIndex(bareIndexMatch[1]),
+                    note: bareIndexMatch[2]?.trim() || null
+                }
+            }
+            return {
+                kind: 'reject_proposal',
+                index: null,
+                note: trimmedTail
+            }
         }
     }
 
@@ -111,10 +154,12 @@ export function formatWeixinHelpText(): string {
     return [
         'dugong 个人助手微信指令：',
         '• 直接发文字、语音（需转文字）、图片、文件或视频：与你的个人助手对话控制任务',
-        '• /status 或 状态：查看阻塞、待处理与进行中任务概览',
-        '• /pending 或 待处理：列出当前待审批权限与助手待答（带 #编号）',
+        '• /status 或 状态：查看阻塞、待处理、目标与主动提案概览',
+        '• /pending 或 待处理：列出当前待审批权限、助手待答与副主厨主动提案',
+        '• /proposals 或 提案：列出当前待拍板的副主厨主动提案（带 #编号）',
+        '• 批准提案 #1 / 驳回提案 #1 [理由]：一键执行或驳回主动提案（仅 1 条时可省略编号）',
         '• 批准 #1 / 允许并记住 #1 / 拒绝 #1：直接处理权限请求（仅 1 条时可省略编号）',
         '• 保持 #1 / 改选 #1 <答案或选项序号>：直接确认或改选助手待答决策',
-        '• /mute 2h / /unmute：临时静音或恢复异常主动汇报'
+        '• /mute 2h / /unmute：临时静音或恢复异常与提案主动汇报'
     ].join('\n')
 }

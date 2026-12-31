@@ -169,4 +169,25 @@ describe('buildHapiMcpBridge skill lookup config', () => {
             else process.env.DUGONG_GOAL_LEAD = previous
         }
     })
+
+    it('configures read-only assistant tools as approve and write/merge control tools as prompt', async () => {
+        const bridge = await buildHapiMcpBridge(createClient(), {
+            assistant: true,
+            enableChangeTitle: false
+        })
+        expect(bridge.mcpServers.dugong.tools).toMatchObject({
+            task_schedule_list: { approval_mode: 'approve' },
+            propose_action: { approval_mode: 'approve' },
+            goal_list: { approval_mode: 'approve' },
+            goal_get: { approval_mode: 'approve' },
+            goal_create: { approval_mode: 'prompt' },
+            task_schedule_set: { approval_mode: 'prompt' },
+            task_handoff_accept: { approval_mode: 'prompt' },
+            task_handoff_reject: { approval_mode: 'prompt' },
+            task_pr_open: { approval_mode: 'prompt' },
+            task_pr_merge: { approval_mode: 'prompt' },
+            task_handoff_agent: { approval_mode: 'prompt' },
+            peer_respond: { approval_mode: 'prompt' }
+        })
+    })
 })

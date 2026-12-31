@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { normalizeWorkspacePath } from './workspaceUser'
 import { AttachmentMetadataSchema, PermissionModeSchema } from './schemas'
 import { CreatableAgentFlavorSchema } from './modes'
+import { TASK_SCHEDULE_OVERLAPS, TASK_SCHEDULE_SESSION_MODES } from './taskSchedule'
 import { canonicalHubMcpToolId, hubMcpToolName, isHubMcpServerName, toHubMcpToolId } from './hubMcp'
 import { isObject } from './utils'
 
@@ -265,16 +266,30 @@ export type SetAssistantMachineRequest = z.infer<typeof SetAssistantMachineReque
  * The assistant's tools that act on other work: each asks the person first.
  * Bare names; Claude sees them as `mcp__dugong__<name>`.
  */
-export const ASSISTANT_CONFIRM_TOOLS = ['ping_peer', 'task_create', 'task_start', 'task_cancel', 'task_move', 'peer_respond'] as const
+export const ASSISTANT_CONFIRM_TOOLS = [
+    'ping_peer',
+    'task_create',
+    'task_start',
+    'task_cancel',
+    'task_move',
+    'task_schedule_set',
+    'task_handoff_accept',
+    'task_handoff_reject',
+    'task_pr_open',
+    'task_pr_merge',
+    'task_handoff_agent',
+    'goal_create',
+    'peer_respond'
+] as const
 export type AssistantConfirmTool = typeof ASSISTANT_CONFIRM_TOOLS[number]
 
 /**
  * Confirm-first tools the person is asked about every single time: never
  * granted for good, never allowed "for this session" (the assistant's session
- * never ends). Answering another session's permission prompt is the person's
- * own call each time.
+ * never ends). Answering another session's permission prompt or merging a PR
+ * into a remote branch is always the person's own explicit call each time.
  */
-export const ASSISTANT_ALWAYS_ASK_TOOLS = ['peer_respond'] as const satisfies readonly AssistantConfirmTool[]
+export const ASSISTANT_ALWAYS_ASK_TOOLS = ['peer_respond', 'task_pr_merge'] as const satisfies readonly AssistantConfirmTool[]
 
 export function toAssistantToolId(name: string): string {
     return toHubMcpToolId(name)
@@ -365,6 +380,99 @@ export const AssistantToolTaskCreateSchema = z.object({
     start: z.boolean().optional().describe('Start the task immediately (default true); set false to create in backlog')
 })
 export type AssistantToolTaskCreate = z.infer<typeof AssistantToolTaskCreateSchema>
+
+/** `goal_create`: create a new goal with its own lead conversation inside the person's workspace directories. */
+export const AssistantToolGoalCreateSchema = z.object({
+    workdir: z.string().trim().min(1).max(1000).describe(
+        'Repository or working directory inside the person\'s bound workspace paths'
+    ),
+    text: z.string().trim().min(1).max(20_000).describe('Goal objective description sent as the lead\'s kickoff message'),
+    title: z.string().trim().min(1).max(200).optional().describe('Optional short title; derived from text when omitted'),
+    machineId: z.string().trim().min(1).max(200).optional().describe('Optional machine id; auto-selected when omitted'),
+    isolation: z.enum(['simple', 'worktree']).optional().describe(
+        'Optional default card isolation: "worktree" or "simple" (auto-detected when omitted)'
+    ),
+    flavor: z.enum(['claude', 'agy']).optional().describe(
+        'Optional lead agent flavor ("claude" or "agy"); defaults to the person\'s preferred eligible agent'
+    ),
+    model: z.string().trim().min(1).max(200).optional().describe('Optional model override for the lead agent'),
+    grantLevel: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional().describe(
+        'Optional goal autonomy grant level: 1 (cards only), 2 (auto-merge green PRs), 3 (auto-merge and deploy)'
+    )
+})
+
+/** `task_schedule_list`: list cron schedules for the person's tasks (optionally filtered to one task). */
+export const AssistantToolTaskScheduleListSchema = z.object({
+    taskId: z.string().trim().min(1).optional().describe('Optional task id to inspect a single task\'s schedule')
+})
+
+/** `task_schedule_set`: create, update, pause/resume, or remove a task's cron schedule. */
+export const AssistantToolTaskScheduleSetSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Task id whose schedule to configure or remove'),
+    cron: z.string().trim().min(1).max(100).optional().describe(
+        '5-field cron expression or nickname (e.g. "0 9 * * 1-5", "@daily"). Required when creating a schedule.'
+    ),
+    tz: z.string().trim().min(1).max(100).optional().describe(
+        'IANA timezone (e.g. "Asia/Shanghai", "UTC"). Defaults to existing timezone or "Asia/Shanghai".'
+    ),
+    enabled: z.boolean().optional().describe('Set false to pause or true to enable/resume the schedule'),
+    overlap: z.enum(TASK_SCHEDULE_OVERLAPS).optional().describe(
+        'Overlap policy when a previous run is still active: "skip" or "queue_one"'
+    ),
+    catchup: z.boolean().optional().describe('Run the latest fire missed during hub downtime within its grace window'),
+    sessionMode: z.enum(TASK_SCHEDULE_SESSION_MODES).optional().describe(
+        'Whether scheduled runs start "fresh" or "continue" the previous session'
+    ),
+    prompt: z.string().trim().min(1).max(100_000).optional().describe('Optional updated prompt for the task\'s scheduled runs'),
+    remove: z.boolean().optional().describe('Set true to delete the task\'s schedule')
+}).refine(
+    (value) => value.remove === true
+        || value.cron !== undefined
+        || value.tz !== undefined
+        || value.enabled !== undefined
+        || value.overlap !== undefined
+        || value.catchup !== undefined
+        || value.sessionMode !== undefined
+        || value.prompt !== undefined,
+    'Specify remove=true or at least one schedule field (cron, tz, enabled, overlap, catchup, sessionMode, prompt)'
+)
+
+/** `task_handoff_accept`: accept a task's latest delivery/handoff. */
+export const AssistantToolTaskHandoffAcceptSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Task id whose latest delivery/handoff to accept')
+})
+
+/** `task_handoff_reject`: reject a task's delivery/handoff with concrete feedback and resume work. */
+export const AssistantToolTaskHandoffRejectSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Task id whose delivery/handoff to send back'),
+    reason: z.string().trim().min(1).max(4000).describe('Concrete feedback explaining what needs to change before acceptance')
+})
+
+/** `task_pr_open`: push a worktree task's branch and open a pull request on the forge (owner namespace only). */
+export const AssistantToolTaskPrOpenSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Worktree task id whose branch to push and open a pull request for'),
+    title: z.string().trim().min(1).max(256).optional().describe('Optional pull request title; defaults to the task title'),
+    baseBranch: z.string().trim().min(1).max(255).optional().describe(
+        'Optional base branch; defaults to the task baseRef or repository default branch'
+    ),
+    draft: z.boolean().optional().describe('Open as a draft pull request (default false)')
+})
+
+/** `task_pr_merge`: merge a task's open pull request on the forge (owner namespace only; always asks every time). */
+export const AssistantToolTaskPrMergeSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Task id whose open pull request to merge'),
+    method: z.enum(['squash', 'merge', 'rebase']).optional().describe('Merge strategy (default "squash")')
+})
+
+/** `task_handoff_agent`: hand off a stalled/quota-blocked task session to another coding agent or model without removing its worktree. */
+export const AssistantToolTaskHandoffAgentSchema = z.object({
+    taskId: z.string().trim().min(1).describe('Task id whose session to hand off to another agent or model'),
+    targetFlavor: CreatableAgentFlavorSchema.optional().describe(
+        'Target coding agent flavor; when omitted, picks an available heterogeneous engine'
+    ),
+    targetModel: z.string().trim().min(1).max(200).optional().describe('Optional model override for the takeover agent'),
+    note: z.string().trim().min(1).max(4000).optional().describe('Optional takeover instructions or context note')
+})
 
 /**
  * Messages the hub sends into an assistant session on its own (curate memory,

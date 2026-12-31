@@ -17,6 +17,8 @@ import {
     TaskPullRequestSchema,
     unwrapRoleWrappedRecordEnvelope,
     UPLOAD_CHUNK_MAX_BYTES,
+    type AssistantProposalKind,
+    type AssistantProposalSeverity,
     type AttachmentMetadata,
     type SyncEvent,
     type TaskHandoff,
@@ -36,6 +38,7 @@ import { getHapiHomeDir } from '../scratchlistAttachments/storage'
 import {
     formatWeixinDayKey,
     type Store,
+    type StoredAssistantProposal,
     type StoredAssistantQuestion,
     type StoredMessage,
     type StoredTask,
@@ -45,6 +48,7 @@ import {
 } from '../store'
 import { reworkPrompt, type AssistantService } from '../sync/assistantService'
 import { isGoalAttentionKind, type GoalAttentionKind, type GoalAttentionNotice } from '../sync/goalLead'
+import type { ProactiveAssistantService } from '../sync/proactiveAssistant'
 import { RpcTargetMissingError } from '../sync/rpcGateway'
 import type { Session, SyncEngine } from '../sync/syncEngine'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
@@ -130,6 +134,16 @@ type PendingRef =
         chosen: string
     }
 
+type ProposalRef = {
+    index: number
+    proposalId: string
+    title: string
+    summary: string
+    severity: AssistantProposalSeverity
+    kind: AssistantProposalKind
+    impact: string
+}
+
 type ActiveAssistantTurn = {
     bindingId: string
     sessionId: string
@@ -152,6 +166,7 @@ type QueuedAlert = {
     handoffId?: string
     pendingPermission?: { sessionId: string; requestId: string }
     pendingQuestionId?: string
+    pendingProposalId?: string
     signInKey?: string
     quotaAlertKind?: string
     goalTarget?: { goalId: string; kind: GoalAttentionKind; key: string }
@@ -162,9 +177,32 @@ type ResolvedAlertTarget =
     | { type: 'review'; taskId: string; handoffId?: string }
     | { type: 'permission'; sessionId: string; requestId: string }
     | { type: 'question'; questionId: string }
+    | { type: 'proposal'; proposalId: string }
     | { type: 'quota'; dedupeKey: string; signInKey?: string; alertKind?: string }
     | { type: 'goal'; goalId: string; kind: GoalAttentionKind; key: string }
     | { type: 'unknown' }
+
+function formatProposalImpactScope(proposal: Pick<StoredAssistantProposal, 'action'>): string {
+    const { action } = proposal
+    switch (action.type) {
+        case 'batch_merge':
+            return `影响范围：批量合并 ${action.taskIds.length} 个 PR${action.deploy ? ' 并触发部署检查' : ''}（高风险外部写操作）`
+        case 'recover_stalled':
+            return `影响范围：处理卡死任务（${action.mode === 'cancel' ? '停止任务' : action.mode === 'restart' ? '重启任务' : `转交至${action.targetFlavor ? ` ${action.targetFlavor}` : '可用智能体'}`}）`
+        case 'recover_quota':
+            return `影响范围：将配额/认证受阻任务转交至${action.targetFlavor ? ` ${action.targetFlavor}` : '可用异构智能体'}`
+        case 'codify_correction':
+            return action.target === 'memory'
+                ? `影响范围：写入仓库记忆（${action.workdir}）`
+                : `影响范围：在 ${action.workdir} 创建 ${action.target} 固化工作树任务${action.autoStart ? '并启动' : '（待办）'}`
+        case 'gardener_fix':
+            return `影响范围：在 ${action.workdir} 创建园丁修复任务${action.autoStart ? '并启动' : '（待办）'}`
+        case 'create_goal':
+            return `影响范围：在 ${action.workdir} 发起新目标`
+        case 'custom':
+            return '影响范围：向个人助手下发经你批准的执行指令'
+    }
+}
 
 function weixinAlertTypeForGoalKind(kind: GoalAttentionKind): WeixinAlertType {
     if (kind === 'paused' || kind === 'lead_disconnected') return 'blocked'
@@ -180,6 +218,7 @@ function formatGoalAlertDedupeKey(goalId: string, kind: GoalAttentionKind, key: 
 function alertTypeForResolvedTarget(target: ResolvedAlertTarget): WeixinAlertType | null {
     if (target.type === 'unknown') return null
     if (target.type === 'goal') return weixinAlertTypeForGoalKind(target.kind)
+    if (target.type === 'proposal') return 'question'
     return target.type
 }
 
@@ -217,6 +256,10 @@ function resolveAlertTargetFromDedupeKey(dedupeKey: string): ResolvedAlertTarget
 
     if (dedupeKey.startsWith('question:') && dedupeKey.length > 'question:'.length) {
         return { type: 'question', questionId: dedupeKey.slice('question:'.length) }
+    }
+
+    if (dedupeKey.startsWith('proposal:') && dedupeKey.length > 'proposal:'.length) {
+        return { type: 'proposal', proposalId: dedupeKey.slice('proposal:'.length) }
     }
 
     if (dedupeKey.startsWith('quota:')) {
@@ -369,6 +412,7 @@ export type WeixinServiceDeps = {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getAssistantService: () => AssistantService | null
+    getProactiveAssistant?: () => ProactiveAssistantService | null
     publish: (event: SyncEvent) => void
     visibilityTracker?: VisibilityTracker | null
     suppressReady?: (sessionId: string) => boolean
@@ -679,6 +723,7 @@ export class WeixinService {
     private readonly typingCache = new Map<string, CachedTypingTicket>()
     private readonly activeTurns = new Map<string, ActiveAssistantTurn>()
     private readonly pendingRefs = new Map<string, PendingRef[]>()
+    private readonly proposalRefs = new Map<string, ProposalRef[]>()
     private readonly seenTaskStates = new Map<string, { column: string; lastRunStatus: string | null }>()
     private readonly permissionTimers = new Map<string, ReturnType<typeof setTimeout>>()
     private readonly knownRequestKeys = new Set<string>()
@@ -1022,6 +1067,58 @@ export class WeixinService {
         }
     }
 
+    reportProposalAlert(proposal: StoredAssistantProposal): void {
+        if (proposal.status !== 'open') return
+        const now = this.now()
+        if (proposal.expiresAt !== null && proposal.expiresAt <= now) return
+        const binding = this.deps.store.weixin.getByWorkspaceUser(proposal.namespace, proposal.workspaceUserId)
+        if (!binding || binding.status !== 'active') return
+
+        const title = proposal.severity === 'urgent'
+            ? `[副主厨建议·紧急] ${proposal.title}`
+            : `[副主厨建议] ${proposal.title}`
+        const summary = proposal.summary.replace(/\s+/g, ' ').trim().slice(0, 180)
+        const impact = formatProposalImpactScope(proposal)
+        this.queueAlert(binding, {
+            type: 'question',
+            dedupeKey: `proposal:${proposal.id}`,
+            title,
+            body: `${summary}\n   ${impact}`,
+            urgent: false,
+            cooldownMs: Number.POSITIVE_INFINITY,
+            pendingProposalId: proposal.id
+        })
+    }
+
+    onProposalChanged(namespace: string, workspaceUserId: string, proposalId?: string): void {
+        const binding = this.deps.store.weixin.getByWorkspaceUser(namespace, workspaceUserId)
+        if (!binding) return
+        const user = this.deps.store.workspaceUsers.get(binding.workspaceUserId, binding.namespace)
+        if (!user) return
+
+        this.pruneAlertBuffer(binding.id, (item) => {
+            const target = this.resolveQueuedAlertTarget(item)
+            if (target.type !== 'proposal') return false
+            if (proposalId && target.proposalId !== proposalId) return false
+            return !this.isAlertTargetStillActive(binding, user, target)
+        })
+
+        const pending = this.deps.store.weixin.listPendingAlerts(binding.id)
+        const staleIds: string[] = []
+        for (const item of pending) {
+            const target = resolveAlertTargetFromDedupeKey(item.dedupeKey)
+            if (target.type !== 'proposal') continue
+            if (proposalId && target.proposalId !== proposalId) continue
+            if (!this.isAlertTargetStillActive(binding, user, target)) {
+                staleIds.push(item.id)
+            }
+        }
+        if (staleIds.length > 0) {
+            this.deps.store.weixin.deletePendingAlertsByIds(binding.id, staleIds)
+            this.broadcastBindingUpdated(binding.namespace, binding.workspaceUserId)
+        }
+    }
+
     reportQuotaAlert(
         namespace: string,
         accountKey: string,
@@ -1114,6 +1211,10 @@ export class WeixinService {
             this.handleAssistantQuestionsUpdated(event.namespace, event.workspaceUserId)
             return
         }
+        if (event.type === 'assistant-proposals-updated' && event.namespace) {
+            this.onProposalChanged(event.namespace, event.workspaceUserId, event.proposalId)
+            return
+        }
         if (event.type === 'task-updated' && event.taskId && event.namespace) {
             const task = this.deps.store.tasks.getByNamespace(event.taskId, event.namespace)
             if (task) this.onTaskChanged(task)
@@ -1169,6 +1270,7 @@ export class WeixinService {
     private clearBindingRuntimeState(bindingId: string): void {
         this.typingCache.delete(bindingId)
         this.pendingRefs.delete(bindingId)
+        this.proposalRefs.delete(bindingId)
         this.quoteCache.clearBinding(bindingId)
         const buf = this.alertBuffers.get(bindingId)
         if (buf) {
@@ -1648,14 +1750,33 @@ export class WeixinService {
         const onlyGoal = stillValid.every(
             (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'goal'
         )
+        const onlyProposal = stillValid.every(
+            (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'proposal'
+        )
+        const hasProposal = stillValid.some(
+            (item) => resolveAlertTargetFromDedupeKey(item.dedupeKey).type === 'proposal'
+        )
+        const proposalRefs = hasProposal ? this.collectProposalRefs(binding, user) : []
         const lines = [
-            onlyGoal
-                ? `【离线期间有 ${stillValid.length} 条目标提醒】`
-                : onlyReview
-                    ? `【离线期间有 ${stillValid.length} 条待审阅提醒】`
-                    : `【离线期间有 ${stillValid.length} 条未读异常】`,
-            ...stillValid.slice(-8).map((item, idx) => `${idx + 1}. ${item.title}\n   ${item.body}`)
+            onlyProposal
+                ? `【离线期间有 ${stillValid.length} 条副主厨建议】`
+                : onlyGoal
+                    ? `【离线期间有 ${stillValid.length} 条目标提醒】`
+                    : onlyReview
+                        ? `【离线期间有 ${stillValid.length} 条待审阅提醒】`
+                        : `【离线期间有 ${stillValid.length} 条未读异常】`,
+            ...stillValid.slice(-8).map((item, idx) => {
+                const target = resolveAlertTargetFromDedupeKey(item.dedupeKey)
+                const ref = target.type === 'proposal'
+                    ? proposalRefs.find((r) => r.proposalId === target.proposalId)
+                    : undefined
+                const tag = ref ? `（提案 #${ref.index}）` : ''
+                return `${idx + 1}. ${item.title}${tag}\n   ${item.body}`
+            })
         ]
+        if (hasProposal) {
+            lines.push('', '回复“批准提案 #1”一键执行，或“驳回提案 #1 [原因]”驳回（发 /proposals 查看最新编号）。')
+        }
         try {
             await this.deliverText(binding, lines.join('\n'), contextToken)
             const deliveredAt = this.now()
@@ -1725,6 +1846,208 @@ export class WeixinService {
         return refs
     }
 
+    private collectProposalRefs(binding: StoredWeixinBinding, user: StoredWorkspaceUser): ProposalRef[] {
+        const openProposals = this.deps.store.assistantProposals.listByUser(user.namespace, user.id, {
+            status: 'open',
+            limit: 20,
+            now: this.now()
+        })
+        const refs: ProposalRef[] = openProposals.map((proposal, idx) => ({
+            index: idx + 1,
+            proposalId: proposal.id,
+            title: proposal.title,
+            summary: proposal.summary.replace(/\s+/g, ' ').trim(),
+            severity: proposal.severity,
+            kind: proposal.kind,
+            impact: formatProposalImpactScope(proposal)
+        }))
+        this.proposalRefs.set(binding.id, refs)
+        return refs
+    }
+
+    private resolveProposalRefsForAction(binding: StoredWeixinBinding, user: StoredWorkspaceUser): ProposalRef[] {
+        const cached = this.proposalRefs.get(binding.id)
+        if (cached && cached.length > 0) return cached
+        return this.collectProposalRefs(binding, user)
+    }
+
+    private async executeStatusCommand(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        contextToken?: string
+    ): Promise<boolean> {
+        const tasks = this.listUserTasks(user)
+        const blocked = tasks.filter((t) => t.column === 'blocked')
+        const running = tasks.filter((t) => t.column === 'running')
+        const review = tasks.filter((t) => t.column === 'review')
+        const refs = this.collectPendingRefs(binding, user)
+        const proposalRefs = this.collectProposalRefs(binding, user)
+        const permCount = refs.filter((r) => r.kind === 'permission').length
+        const qCount = refs.filter((r) => r.kind === 'question').length
+        const goalStatus = this.summarizeUserGoals(user)
+        const summary = this.deps.store.weixin.toSummary(binding, this.now())
+        const muteLine = binding.config.mutedUntil && binding.config.mutedUntil > this.now()
+            ? `汇报：已静音至 ${new Date(binding.config.mutedUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', timeZone: binding.config.timeZone })}`
+            : `汇报：${binding.config.alertsEnabled ? '开启' : '关闭'}（今日主动 ${summary.proactiveTodayCount}/${binding.config.maxProactivePerDay}）`
+
+        const lines = [
+            `【dugong 状态 · ${user.name}】`,
+            `阻塞/失败：${blocked.length} · 进行中：${running.length} · 待审阅：${review.length}`,
+            `待审批权限：${permCount} · 助手待答：${qCount} · 主动提案：${proposalRefs.length}`
+        ]
+        if (goalStatus.summaryLine) {
+            lines.push(goalStatus.summaryLine)
+        }
+        lines.push(muteLine)
+        if (proposalRefs.length > 0) {
+            lines.push('', '待拍板主动提案：')
+            for (const p of proposalRefs.slice(0, 3)) {
+                lines.push(`• 提案 #${p.index}${p.severity === 'urgent' ? ' [紧急]' : ''} ${p.title}`)
+            }
+        }
+        if (goalStatus.attentionGoals.length > 0) {
+            lines.push('', '待介入目标：')
+            for (const g of goalStatus.attentionGoals.slice(0, 4)) {
+                lines.push(`• ${g.title}（${g.reason}）`)
+            }
+        }
+        if (blocked.length > 0) {
+            lines.push('', '阻塞任务：')
+            for (const t of blocked.slice(0, 4)) {
+                const formattedError = formatTaskErrorText(t.lastError, 'zh-CN')
+                lines.push(`• ${t.title}${formattedError ? `（${formattedError.trim().slice(0, 60)}）` : ''}`)
+            }
+        }
+        if (refs.length > 0 || proposalRefs.length > 0) {
+            const hints: string[] = []
+            if (refs.length > 0) hints.push('/pending 查看待审批权限与待答')
+            if (proposalRefs.length > 0) hints.push('/proposals 查看主动提案并一键批复')
+            lines.push('', `发送 ${hints.join('，或 ')}。`)
+        }
+        await this.safeSendText(binding, lines.join('\n'), contextToken)
+        return true
+    }
+
+    private async executePendingCommand(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        contextToken?: string
+    ): Promise<boolean> {
+        const refs = this.collectPendingRefs(binding, user)
+        const proposalRefs = this.collectProposalRefs(binding, user)
+        const total = refs.length + proposalRefs.length
+        if (total === 0) {
+            await this.safeSendText(binding, '当前没有待审批权限、助手待答或副主厨主动提案。', contextToken)
+            return true
+        }
+        const lines = [`【待处理事项 · 共 ${total} 项】`]
+        if (refs.length > 0) {
+            lines.push('', '待审批权限与助手待答：')
+            for (const ref of refs.slice(0, 10)) {
+                if (ref.kind === 'permission') {
+                    lines.push(`#${ref.index} [权限] ${ref.title}\n   ${ref.detail}`)
+                } else {
+                    const optsText = ref.options.map((o, i) => `${i + 1}.${o}`).join(' / ')
+                    lines.push(`#${ref.index} [待答] ${ref.title}\n   ${ref.question}\n   助手暂选：${ref.chosen}（选项：${optsText}）`)
+                }
+            }
+        }
+        if (proposalRefs.length > 0) {
+            lines.push('', '副主厨主动提案（独立编号，与上方权限编号互不混淆）：')
+            for (const p of proposalRefs.slice(0, 10)) {
+                lines.push(`提案 #${p.index}${p.severity === 'urgent' ? ' [紧急]' : ''} ${p.title}\n   ${p.summary}\n   ${p.impact}`)
+            }
+        }
+        const replyHints: string[] = []
+        if (refs.length > 0) replyHints.push('“批准 #1”“拒绝 #1”“允许并记住 #1”或“保持 #1”“改选 #1 <答案>”')
+        if (proposalRefs.length > 0) replyHints.push('“批准提案 #1”或“驳回提案 #1 [原因]”')
+        lines.push('', `回复${replyHints.join('；')}。`)
+        await this.safeSendText(binding, lines.join('\n'), contextToken)
+        return true
+    }
+
+    private async executeProposalsCommand(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        contextToken?: string
+    ): Promise<boolean> {
+        const proposalRefs = this.collectProposalRefs(binding, user)
+        if (proposalRefs.length === 0) {
+            await this.safeSendText(binding, '当前没有待处理的副主厨主动提案。', contextToken)
+            return true
+        }
+        const lines = [`【副主厨主动提案 · 共 ${proposalRefs.length} 项】`]
+        for (const p of proposalRefs.slice(0, 10)) {
+            lines.push(`提案 #${p.index}${p.severity === 'urgent' ? ' [紧急]' : ''} ${p.title}\n   ${p.summary}\n   ${p.impact}`)
+        }
+        lines.push('', '回复“批准提案 #1”一键执行，或“驳回提案 #1 [原因]”驳回（仅 1 条时可省略编号）。')
+        await this.safeSendText(binding, lines.join('\n'), contextToken)
+        return true
+    }
+
+    private async tryHintProposalsWhenNoPermission(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        cmd: Extract<NonNullable<ReturnType<typeof parseWeixinCommand>>, { kind: 'approve' | 'deny' }>,
+        contextToken?: string
+    ): Promise<boolean> {
+        if (cmd.index !== null) return false
+        const openProposals = this.collectProposalRefs(binding, user)
+        if (openProposals.length === 1) {
+            const only = openProposals[0]
+            const hint = cmd.kind === 'approve' && cmd.remember
+                ? `当前没有待审批权限，但有 1 条待拍板提案：提案 #${only.index}「${only.title}」（主动提案不支持永久免确认）。请回复“批准提案 #${only.index}”执行，或“驳回提案 #${only.index} [原因]”驳回。`
+                : `当前没有待审批权限，但有 1 条待拍板提案：提案 #${only.index}「${only.title}」。为避免与权限审批冲突或误触发，请回复“批准提案”一键执行，或“驳回提案 [原因]”驳回（发 /proposals 查看详情）。`
+            await this.safeSendText(binding, hint, contextToken)
+            return true
+        }
+        if (openProposals.length > 1) {
+            await this.safeSendText(
+                binding,
+                `当前没有待审批权限，但有 ${openProposals.length} 条待拍板提案。请发 /proposals 查看编号，并回复“批准提案 #1”或“驳回提案 #1 [原因]”。`,
+                contextToken
+            )
+            return true
+        }
+        return false
+    }
+
+    private async executeProposalActionCommand(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        cmd: Extract<NonNullable<ReturnType<typeof parseWeixinCommand>>, { kind: 'approve_proposal' | 'reject_proposal' }>,
+        contextToken?: string
+    ): Promise<boolean> {
+        const target = this.selectProposalTarget(binding, user, cmd.index)
+        if (target.kind === 'none') {
+            await this.safeSendText(binding, '当前没有待处理的副主厨主动提案。', contextToken)
+            return true
+        }
+        if (target.kind === 'ambiguous') {
+            const verb = cmd.kind === 'approve_proposal' ? '批准提案' : '驳回提案'
+            await this.safeSendText(
+                binding,
+                `当前有 ${target.count} 条待处理主动提案，请指定编号（如“${verb} #1”），或发 /proposals 查看。`,
+                contextToken
+            )
+            return true
+        }
+        if (target.kind === 'not_found') {
+            await this.safeSendText(
+                binding,
+                `未找到提案 #${cmd.index}，请发 /proposals 查看当前有效编号。`,
+                contextToken
+            )
+            return true
+        }
+        if (cmd.kind === 'approve_proposal') {
+            await this.applyProposalApproval(binding, user, target.ref, contextToken)
+        } else {
+            await this.applyProposalRejection(binding, user, target.ref, cmd.note, contextToken)
+        }
+        return true
+    }
+
     private async executeCommand(
         binding: StoredWeixinBinding,
         user: StoredWorkspaceUser,
@@ -1736,68 +2059,14 @@ export class WeixinService {
                 await this.safeSendText(binding, formatWeixinHelpText(), contextToken)
                 return true
 
-            case 'status': {
-                const tasks = this.listUserTasks(user)
-                const blocked = tasks.filter((t) => t.column === 'blocked')
-                const running = tasks.filter((t) => t.column === 'running')
-                const review = tasks.filter((t) => t.column === 'review')
-                const refs = this.collectPendingRefs(binding, user)
-                const permCount = refs.filter((r) => r.kind === 'permission').length
-                const qCount = refs.filter((r) => r.kind === 'question').length
-                const goalStatus = this.summarizeUserGoals(user)
-                const summary = this.deps.store.weixin.toSummary(binding, this.now())
-                const muteLine = binding.config.mutedUntil && binding.config.mutedUntil > this.now()
-                    ? `汇报：已静音至 ${new Date(binding.config.mutedUntil).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', timeZone: binding.config.timeZone })}`
-                    : `汇报：${binding.config.alertsEnabled ? '开启' : '关闭'}（今日主动 ${summary.proactiveTodayCount}/${binding.config.maxProactivePerDay}）`
+            case 'status':
+                return await this.executeStatusCommand(binding, user, contextToken)
 
-                const lines = [
-                    `【dugong 状态 · ${user.name}】`,
-                    `阻塞/失败：${blocked.length} · 进行中：${running.length} · 待审阅：${review.length}`,
-                    `待审批权限：${permCount} · 助手待答：${qCount}`
-                ]
-                if (goalStatus.summaryLine) {
-                    lines.push(goalStatus.summaryLine)
-                }
-                lines.push(muteLine)
-                if (goalStatus.attentionGoals.length > 0) {
-                    lines.push('', '待介入目标：')
-                    for (const g of goalStatus.attentionGoals.slice(0, 4)) {
-                        lines.push(`• ${g.title}（${g.reason}）`)
-                    }
-                }
-                if (blocked.length > 0) {
-                    lines.push('', '阻塞任务：')
-                    for (const t of blocked.slice(0, 4)) {
-                        const formattedError = formatTaskErrorText(t.lastError, 'zh-CN')
-                        lines.push(`• ${t.title}${formattedError ? `（${formattedError.trim().slice(0, 60)}）` : ''}`)
-                    }
-                }
-                if (refs.length > 0) {
-                    lines.push('', '发送 /pending 查看待处理编号并直接操作。')
-                }
-                await this.safeSendText(binding, lines.join('\n'), contextToken)
-                return true
-            }
+            case 'pending':
+                return await this.executePendingCommand(binding, user, contextToken)
 
-            case 'pending': {
-                const refs = this.collectPendingRefs(binding, user)
-                if (refs.length === 0) {
-                    await this.safeSendText(binding, '当前没有待审批权限或助手待答问题。', contextToken)
-                    return true
-                }
-                const lines = [`【待处理事项 · 共 ${refs.length} 项】`]
-                for (const ref of refs.slice(0, 10)) {
-                    if (ref.kind === 'permission') {
-                        lines.push(`#${ref.index} [权限] ${ref.title}\n   ${ref.detail}`)
-                    } else {
-                        const optsText = ref.options.map((o, i) => `${i + 1}.${o}`).join(' / ')
-                        lines.push(`#${ref.index} [待答] ${ref.title}\n   ${ref.question}\n   助手暂选：${ref.chosen}（选项：${optsText}）`)
-                    }
-                }
-                lines.push('', '回复“批准 #1”“拒绝 #1”“允许并记住 #1”或“保持 #1”“改选 #1 <答案>”。')
-                await this.safeSendText(binding, lines.join('\n'), contextToken)
-                return true
-            }
+            case 'proposals':
+                return await this.executeProposalsCommand(binding, user, contextToken)
 
             case 'mute': {
                 const mutedUntil = this.now() + cmd.durationMs
@@ -1819,8 +2088,7 @@ export class WeixinService {
                 const refs = this.resolveRefsForAction(binding, user)
                 const permRefs = refs.filter((r): r is Extract<PendingRef, { kind: 'permission' }> => r.kind === 'permission')
                 if (permRefs.length === 0) {
-                    // Let natural language flow to the assistant if no pending permission exists.
-                    return false
+                    return await this.tryHintProposalsWhenNoPermission(binding, user, cmd, contextToken)
                 }
                 const target = cmd.index !== null
                     ? permRefs.find((r) => r.index === cmd.index)
@@ -1838,6 +2106,10 @@ export class WeixinService {
                 await this.applyPermissionDecision(binding, user, target, cmd.kind === 'approve', cmd.kind === 'approve' && cmd.remember, contextToken)
                 return true
             }
+
+            case 'approve_proposal':
+            case 'reject_proposal':
+                return await this.executeProposalActionCommand(binding, user, cmd, contextToken)
 
             case 'keep_question':
             case 'override_question': {
@@ -1881,6 +2153,150 @@ export class WeixinService {
         const cached = this.pendingRefs.get(binding.id)
         if (cached && cached.length > 0) return cached
         return this.collectPendingRefs(binding, user)
+    }
+
+    private selectProposalTarget(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        index: number | null
+    ):
+        | { kind: 'found'; ref: ProposalRef }
+        | { kind: 'none' }
+        | { kind: 'ambiguous'; count: number }
+        | { kind: 'not_found' } {
+        if (index === null) {
+            const live = this.collectProposalRefs(binding, user)
+            if (live.length === 0) return { kind: 'none' }
+            if (live.length > 1) return { kind: 'ambiguous', count: live.length }
+            return { kind: 'found', ref: live[0] }
+        }
+        const refs = this.resolveProposalRefsForAction(binding, user)
+        const matched = refs.find((r) => r.index === index)
+        if (matched) return { kind: 'found', ref: matched }
+        const refreshed = this.collectProposalRefs(binding, user)
+        if (refreshed.length === 0) return { kind: 'none' }
+        return { kind: 'not_found' }
+    }
+
+    private async applyProposalApproval(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        target: ProposalRef,
+        contextToken?: string
+    ): Promise<void> {
+        const proactive = this.deps.getProactiveAssistant?.() ?? null
+        if (!proactive) {
+            await this.safeSendText(binding, '副主厨服务暂不可用，请稍后重试。', contextToken)
+            return
+        }
+
+        const existing = this.deps.store.assistantProposals.get(target.proposalId, user.namespace)
+        if (!existing || existing.workspaceUserId !== user.id) {
+            this.collectProposalRefs(binding, user)
+            await this.safeSendText(binding, `提案 #${target.index} 不存在或无权操作。`, contextToken)
+            return
+        }
+
+        const outcome = await proactive.approveProposal(user.namespace, target.proposalId, user.id)
+        this.collectProposalRefs(binding, user)
+        if (!outcome.ok) {
+            if (outcome.status === 403 || outcome.status === 404) {
+                await this.safeSendText(binding, `提案 #${target.index} 不存在或无权操作。`, contextToken)
+                return
+            }
+            if (outcome.status === 409) {
+                await this.safeSendText(
+                    binding,
+                    `提案 #${target.index}「${target.title}」已处理或已过期（${outcome.error}），发 /proposals 查看最新列表。`,
+                    contextToken
+                )
+                return
+            }
+            await this.safeSendText(binding, `批准提案 #${target.index} 失败：${outcome.error}`, contextToken)
+            return
+        }
+
+        const detailLines = (outcome.result.details ?? []).slice(0, 6).map((line) => `• ${line}`)
+        if (outcome.result.ok) {
+            const lines = [
+                `已批准并执行提案 #${target.index}「${outcome.proposal.title}」`,
+                `结果：${outcome.result.summary}`,
+                ...detailLines
+            ]
+            await this.safeSendText(binding, lines.join('\n'), contextToken)
+            return
+        }
+        const failLines = [
+            `提案 #${target.index}「${outcome.proposal.title}」执行失败`,
+            `原因：${outcome.result.summary || outcome.result.error || '未知错误'}`,
+            ...detailLines
+        ]
+        await this.safeSendText(binding, failLines.join('\n'), contextToken)
+    }
+
+    private async applyProposalRejection(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        target: ProposalRef,
+        note: string | null,
+        contextToken?: string
+    ): Promise<void> {
+        const existing = this.deps.store.assistantProposals.get(target.proposalId, user.namespace)
+        if (!existing || existing.workspaceUserId !== user.id) {
+            this.collectProposalRefs(binding, user)
+            await this.safeSendText(binding, `提案 #${target.index} 不存在或无权操作。`, contextToken)
+            return
+        }
+
+        const proactive = this.deps.getProactiveAssistant?.() ?? null
+        if (proactive) {
+            const outcome = proactive.rejectProposal(user.namespace, target.proposalId, {
+                note: note ?? undefined,
+                callerWorkspaceUserId: user.id
+            })
+            this.collectProposalRefs(binding, user)
+            if (!outcome.ok) {
+                if (outcome.status === 403 || outcome.status === 404) {
+                    await this.safeSendText(binding, `提案 #${target.index} 不存在或无权操作。`, contextToken)
+                    return
+                }
+                await this.safeSendText(
+                    binding,
+                    `提案 #${target.index}「${target.title}」已处理或已过期（${outcome.error}）。`,
+                    contextToken
+                )
+                return
+            }
+            const noteSuffix = note ? `（原因：${note}）` : ''
+            await this.safeSendText(
+                binding,
+                `已驳回提案 #${target.index}「${outcome.proposal.title}」${noteSuffix}，已记录冷却避免近期重复提醒。`,
+                contextToken
+            )
+            return
+        }
+
+        const updated = this.deps.store.assistantProposals.updateDecision(target.proposalId, user.namespace, 'rejected', {
+            decisionNote: note,
+            now: this.now()
+        })
+        this.collectProposalRefs(binding, user)
+        if (!updated) {
+            await this.safeSendText(binding, `提案 #${target.index}「${target.title}」已处理或已过期。`, contextToken)
+            return
+        }
+        this.deps.publish({
+            type: 'assistant-proposals-updated',
+            namespace: user.namespace,
+            workspaceUserId: user.id,
+            proposalId: updated.id
+        })
+        const noteSuffix = note ? `（原因：${note}）` : ''
+        await this.safeSendText(
+            binding,
+            `已驳回提案 #${target.index}「${updated.title}」${noteSuffix}，已记录冷却避免近期重复提醒。`,
+            contextToken
+        )
     }
 
     private async applyPermissionDecision(
@@ -3029,6 +3445,9 @@ export class WeixinService {
                 requestId: alert.pendingPermission.requestId
             }
         }
+        if (alert.type === 'question' && alert.pendingProposalId) {
+            return { type: 'proposal', proposalId: alert.pendingProposalId }
+        }
         if (alert.type === 'question' && alert.pendingQuestionId) {
             return { type: 'question', questionId: alert.pendingQuestionId }
         }
@@ -3044,6 +3463,18 @@ export class WeixinService {
             }
         }
         return resolveAlertTargetFromDedupeKey(alert.dedupeKey)
+    }
+
+    private isProposalAlertStillActive(
+        binding: StoredWeixinBinding,
+        user: StoredWorkspaceUser,
+        proposalId: string
+    ): boolean {
+        const proposal = this.deps.store.assistantProposals.get(proposalId, binding.namespace)
+        if (!proposal || proposal.workspaceUserId !== user.id || proposal.status !== 'open') {
+            return false
+        }
+        return proposal.expiresAt === null || proposal.expiresAt > this.now()
     }
 
     private isAlertTargetStillActive(
@@ -3093,6 +3524,8 @@ export class WeixinService {
                 const question = this.deps.store.assistant.getQuestion(target.questionId, binding.namespace)
                 return Boolean(question && question.workspaceUserId === user.id && question.status === 'open')
             }
+            case 'proposal':
+                return this.isProposalAlertStillActive(binding, user, target.proposalId)
             case 'quota': {
                 if (target.signInKey && this.deps.isSignInMuted?.(target.signInKey)) {
                     return false
@@ -3244,8 +3677,11 @@ export class WeixinService {
             return
         }
 
-        // Refresh numbered pending refs so permission/question alerts include actionable #N tags.
+        // Refresh numbered pending refs so permission/question/proposal alerts include actionable #N tags.
         const refs = this.collectPendingRefs(binding, user)
+        const hasProposal = eligible.some((i) => Boolean(i.pendingProposalId))
+        const proposalRefs = hasProposal ? this.collectProposalRefs(binding, user) : []
+        let singleProposalIndex: number | null = null
         const formattedLines = eligible.map((item, idx) => {
             let tag = ''
             if (item.pendingPermission) {
@@ -3255,6 +3691,12 @@ export class WeixinService {
                     && r.requestId === item.pendingPermission!.requestId
                 )
                 if (ref) tag = ` #${ref.index}`
+            } else if (item.pendingProposalId) {
+                const ref = proposalRefs.find((r) => r.proposalId === item.pendingProposalId)
+                if (ref) {
+                    tag = `（提案 #${ref.index}）`
+                    if (eligible.length === 1) singleProposalIndex = ref.index
+                }
             } else if (item.pendingQuestionId) {
                 const ref = refs.find((r) => r.kind === 'question' && r.questionId === item.pendingQuestionId)
                 if (ref) tag = ` #${ref.index}`
@@ -3266,16 +3708,37 @@ export class WeixinService {
         const hasActionable = eligible.some((i) => i.pendingPermission || i.pendingQuestionId)
         const onlyReview = eligible.every((i) => i.type === 'review')
         const onlyGoal = eligible.every((i) => Boolean(i.goalTarget))
+        const onlyProposal = eligible.every((i) => Boolean(i.pendingProposalId))
         const header = eligible.length === 1
-            ? (onlyGoal ? '【dugong 目标提醒】' : onlyReview ? '【dugong 待审阅提醒】' : '【dugong 异常提醒】')
-            : (onlyGoal ? `【dugong 目标提醒汇总 · ${eligible.length} 项】` : onlyReview ? `【dugong 待审阅汇总 · ${eligible.length} 项】` : `【dugong 异常汇总 · ${eligible.length} 项】`)
-        const footer = hasActionable
-            ? '\n回复“批准 #编号”“拒绝 #编号”“保持 #编号”，或直接发消息让个人助手排查。'
-            : onlyGoal
-                ? '\n可在 dugong 目标页查看处理，或直接回复消息让个人助手协助。'
-                : onlyReview
-                    ? '\n可在 dugong 查看审阅，或直接回复消息让个人助手处理。'
-                    : '\n直接回复消息可让个人助手继续排查。'
+            ? (onlyProposal
+                ? '【dugong 副主厨建议】'
+                : onlyGoal
+                    ? '【dugong 目标提醒】'
+                    : onlyReview
+                        ? '【dugong 待审阅提醒】'
+                        : '【dugong 异常提醒】')
+            : (onlyProposal
+                ? `【dugong 副主厨建议汇总 · ${eligible.length} 项】`
+                : onlyGoal
+                    ? `【dugong 目标提醒汇总 · ${eligible.length} 项】`
+                    : onlyReview
+                        ? `【dugong 待审阅汇总 · ${eligible.length} 项】`
+                        : `【dugong 异常汇总 · ${eligible.length} 项】`)
+        const footer = onlyProposal
+            ? (singleProposalIndex !== null
+                ? `\n回复“批准提案 #${singleProposalIndex}”一键执行，或“驳回提案 #${singleProposalIndex} [原因]”驳回（仅 1 条时可省略编号）。`
+                : '\n回复“批准提案 #编号”执行，或“驳回提案 #编号 [原因]”驳回；发 /proposals 查看详情。')
+            : hasActionable && hasProposal
+                ? '\n回复“批准 #编号”“拒绝 #编号”“保持 #编号”，或“批准提案 #编号”“驳回提案 #编号 [原因]”。'
+                : hasActionable
+                    ? '\n回复“批准 #编号”“拒绝 #编号”“保持 #编号”，或直接发消息让个人助手排查。'
+                    : hasProposal
+                        ? '\n回复“批准提案 #编号”或“驳回提案 #编号 [原因]”（发 /proposals 查看详情），也可直接发消息让个人助手协助。'
+                        : onlyGoal
+                            ? '\n可在 dugong 目标页查看处理，或直接回复消息让个人助手协助。'
+                            : onlyReview
+                                ? '\n可在 dugong 查看审阅，或直接回复消息让个人助手处理。'
+                                : '\n直接回复消息可让个人助手继续排查。'
         const messageText = `${header}\n${formattedLines.join('\n')}${footer}`
 
         try {
