@@ -1120,6 +1120,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 data: { type: 'goal', url: `/sessions/goals/${goal.id}` }
             }).catch((error) => console.warn('[goals] push failed:', error))
         },
+        onGoalAttention: (notice) => {
+            hubEventRouter?.onGoalChanged(notice.goal)
+            if (!dryRunMode) weixinService?.reportGoalAlert(notice)
+        },
         publishGoal: (goal) => {
             sseManager?.broadcast({
                 type: 'goals-updated',
@@ -1128,16 +1132,25 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 workspaceUserId: goal.workspaceUserId
             })
             hubEventRouter?.onGoalChanged(goal)
+            if (!dryRunMode) weixinService?.onGoalChanged(goal)
         },
         publishTask: broadcastTaskChanged,
         wakeDebounceMs: readGoalWakeDebounceMs()
     })
     if (!dryRunMode) goalLead.start()
-    // A card waiting on a permission prompt is news even when its column stays put.
+    // A card waiting on a permission prompt is news even when its column stays put,
+    // and lead session prompts / aligning replies need immediate owner visibility.
     syncEngine.subscribe((event) => {
-        if (event.type !== 'session-updated') return
-        const task = store.tasks.getBySession(event.sessionId)
-        if (task && store.taskGoals.goalIdForTask(task.id)) goalLead?.onTaskChanged(task)
+        if (event.type === 'session-updated') {
+            const task = store.tasks.getBySession(event.sessionId)
+            if (!task) return
+            if (store.taskGoals.goalIdForTask(task.id)) goalLead?.onTaskChanged(task)
+            if (store.taskGoals.getByLeadTask(task.id)) goalLead?.onLeadSessionUpdated(event.sessionId)
+            return
+        }
+        if (event.type === 'message-received' && extractMessageEventType(event) === 'ready') {
+            goalLead?.onLeadSessionReady(event.sessionId)
+        }
     })
 
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { leadMayRunCommand } from './goalLeadCommands'
 import {
@@ -8,9 +9,12 @@ import {
     TaskIsolationSchema,
     TaskSpawnConfigSchema,
     deriveTaskTitle,
+    extractAssistantPlainText,
     formatTaskErrorText,
     isGoalLeadFlavor,
     isOwnedByWorkspaceUser,
+    stripNotifySummaryFooter,
+    unwrapRoleWrappedRecordEnvelope,
     type AgentStateRequest,
     type DeployPull,
     type DeployRun,
@@ -72,6 +76,37 @@ export type GoalDeployer = {
     commitsBetween: (base: string, head: string) => string[] | null
 }
 
+export const GOAL_ATTENTION_KINDS = [
+    'brief_draft',
+    'brief_pending',
+    'ask',
+    'merge_ask',
+    'deploy_ask',
+    'paused',
+    'review',
+    'lead_disconnected',
+    'lead_permission',
+    'lead_reply'
+] as const
+
+export type GoalAttentionKind = typeof GOAL_ATTENTION_KINDS[number]
+
+const GOAL_ATTENTION_KIND_SET = new Set<string>(GOAL_ATTENTION_KINDS)
+
+export function isGoalAttentionKind(value: string): value is GoalAttentionKind {
+    return GOAL_ATTENTION_KIND_SET.has(value)
+}
+
+export type GoalAttentionNotice = {
+    goal: StoredTaskGoal
+    kind: GoalAttentionKind
+    /** Stable discriminator within `(goal.id, kind)` used for deduplication and stale-alert checks. */
+    key: string
+    title: string
+    body: string
+    urgent: boolean
+}
+
 export type GoalLeadDeps = {
     store: Store
     isPilotUser: (namespace: string, workspaceUserId: string) => boolean
@@ -86,6 +121,7 @@ export type GoalLeadDeps = {
     mergePull: (taskId: string, namespace: string) => Promise<{ ok: true; pull: TaskPullRequest } | { ok: false; error: string }>
     getDeployer: () => GoalDeployer | null
     notify: (goal: StoredTaskGoal, title: string, body: string) => void
+    onGoalAttention?: (notice: GoalAttentionNotice) => void
     publishGoal: (goal: StoredTaskGoal) => void
     publishTask: (task: StoredTask) => void
     wakeDebounceMs?: number
@@ -299,11 +335,20 @@ function summariseRequest(request: AgentStateRequest): string {
     return request.tool
 }
 
+function briefKey(brief: TaskGoalBrief): string {
+    return createHash('sha256')
+        .update(`${brief.goal}\0${brief.accept}\0${brief.dont}`)
+        .digest('hex')
+        .slice(0, 12)
+}
+
 export class GoalLead {
     private readonly timers = new Map<string, ReturnType<typeof setTimeout>>()
     private readonly flushing = new Set<string>()
     private readonly flushAgain = new Set<string>()
     private readonly failures = new Map<string, number>()
+    private readonly seenLeadRequests = new Map<string, Set<string>>()
+    private readonly lastNotifiedLeadReplySeq = new Map<string, number>()
     private readonly debounceMs: number
 
     constructor(private readonly deps: GoalLeadDeps) {
@@ -323,12 +368,19 @@ export class GoalLead {
     stop(): void {
         for (const timer of this.timers.values()) clearTimeout(timer)
         this.timers.clear()
+        this.seenLeadRequests.clear()
+        this.lastNotifiedLeadReplySeq.clear()
     }
 
     private changed(goalId: string): StoredTaskGoal | null {
         const goal = this.deps.store.taskGoals.get(goalId)
         if (goal) this.deps.publishGoal(goal)
         return goal
+    }
+
+    private emitAttention(notice: GoalAttentionNotice): void {
+        this.deps.notify(notice.goal, notice.title, notice.body)
+        this.deps.onGoalAttention?.(notice)
     }
 
     // ---- creation -------------------------------------------------------
@@ -434,6 +486,96 @@ export class GoalLead {
     }
 
     // ---- events ---------------------------------------------------------
+
+    /** Lead session state changed: alert the owner immediately on new lead permission/question requests, and publish when cleared. */
+    onLeadSessionUpdated(sessionId: string): void {
+        const { store } = this.deps
+        const task = store.tasks.getBySession(sessionId)
+        if (!task || task.currentSessionId !== sessionId) {
+            this.seenLeadRequests.delete(sessionId)
+            return
+        }
+        const goal = store.taskGoals.getByLeadTask(task.id)
+        if (!goal || goal.status === 'done') {
+            this.seenLeadRequests.delete(sessionId)
+            return
+        }
+        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return
+        const session = this.deps.getSession(sessionId)
+        const prevIds = this.seenLeadRequests.get(sessionId) ?? new Set<string>()
+        if (!session || !session.active) {
+            this.seenLeadRequests.delete(sessionId)
+            if (prevIds.size > 0) this.changed(goal.id)
+            return
+        }
+        const entries = Object.entries(session.requests)
+        const currentIds = new Set(entries.map(([requestId]) => requestId))
+        this.seenLeadRequests.set(sessionId, currentIds)
+        for (const [requestId, request] of entries) {
+            if (prevIds.has(requestId)) continue
+            this.emitAttention({
+                goal,
+                kind: 'lead_permission',
+                key: requestId,
+                title: '目标主对话待审批',
+                body: `「${goal.title}」：${summariseRequest(request)}`.slice(0, 300),
+                urgent: false
+            })
+        }
+        const resolvedAny = [...prevIds].some((id) => !currentIds.has(id))
+        if (resolvedAny) {
+            this.changed(goal.id)
+        }
+    }
+
+    /** Lead finished a turn: during alignment (before a brief or ask is written), alert the owner to reply. */
+    onLeadSessionReady(sessionId: string): void {
+        const { store } = this.deps
+        const task = store.tasks.getBySession(sessionId)
+        if (!task || task.currentSessionId !== sessionId) return
+        const goal = store.taskGoals.getByLeadTask(task.id)
+        if (!goal || goal.status !== 'aligning') return
+        if (goal.brief !== null || goal.asks.length > 0) return
+        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return
+        const session = this.deps.getSession(sessionId)
+        if (session?.active && Object.keys(session.requests).length > 0) return
+
+        const recent = store.messages.getMessages(sessionId, 12)
+        const latestSeq = recent[recent.length - 1]?.seq ?? 0
+        if (latestSeq > 0 && this.lastNotifiedLeadReplySeq.get(sessionId) === latestSeq) {
+            return
+        }
+
+        let replySnippet = ''
+        for (let i = recent.length - 1; i >= 0; i -= 1) {
+            const record = unwrapRoleWrappedRecordEnvelope(recent[i].content)
+            if (!record) continue
+            if (record.role === 'user') break
+            if (record.role !== 'agent') continue
+            const text = extractAssistantPlainText(record.content)
+            if (!text) continue
+            const cleaned = stripNotifySummaryFooter(text).replace(/\s+/g, ' ').trim()
+            if (cleaned) {
+                replySnippet = cleaned.slice(0, 140)
+                break
+            }
+        }
+
+        if (latestSeq > 0) {
+            this.lastNotifiedLeadReplySeq.set(sessionId, latestSeq)
+        }
+        const body = replySnippet
+            ? `「${goal.title}」：${replySnippet}`.slice(0, 220)
+            : `「${goal.title}」的主对话已回复，等你确认。`
+        this.emitAttention({
+            goal,
+            kind: 'lead_reply',
+            key: latestSeq > 0 ? String(latestSeq) : 'aligning-reply',
+            title: '目标对齐等你回复',
+            body,
+            urgent: false
+        })
+    }
 
     /** A card changed: if it is a goal's card and something worth telling happened, queue it. */
     onTaskChanged(task: StoredTask): void {
@@ -628,8 +770,15 @@ export class GoalLead {
         if (!store.taskGoals.takeWake(goal.id, TASK_GOAL_DAILY_WAKES, this.now())) {
             const reason = `今天叫醒主对话 ${TASK_GOAL_DAILY_WAKES} 次了`
             if (store.taskGoals.transition(goal.id, ['active', 'review'], 'paused', reason)) {
-                this.changed(goal.id)
-                this.deps.notify(goal, '目标暂停了', `「${goal.title}」${reason}，点继续才会再叫醒。`)
+                const updated = this.changed(goal.id) ?? store.taskGoals.get(goal.id) ?? goal
+                this.emitAttention({
+                    goal: updated,
+                    kind: 'paused',
+                    key: `wake-limit-${updated.updatedAt}`,
+                    title: '目标暂停了',
+                    body: `「${goal.title}」${reason}，点继续才会再叫醒。`,
+                    urgent: true
+                })
             }
             return 'held'
         }
@@ -644,7 +793,14 @@ export class GoalLead {
             store.taskGoals.giveBackWake(goal.id)
             // Told once per outage; the retries are quiet.
             if (!this.failures.has(goal.id)) {
-                this.deps.notify(goal, '主对话断开了', `「${goal.title}」的主对话没接上，打开目标页看看。`)
+                this.emitAttention({
+                    goal,
+                    kind: 'lead_disconnected',
+                    key: 'disconnected',
+                    title: '主对话断开了',
+                    body: `「${goal.title}」的主对话没接上，打开目标页看看。`,
+                    urgent: true
+                })
             }
             return 'failed'
         }
@@ -756,12 +912,30 @@ export class GoalLead {
         if (goal.briefConfirmedAt === null) {
             store.taskGoals.setBrief(goal.id, brief)
             const updated = this.changed(goal.id)
-            if (updated) this.deps.notify(updated, '目标说明写好了', `「${goal.title}」的说明等你确认，确认前不会开卡。`)
+            if (updated) {
+                this.emitAttention({
+                    goal: updated,
+                    kind: 'brief_draft',
+                    key: briefKey(brief),
+                    title: '目标说明写好了',
+                    body: `「${goal.title}」的说明等你确认，确认前不会开卡。`,
+                    urgent: false
+                })
+            }
             return ok({ state: 'draft' })
         }
         store.taskGoals.setPendingBrief(goal.id, brief)
         const updated = this.changed(goal.id)
-        if (updated) this.deps.notify(updated, '目标说明要改', `「${goal.title}」的主对话改了说明，等你确认；之前按旧的办。`)
+        if (updated) {
+            this.emitAttention({
+                goal: updated,
+                kind: 'brief_pending',
+                key: briefKey(brief),
+                title: '目标说明要改',
+                body: `「${goal.title}」的主对话改了说明，等你确认；之前按旧的办。`,
+                urgent: false
+            })
+        }
         return ok({ state: 'pending' })
     }
 
@@ -860,6 +1034,7 @@ export class GoalLead {
             // No CI result at all (none yet, or a repo without CI) is not green:
             // the owner decides.
             if (goal.grantLevel < 2 || pull.checks !== 'passing') {
+                const existed = goal.asks.some((existing) => existing.kind === 'merge' && existing.taskId === task.id)
                 const ask = store.taskGoals.addAsk(goal.id, {
                     kind: 'merge',
                     title: `合并 PR #${pull.number}`,
@@ -867,7 +1042,16 @@ export class GoalLead {
                     taskId: task.id
                 })
                 const updated = this.changed(goal.id)
-                if (updated) this.deps.notify(updated, ask.title, `「${goal.title}」：${ask.detail}`)
+                if (updated && !existed) {
+                    this.emitAttention({
+                        goal: updated,
+                        kind: 'merge_ask',
+                        key: ask.id,
+                        title: ask.title,
+                        body: `「${goal.title}」：${ask.detail}`,
+                        urgent: false
+                    })
+                }
                 return ok({ outcome: 'asked' })
             }
         }
@@ -923,6 +1107,7 @@ export class GoalLead {
             return fail(409, formatNonReadyDeployRunMessage(run.status))
         }
         if (by === 'lead' && (goal.grantLevel < 3 || !this.shipsOnlyGoal(goal, run, deployer))) {
+            const existed = goal.asks.some((existing) => existing.kind === 'deploy' && existing.runId === run.id)
             const ask = store.taskGoals.addAsk(goal.id, {
                 kind: 'deploy',
                 title: `部署 ${run.pulls.map((pull) => `#${pull.number}`).join(' ')}`,
@@ -930,7 +1115,16 @@ export class GoalLead {
                 runId: run.id
             })
             const updated = this.changed(goal.id)
-            if (updated) this.deps.notify(updated, ask.title, `「${goal.title}」等你点部署`)
+            if (updated && !existed) {
+                this.emitAttention({
+                    goal: updated,
+                    kind: 'deploy_ask',
+                    key: ask.id,
+                    title: ask.title,
+                    body: `「${goal.title}」等你点部署`,
+                    urgent: false
+                })
+            }
             return ok({ outcome: 'asked' })
         }
         const confirmed = await deployer.confirm(run.id)
@@ -961,7 +1155,16 @@ export class GoalLead {
         if (goal.status === 'done') return fail(409, 'The goal is done')
         const ask = this.deps.store.taskGoals.addAsk(goal.id, { kind: 'ask', title, detail })
         const updated = this.changed(goal.id)
-        if (updated) this.deps.notify(updated, title, `「${goal.title}」：${detail}`.slice(0, 300))
+        if (updated) {
+            this.emitAttention({
+                goal: updated,
+                kind: 'ask',
+                key: ask.id,
+                title,
+                body: `「${goal.title}」：${detail}`.slice(0, 300),
+                urgent: false
+            })
+        }
         return ok({ askId: ask.id })
     }
 
@@ -971,7 +1174,16 @@ export class GoalLead {
         // buttons stay, they are still the owner's to press.
         this.deps.store.taskGoals.resolveQuestionAsks(goal.id)
         const updated = this.changed(goal.id)
-        if (updated) this.deps.notify(updated, '目标待你验收', `「${goal.title}」：${summary}`.slice(0, 300))
+        if (updated) {
+            this.emitAttention({
+                goal: updated,
+                kind: 'review',
+                key: `review-${updated.updatedAt}`,
+                title: '目标待你验收',
+                body: `「${goal.title}」：${summary}`.slice(0, 300),
+                urgent: false
+            })
+        }
         return ok({ status: 'review' })
     }
 
@@ -1033,7 +1245,9 @@ export class GoalLead {
     ownerSpoke(sessionId: string): void {
         const task = this.deps.store.tasks.getBySession(sessionId)
         const goal = task ? this.deps.store.taskGoals.getByLeadTask(task.id) : null
-        if (goal && this.deps.store.taskGoals.resolveQuestionAsks(goal.id) > 0) this.changed(goal.id)
+        if (!goal) return
+        const resolved = this.deps.store.taskGoals.resolveQuestionAsks(goal.id)
+        if (resolved > 0 || goal.status === 'aligning') this.changed(goal.id)
     }
 
     async answerAsk(goal: StoredTaskGoal, askId: string, action: 'approve' | 'dismiss'): Promise<GoalResult<StoredTaskGoal>> {

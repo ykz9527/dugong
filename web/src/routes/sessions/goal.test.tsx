@@ -13,6 +13,7 @@ import {
 import { I18nProvider } from '@/lib/i18n-context'
 import { clearMessageWindow } from '@/lib/message-window-store'
 import { queryKeys } from '@/lib/query-keys'
+import { getSessionLastSeenAt } from '@/lib/sessionLastSeen'
 
 const state = vi.hoisted(() => ({
     goalId: 'goal-1',
@@ -586,6 +587,42 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         } finally {
             vi.unstubAllGlobals()
             clearMessageWindow('session-lead')
+        }
+    })
+
+    it('marks the lead session as seen on open and refreshes watermark on live lead updates', async () => {
+        localStorage.clear()
+        try {
+            let leadUpdatedAt = 5000
+            const getSessions = vi.fn(async () => ({
+                sessions: [{
+                    id: 'session-lead',
+                    active: true,
+                    thinking: false,
+                    pendingRequestsCount: 0,
+                    updatedAt: leadUpdatedAt
+                }]
+            }))
+            ;(apiMocks as Record<string, unknown>).getSessions = getSessions
+            state.goals = [makeGoal({ status: 'aligning', brief: null, briefConfirmedAt: null })]
+            state.tasks = [{ ...makeLeadTask(), column: 'review', updatedAt: 4000 } as unknown as TaskSummary]
+
+            const { queryClient } = renderGoalPage()
+
+            await waitFor(() => {
+                expect(getSessionLastSeenAt('session-lead')).toBe(5000)
+            })
+
+            // Live lead update arrives while viewing GoalPage -> watermark advances in sync.
+            leadUpdatedAt = 9000
+            await queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+
+            await waitFor(() => {
+                expect(getSessionLastSeenAt('session-lead')).toBe(9000)
+            })
+        } finally {
+            delete (apiMocks as Record<string, unknown>).getSessions
+            localStorage.clear()
         }
     })
 })

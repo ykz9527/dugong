@@ -17,6 +17,7 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('@/lib/activeWorkspaceUser', () => ({
+    getActiveWorkspaceUserId: () => mocks.activeUserId,
     useActiveWorkspaceUserId: () => mocks.activeUserId,
 }))
 
@@ -378,6 +379,79 @@ describe('FirstRunLaunchpad', () => {
 
         await waitFor(() => {
             expect(workdirInput.value).toBe('/workspace/demo-app')
+        })
+    })
+
+    it('includes attention goals in the welcome attention summary without double-counting goal lead cards', async () => {
+        const api = {
+            getTasks: vi.fn().mockResolvedValue({
+                tasks: [
+                    makeTask({ id: 'lead-1', column: 'review', workdir: '/workspace/demo-app', currentSessionId: 'sess-lead' })
+                ],
+                counts: {}
+            }),
+            getSessions: vi.fn().mockResolvedValue({
+                sessions: [{
+                    id: 'sess-lead',
+                    active: true,
+                    thinking: false,
+                    pendingRequestsCount: 1,
+                    updatedAt: 5000
+                }]
+            }),
+            getMachines: vi.fn().mockResolvedValue({ machines: [], offline: [] }),
+            getWorkspaceUsers: vi.fn().mockResolvedValue({
+                workspaceUsers: [{
+                    id: 'u-1',
+                    namespace: 'default',
+                    name: 'Alice',
+                    paths: ['/workspace/demo-app'],
+                    pilot: true,
+                    createdAt: 1,
+                    updatedAt: 1
+                }]
+            }),
+            getWorkspaceUserPreferences: vi.fn().mockResolvedValue({ preferences: {} }),
+            getTaskGoals: vi.fn().mockResolvedValue({
+                goals: [{
+                    id: 'goal-1',
+                    namespace: 'default',
+                    workspaceUserId: 'u-1',
+                    title: 'Demo goal',
+                    status: 'active',
+                    pauseReason: null,
+                    machineId: 'm-1',
+                    workdir: '/workspace/demo-app',
+                    isolation: 'worktree',
+                    brief: { goal: 'g', accept: 'a', dont: 'd' },
+                    briefConfirmedAt: 1,
+                    pendingBrief: null,
+                    grantLevel: 2,
+                    leadTaskId: 'lead-1',
+                    taskIds: [],
+                    cardBudget: 12,
+                    wakesToday: 0,
+                    asks: [],
+                    createdAt: 1,
+                    updatedAt: 5000,
+                    doneAt: null
+                }]
+            })
+        } as unknown as ApiClient
+
+        render(
+            <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+                <AppContextProvider value={{ api, token: 't', baseUrl: 'http://127.0.0.1:3006' }}>
+                    <I18nProvider>
+                        <FirstRunLaunchpad />
+                    </I18nProvider>
+                </AppContextProvider>
+            </QueryClientProvider>
+        )
+
+        const welcome = await screen.findByTestId('launchpad-welcome')
+        await waitFor(() => {
+            expect(welcome.textContent).toContain('1 task(s) waiting for you')
         })
     })
 })

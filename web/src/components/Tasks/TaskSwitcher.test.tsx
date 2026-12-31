@@ -1,11 +1,13 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CREATABLE_AGENT_FLAVORS, type Task } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type Task, type TaskGoal } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
+import { buildGoalView } from '@/components/Goals/goalView'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
 import { setActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
+import { markSessionSeen } from '@/lib/sessionLastSeen'
 import { TaskSwitcher, collectArchivedTasks, countAttentionTasks } from './TaskSwitcher'
 
 // Rows are links; a full router is more machinery than these assertions need.
@@ -511,6 +513,61 @@ describe('countAttentionTasks', () => {
             makeTask({ id: 'd', column: 'done', spawn: { flavor: defaultFlavor } })
         ])).toBe(2)
     })
+
+    it('includes attention goals and excludes goal-held lead and child cards to avoid double counting', () => {
+        const defaultFlavor = CREATABLE_AGENT_FLAVORS[0]
+        const tasks = [
+            makeTask({ id: 'standalone', column: 'review', workdir: '/workspace/demo-app', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'lead-att', column: 'review', workdir: '/workspace/demo-app', currentSessionId: 's-lead-att', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'child-att', column: 'blocked', workdir: '/workspace/demo-app', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'lead-work', column: 'review', workdir: '/workspace/demo-app', currentSessionId: 's-lead-work', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'child-work', column: 'running', workdir: '/workspace/demo-app', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'lead-done', column: 'done', workdir: '/workspace/demo-app', spawn: { flavor: defaultFlavor } }),
+            makeTask({ id: 'child-done', column: 'review', workdir: '/workspace/demo-app', spawn: { flavor: defaultFlavor } })
+        ]
+        const tasksById = new Map(tasks.map((t) => [t.id, t]))
+        const baseGoal = (patch: Partial<TaskGoal>): TaskGoal => ({
+            id: 'g-1',
+            namespace: 'default',
+            workspaceUserId: 'u-1',
+            title: 'Demo goal',
+            status: 'active',
+            pauseReason: null,
+            machineId: 'm-1',
+            workdir: '/workspace/demo-app',
+            isolation: 'worktree',
+            brief: { goal: 'g', accept: 'a', dont: 'd' },
+            briefConfirmedAt: 1,
+            pendingBrief: null,
+            grantLevel: 2,
+            leadTaskId: 'lead-att',
+            taskIds: [],
+            cardBudget: 12,
+            wakesToday: 0,
+            asks: [],
+            createdAt: 1,
+            updatedAt: 1,
+            doneAt: null,
+            ...patch
+        })
+        const goalViews = [
+            // Attention goal (aligning with unread lead reply) holding lead-att + child-att
+            buildGoalView(baseGoal({ id: 'g-att', status: 'aligning', brief: null, briefConfirmedAt: null, leadTaskId: 'lead-att', taskIds: ['child-att'] }), tasksById, {
+                leadSession: { active: true, thinking: false, pendingRequestsCount: 0, updatedAt: 500 },
+                leadUnread: true
+            }),
+            // Working goal whose lead task is in review (must NOT add to attention)
+            buildGoalView(baseGoal({ id: 'g-work', status: 'active', leadTaskId: 'lead-work', taskIds: ['child-work'] }), tasksById, {
+                leadSession: { active: true, thinking: false, pendingRequestsCount: 0, updatedAt: 500 },
+                leadUnread: false
+            }),
+            // Done goal holding child-done in review (must NOT add to attention)
+            buildGoalView(baseGoal({ id: 'g-done', status: 'done', leadTaskId: 'lead-done', taskIds: ['child-done'] }), tasksById)
+        ]
+
+        // 1 standalone review task + 1 attention goal = 2 (no double count for lead-att/child-att/lead-work/child-done).
+        expect(countAttentionTasks(tasks, { pilot: true, goalViews })).toBe(2)
+    })
 })
 
 describe('TaskSwitcher', () => {
@@ -875,5 +932,82 @@ describe('TaskSwitcher', () => {
         // Selected conversation row inherits inverted bar text; unselected task row stays subtle grey.
         expect(convMarker.className).toContain('text-current')
         expect(taskMarker.className).toContain('text-[var(--p-grey-3)]')
+    })
+
+    it('renders stateful GoalSidebarSection dots from live lead session and clears unread dot on markSessionSeen', async () => {
+        localStorage.clear()
+        setActiveWorkspaceUserId('u-pilot')
+        try {
+            const leadTask = makeTask({
+                id: 'lead-1',
+                title: 'Align goal',
+                column: 'review',
+                workdir: '/workspace/demo-app',
+                currentSessionId: 'sess-goal-lead'
+            })
+            const api = makeApi(
+                [leadTask],
+                [{
+                    id: 'sess-goal-lead',
+                    active: true,
+                    thinking: false,
+                    pendingRequestsCount: 0,
+                    updatedAt: 5000
+                }]
+            )
+            api.getWorkspaceUsers = vi.fn(async () => ({
+                workspaceUsers: [{
+                    id: 'u-pilot',
+                    namespace: 'default',
+                    name: 'Owner',
+                    paths: ['/workspace/demo-app'],
+                    pilot: true,
+                    createdAt: 1,
+                    updatedAt: 1
+                }]
+            })) as unknown as ApiClient['getWorkspaceUsers']
+            api.getTaskGoals = vi.fn(async () => ({
+                goals: [{
+                    id: 'goal-live',
+                    namespace: 'default',
+                    workspaceUserId: 'u-pilot',
+                    title: 'Ship goal signals',
+                    status: 'aligning',
+                    pauseReason: null,
+                    machineId: 'box-1',
+                    workdir: '/workspace/demo-app',
+                    isolation: 'worktree',
+                    brief: null,
+                    briefConfirmedAt: null,
+                    pendingBrief: null,
+                    grantLevel: 2,
+                    leadTaskId: 'lead-1',
+                    taskIds: [],
+                    cardBudget: 12,
+                    wakesToday: 0,
+                    asks: [],
+                    createdAt: 1,
+                    updatedAt: 5000,
+                    doneAt: null
+                }]
+            })) as unknown as ApiClient['getTaskGoals']
+
+            renderSwitcher(api)
+
+            const section = await screen.findByTestId('sidebar-goals')
+            const link = within(section).getByText('Ship goal signals').closest('a') as HTMLElement
+            expect(link.getAttribute('data-goal-state')).toBe('attention')
+            expect(link.textContent).toContain('Your reply')
+
+            // Marking the lead session seen clears unread red attention immediately.
+            markSessionSeen('sess-goal-lead', 5000)
+            await waitFor(() => {
+                expect(link.getAttribute('data-goal-state')).toBe('idle')
+                expect(link.textContent).toContain('Agreeing the brief')
+            })
+        } finally {
+            setActiveWorkspaceUserId(null)
+            localStorage.clear()
+        }
     })
 })

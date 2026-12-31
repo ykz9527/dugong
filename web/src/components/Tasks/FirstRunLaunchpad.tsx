@@ -10,6 +10,7 @@ import {
     normalizeRecentWorkdirs,
     type AgentFlavor
 } from '@hapi/protocol'
+import { buildGoalViewForSession, isLiveGoal } from '@/components/Goals/goalView'
 import { LoadingState } from '@/components/LoadingState'
 import { DugongMark } from '@/components/SidebarHeader'
 import { Button } from '@/components/ui/button'
@@ -17,10 +18,12 @@ import { useTaskActions } from '@/hooks/mutations/useTaskActions'
 import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
+import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser, useWorkspaceUserPreferences } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { queryKeys } from '@/lib/query-keys'
+import { getSessionLastSeenAt, getSessionManualUnreadAt, useSessionLastSeenVersion } from '@/lib/sessionLastSeen'
 import { PRESERVE_SESSION_SIDEBAR_SCROLL } from '@/lib/sessionNavigation'
 import { useTranslation } from '@/lib/use-translation'
 import { DirectoryPicker } from './DirectoryPicker'
@@ -96,6 +99,8 @@ export function FirstRunLaunchpad() {
 
     const { tasks, isLoading: tasksLoading } = useTasks(api, { includeArchived: false })
     const { sessions } = useSessions(api)
+    const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const lastSeenVersion = useSessionLastSeenVersion()
     const { machines } = useMachines(api, true)
     const { activeUser, isLoading: activeUserLoading } = useActiveWorkspaceUser(api)
     const { preferences } = useWorkspaceUserPreferences(api, activeUser?.id ?? null)
@@ -276,9 +281,18 @@ export function FirstRunLaunchpad() {
         () => new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0])),
         [sessions]
     )
+    const goalViews = useMemo(() => {
+        if (goals.length === 0) return []
+        const tasksById = new Map(activeTasks.map((task) => [task.id, task]))
+        const sessionsById = new Map(sessions.map((session) => [session.id, session]))
+        return goals.map((goal) => buildGoalViewForSession(goal, tasksById, sessionsById, {
+            getLastSeenAt: getSessionLastSeenAt,
+            getManualUnreadAt: getSessionManualUnreadAt
+        }))
+    }, [goals, activeTasks, sessions, lastSeenVersion])
     const attentionCount = useMemo(
-        () => countAttentionTasks(activeTasks, { pendingBySession }),
-        [activeTasks, pendingBySession]
+        () => countAttentionTasks(activeTasks, { pendingBySession, goalViews }),
+        [activeTasks, pendingBySession, goalViews]
     )
 
     const flavor: AgentFlavor = isCreatableFlavor(preferences?.lastFlavor)
@@ -380,7 +394,7 @@ export function FirstRunLaunchpad() {
         )
     }
 
-    if (activeTasks.length > 0 && !composingNew) {
+    if ((activeTasks.length > 0 || goals.some(isLiveGoal)) && !composingNew) {
         return (
             <div
                 data-testid="launchpad-welcome"

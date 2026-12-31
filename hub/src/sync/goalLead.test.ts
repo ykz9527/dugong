@@ -3,10 +3,10 @@ import type { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GOAL_EVENT_MARKER, TASK_GOAL_DAILY_WAKES, encodeTaskError, formatTaskErrorText, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
+import { GOAL_EVENT_MARKER, GOAL_LEAD_FLAVORS, TASK_GOAL_DAILY_WAKES, encodeTaskError, formatTaskErrorText, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { goalWakeDay } from '../store/taskGoalStore'
-import { GoalLead, cardWorkingDir, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, shouldCloseDeployAsk, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
+import { GoalLead, cardWorkingDir, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, shouldCloseDeployAsk, type GoalAttentionNotice, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
 
 const dirs: string[] = []
 const db = (store: Store) => (store as unknown as { db: Database }).db
@@ -789,6 +789,168 @@ describe('GoalLead', () => {
         expect(reopened.ok).toBe(true)
         expect(ctx.store.tasks.get(created.value.leadTaskId)?.archivedAt).toBeNull()
         expect(ctx.store.tasks.get(created.value.leadTaskId)?.column).toBe('ready')
+        ctx.lead.stop()
+    })
+
+    it('emits structured onGoalAttention payloads for every owner-intervention milestone, lead permissions, and aligning replies', async () => {
+        const notices: GoalAttentionNotice[] = []
+        const publishedGoals: string[] = []
+        let failDeliver = false
+        const ctx = setup({
+            onGoalAttention: (notice) => { notices.push(notice) },
+            publishGoal: (goal) => { publishedGoals.push(goal.id) },
+            sendMessage: async () => {
+                if (failDeliver) throw new Error('offline')
+            },
+            getDeployer: () => ({
+                matchesPullUrl: () => true,
+                startCheckForPull: async () => ({ ok: true, run: { id: 'run-deploy-1' } }),
+                confirm: async () => ({ ok: true }),
+                listRuns: () => [{
+                    id: 'run-deploy-1',
+                    status: 'ready',
+                    scope: 'web',
+                    baseCommit: 'a'.repeat(40),
+                    commit: 'b'.repeat(40),
+                    pulls: [{ url: 'https://github.com/o/r/pull/12', number: 12 }]
+                } as never],
+                commitsBetween: () => ['b'.repeat(40), 'c'.repeat(40)]
+            })
+        })
+        const demoUser = ctx.store.workspaceUsers.create({
+            namespace: 'default',
+            name: 'DemoOwner',
+            paths: ['/workspace/demo-app']
+        })
+        const created = await ctx.lead.create('default', demoUser, {
+            workspaceUserId: demoUser.id,
+            title: 'Demo Goal',
+            text: 'Ship demo feature',
+            machineId: 'm1',
+            workdir: '/workspace/demo-app',
+            spawn: { flavor: GOAL_LEAD_FLAVORS[0] }
+        })
+        expect(created.ok).toBe(true)
+        if (!created.ok) return
+        const goalId = created.value.id
+        const leadSessionId = ctx.store.tasks.get(created.value.leadTaskId)!.currentSessionId!
+        const leadSession = ctx.sessions.get(leadSessionId)!
+
+        // 1. Lead permission request on lead session -> lead_permission (deduped across repeated updates).
+        leadSession.requests = { 'req-lead-1': { tool: 'Bash', arguments: { command: 'rm -rf dist' } } }
+        ctx.lead.onLeadSessionUpdated(leadSessionId)
+        ctx.lead.onLeadSessionUpdated(leadSessionId)
+        expect(notices.filter((n) => n.kind === 'lead_permission')).toHaveLength(1)
+        expect(notices.at(-1)).toMatchObject({
+            kind: 'lead_permission',
+            key: 'req-lead-1',
+            urgent: false
+        })
+
+        // While permission is open, ready event does not emit duplicate lead_reply.
+        ctx.lead.onLeadSessionReady(leadSessionId)
+        expect(notices.filter((n) => n.kind === 'lead_reply')).toHaveLength(0)
+
+        // Clearing permission triggers publishGoal for stale-alert pruning.
+        publishedGoals.length = 0
+        leadSession.requests = {}
+        ctx.lead.onLeadSessionUpdated(leadSessionId)
+        expect(publishedGoals).toContain(goalId)
+
+        // 2. Aligning lead finishes reply before writing brief -> lead_reply with snippet, deduped on repeat ready.
+        ctx.store.messages.addMessage(leadSessionId, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: {
+                    type: 'assistant',
+                    message: { content: [{ type: 'text', text: '请问需要同时兼容暗黑模式吗？' }] }
+                }
+            }
+        })
+        ctx.lead.onLeadSessionReady(leadSessionId)
+        ctx.lead.onLeadSessionReady(leadSessionId)
+        const replyNotices = notices.filter((n) => n.kind === 'lead_reply')
+        expect(replyNotices).toHaveLength(1)
+        expect(replyNotices[0]?.body).toContain('请问需要同时兼容暗黑模式吗')
+        expect(replyNotices[0]?.urgent).toBe(false)
+
+        // Owner speaking during aligning publishes goal change so downstream clears stale lead_reply.
+        publishedGoals.length = 0
+        ctx.lead.ownerSpoke(leadSessionId)
+        expect(publishedGoals).toContain(goalId)
+
+        // 3. Draft brief -> brief_draft (and subsequent ready does NOT emit lead_reply).
+        expect(ctx.lead.writeBrief(ctx.store.taskGoals.get(goalId)!, {
+            goal: 'Ship demo',
+            accept: 'All tests pass',
+            dont: 'Do not break API'
+        }).ok).toBe(true)
+        expect(notices.at(-1)).toMatchObject({ kind: 'brief_draft', urgent: false })
+        ctx.store.messages.addMessage(leadSessionId, {
+            role: 'agent',
+            content: {
+                type: 'output',
+                data: { type: 'assistant', message: { content: [{ type: 'text', text: '已写好说明。' }] } }
+            }
+        })
+        ctx.lead.onLeadSessionReady(leadSessionId)
+        expect(notices.filter((n) => n.kind === 'lead_reply')).toHaveLength(1)
+
+        // 4. Confirm brief -> active; pending brief rewrite -> brief_pending.
+        expect(ctx.lead.confirmBrief(ctx.store.taskGoals.get(goalId)!, 1).ok).toBe(true)
+        await ctx.lead.flush(goalId)
+        expect(ctx.lead.writeBrief(ctx.store.taskGoals.get(goalId)!, {
+            goal: 'Ship demo v2',
+            accept: 'All tests pass',
+            dont: 'Do not break API'
+        }).ok).toBe(true)
+        expect(notices.at(-1)).toMatchObject({ kind: 'brief_pending', urgent: false })
+        expect(ctx.lead.rejectBrief(ctx.store.taskGoals.get(goalId)!).ok).toBe(true)
+
+        // 5. Ask owner -> ask; merge ask -> merge_ask (deduped on repeat); deploy ask -> deploy_ask.
+        const askRes = ctx.lead.askOwner(ctx.store.taskGoals.get(goalId)!, '确认配色', '是否沿用黑白单红？')
+        expect(askRes.ok).toBe(true)
+        if (!askRes.ok) return
+        expect(notices.at(-1)).toMatchObject({ kind: 'ask', key: askRes.value.askId, urgent: false })
+
+        const card = await ctx.lead.createCard(ctx.store.taskGoals.get(goalId)!, { title: 'Demo card', prompt: 'work' })
+        expect(card.ok).toBe(true)
+        if (!card.ok) return
+        ctx.store.tasks.setPullRequest(card.value.taskId, 'default', {
+            ...pull(12),
+            url: 'https://github.com/o/r/pull/12'
+        })
+        expect((await ctx.lead.mergeCard(ctx.store.taskGoals.get(goalId)!, card.value.taskId, 'lead')).ok).toBe(true)
+        expect((await ctx.lead.mergeCard(ctx.store.taskGoals.get(goalId)!, card.value.taskId, 'lead')).ok).toBe(true)
+        expect(notices.filter((n) => n.kind === 'merge_ask')).toHaveLength(1)
+
+        ctx.store.tasks.setPullRequest(card.value.taskId, 'default', {
+            ...pull(12),
+            url: 'https://github.com/o/r/pull/12',
+            state: 'merged',
+            mergeCommitSha: 'b'.repeat(40)
+        })
+        expect((await ctx.lead.deploy(ctx.store.taskGoals.get(goalId)!, 'run-deploy-1', 'lead')).ok).toBe(true)
+        expect(notices.filter((n) => n.kind === 'deploy_ask')).toHaveLength(1)
+
+        // 6. Mark ready -> review.
+        expect(ctx.lead.markReady(ctx.store.taskGoals.get(goalId)!, '全部验证通过').ok).toBe(true)
+        expect(notices.at(-1)).toMatchObject({ kind: 'review', urgent: false })
+
+        // 7. Lead disconnected -> lead_disconnected (urgent).
+        failDeliver = true
+        ctx.store.taskGoals.enqueueEvent(goalId, 'card changed')
+        expect(await ctx.lead.flush(goalId)).toBe('failed')
+        expect(notices.at(-1)).toMatchObject({ kind: 'lead_disconnected', key: 'disconnected', urgent: true })
+
+        // 8. Daily wake limit -> paused (urgent).
+        failDeliver = false
+        db(ctx.store).prepare('UPDATE task_goals SET wake_day = ?, wakes = ? WHERE id = ?')
+            .run(goalWakeDay(Date.now()), TASK_GOAL_DAILY_WAKES, goalId)
+        expect(await ctx.lead.flush(goalId)).toBe('held')
+        expect(notices.at(-1)).toMatchObject({ kind: 'paused', urgent: true })
+        expect(notices.at(-1)?.goal.status).toBe('paused')
         ctx.lead.stop()
     })
 })
