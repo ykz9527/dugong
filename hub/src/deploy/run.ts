@@ -204,6 +204,7 @@ function buildDirFor(config: DeployConfig, runId: string): string {
 async function checkPhase(ctx: Context, options: { force: boolean } = { force: false }): Promise<string[]> {
     const { config, run, record, store } = ctx
     const git = (args: string[], cwd: string = config.repo, timeoutMs?: number) => must(['git', ...args], { cwd, timeoutMs }, `git ${args[0]}`)
+    const gitReadOnly = (args: string[], cwd: string = config.repo, timeoutMs?: number) => must(['git', '--no-optional-locks', ...args], { cwd, timeoutMs }, `git ${args[0]}`)
     const buildDir = buildDirFor(config, run.id)
     const warnings: string[] = []
     let commit = ''
@@ -212,9 +213,9 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
 
     await record.step('fetch', '取 main 并确认 PR 都已合并', async () => {
         await git(['fetch', '--no-tags', 'origin', `+refs/heads/${config.branch}:refs/remotes/origin/${config.branch}`], config.repo, 5 * MINUTE)
-        commit = (await git(['rev-parse', `refs/remotes/origin/${config.branch}`])).trim()
+        commit = (await gitReadOnly(['rev-parse', `refs/remotes/origin/${config.branch}`])).trim()
         for (const pull of run.pulls) {
-            const onMain = await exec(['git', 'merge-base', '--is-ancestor', pull.mergeCommit, commit], { cwd: config.repo })
+            const onMain = await exec(['git', '--no-optional-locks', 'merge-base', '--is-ancestor', pull.mergeCommit, commit], { cwd: config.repo })
             if (onMain.code !== 0) throw new StepFailure(`PR #${pull.number} 的合并提交 ${pull.mergeCommit.slice(0, 8)} 不在 ${config.branch} 上`)
         }
         store.update(run.id, { commit })
@@ -225,7 +226,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
         const health = await readHealth(config.hub.url)
         const live = health.commit && /^[0-9a-f]{40}$/.test(health.commit) ? health.commit : store.lastDeployedCommit()
         if (!live) throw new StepFailure('线上 hub 没有报告提交号，也没有上一次部署的记录；这一次手动部署')
-        const known = await exec(['git', 'cat-file', '-e', `${live}^{commit}`], { cwd: config.repo })
+        const known = await exec(['git', '--no-optional-locks', 'cat-file', '-e', `${live}^{commit}`], { cwd: config.repo })
         if (known.code !== 0) throw new StepFailure(`本地仓库里没有线上的提交 ${live.slice(0, 8)}`)
         if (live === commit) throw new StepFailure('线上已经是这个提交')
         base = live
@@ -234,19 +235,19 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
     })
 
     await record.step('diff', '检查改动范围', async () => {
-        const names = (await git(['diff', '--name-only', base, commit])).split('\n').filter(Boolean)
+        const names = (await gitReadOnly(['diff', '--name-only', base, commit])).split('\n').filter(Boolean)
         const hits = neverAutoHits(names)
         if (hits.length > 0) {
             const sample = hits.slice(0, 4).map((hit) => `${hit.path}（${hit.reason}）`).join('、')
             warnings.push(`改到敏感路径：${sample}${hits.length > 4 ? ` 等 ${hits.length} 个文件` : ''}`)
         }
-        const size = sizeProblem(await git(['diff', '--numstat', base, commit]))
+        const size = sizeProblem(await gitReadOnly(['diff', '--numstat', base, commit]))
         if (size) {
             warnings.push(size)
         }
         const reporters = ctx.db.prepare(`SELECT DISTINCT reporter_name FROM bug_reports WHERE id IN (${run.reportIds.map(() => '?').join(',') || "''"})`)
             .all(...run.reportIds) as Array<{ reporter_name: string | null }>
-        const findings = scanAddedLines(await git(['diff', '--unified=0', base, commit]), [
+        const findings = scanAddedLines(await gitReadOnly(['diff', '--unified=0', base, commit]), [
             homedir(),
             ...reporters.map((row) => row.reporter_name ?? '')
         ])
@@ -259,7 +260,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
 
     await record.step('schema', '检查数据库结构', async () => {
         const live = (ctx.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-        const source = (await git(['show', `${commit}:hub/src/store/index.ts`]))
+        const source = (await gitReadOnly(['show', `${commit}:hub/src/store/index.ts`]))
         const match = /export const SCHEMA_VERSION: number = (\d+)/.exec(source)
         if (!match) throw new StepFailure('没找到 SCHEMA_VERSION')
         if (Number(match[1]) !== live) {
@@ -299,7 +300,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
         })
         await record.step('fixtures', 'fixtures 和代码一致', async () => {
             await inBuild(['bun', 'run', 'gen:fixtures'], 10 * MINUTE, 'gen:fixtures')
-            const diff = await exec(['git', 'status', '--porcelain', '--', 'shared/fixtures'], { cwd: buildDir })
+            const diff = await exec(['git', '--no-optional-locks', 'status', '--porcelain', '--', 'shared/fixtures'], { cwd: buildDir })
             if (diff.stdout.trim()) throw new StepFailure(`重新生成后 fixtures 变了：\n${tail(diff.stdout)}`)
         })
         const isFeatureOnly = run.reportIds.length > 0 && (() => {
@@ -370,7 +371,7 @@ async function checkDisk(config: DeployConfig, scope: DeployScope): Promise<stri
  * first parent, which covers squash merges (the pipeline's way).
  */
 async function reproduceGate(number: number, merge: string, buildDir: string, env: Record<string, string>): Promise<string> {
-    const changed = (await must(['git', 'diff', '--name-status', `${merge}^1`, merge], { cwd: buildDir })).split('\n').filter(Boolean)
+    const changed = (await must(['git', '--no-optional-locks', 'diff', '--name-status', `${merge}^1`, merge], { cwd: buildDir }, 'git diff')).split('\n').filter(Boolean)
         .map((line) => {
             const [status, ...rest] = line.split('\t')
             return { status: status[0], path: rest[rest.length - 1] }
@@ -902,8 +903,8 @@ export async function isCommitAncestorOfLive(repoDir: string, liveCommit: string
     if (liveCommit === targetCommit) return true
     const hasBoth = async () => {
         const [a, b] = await Promise.all([
-            exec(['git', 'cat-file', '-e', `${liveCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 }),
-            exec(['git', 'cat-file', '-e', `${targetCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 })
+            exec(['git', '--no-optional-locks', 'cat-file', '-e', `${liveCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 }),
+            exec(['git', '--no-optional-locks', 'cat-file', '-e', `${targetCommit}^{commit}`], { cwd: repoDir, timeoutMs: 15_000 })
         ])
         return a.code === 0 && b.code === 0
     }
@@ -911,7 +912,7 @@ export async function isCommitAncestorOfLive(repoDir: string, liveCommit: string
         await exec(['git', 'fetch', '--no-tags', 'origin'], { cwd: repoDir, timeoutMs: 60_000 })
         if (!(await hasBoth())) return false
     }
-    const ancestor = await exec(['git', 'merge-base', '--is-ancestor', targetCommit, liveCommit], { cwd: repoDir, timeoutMs: 15_000 })
+    const ancestor = await exec(['git', '--no-optional-locks', 'merge-base', '--is-ancestor', targetCommit, liveCommit], { cwd: repoDir, timeoutMs: 15_000 })
     return ancestor.code === 0
 }
 

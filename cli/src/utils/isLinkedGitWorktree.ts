@@ -29,9 +29,10 @@ export function isLinkedGitWorktree(directory: string): boolean {
     }
 }
 
-function runGit(args: string[], cwd: string): string | null {
+function runGit(args: readonly string[], cwd: string): string | null {
     try {
-        const output = execFileSync('git', args, {
+        const fullArgs = args[0] === '--no-optional-locks' ? [...args] : ['--no-optional-locks', ...args];
+        const output = execFileSync('git', fullArgs, {
             cwd,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'ignore']
