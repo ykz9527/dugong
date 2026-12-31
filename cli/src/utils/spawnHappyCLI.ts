@@ -134,7 +134,7 @@ export function getHappyCliCommand(args: string[]): HappyCliCommand {
   };
 }
 
-export interface SpawnHappyCLIOptions extends SpawnOptions {
+interface SpawnHappyCLIOptions extends SpawnOptions {
   /** Optional Linux transient systemd user scope config (used by runner sessions). */
   systemdScope?: SystemdScopeConfig;
 }

@@ -20,7 +20,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import type { SessionChildExitReason } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 
-export const SESSION_SCOPE_PREFIX = 'dugong-session-'
+const SESSION_SCOPE_PREFIX = 'dugong-session-'
 const SESSION_SCOPE_UNIT_PATTERN = /^dugong-session-[A-Za-z0-9._-]+\.scope$/
 const SYSTEMD_MEMORY_LIMIT_PATTERN = /^(?:infinity|\d+(?:\.\d+)?(?:[KMGTPE]|B|%)?)$/i
 const DEFAULT_SCOPE_TIMEOUT_STOP_SEC = '5s'
@@ -37,17 +37,17 @@ export interface SystemdScopeConfig {
     description?: string
 }
 
-export interface SystemdScopeProbeResult {
+interface SystemdScopeProbeResult {
     available: boolean
     reason?: string
 }
 
-export interface ChildExitOomDiagnosis {
+interface ChildExitOomDiagnosis {
     reason?: SessionChildExitReason
     detail?: string
 }
 
-export interface SystemdCommandRunnerResult {
+interface SystemdCommandRunnerResult {
     exitCode: number | null
     stdout: string
     stderr: string
@@ -102,7 +102,7 @@ function resolveTrueBinary(): string {
     return 'true'
 }
 
-export function isSystemdScopeDisabledByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+function isSystemdScopeDisabledByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
     const raw = env.DUGONG_RUNNER_SYSTEMD_SCOPE?.trim().toLowerCase()
     return raw === '0' || raw === 'false' || raw === 'off' || raw === 'no'
 }
@@ -111,7 +111,7 @@ export function isSystemdScopeDisabledByEnv(env: NodeJS.ProcessEnv = process.env
  * Validate systemd `MemoryHigh` / `MemoryMax` values (e.g. `8G`, `4096M`, `80%`, `infinity`).
  * Rejects zero or malformed strings so invalid env vars never break session spawning.
  */
-export function parseSystemdMemoryLimit(raw: string | undefined): string | undefined {
+function parseSystemdMemoryLimit(raw: string | undefined): string | undefined {
     const trimmed = raw?.trim()
     if (!trimmed) return undefined
     if (!SYSTEMD_MEMORY_LIMIT_PATTERN.test(trimmed)) return undefined
@@ -145,7 +145,7 @@ export function resolveSessionMemoryLimitsFromEnv(
 /**
  * Build a collision-free transient systemd scope unit name for one session spawn.
  */
-export function buildSystemdScopeName(sessionHint?: string, nonce?: string): string {
+function buildSystemdScopeName(sessionHint?: string, nonce?: string): string {
     const safeHint = (sessionHint ?? '')
         .trim()
         .toLowerCase()
@@ -161,7 +161,7 @@ export function buildSystemdScopeName(sessionHint?: string, nonce?: string): str
     return `${SESSION_SCOPE_PREFIX}${safeHint}-${safeNonce}.scope`
 }
 
-export function isDugongSessionScopeUnit(unitName: string | null | undefined): unitName is string {
+function isDugongSessionScopeUnit(unitName: string | null | undefined): unitName is string {
     return typeof unitName === 'string' && SESSION_SCOPE_UNIT_PATTERN.test(unitName)
 }
 
@@ -385,7 +385,7 @@ export async function stopSystemdScope(
     return false
 }
 
-export function parseCgroupMemoryEventsOom(content: string): { oomKill: number; oomGroupKill: number } {
+function parseCgroupMemoryEventsOom(content: string): { oomKill: number; oomGroupKill: number } {
     let oomKill = 0
     let oomGroupKill = 0
     for (const line of content.split('\n')) {
@@ -403,7 +403,7 @@ export function parseCgroupMemoryEventsOom(content: string): { oomKill: number; 
     return { oomKill, oomGroupKill }
 }
 
-export function parseSystemdShowOomResult(output: string): {
+function parseSystemdShowOomResult(output: string): {
     isOom: boolean
     result?: string
     memoryPeakBytes?: number
@@ -431,7 +431,7 @@ export function parseSystemdShowOomResult(output: string): {
     }
 }
 
-export function parseJournalOomEvidence(output: string): {
+function parseJournalOomEvidence(output: string): {
     isOom: boolean
     oomdKilledProcesses?: number
     memoryPeakText?: string

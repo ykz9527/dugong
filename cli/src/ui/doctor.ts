@@ -74,6 +74,27 @@ function getLogFiles(logDir: string): { file: string, path: string, modified: Da
     }
 }
 
+async function renderLinuxOomHealthSection(runnerPid: number | undefined): Promise<void> {
+    const linuxOomChecks = await checkRunnerLinuxOomHealth({ runnerPid });
+    if (linuxOomChecks.length === 0) {
+        return;
+    }
+    console.log(chalk.bold('\n🛡️  Linux OOM & Cgroup Isolation'));
+    for (const item of linuxOomChecks) {
+        const icon = item.severity === 'ok'
+            ? chalk.green('✓')
+            : item.severity === 'warn'
+                ? chalk.yellow('⚠️')
+                : chalk.blue('ℹ️');
+        console.log(`  ${icon} ${chalk.bold(item.title)}: ${item.detail}`);
+        if (item.remediation) {
+            for (const line of item.remediation.split('\n')) {
+                console.log(chalk.gray(`      ${line}`));
+            }
+        }
+    }
+}
+
 /**
  * Run doctor command specifically for runner diagnostics
  */
@@ -185,25 +206,7 @@ export async function runDoctorCommand(filter?: 'all' | 'runner'): Promise<void>
         }
 
         // Linux OOM & per-session cgroup isolation diagnostics
-        const linuxOomChecks = await checkRunnerLinuxOomHealth({
-            runnerPid: isRunning && state ? state.pid : undefined
-        });
-        if (linuxOomChecks.length > 0) {
-            console.log(chalk.bold('\n🛡️  Linux OOM & Cgroup Isolation'));
-            for (const item of linuxOomChecks) {
-                const icon = item.severity === 'ok'
-                    ? chalk.green('✓')
-                    : item.severity === 'warn'
-                        ? chalk.yellow('⚠️')
-                        : chalk.blue('ℹ️');
-                console.log(`  ${icon} ${chalk.bold(item.title)}: ${item.detail}`);
-                if (item.remediation) {
-                    for (const line of item.remediation.split('\n')) {
-                        console.log(chalk.gray(`      ${line}`));
-                    }
-                }
-            }
-        }
+        await renderLinuxOomHealthSection(isRunning && state ? state.pid : undefined);
 
         // All dugong processes
         const allProcesses = await findAllHappyProcesses();

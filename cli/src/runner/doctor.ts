@@ -126,9 +126,9 @@ export async function killRunawayHappyProcesses(): Promise<{ killed: number, err
   return { killed, errors };
 }
 
-export type RunnerHealthCheckSeverity = 'ok' | 'warn' | 'info';
+type RunnerHealthCheckSeverity = 'ok' | 'warn' | 'info';
 
-export interface RunnerHealthCheckItem {
+interface RunnerHealthCheckItem {
   id: 'systemd-session-scope' | 'systemd-oomd' | 'swap-headroom' | 'runner-oom-protection';
   severity: RunnerHealthCheckSeverity;
   title: string;
@@ -181,7 +181,7 @@ function defaultReadFileOrNull(path: string): string | null {
   }
 }
 
-export function parseProcMeminfoBytes(meminfo: string): {
+function parseProcMeminfoBytes(meminfo: string): {
   memTotalBytes?: number;
   swapTotalBytes?: number;
   swapFreeBytes?: number;
@@ -201,7 +201,7 @@ export function parseProcMeminfoBytes(meminfo: string): {
   };
 }
 
-export function evaluateLinuxSwapHealth(input: {
+function evaluateLinuxSwapHealth(input: {
   memTotalBytes?: number;
   swapTotalBytes?: number;
   swapFreeBytes?: number;
@@ -262,7 +262,7 @@ export function evaluateLinuxSwapHealth(input: {
   };
 }
 
-export function parseRunnerServiceOomProperties(output: string): {
+function parseRunnerServiceOomProperties(output: string): {
   managedOomPreference?: string;
   killMode?: string;
   memoryAccounting?: string;
@@ -282,7 +282,7 @@ export function parseRunnerServiceOomProperties(output: string): {
   return { managedOomPreference, killMode, memoryAccounting };
 }
 
-export function evaluateRunnerServiceOomProtection(input: {
+function evaluateRunnerServiceOomProtection(input: {
   serviceUnit: string | null;
   managedOomPreference?: string;
   killMode?: string;
