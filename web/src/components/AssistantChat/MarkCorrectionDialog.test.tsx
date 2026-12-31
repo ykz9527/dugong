@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
-import { MarkCorrectionDialog } from './MarkCorrectionDialog'
+import { MarkCorrectionDialog, type MarkCorrectionRequest } from './MarkCorrectionDialog'
 
 afterEach(() => {
     cleanup()
@@ -14,8 +15,10 @@ function renderDialog(options: {
     suggestImpl?: ApiClient['suggestCorrection']
     applyImpl?: ApiClient['applyCorrection']
     deleteMemoryImpl?: ApiClient['deleteAssistantMemory']
+    getMachinesImpl?: ApiClient['getMachines']
+    request?: MarkCorrectionRequest
     fueStatus?: 'unseen' | 'engaging' | 'acknowledged'
-    onApplied?: (req: { text: string; messageSeq?: number | null; messageId?: string }) => void
+    onApplied?: (req: MarkCorrectionRequest) => void
 } = {}) {
     const suggestCorrection = options.suggestImpl ?? vi.fn(async () => ({
         workdir: '/home/kzz/dugong',
@@ -89,7 +92,8 @@ function renderDialog(options: {
     const api = {
         suggestCorrection,
         applyCorrection,
-        deleteAssistantMemory
+        deleteAssistantMemory,
+        ...(options.getMachinesImpl ? { getMachines: options.getMachinesImpl } : {})
     } as unknown as ApiClient
 
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -100,7 +104,7 @@ function renderDialog(options: {
                     api={api}
                     workspaceUserId="u-kzz"
                     sessionId="s-1"
-                    request={{ text: 'Do not write rgba in components; use DESIGN.md tokens.', messageId: 'm-9' }}
+                    request={options.request ?? { text: 'Do not write rgba in components; use DESIGN.md tokens.', messageId: 'm-9' }}
                     fueStatus={options.fueStatus ?? 'engaging'}
                     onDismissFue={onDismissFue}
                     onApplied={onApplied}
@@ -226,7 +230,94 @@ describe('MarkCorrectionDialog', () => {
         await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
             target: 'skill',
             skillRepoId: 'repo-deck',
-            skillName: 'slide-review'
+            skillName: 'slide-review',
+            start: true
+        })))
+    })
+
+    it('defaults lint/rule/skill to start: true when a machine is online and offers Save to backlog (start: false)', async () => {
+        const getMachinesImpl = vi.fn(async () => ({
+            machines: [{ id: 'box-1', active: true, metadata: { host: 'demo-box' } }],
+            offline: []
+        })) as unknown as ApiClient['getMachines']
+
+        const { applyCorrection } = renderDialog({
+            getMachinesImpl,
+            fueStatus: 'acknowledged',
+            applyImpl: vi.fn(async (payload) => ({
+                target: payload.target as 'lint',
+                started: payload.start !== false,
+                task: {
+                    id: 't-backlog',
+                    namespace: 'default',
+                    title: payload.title,
+                    prompt: payload.content,
+                    column: payload.start === false ? 'backlog' as const : 'running' as const,
+                    machineId: 'box-1',
+                    workdir: '/workspace/demo-app',
+                    isolation: 'worktree' as const,
+                    worktreeName: null,
+                    baseRef: null,
+                    branch: null,
+                    worktreePath: null,
+                    spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+                    currentSessionId: null,
+                    lastRunId: null,
+                    lastRunStatus: null,
+                    lastError: null,
+                    pullRequest: null,
+                    archivedAt: null,
+                    createdAt: 1,
+                    updatedAt: 1,
+                    seq: 1
+                }
+            })) as unknown as ApiClient['applyCorrection']
+        })
+
+        await waitFor(() => expect(screen.getByTestId('correction-submit-backlog')).toBeTruthy())
+        fireEvent.click(screen.getByTestId('correction-submit-backlog'))
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            target: 'lint',
+            start: false
+        })))
+        await waitFor(() => expect(screen.getByText(/Recorded "Ban rgba literals in components"/)).toBeTruthy())
+    })
+
+    it('degrades to Save to backlog (start: false) when no machines are online, and upgrades memory suggestions to rule when preferRuleUpgrade is set', async () => {
+        const getMachinesImpl = vi.fn(async () => ({
+            machines: [{ id: 'box-1', active: false, metadata: { host: 'demo-box' } }],
+            offline: []
+        })) as unknown as ApiClient['getMachines']
+        const suggestImpl = vi.fn(async () => ({
+            workdir: '/workspace/demo-app',
+            suggestion: {
+                target: 'memory' as const,
+                reason: 'Long-term repo habit.',
+                title: 'Always run typecheck',
+                description: 'Run bun typecheck before pushing.',
+                content: 'Always run bun typecheck before opening a PR.',
+                source: 'model' as const,
+                model: 'fast-model'
+            }
+        })) as unknown as ApiClient['suggestCorrection']
+
+        const { applyCorrection } = renderDialog({
+            getMachinesImpl,
+            suggestImpl,
+            fueStatus: 'acknowledged',
+            request: {
+                text: 'Always run bun typecheck before opening a PR.',
+                messageId: 'm-upgrade',
+                preferRuleUpgrade: true
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('correction-offline-hint')).toBeTruthy())
+        expect(screen.queryByTestId('correction-submit-backlog')).toBeNull()
+        fireEvent.click(screen.getByRole('button', { name: 'Save to backlog' }))
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            target: 'rule',
+            start: false
         })))
     })
 })

@@ -190,4 +190,13 @@ export class TaskCorrectionStore {
         `).all(namespace) as Array<{ created_task_id: string }>
         return new Set(rows.map((row) => row.created_task_id))
     }
+
+    /** Remove ledger rows linked to a deleted memory (e.g. when undoing an auto-saved correction). */
+    deleteByCreatedMemoryId(memoryId: string, namespace: string): boolean {
+        const result = this.db.prepare(`
+            DELETE FROM task_corrections
+            WHERE namespace = ? AND created_memory_id = ?
+        `).run(namespace, memoryId)
+        return result.changes > 0
+    }
 }

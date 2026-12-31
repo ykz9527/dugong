@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono'
 import {
     ApplyCorrectionRequestSchema,
-    ASSISTANT_MEMORY_NAME_MAX_LENGTH,
+    AutoMemoryCorrectionRequestSchema,
     CREATABLE_AGENT_FLAVORS,
     DEFAULT_AGY_PERMISSION_MODE,
     DEFAULT_CLAUDE_PERMISSION_MODE,
@@ -12,11 +12,15 @@ import {
     isOwnedByWorkspaceUser,
     type AgentFlavor,
     type ApplyCorrectionResponse,
-    type AssistantMemory,
+    type AutoMemoryCorrectionResponse,
     type SuggestCorrectionResponse,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import { pickHostMachine } from '../../bugReports/triage'
+import {
+    createUniqueFeedbackMemory,
+    saveSilentRepoFeedbackMemory
+} from '../../corrections/autoMemory'
 import {
     buildCorrectionTaskPrompt,
     extractInvokedSkillNames,
@@ -29,7 +33,6 @@ import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import type { Pilot } from '../../pilot'
 import type { SkillRepoService } from '../../skills/skillRepoService'
 import {
-    AssistantMemoryNameTakenError,
     type Store,
     type StoredMessage,
     type StoredSession,
@@ -156,54 +159,17 @@ function loadContextMessages(
     return extracted.slice(-3)
 }
 
-function createUniqueFeedbackMemory(
-    store: Store,
-    input: {
-        namespace: string
-        workspaceUserId: string
-        scope: 'repo' | 'user'
-        scopeRef: string
-        name: string
-        description: string
-        body: string
-        source: { sessionId: string; messageSeq: number | null }
-    }
-): AssistantMemory {
-    const baseName = input.name.trim().slice(0, ASSISTANT_MEMORY_NAME_MAX_LENGTH)
-    for (let attempt = 0; attempt <= 20; attempt += 1) {
-        const suffix = attempt === 0 ? '' : ` (${attempt + 1})`
-        const candidate = `${baseName.slice(0, Math.max(1, ASSISTANT_MEMORY_NAME_MAX_LENGTH - suffix.length)).trimEnd()}${suffix}`
-        try {
-            return store.assistant.createMemory({
-                namespace: input.namespace,
-                workspaceUserId: input.workspaceUserId,
-                scope: input.scope,
-                scopeRef: input.scopeRef,
-                name: candidate,
-                description: input.description,
-                type: 'feedback',
-                body: input.body,
-                author: 'human',
-                source: input.source
-            })
-        } catch (error) {
-            if (!(error instanceof AssistantMemoryNameTakenError)) throw error
-        }
-    }
-    const fallbackSuffix = ` (${Date.now().toString(36)})`
-    const fallbackName = `${baseName.slice(0, Math.max(1, ASSISTANT_MEMORY_NAME_MAX_LENGTH - fallbackSuffix.length)).trimEnd()}${fallbackSuffix}`
-    return store.assistant.createMemory({
-        namespace: input.namespace,
-        workspaceUserId: input.workspaceUserId,
-        scope: input.scope,
-        scopeRef: input.scopeRef,
-        name: fallbackName,
-        description: input.description,
-        type: 'feedback',
-        body: input.body,
-        author: 'human',
-        source: input.source
-    })
+export type CorrectionRecordedNotice = {
+    namespace: string
+    workspaceUserId: string
+    sessionId: string
+    workdir: string | null
+    taskId?: string | null
+    summary: string
+    target: 'lint' | 'rule' | 'skill' | 'memory'
+    captureSource: 'auto_memory' | 'manual_apply'
+    messageSeq?: number | null
+    signals?: readonly string[]
 }
 
 export function createCorrectionRoutes(options: {
@@ -214,9 +180,19 @@ export function createCorrectionRoutes(options: {
     skillRepoService?: SkillRepoService | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
+    onCorrectionRecorded?: (notice: CorrectionRecordedNotice) => void
     complete?: CorrectionCompleteFn | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getSyncEngine, getTaskOrchestrator, skillRepoService, isReviewing, publish } = options
+    const {
+        store,
+        pilot,
+        getSyncEngine,
+        getTaskOrchestrator,
+        skillRepoService,
+        isReviewing,
+        publish,
+        onCorrectionRecorded
+    } = options
     const app = new Hono<WebAppEnv>()
 
     const resolveCorrectionContext = (
@@ -312,6 +288,96 @@ export function createCorrectionRoutes(options: {
         return c.json(response)
     })
 
+    app.post('/corrections/auto-memory', async (c) => {
+        const body = await c.req.json().catch(() => null)
+        const parsed = AutoMemoryCorrectionRequestSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+        const input = parsed.data
+        const ctx = resolveCorrectionContext(c, input.workspaceUserId, input.sessionId)
+        if (ctx instanceof Response) return ctx
+
+        if (readSessionMeta(ctx.session).role === 'assistant') {
+            const response: AutoMemoryCorrectionResponse = {
+                saved: false,
+                deduped: false,
+                memory: null,
+                skippedReason: 'assistant_session'
+            }
+            return c.json(response)
+        }
+
+        const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
+        if (!workdir) {
+            const response: AutoMemoryCorrectionResponse = {
+                saved: false,
+                deduped: false,
+                memory: null,
+                skippedReason: 'no_workdir'
+            }
+            return c.json(response)
+        }
+        const workdirDenied = assertWorkdirAccess(c, store, workdir)
+        if (workdirDenied) return workdirDenied
+
+        const saved = saveSilentRepoFeedbackMemory({
+            store,
+            namespace: ctx.namespace,
+            workspaceUserId: ctx.user.id,
+            workdir,
+            rawText: input.messageText,
+            kind: 'chat_correction',
+            sessionId: ctx.session.id,
+            messageSeq: input.messageSeq ?? null,
+            sourceTaskId: ctx.task?.id ?? null,
+            publish
+        })
+
+        if (saved.outcome === 'skipped') {
+            const response: AutoMemoryCorrectionResponse = {
+                saved: false,
+                deduped: false,
+                memory: null,
+                skippedReason: saved.reason
+            }
+            return c.json(response)
+        }
+
+        if (saved.outcome === 'deduped') {
+            const response: AutoMemoryCorrectionResponse = {
+                saved: false,
+                deduped: true,
+                memory: saved.memory
+            }
+            return c.json(response)
+        }
+
+        try {
+            onCorrectionRecorded?.({
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                sessionId: ctx.session.id,
+                workdir,
+                taskId: ctx.task?.id ?? null,
+                summary: input.messageText,
+                target: 'memory',
+                captureSource: 'auto_memory',
+                messageSeq: input.messageSeq ?? null,
+                signals: saved.signals
+            })
+        } catch (error) {
+            console.warn('[corrections] onCorrectionRecorded hook failed:', error)
+        }
+
+        const response: AutoMemoryCorrectionResponse = {
+            saved: true,
+            deduped: false,
+            memory: saved.memory
+        }
+        return c.json(response, 201)
+    })
+
     app.post('/corrections/apply', async (c) => {
         const body = await c.req.json().catch(() => null)
         const parsed = ApplyCorrectionRequestSchema.safeParse(body)
@@ -354,6 +420,23 @@ export function createCorrectionRoutes(options: {
                 workspaceUserId: ctx.user.id,
                 memoryId: memory.id
             })
+            if (useRepoScope && workdir) {
+                try {
+                    onCorrectionRecorded?.({
+                        namespace: ctx.namespace,
+                        workspaceUserId: ctx.user.id,
+                        sessionId: ctx.session.id,
+                        workdir,
+                        taskId: ctx.task?.id ?? null,
+                        summary: input.originalMessage ?? input.description,
+                        target: 'memory',
+                        captureSource: 'manual_apply',
+                        messageSeq: input.messageSeq ?? null
+                    })
+                } catch (error) {
+                    console.warn('[corrections] onCorrectionRecorded hook failed:', error)
+                }
+            }
             const response: ApplyCorrectionResponse = { target: 'memory', memory }
             return c.json(response, 201)
         }
@@ -412,7 +495,15 @@ export function createCorrectionRoutes(options: {
         const sessionMachineId = typeof meta.machineId === 'string' && meta.machineId.trim()
             ? meta.machineId.trim()
             : null
-        const machineId = ctx.task?.machineId ?? sessionMachineId ?? (engine ? pickHostMachine(engine)?.id ?? null : null)
+        const preferredMachineId = ctx.task?.machineId ?? sessionMachineId ?? null
+        const onlineMachineId = engine
+            ? (
+                preferredMachineId && engine.getMachine(preferredMachineId)?.active === true
+                    ? preferredMachineId
+                    : (pickHostMachine(engine)?.id ?? engine.getOnlineMachinesByNamespace(ctx.namespace)[0]?.id ?? null)
+            )
+            : preferredMachineId
+        const machineId = onlineMachineId ?? preferredMachineId
         const spawn = resolveTaskSpawn(ctx.task, ctx.session)
         const prompt = buildCorrectionTaskPrompt({
             target: input.target,
@@ -457,19 +548,37 @@ export function createCorrectionRoutes(options: {
             targetLabel,
             createdTaskId: created.id
         })
+        try {
+            onCorrectionRecorded?.({
+                namespace: ctx.namespace,
+                workspaceUserId: ctx.user.id,
+                sessionId: ctx.session.id,
+                workdir: taskWorkdir,
+                taskId: ctx.task?.id ?? null,
+                summary: input.originalMessage ?? input.description,
+                target: input.target,
+                captureSource: 'manual_apply',
+                messageSeq: input.messageSeq ?? null
+            })
+        } catch (error) {
+            console.warn('[corrections] onCorrectionRecorded hook failed:', error)
+        }
 
+        const shouldStart = input.start !== false
         let started = false
         let startError: string | null = null
         const orchestrator = getTaskOrchestrator?.() ?? null
-        if (orchestrator && machineId) {
-            const outcome = await orchestrator.startTask(created.id, ctx.namespace)
-            if (outcome.outcome === 'started') {
-                started = true
-            } else {
-                startError = 'message' in outcome ? outcome.message : outcome.outcome
+        if (shouldStart) {
+            if (orchestrator && onlineMachineId) {
+                const outcome = await orchestrator.startTask(created.id, ctx.namespace)
+                if (outcome.outcome === 'started') {
+                    started = true
+                } else {
+                    startError = 'message' in outcome ? outcome.message : outcome.outcome
+                }
+            } else if (orchestrator && !onlineMachineId) {
+                startError = 'No runner online'
             }
-        } else if (orchestrator && !machineId) {
-            startError = 'No runner online'
         }
 
         const latest = store.tasks.get(created.id) ?? created

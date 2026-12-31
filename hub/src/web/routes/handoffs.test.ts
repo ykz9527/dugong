@@ -3,16 +3,19 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import { CREATABLE_AGENT_FLAVORS, type TaskPullRequest } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, HUB_DOMAIN_EVENT, type AutoSavedMemorySummary, type TaskPullRequest } from '@hapi/protocol'
 import { createConfiguration } from '../../configuration'
 import { createPilot } from '../../pilot'
 import { Store } from '../../store'
+import { HubEventRouter } from '../../sync/hubEventRouter'
 import type { SyncEvent } from '../../sync/syncEngine'
 import { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeProbeResult } from '../../sync/taskWorktree'
+import { buildTaskMemoryIndex } from '../../tasks/taskMemories'
 import type { DeployService } from '../../deploy/service'
 import type { WebAppEnv } from '../middleware/auth'
+import { createAssistantRoutes } from './assistant'
 import { createCliHandoffRoutes } from './cliHandoff'
 import { createTasksRoutes } from './tasks'
 
@@ -1172,5 +1175,132 @@ describe('task handoffs end-to-end routes', () => {
         expect(mergeBody.task.archivedAt).not.toBeNull()
         expect(h.store.taskHandoffs.get(v1.id)?.decision).toBe('merged')
         expect(h.retiredTasks).toContain(pendingPrTask.id)
+    })
+
+    it('silently captures deduplicated repo feedback memory on substantive /handoff/reject, injects it into taskMemories, supports undo, and emits clustered domain events', async () => {
+        const store = new Store(':memory:')
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/demo-app'] })
+        const sharedA = store.workspaceUsers.create({ namespace: 'default', name: 'shared-a', paths: ['/workspace/shared-repo'] })
+        store.workspaceUsers.create({ namespace: 'default', name: 'shared-b', paths: ['/workspace/shared-repo'] })
+        const pilot = createPilot(store.workspaceUsers)
+        const now = 1_750_000_000_000
+        const router = new HubEventRouter({ store, getOwnerUserId: () => '1', now: () => now })
+        const published: SyncEvent[] = []
+        const sentMessages: Array<{ sessionId: string; text: string }> = []
+
+        const fakeEngine = {
+            getSession: (id: string) => ({ id, active: true, namespace: 'default' }),
+            sendMessage: async (sessionId: string, payload: { text: string }) => {
+                sentMessages.push({ sessionId, text: payload.text })
+            }
+        } as unknown as Parameters<typeof createTasksRoutes>[0]['getSyncEngine'] extends () => infer T ? NonNullable<T> : never
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createTasksRoutes({
+            store,
+            pilot,
+            getSyncEngine: () => fakeEngine,
+            getTaskOrchestrator: () => null,
+            getTaskReview: () => null,
+            getTaskWorktree: () => null,
+            publish: (event) => published.push(event),
+            onHandoffRejected: (notice) => router.onHandoffRejected(notice)
+        }))
+        app.route('/api', createAssistantRoutes({
+            store,
+            publish: (event) => published.push(event),
+            getAssistantService: () => null
+        }))
+
+        const makeReviewTask = (workdir: string, tag: string) => {
+            const session = store.sessions.getOrCreateSession(`tag-${tag}`, { path: workdir }, {}, 'default')
+            const task = store.tasks.create({
+                namespace: 'default',
+                title: `Task ${tag}`,
+                prompt: 'Implement feature',
+                workdir,
+                machineId: 'm-1',
+                spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
+            })
+            store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: session.id, column: 'review' })
+            const handoff = store.taskHandoffs.create({ taskId: task.id, changes: ['Initial'], checks: [], evidence: [] })
+            return { task: store.tasks.get(task.id)!, session, handoff }
+        }
+
+        // 1. Substantive rejection (>= 8 chars, single active owner) silently saves repo feedback memory.
+        const first = makeReviewTask('/workspace/demo-app', 'reject-1')
+        const res1 = await app.request(`/api/tasks/${first.task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '窄屏按钮溢出了，请补 390px 截图并修复换行' })
+        })
+        expect(res1.status).toBe(200)
+        const body1 = await res1.json() as { autoSavedMemory?: AutoSavedMemorySummary }
+        expect(body1.autoSavedMemory).toBeDefined()
+        expect(body1.autoSavedMemory?.scope).toBe('repo')
+        expect(body1.autoSavedMemory?.description).toContain('390px')
+        expect(published.some((e) => e.type === 'assistant-memory-updated' && e.memoryId === body1.autoSavedMemory?.id)).toBe(true)
+
+        // Immediately injected into subsequent tasks in the same repo via taskMemories.
+        const second = makeReviewTask('/workspace/demo-app', 'reject-2')
+        const injected = buildTaskMemoryIndex(store, pilot, second.task)
+        expect(injected).toContain('390px')
+
+        // 2. Duplicate rejection reason on another task deduplicates (no second memory row, no autoSavedMemory).
+        const resDup = await app.request(`/api/tasks/${second.task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '窄屏按钮溢出了，请补 390px 截图并修复换行！' })
+        })
+        expect(resDup.status).toBe(200)
+        const bodyDup = await resDup.json() as { autoSavedMemory?: AutoSavedMemorySummary }
+        expect(bodyDup.autoSavedMemory).toBeUndefined()
+        expect(store.assistant.listMemories('default', alice.id)).toHaveLength(1)
+
+        // Domain event router clusters both rejections under repo:/workspace/demo-app with recentRepoCount = 2.
+        const digest = router.getUserEventDigest('default', alice.id, { now })
+        expect(digest.countsByType[HUB_DOMAIN_EVENT.TASK_HANDOFF_REJECTED]).toBe(2)
+        expect(digest.correctionClusters).toHaveLength(1)
+        expect(digest.correctionClusters[0]?.repo).toBe('/workspace/demo-app')
+        expect(digest.correctionClusters[0]?.rejectionCount).toBe(2)
+        expect(digest.correctionClusters[0]?.distinctTaskCount).toBe(2)
+        const latestRejectEvent = digest.recentEvents.find((e) => e.eventType === HUB_DOMAIN_EVENT.TASK_HANDOFF_REJECTED)
+        expect(latestRejectEvent?.tags).toContain('repo:/workspace/demo-app')
+        expect((latestRejectEvent?.payload as { recentRepoCount?: number } | null)?.recentRepoCount).toBe(2)
+
+        // 3. Short rejection (< 8 chars) does NOT save repo memory.
+        const third = makeReviewTask('/workspace/demo-app', 'reject-short')
+        const resShort = await app.request(`/api/tasks/${third.task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '再改下' })
+        })
+        expect(resShort.status).toBe(200)
+        expect((await resShort.json() as { autoSavedMemory?: AutoSavedMemorySummary }).autoSavedMemory).toBeUndefined()
+        expect(store.assistant.listMemories('default', alice.id)).toHaveLength(1)
+
+        // 4. Ambiguous multi-owner repo (without caller authUser) does NOT attribute memory to either member.
+        const sharedTask = makeReviewTask('/workspace/shared-repo', 'reject-shared')
+        const resShared = await app.request(`/api/tasks/${sharedTask.task.id}/handoff/reject`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ reason: '请统一改用单色 pill 按钮样式' })
+        })
+        expect(resShared.status).toBe(200)
+        expect((await resShared.json() as { autoSavedMemory?: AutoSavedMemorySummary }).autoSavedMemory).toBeUndefined()
+        expect(store.assistant.listMemories('default', sharedA.id)).toHaveLength(0)
+
+        // 5. Undo via DELETE /api/assistant/memories/:id removes the auto-saved memory and ledger entry.
+        const undoRes = await app.request(`/api/assistant/memories/${body1.autoSavedMemory!.id}`, { method: 'DELETE' })
+        expect(undoRes.status).toBe(200)
+        expect(store.assistant.listMemories('default', alice.id)).toHaveLength(0)
+        expect(store.taskCorrections.listForUser('default', alice.id)).toHaveLength(0)
+
+        router.stop()
+        store.close()
     })
 })

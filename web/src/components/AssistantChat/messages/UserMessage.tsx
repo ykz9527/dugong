@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { MessagePrimitive, useAuiState, type TextMessagePart } from '@assistant-ui/react'
 import { assistantAnswerSummary, assistantProactiveSummary, assistantSystemNoticeKind, parseGoalLeadMessage } from '@hapi/protocol'
 import { useHappyChatContext } from '@/components/AssistantChat/context'
@@ -9,7 +10,11 @@ import { CliOutputBlock } from '@/components/CliOutputBlock'
 import { getConversationMessageAnchorId } from '@/chat/outline'
 import { BookmarkIcon } from '@/components/icons'
 import { MessageActions } from '@/components/AssistantChat/messages/MessageActions'
-import { canOfferManualCorrection, shouldShowCorrectionHint } from '@/components/AssistantChat/correctionDetection'
+import {
+    canOfferManualCorrection,
+    shouldAutoSaveCorrectionMemory,
+    shouldShowCorrectionHint
+} from '@/components/AssistantChat/correctionDetection'
 import { useTranslation } from '@/lib/use-translation'
 
 export function HappyUserMessage() {
@@ -57,6 +62,49 @@ export function HappyUserMessage() {
         if (custom?.kind !== 'cli-output') return ''
         return s.message.content.find((part): part is TextMessagePart => part.type === 'text')?.text ?? ''
     })
+    const systemNotice = ctx.metadata?.role === 'assistant' ? assistantSystemNoticeKind(text) : null
+    const autoSavedMemory = ctx.getAutoSavedMemory?.(messageId) ?? null
+    const isRegularUserTextMessage = role === 'user'
+        && goalMessage?.kind !== 'events'
+        && !systemNotice
+        && !isCliOutput
+        && !automation
+        && text.length > 0
+    const isHintDismissed = ctx.isCorrectionHintDismissed?.(messageId) === true
+    const onAutoSaveCorrectionMemory = ctx.onAutoSaveCorrectionMemory
+
+    useEffect(() => {
+        if (
+            !isRegularUserTextMessage
+            || !onAutoSaveCorrectionMemory
+            || autoSavedMemory !== null
+            || isHintDismissed
+        ) {
+            return
+        }
+        if (!shouldAutoSaveCorrectionMemory({
+            text,
+            messageIndex,
+            threadLength,
+            hasMoreMessages: ctx.hasMoreMessages,
+            status
+        })) {
+            return
+        }
+        onAutoSaveCorrectionMemory({ text, messageId })
+    }, [
+        isRegularUserTextMessage,
+        onAutoSaveCorrectionMemory,
+        autoSavedMemory,
+        isHintDismissed,
+        text,
+        messageId,
+        messageIndex,
+        threadLength,
+        ctx.hasMoreMessages,
+        status
+    ])
+
     if (role !== 'user') return null
     if (goalMessage?.kind === 'events') {
         return (
@@ -77,7 +125,6 @@ export function HappyUserMessage() {
     }
     // The hub's own prompts to a task assistant (curate memory, compact):
     // a notice, not something the person said.
-    const systemNotice = ctx.metadata?.role === 'assistant' ? assistantSystemNoticeKind(text) : null
     if (systemNotice) {
         const proactiveSummary = systemNotice === 'proactive' ? assistantProactiveSummary(text) : ''
         return (
@@ -163,10 +210,12 @@ export function HappyUserMessage() {
         )
     }
 
+    const showAutoMemoryFeedback = autoSavedMemory !== null
     const showCorrectionHint = Boolean(
-        hasText
+        !showAutoMemoryFeedback
+        && hasText
         && ctx.onMarkCorrection
-        && !ctx.isCorrectionHintDismissed?.(messageId)
+        && !isHintDismissed
         && shouldShowCorrectionHint({
             text,
             messageIndex,
@@ -176,7 +225,8 @@ export function HappyUserMessage() {
         })
     )
     const showManualCorrectionIcon = Boolean(
-        !showCorrectionHint
+        !showAutoMemoryFeedback
+        && !showCorrectionHint
         && hasText
         && ctx.onMarkCorrection
         && canOfferManualCorrection(text)
@@ -185,7 +235,7 @@ export function HappyUserMessage() {
     const messageActions = (
         <MessageActions
             align="end"
-            className={showCorrectionHint ? 'mt-0' : undefined}
+            className={showCorrectionHint || showAutoMemoryFeedback ? 'mt-0' : undefined}
             copyText={hasText ? text : undefined}
             messageElementId={elementId}
             showFork={showFork}
@@ -233,7 +283,50 @@ export function HappyUserMessage() {
                     </span>
                 ) : null}
             </div>
-            {showCorrectionHint ? (
+            {showAutoMemoryFeedback ? (
+                <div className="mt-1 flex flex-wrap items-center justify-end gap-2">
+                    {messageActions}
+                    <span
+                        data-hapi-share-action="true"
+                        data-testid={autoSavedMemory.undone ? 'auto-memory-undone' : 'auto-memory-feedback'}
+                        role="status"
+                        className="inline-flex items-center gap-1.5 text-xs text-[var(--app-hint)]"
+                    >
+                        {autoSavedMemory.undone ? (
+                            <span>{t('correction.done.undone')}</span>
+                        ) : (
+                            <>
+                                <span>{t('correction.autoMemory.saved')}</span>
+                                <span aria-hidden="true">·</span>
+                                {ctx.onUndoAutoSavedMemory ? (
+                                    <button
+                                        type="button"
+                                        data-testid="auto-memory-undo"
+                                        disabled={autoSavedMemory.undoing}
+                                        onClick={() => ctx.onUndoAutoSavedMemory!(messageId)}
+                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                    >
+                                        {t('correction.done.undo')}
+                                    </button>
+                                ) : null}
+                                {ctx.onUndoAutoSavedMemory && ctx.onPromoteAutoSavedMemory ? (
+                                    <span aria-hidden="true">/</span>
+                                ) : null}
+                                {ctx.onPromoteAutoSavedMemory ? (
+                                    <button
+                                        type="button"
+                                        data-testid="auto-memory-promote"
+                                        onClick={() => ctx.onPromoteAutoSavedMemory!({ text, messageId })}
+                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                                    >
+                                        {t('correction.autoMemory.promote')}
+                                    </button>
+                                ) : null}
+                            </>
+                        )}
+                    </span>
+                </div>
+            ) : showCorrectionHint ? (
                 <div className="mt-1 flex flex-wrap items-center justify-end gap-1.5">
                     {messageActions}
                     <span

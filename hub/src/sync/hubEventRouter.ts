@@ -770,18 +770,22 @@ export class HubEventRouter {
         reason: string
         handoffId?: string | null
         handoffVersion?: number | null
+        workspaceUserId?: string | null
     }): WorkGraphEvent | null {
         try {
             const { task } = input
+            const now = this.now()
             const reasonSummary = clampText(input.reason, 400)
             const normalizedRepo = assistantRepoKey(task.workdir) || task.workdir
             const dedupeKey = `handoff_rejected:${normalizedRepo}:${task.id}:${input.handoffId ?? shortDigest(reasonSummary)}`
+            const recentRepoCount = this.countRecentRepoCorrectionSignals(task.namespace, normalizedRepo, now)
+            const countSuffix = recentRepoCount >= 2 ? `（近期同仓第 ${recentRepoCount} 次）` : ''
             const res = this.emit({
                 namespace: task.namespace,
                 eventType: HUB_DOMAIN_EVENT.TASK_HANDOFF_REJECTED,
                 sourceKind: 'handoff',
                 sourceRef: input.handoffId ?? task.id,
-                summary: `任务「${task.title}」交付被打回：${clampText(reasonSummary, 160)}`,
+                summary: `任务「${task.title}」交付被打回${countSuffix}：${clampText(reasonSummary, 160)}`,
                 payload: {
                     taskId: task.id,
                     workdir: task.workdir,
@@ -789,17 +793,84 @@ export class HubEventRouter {
                     sessionId: task.currentSessionId,
                     handoffId: input.handoffId ?? null,
                     handoffVersion: input.handoffVersion ?? null,
-                    reason: reasonSummary
+                    reason: reasonSummary,
+                    recentRepoCount
                 },
                 workdir: task.workdir,
                 worktreePath: task.worktreePath,
+                workspaceUserId: input.workspaceUserId ?? undefined,
                 relatedSessionId: task.currentSessionId,
                 dedupeKey,
-                cooldownMs: 60_000
+                cooldownMs: 60_000,
+                ts: now
             })
             return res.inserted ? res.event : null
         } catch (error) {
             this.log(`onHandoffRejected failed for ${input.task.id}: ${error instanceof Error ? error.message : String(error)}`)
+            return null
+        }
+    }
+
+    /**
+     * Domain adapter: a repo correction or feedback memory was persisted
+     * (either silently via auto-memory or manually via `POST /api/corrections/apply`).
+     * Emits a normalized `task.correction_detected` event carrying `repo:<workdir>`
+     * and the recent same-repo signal count for cross-task clustering.
+     */
+    onCorrectionRecorded(input: {
+        namespace: string
+        workspaceUserId: string
+        sessionId: string
+        workdir: string | null
+        taskId?: string | null
+        summary: string
+        target: 'lint' | 'rule' | 'skill' | 'memory'
+        captureSource: 'auto_memory' | 'manual_apply'
+        messageSeq?: number | null
+        signals?: readonly string[]
+    }): WorkGraphEvent | null {
+        try {
+            const rawWorkdir = input.workdir?.trim() ?? ''
+            if (!rawWorkdir) return null
+            const now = this.now()
+            const normalizedRepo = assistantRepoKey(rawWorkdir) || rawWorkdir
+            const normalizedSummary = clampText(input.summary.replace(/\s+/g, ' '), 240)
+            if (!normalizedSummary) return null
+
+            const dedupeKey = `correction:${normalizedRepo}:${input.sessionId}:${shortDigest(normalizedSummary)}`
+            const recentRepoCount = this.countRecentRepoCorrectionSignals(input.namespace, normalizedRepo, now)
+            const countSuffix = recentRepoCount >= 2 ? `（近期同仓第 ${recentRepoCount} 次）` : ''
+            const summaryPrefix = input.captureSource === 'auto_memory'
+                ? `已静默沉淀仓库纠偏${countSuffix}：`
+                : `已记录仓库纠偏（${input.target}）${countSuffix}：`
+
+            const res = this.emit({
+                namespace: input.namespace,
+                eventType: HUB_DOMAIN_EVENT.TASK_CORRECTION_DETECTED,
+                sourceKind: 'correction',
+                sourceRef: input.sessionId,
+                summary: `${summaryPrefix}${clampText(normalizedSummary, 160)}`,
+                payload: {
+                    sessionId: input.sessionId,
+                    workdir: rawWorkdir,
+                    taskId: input.taskId ?? null,
+                    summary: normalizedSummary,
+                    messageSeq: input.messageSeq ?? null,
+                    signals: input.signals && input.signals.length > 0 ? [...input.signals] : [input.captureSource],
+                    recentRepoCount,
+                    target: input.target,
+                    captureSource: input.captureSource
+                },
+                workdir: rawWorkdir,
+                workspaceUserId: input.workspaceUserId,
+                relatedSessionId: input.sessionId,
+                dedupeKey,
+                cooldownMs: CORRECTION_COOLDOWN_MS,
+                ts: now
+            })
+            return res.inserted ? res.event : null
+        } catch (error) {
+            this.log(`onCorrectionRecorded failed for ${input.sessionId}: ${error instanceof Error ? error.message : String(error)}`)
             return null
         }
     }
@@ -831,12 +902,15 @@ export class HubEventRouter {
                 if (detection.matched) {
                     const normalizedRepo = assistantRepoKey(workdir) || workdir
                     const dedupeKey = `correction:${normalizedRepo}:${sessionId}:${shortDigest(detection.summary)}`
+                    const ts = event.message.createdAt || this.now()
+                    const recentRepoCount = this.countRecentRepoCorrectionSignals(namespace, normalizedRepo, ts)
+                    const countSuffix = recentRepoCount >= 2 ? `（近期同仓第 ${recentRepoCount} 次）` : ''
                     const res = this.emit({
                         namespace,
                         eventType: HUB_DOMAIN_EVENT.TASK_CORRECTION_DETECTED,
                         sourceKind: 'session',
                         sourceRef: sessionId,
-                        summary: `会话检测到纠偏/长期约定信号：${clampText(detection.summary, 160)}`,
+                        summary: `会话检测到纠偏/长期约定信号${countSuffix}：${clampText(detection.summary, 160)}`,
                         payload: {
                             sessionId,
                             workdir,
@@ -844,7 +918,9 @@ export class HubEventRouter {
                             summary: detection.summary,
                             messageId: event.message.id,
                             messageSeq: event.message.seq,
-                            signals: detection.signals
+                            signals: detection.signals,
+                            recentRepoCount,
+                            captureSource: 'chat_signal'
                         },
                         workdir,
                         worktreePath: task?.worktreePath ?? null,
@@ -1302,6 +1378,25 @@ export class HubEventRouter {
     }
 
     // ---- Internal helpers -------------------------------------------------
+
+    private countRecentRepoCorrectionSignals(namespace: string, normalizedRepo: string, now: number): number {
+        const sinceTs = Math.max(0, now - this.defaultTtlMs)
+        const existing = this.deps.store.workGraph.listByTagSince(
+            namespace,
+            `${REPO_TAG_PREFIX}${normalizedRepo}`,
+            sinceTs,
+            {
+                eventTypes: [
+                    HUB_DOMAIN_EVENT.TASK_CORRECTION_DETECTED,
+                    HUB_DOMAIN_EVENT.TASK_HANDOFF_REJECTED
+                ],
+                excludeExpired: true,
+                now,
+                limit: 100
+            }
+        )
+        return existing.length + 1
+    }
 
     private detectTaskQuotaOrAuthFailure(
         task: StoredTask,
