@@ -704,12 +704,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (!dryRunMode) taskTriggers.start()
 
 
-    // dugong 2.0 F11: periodic repository hygiene gardener.
+    // dugong 2.0 F11: periodic repository hygiene gardener (opt-out auto-watch enabled by default).
     gardenerService = new GardenerService({
         store,
         pilot,
         dataDir: config.dataDir,
         dryRunMode,
+        getSyncEngine: () => syncEngine,
         pickDefaultMachineId: (namespace) => {
             const engine = syncEngine
             if (!engine) return null

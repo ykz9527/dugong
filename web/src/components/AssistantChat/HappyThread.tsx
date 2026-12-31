@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ThreadPrimitive, unstable_useThreadMessageIds, useAuiState } from '@assistant-ui/react'
 import type { ComponentProps, CSSProperties } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiClient } from '@/api/client'
 import type { HappyRuntimeExtras } from '@/lib/assistant-runtime'
 import type { Session, SessionMetadataSummary } from '@/types/api'
@@ -10,6 +10,7 @@ import { getConversationMessageAnchorId } from '@/chat/outline'
 import { formatMessageTimestampTitle, formatOutlineTimestamp } from '@/chat/presentation'
 import {
     HappyChatProvider,
+    type AutoSavedChatMemoryState,
     type HappyChatContextValue,
     type OlderHistoryLoadResult
 } from '@/components/AssistantChat/context'
@@ -24,9 +25,12 @@ import { CloseIcon } from '@/components/icons'
 import { ShareTurnDialog } from '@/components/AssistantChat/ShareTurnDialog'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import {
+    MAX_AUTO_MEMORY_PER_SESSION,
     correctionHintKey,
     loadDismissedCorrectionHints,
-    saveDismissedCorrectionHint
+    loadHandledAutoMemories,
+    saveDismissedCorrectionHint,
+    saveHandledAutoMemory
 } from '@/components/AssistantChat/correctionDetection'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useFue } from '@/lib/use-fue'
@@ -1901,16 +1905,31 @@ export function HappyThread(props: {
         })
     }, [props.session])
 
+    const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(
         typeof props.api?.getWorkspaceUsers === 'function' ? props.api : null
     )
     const correctionFue = useFue('mark-correction')
     const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
     const [dismissedCorrectionHints, setDismissedCorrectionHints] = useState<Set<string>>(() => loadDismissedCorrectionHints())
+    const [autoSavedMemories, setAutoSavedMemories] = useState<Record<string, AutoSavedChatMemoryState>>({})
+    const autoSaveAttemptedRef = useRef<Set<string>>(new Set())
+    const autoSaveSessionCountRef = useRef(0)
+
+    useEffect(() => {
+        setAutoSavedMemories({})
+        autoSaveSessionCountRef.current = 0
+    }, [props.sessionId])
+
     const canMarkCorrection = Boolean(activeUser?.id) && props.metadata?.role !== 'assistant'
-    const handleMarkCorrection = useCallback((payload: { text: string; messageId?: string }) => {
+    const canAutoSaveCorrection = canMarkCorrection && typeof props.api?.autoSaveCorrectionMemory === 'function'
+    const handleMarkCorrection = useCallback((payload: { text: string; messageId?: string; preferRuleUpgrade?: boolean }) => {
         correctionFue.engage()
-        setCorrectionRequest({ text: payload.text, messageId: payload.messageId })
+        setCorrectionRequest({
+            text: payload.text,
+            messageId: payload.messageId,
+            ...(payload.preferRuleUpgrade ? { preferRuleUpgrade: true } : {})
+        })
     }, [correctionFue.engage])
     const handleDismissCorrectionHint = useCallback((messageId: string) => {
         setDismissedCorrectionHints(saveDismissedCorrectionHint(correctionHintKey(props.sessionId, messageId)))
@@ -1918,6 +1937,78 @@ export function HappyThread(props: {
     const isCorrectionHintDismissed = useCallback((messageId: string) => (
         dismissedCorrectionHints.has(correctionHintKey(props.sessionId, messageId))
     ), [dismissedCorrectionHints, props.sessionId])
+
+    const handleAutoSaveCorrectionMemory = useCallback((payload: { text: string; messageId: string }) => {
+        if (!canAutoSaveCorrection || !activeUser?.id) return
+        const key = correctionHintKey(props.sessionId, payload.messageId)
+        if (autoSaveAttemptedRef.current.has(key)) return
+        if (dismissedCorrectionHints.has(key) || loadHandledAutoMemories().has(key)) {
+            autoSaveAttemptedRef.current.add(key)
+            return
+        }
+        if (autoSaveSessionCountRef.current >= MAX_AUTO_MEMORY_PER_SESSION) {
+            autoSaveAttemptedRef.current.add(key)
+            return
+        }
+
+        autoSaveAttemptedRef.current.add(key)
+        void props.api.autoSaveCorrectionMemory({
+            workspaceUserId: activeUser.id,
+            sessionId: props.sessionId,
+            messageText: payload.text,
+            messageId: payload.messageId
+        }).then((res) => {
+            if (res.saved && res.memory) {
+                autoSaveSessionCountRef.current += 1
+                saveHandledAutoMemory(key)
+                setAutoSavedMemories((prev) => ({
+                    ...prev,
+                    [payload.messageId]: { memory: res.memory! }
+                }))
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(activeUser.id) })
+            } else if (res.deduped || res.skippedReason === 'session_cap') {
+                saveHandledAutoMemory(key)
+            }
+        }).catch(() => {
+            // Silent best-effort: keep manual correction controls available without bothering the user.
+        })
+    }, [canAutoSaveCorrection, activeUser?.id, props.sessionId, props.api, dismissedCorrectionHints, queryClient])
+
+    const getAutoSavedMemory = useCallback((messageId: string) => (
+        autoSavedMemories[messageId] ?? null
+    ), [autoSavedMemories])
+
+    const handleUndoAutoSavedMemory = useCallback((messageId: string) => {
+        const entry = autoSavedMemories[messageId]
+        if (!entry || entry.undoing || entry.undone) return
+        setAutoSavedMemories((prev) => ({
+            ...prev,
+            [messageId]: { ...entry, undoing: true }
+        }))
+        void props.api.deleteAssistantMemory(entry.memory.id).then(() => {
+            setAutoSavedMemories((prev) => ({
+                ...prev,
+                [messageId]: { ...entry, undoing: false, undone: true }
+            }))
+            handleDismissCorrectionHint(messageId)
+            if (activeUser?.id) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(activeUser.id) })
+            }
+        }).catch(() => {
+            setAutoSavedMemories((prev) => ({
+                ...prev,
+                [messageId]: { ...entry, undoing: false }
+            }))
+        })
+    }, [autoSavedMemories, props.api, handleDismissCorrectionHint, activeUser?.id, queryClient])
+
+    const handlePromoteAutoSavedMemory = useCallback((payload: { text: string; messageId: string }) => {
+        handleMarkCorrection({
+            text: payload.text,
+            messageId: payload.messageId,
+            preferRuleUpgrade: true
+        })
+    }, [handleMarkCorrection])
 
     const chatContextValue = useMemo<HappyChatContextValue>(() => ({
                 api: props.api,
@@ -1945,7 +2036,13 @@ export function HappyThread(props: {
                     onMarkCorrection: handleMarkCorrection,
                     correctionFueStatus: correctionFue.status,
                     isCorrectionHintDismissed,
-                    onDismissCorrectionHint: handleDismissCorrectionHint
+                    onDismissCorrectionHint: handleDismissCorrectionHint,
+                    ...(canAutoSaveCorrection ? {
+                        onAutoSaveCorrectionMemory: handleAutoSaveCorrectionMemory,
+                        getAutoSavedMemory,
+                        onUndoAutoSavedMemory: handleUndoAutoSavedMemory,
+                        onPromoteAutoSavedMemory: handlePromoteAutoSavedMemory
+                    } : {})
                 } : {})
     }), [
         props.api,
@@ -1970,10 +2067,15 @@ export function HappyThread(props: {
         loadOlderFromConsumer,
         props.onRunInTerminal,
         canMarkCorrection,
+        canAutoSaveCorrection,
         handleMarkCorrection,
         correctionFue.status,
         isCorrectionHintDismissed,
         handleDismissCorrectionHint,
+        handleAutoSaveCorrectionMemory,
+        getAutoSavedMemory,
+        handleUndoAutoSavedMemory,
+        handlePromoteAutoSavedMemory,
     ])
 
     return (

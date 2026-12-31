@@ -4,13 +4,23 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Hono } from 'hono'
-import type { ApplyCorrectionResponse, SuggestCorrectionResponse, TaskListResponse } from '@hapi/protocol'
+import {
+    CREATABLE_AGENT_FLAVORS,
+    HUB_DOMAIN_EVENT,
+    type ApplyCorrectionResponse,
+    type AutoMemoryCorrectionResponse,
+    type SuggestCorrectionResponse,
+    type TaskListResponse
+} from '@hapi/protocol'
 import { createPilot } from '../../pilot'
 import { SkillRepoService } from '../../skills/skillRepoService'
 import { Store } from '../../store'
-import type { SyncEvent } from '../../sync/syncEngine'
+import { HubEventRouter } from '../../sync/hubEventRouter'
+import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
+import { buildTaskMemoryIndex } from '../../tasks/taskMemories'
 import type { WebAppEnv } from '../middleware/auth'
+import { createAssistantRoutes } from './assistant'
 import { createCorrectionRoutes } from './corrections'
 import { createTasksRoutes } from './tasks'
 
@@ -450,6 +460,315 @@ describe('correction routes', () => {
             })
         })
         expect(forbiddenRes.status).toBe(404)
+        store.close()
+    })
+
+    it('silently saves deduplicated high-confidence chat corrections with anti-spam cap, undo cleanup, authz checks, and event clustering', async () => {
+        const store = new Store(':memory:')
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/demo-app'] })
+        const bob = store.workspaceUsers.create({ namespace: 'default', name: 'bob', paths: ['/home/user/other-app'] })
+        const pilot = createPilot(store.workspaceUsers)
+        const published: SyncEvent[] = []
+        const now = 1_750_000_000_000
+        const router = new HubEventRouter({ store, getOwnerUserId: () => '1', now: () => now })
+
+        const aliceSession = store.sessions.getOrCreateSession(
+            'tag-auto-alice',
+            { path: '/workspace/demo-app', machineId: 'box-1', flavor: CREATABLE_AGENT_FLAVORS[0] },
+            {},
+            'default'
+        )
+        const aliceTask = store.tasks.create({
+            namespace: 'default',
+            title: 'Style header',
+            prompt: 'Style header',
+            workdir: '/workspace/demo-app',
+            machineId: 'box-1',
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
+        })
+        store.tasks.startRun({
+            taskId: aliceTask.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: aliceSession.id,
+            column: 'running'
+        })
+
+        const bobSession = store.sessions.getOrCreateSession(
+            'tag-auto-bob',
+            { path: '/home/user/other-app', machineId: 'box-1', flavor: CREATABLE_AGENT_FLAVORS[0] },
+            {},
+            'default'
+        )
+
+        const memberApp = new Hono<WebAppEnv>()
+        memberApp.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            c.set('authUser', {
+                id: alice.id,
+                username: 'alice',
+                name: 'alice',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: alice.id,
+                mustChangePassword: false
+            })
+            await next()
+        })
+        memberApp.route('/api', createCorrectionRoutes({
+            store,
+            pilot,
+            getSyncEngine: () => null,
+            publish: (event) => published.push(event),
+            onCorrectionRecorded: (notice) => router.onCorrectionRecorded(notice),
+            complete: null
+        }))
+        memberApp.route('/api', createAssistantRoutes({
+            store,
+            publish: (event) => published.push(event),
+            getAssistantService: () => null
+        }))
+
+        // 1. Plain question / casual reply does NOT trigger silent save.
+        const questionRes = await memberApp.request('/api/corrections/auto-memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: alice.id,
+                sessionId: aliceSession.id,
+                messageText: '以后一律用 bun 跑单测吗？'
+            })
+        })
+        expect(questionRes.status).toBe(200)
+        expect(await questionRes.json()).toEqual({
+            saved: false,
+            deduped: false,
+            memory: null,
+            skippedReason: 'low_confidence'
+        })
+
+        // 2. High-confidence directive silently persists repo feedback memory + immediately injects into taskMemories.
+        const firstRes = await memberApp.request('/api/corrections/auto-memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: alice.id,
+                sessionId: aliceSession.id,
+                messageText: '以后一律使用 DESIGN.md 里的单色变量，不要写死 hex 颜色',
+                messageSeq: 4
+            })
+        })
+        expect(firstRes.status).toBe(201)
+        const firstBody = await firstRes.json() as AutoMemoryCorrectionResponse
+        expect(firstBody.saved).toBe(true)
+        expect(firstBody.deduped).toBe(false)
+        expect(firstBody.memory?.scope).toBe('repo')
+        expect(firstBody.memory?.scopeRef).toBe('/workspace/demo-app')
+        expect(firstBody.memory?.type).toBe('feedback')
+        expect(published.some((e) => e.type === 'assistant-memory-updated' && e.memoryId === firstBody.memory?.id)).toBe(true)
+
+        const memoryIndex = buildTaskMemoryIndex(store, pilot, aliceTask)
+        expect(memoryIndex).toContain('以后一律使用 DESIGN.md 里的单色变量')
+
+        // 3. Re-submitting same directive (even with punctuation differences) deduplicates idempotently.
+        const dupRes = await memberApp.request('/api/corrections/auto-memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: alice.id,
+                sessionId: aliceSession.id,
+                messageText: '以后一律使用DESIGN.md里的单色变量不要写死hex颜色！'
+            })
+        })
+        expect(dupRes.status).toBe(200)
+        const dupBody = await dupRes.json() as AutoMemoryCorrectionResponse
+        expect(dupBody.saved).toBe(false)
+        expect(dupBody.deduped).toBe(true)
+        expect(dupBody.memory?.id).toBe(firstBody.memory?.id)
+        expect(store.assistant.listMemories('default', alice.id)).toHaveLength(1)
+
+        // 4. Cross-user session access is strictly rejected with 403.
+        const crossSession = await memberApp.request('/api/corrections/auto-memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: alice.id,
+                sessionId: bobSession.id,
+                messageText: 'Always use strict TypeScript types.'
+            })
+        })
+        expect(crossSession.status).toBe(403)
+
+        // 5. Undo removes both assistant_memories and task_corrections ledger row.
+        const undoRes = await memberApp.request(`/api/assistant/memories/${firstBody.memory!.id}`, {
+            method: 'DELETE'
+        })
+        expect(undoRes.status).toBe(200)
+        expect(store.assistant.listMemories('default', alice.id)).toHaveLength(0)
+        expect(store.taskCorrections.listForUser('default', alice.id)).toHaveLength(0)
+
+        // 6. Per-session cap limits auto-saved memories to 3 distinct items per session and clusters cross-task events.
+        const directives = [
+            '记住不要在脚本里使用 pkill 命令',
+            '以后统一用 bun run test 跑单测',
+            'Never use raw hex colors in web components.',
+            'Always run typecheck before opening a pull request.'
+        ]
+        const outcomes: AutoMemoryCorrectionResponse[] = []
+        for (const text of directives) {
+            const res = await memberApp.request('/api/corrections/auto-memory', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    workspaceUserId: alice.id,
+                    sessionId: aliceSession.id,
+                    messageText: text
+                })
+            })
+            outcomes.push(await res.json() as AutoMemoryCorrectionResponse)
+        }
+        expect(outcomes.slice(0, 3).every((o) => o.saved)).toBe(true)
+        expect(outcomes[3]).toEqual({
+            saved: false,
+            deduped: false,
+            memory: null,
+            skippedReason: 'session_cap'
+        })
+
+        // Event digest clusters repeated repo corrections with repo:<workdir> tag and recentRepoCount.
+        const digest = router.getUserEventDigest('default', alice.id, { now })
+        expect(digest.countsByType[HUB_DOMAIN_EVENT.TASK_CORRECTION_DETECTED]).toBeGreaterThanOrEqual(3)
+        expect(digest.correctionClusters).toHaveLength(1)
+        expect(digest.correctionClusters[0]?.repo).toBe('/workspace/demo-app')
+        expect(digest.correctionClusters[0]?.correctionCount).toBeGreaterThanOrEqual(3)
+        const latestEvent = digest.recentEvents.find((e) => e.eventType === HUB_DOMAIN_EVENT.TASK_CORRECTION_DETECTED)
+        expect(latestEvent?.tags).toContain('repo:/workspace/demo-app')
+        expect((latestEvent?.payload as { recentRepoCount?: number } | null)?.recentRepoCount).toBeGreaterThanOrEqual(2)
+
+        router.stop()
+        store.close()
+    })
+
+    it('honors start: true vs start: false on POST /api/corrections/apply and safely degrades to backlog when no machine is online', async () => {
+        const store = new Store(':memory:')
+        const user = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/demo-app'] })
+        const pilot = createPilot(store.workspaceUsers)
+        const session = store.sessions.getOrCreateSession(
+            'tag-start-1',
+            { path: '/workspace/demo-app', machineId: 'box-1', flavor: CREATABLE_AGENT_FLAVORS[0] },
+            {},
+            'default'
+        )
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'Demo feature',
+            prompt: 'Demo feature',
+            workdir: '/workspace/demo-app',
+            machineId: 'box-1',
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
+        })
+        store.tasks.startRun({
+            taskId: task.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: session.id,
+            column: 'review'
+        })
+
+        let machineOnline = true
+        const fakeEngine = {
+            getMachine: (id: string) => (id === 'box-1' ? { id: 'box-1', active: machineOnline } : undefined),
+            getMachinesByNamespace: () => (machineOnline ? [{ id: 'box-1', active: true }] : [{ id: 'box-1', active: false }]),
+            getOnlineMachinesByNamespace: () => (machineOnline ? [{ id: 'box-1', active: true }] : [])
+        } as unknown as SyncEngine
+
+        const startedIds: string[] = []
+        const orchestrator = {
+            startTask: async (taskId: string, namespace: string) => {
+                startedIds.push(taskId)
+                store.tasks.move(taskId, namespace, 'running')
+                return { outcome: 'started' as const, runId: 'run-1', sessionId: 'sess-run-1' }
+            }
+        } as unknown as TaskOrchestrator
+
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            await next()
+        })
+        app.route('/api', createCorrectionRoutes({
+            store,
+            pilot,
+            getSyncEngine: () => fakeEngine,
+            getTaskOrchestrator: () => orchestrator,
+            publish: () => {},
+            complete: null
+        }))
+
+        // 1. start: true with online machine immediately launches learning card.
+        const startTrueRes = await app.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: user.id,
+                sessionId: session.id,
+                target: 'rule',
+                title: 'Use placeholder paths in tests',
+                description: 'Never put personal paths in public repo tests.',
+                content: 'Document placeholder test paths in AGENTS.md.',
+                start: true
+            })
+        })
+        expect(startTrueRes.status).toBe(201)
+        const startTrueBody = await startTrueRes.json() as Exclude<ApplyCorrectionResponse, { target: 'memory' }>
+        expect(startTrueBody.started).toBe(true)
+        expect(startTrueBody.task.column).toBe('running')
+        expect(startedIds).toEqual([startTrueBody.task.id])
+
+        // 2. start: false leaves card cleanly in backlog without calling startTask or setting startError.
+        const startFalseRes = await app.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: user.id,
+                sessionId: session.id,
+                target: 'lint',
+                title: 'Block raw hex literals',
+                description: 'Add ast-grep rule for hex literals.',
+                content: 'Add ast-grep rule banning raw hex colors.',
+                start: false
+            })
+        })
+        expect(startFalseRes.status).toBe(201)
+        const startFalseBody = await startFalseRes.json() as Exclude<ApplyCorrectionResponse, { target: 'memory' }>
+        expect(startFalseBody.started).toBe(false)
+        expect(startFalseBody.startError).toBeUndefined()
+        expect(startFalseBody.task.column).toBe('backlog')
+        expect(startedIds).toHaveLength(1)
+
+        // 3. start: true when NO machine is online safely degrades to backlog with startError.
+        machineOnline = false
+        const offlineRes = await app.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: user.id,
+                sessionId: session.id,
+                target: 'skill',
+                title: 'Add deploy verification checklist',
+                description: 'Verify web bundle before shipping.',
+                content: 'Add a skill checklist for pre-deploy checks.',
+                start: true
+            })
+        })
+        expect(offlineRes.status).toBe(201)
+        const offlineBody = await offlineRes.json() as Exclude<ApplyCorrectionResponse, { target: 'memory' }>
+        expect(offlineBody.started).toBe(false)
+        expect(offlineBody.startError).toBe('No runner online')
+        expect(offlineBody.task.column).toBe('backlog')
+        expect(startedIds).toHaveLength(1)
+
         store.close()
     })
 })

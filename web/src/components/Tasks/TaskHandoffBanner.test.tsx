@@ -1240,4 +1240,85 @@ describe('TaskHandoffBanner', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Accept' }))
         await waitFor(() => expect(screen.queryByTestId('task-handoff-banner')).toBeNull())
     })
+
+    it('renders single-line auto-saved repo memory feedback after /handoff/reject with one-click Undo and Promote to rule', async () => {
+        let currentTask = makeTask({
+            workdir: '/workspace/demo-app',
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { [currentTask.column]: 1 } }))
+        const rejectTaskHandoff = vi.fn(async () => {
+            currentTask = makeTask({
+                column: 'running',
+                workdir: '/workspace/demo-app',
+                spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
+            })
+            return {
+                task: currentTask,
+                handoff: { ...HANDOFF_V2, decision: 'rejected' as const },
+                autoSavedMemory: {
+                    id: 'mem-auto-1',
+                    name: 'Always attach narrow viewport screenshot',
+                    description: 'Always attach a 390px viewport screenshot before submit_handoff.',
+                    scope: 'repo' as const
+                }
+            }
+        })
+        const deleteAssistantMemory = vi.fn(async () => {})
+        const suggestCorrection = vi.fn(async () => ({
+            workdir: '/workspace/demo-app',
+            suggestion: {
+                target: 'memory' as const,
+                reason: 'Repo convention',
+                title: 'Attach 390px screenshot',
+                description: 'Attach narrow screenshot before handoff.',
+                content: 'Always attach a 390px viewport screenshot before submit_handoff.',
+                source: 'model' as const,
+                model: 'fast-model'
+            }
+        }))
+        const applyCorrection = vi.fn(async (payload) => ({
+            target: payload.target as 'rule',
+            started: true,
+            task: makeTask({ id: 't-rule-1', column: 'running', title: payload.title, spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] } })
+        }))
+
+        renderBanner({
+            task: currentTask,
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                rejectTaskHandoff: rejectTaskHandoff as unknown as ApiClient['rejectTaskHandoff'],
+                deleteAssistantMemory: deleteAssistantMemory as unknown as ApiClient['deleteAssistantMemory'],
+                suggestCorrection: suggestCorrection as unknown as ApiClient['suggestCorrection'],
+                applyCorrection: applyCorrection as unknown as ApiClient['applyCorrection']
+            }
+        })
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
+        fireEvent.change(screen.getByPlaceholderText('What needs to change?'), {
+            target: { value: 'Always attach a 390px viewport screenshot before submit_handoff.' }
+        })
+        fireEvent.click(screen.getByRole('button', { name: 'Send back' }))
+
+        await waitFor(() => expect(screen.getByTestId('task-handoff-reject-correction-bar')).toBeTruthy())
+        expect(screen.getByText('Saved to repo memory')).toBeTruthy()
+        expect(screen.getByTestId('handoff-auto-memory-undo')).toBeTruthy()
+        expect(screen.getByTestId('handoff-auto-memory-promote')).toBeTruthy()
+
+        // Click Undo -> immediately deletes auto-saved memory.
+        fireEvent.click(screen.getByTestId('handoff-auto-memory-undo'))
+        await waitFor(() => expect(deleteAssistantMemory).toHaveBeenCalledWith('mem-auto-1'))
+        await waitFor(() => expect(screen.getByText('Memory removed.')).toBeTruthy())
+
+        // Click Promote to rule -> opens MarkCorrectionDialog pre-selected to rule tier (not memory).
+        fireEvent.click(screen.getByRole('button', { name: 'Promote to rule' }))
+        await waitFor(() => expect(screen.getByTestId('mark-correction-dialog')).toBeTruthy())
+        await waitFor(() => expect(screen.getByRole('button', { name: 'Save & open PR' })).toBeTruthy())
+        fireEvent.click(screen.getByRole('button', { name: 'Save & open PR' }))
+        await waitFor(() => expect(applyCorrection).toHaveBeenCalledWith(expect.objectContaining({
+            target: 'rule',
+            start: true
+        })))
+    })
 })

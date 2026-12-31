@@ -17,6 +17,7 @@ import {
     DialogTitle
 } from '@/components/ui/dialog'
 import { Spinner } from '@/components/Spinner'
+import { useMachines } from '@/hooks/queries/useMachines'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 import type { FueStatus } from '@/lib/use-fue'
@@ -25,6 +26,8 @@ export type MarkCorrectionRequest = {
     text: string
     messageSeq?: number | null
     messageId?: string
+    /** When true (e.g. "Promote to rule" from an auto-saved memory), pre-select a durable rule tier instead of memory. */
+    preferRuleUpgrade?: boolean
 }
 
 function initialSingleLine(text: string, max: number): string {
@@ -81,6 +84,14 @@ export function MarkCorrectionDialog(props: {
     const { api, workspaceUserId, sessionId, request, fueStatus, onDismissFue, onApplied, onClose } = props
     const { t } = useTranslation()
     const queryClient = useQueryClient()
+    const canQueryMachines = typeof api.getMachines === 'function'
+    const { machines, isLoading: machinesLoading } = useMachines(
+        canQueryMachines ? api : null,
+        request !== null && canQueryMachines
+    )
+    const hasOnlineMachine = !canQueryMachines || machinesLoading
+        ? true
+        : machines.some((machine) => machine.active)
 
     const [target, setTarget] = useState<CorrectionTarget>('memory')
     const [title, setTitle] = useState('')
@@ -114,7 +125,8 @@ export function MarkCorrectionDialog(props: {
         setEdited(false)
         setEditorOpen(false)
         const trimmed = request.text.trim()
-        setTarget('memory')
+        const defaultTarget: CorrectionTarget = request.preferRuleUpgrade ? 'rule' : 'memory'
+        setTarget(defaultTarget)
         setTitle(initialSingleLine(trimmed, 60))
         setDescription(initialSingleLine(trimmed, 160))
         setContent(trimmed)
@@ -149,7 +161,10 @@ export function MarkCorrectionDialog(props: {
                 setEditorOpen(true)
             }
             if (!dirtyRef.current) {
-                setTarget(res.suggestion.target)
+                const resolvedTarget = request.preferRuleUpgrade && res.suggestion.target === 'memory'
+                    ? 'rule'
+                    : res.suggestion.target
+                setTarget(resolvedTarget)
                 setTitle(res.suggestion.title)
                 setDescription(res.suggestion.description)
                 setContent(res.suggestion.content)
@@ -165,7 +180,7 @@ export function MarkCorrectionDialog(props: {
             if (cancelled) return
             setEditorOpen(true)
             setSuggestion({
-                target: 'memory',
+                target: defaultTarget,
                 reason: '',
                 title: initialSingleLine(trimmed, 60),
                 description: initialSingleLine(trimmed, 160),
@@ -182,7 +197,7 @@ export function MarkCorrectionDialog(props: {
         }
     }, [api, workspaceUserId, sessionId, request])
 
-    const handleSubmit = async () => {
+    const handleSubmit = async (startCard?: boolean) => {
         if (!request || submitting) return
         const cleanTitle = title.replace(/\s+/g, ' ').trim()
         const cleanDesc = description.replace(/\s+/g, ' ').trim()
@@ -190,6 +205,7 @@ export function MarkCorrectionDialog(props: {
         if (!cleanTitle || !cleanDesc || !cleanContent) return
 
         const parsedSkillDest = target === 'skill' ? decodeSkillDestination(skillDest) : { skillRepoId: null, skillName: null }
+        const effectiveStart = target === 'memory' ? undefined : (startCard ?? hasOnlineMachine)
 
         setSubmitting(true)
         setError(null)
@@ -203,7 +219,7 @@ export function MarkCorrectionDialog(props: {
                 content: cleanContent,
                 originalMessage: request.text.trim(),
                 messageSeq: request.messageSeq ?? null,
-                ...(target === 'memory' ? { memoryScope } : {}),
+                ...(target === 'memory' ? { memoryScope } : { start: effectiveStart }),
                 ...(parsedSkillDest.skillRepoId ? { skillRepoId: parsedSkillDest.skillRepoId } : {}),
                 ...(parsedSkillDest.skillName ? { skillName: parsedSkillDest.skillName } : {})
             })
@@ -522,11 +538,17 @@ export function MarkCorrectionDialog(props: {
                             </div>
                         )}
 
+                        {target !== 'memory' && !hasOnlineMachine ? (
+                            <p data-testid="correction-offline-hint" className="text-xs text-[var(--app-hint)]">
+                                {t('correction.dialog.offlineBacklogHint')}
+                            </p>
+                        ) : null}
+
                         {error ? (
                             <p role="alert" className="text-xs text-[var(--app-accent)]">{error}</p>
                         ) : null}
 
-                        <div className="flex items-center justify-between gap-2 border-t border-[var(--app-border)] pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--app-border)] pt-3">
                             <button
                                 type="button"
                                 data-testid="correction-toggle-editor"
@@ -536,7 +558,7 @@ export function MarkCorrectionDialog(props: {
                             >
                                 {editorOpen ? t('correction.dialog.hideEditor') : t('correction.dialog.editDetails')}
                             </button>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                                 <button
                                     type="button"
                                     disabled={submitting}
@@ -545,6 +567,17 @@ export function MarkCorrectionDialog(props: {
                                 >
                                     {t('button.cancel')}
                                 </button>
+                                {target !== 'memory' && hasOnlineMachine ? (
+                                    <button
+                                        type="button"
+                                        data-testid="correction-submit-backlog"
+                                        disabled={!canSubmit}
+                                        onClick={() => void handleSubmit(false)}
+                                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-border)] px-3.5 py-1.5 text-xs font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)] disabled:opacity-50"
+                                    >
+                                        {t('correction.submit.backlog')}
+                                    </button>
+                                ) : null}
                                 <button
                                     type="submit"
                                     disabled={!canSubmit}
@@ -554,9 +587,11 @@ export function MarkCorrectionDialog(props: {
                                         ? t('correction.submit.saving')
                                         : target === 'memory'
                                             ? t('correction.submit.memory')
-                                            : target === 'skill' && decodeSkillDestination(skillDest).skillName
-                                                ? t('correction.submit.refineSkill')
-                                                : t('correction.submit.card')}
+                                            : !hasOnlineMachine
+                                                ? t('correction.submit.backlog')
+                                                : target === 'skill' && decodeSkillDestination(skillDest).skillName
+                                                    ? t('correction.submit.refineSkill')
+                                                    : t('correction.submit.card')}
                                 </button>
                             </div>
                         </div>

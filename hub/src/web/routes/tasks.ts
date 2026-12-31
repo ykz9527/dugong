@@ -13,11 +13,13 @@ import {
     TASK_RUN_ORIGINS,
     UpdateTaskRequestSchema,
     getTaskKind,
+    isOwnedByWorkspaceUser,
     isPermissionModeAllowedForFlavor,
     isTaskColumn,
     isTaskIsolation,
     isTaskRunStatus,
     toTaskSummary,
+    type AutoSavedMemorySummary,
     type Task,
     type TaskAutoArchiveSkipped,
     type TaskDetailResponse,
@@ -30,6 +32,7 @@ import {
 import { Hono, type Context } from 'hono'
 import { z } from 'zod'
 import type { BugFixService } from '../../bugReports/fixer'
+import { saveSilentRepoFeedbackMemory } from '../../corrections/autoMemory'
 import type { DeployService } from '../../deploy/service'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
@@ -367,6 +370,7 @@ export function createTasksRoutes(options: {
         reason: string
         handoffId?: string | null
         handoffVersion?: number | null
+        workspaceUserId?: string | null
     }) => void
 }): Hono<WebAppEnv> {
     const app = new Hono<WebAppEnv>()
@@ -1237,19 +1241,74 @@ export function createTasksRoutes(options: {
                 current = store.tasks.move(resolved.row.id, namespace, 'running') ?? current
             }
             publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+
+            // Silently persist substantive rejection feedback into deduplicated repo
+            // memory when the task maps unambiguously to a single active member.
+            const effectivePilot = pilot ?? createPilot(store.workspaceUsers)
+            const authUser = getAuthUser(c)
+            let singleOwner = null as ReturnType<Store['workspaceUsers']['get']>
+            if (authUser?.workspaceUserId) {
+                const callerUser = store.workspaceUsers.get(authUser.workspaceUserId, namespace)
+                if (
+                    callerUser
+                    && effectivePilot.includesUser(callerUser)
+                    && isOwnedByWorkspaceUser([current.workdir, current.worktreePath], callerUser.paths)
+                ) {
+                    singleOwner = callerUser
+                }
+            }
+            if (!singleOwner && (!authUser || authUser.role === 'admin')) {
+                const owners = store.workspaceUsers
+                    .list(namespace)
+                    .filter((candidate) =>
+                        effectivePilot.includesUser(candidate)
+                        && isOwnedByWorkspaceUser([current.workdir, current.worktreePath], candidate.paths)
+                    )
+                if (owners.length === 1) {
+                    singleOwner = owners[0]
+                }
+            }
+
+            let autoSavedMemory: AutoSavedMemorySummary | undefined
+            if (singleOwner && current.workdir) {
+                try {
+                    const saved = saveSilentRepoFeedbackMemory({
+                        store,
+                        namespace,
+                        workspaceUserId: singleOwner.id,
+                        workdir: current.workdir,
+                        rawText: parsed.data.reason,
+                        kind: 'handoff_reject',
+                        sessionId: current.currentSessionId,
+                        sourceTaskId: current.id,
+                        publish
+                    })
+                    if (saved.outcome === 'created') {
+                        autoSavedMemory = saved.summary
+                    }
+                } catch (error) {
+                    console.warn('[tasks] silent handoff rejection memory capture failed:', error)
+                }
+            }
+
             try {
                 onHandoffRejected?.({
                     task: current,
                     reason: parsed.data.reason,
                     handoffId: handoff?.id ?? null,
-                    handoffVersion: handoff?.version ?? null
+                    handoffVersion: handoff?.version ?? null,
+                    workspaceUserId: singleOwner?.id ?? null
                 })
             } catch (error) {
                 console.warn('[tasks] onHandoffRejected hook failed:', error)
             }
             const task = toTask(current)
             return task
-                ? c.json({ task: hydrateSingleTask(store, task, isReviewing), handoff })
+                ? c.json({
+                    task: hydrateSingleTask(store, task, isReviewing),
+                    handoff,
+                    ...(autoSavedMemory ? { autoSavedMemory } : {})
+                })
                 : c.json({ error: 'Task row is not readable' }, 500)
         } finally {
             rejectingTaskIds.delete(resolved.row.id)

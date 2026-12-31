@@ -119,7 +119,8 @@ export const TaskHandoffRejectedPayloadSchema = z.object({
     sessionId: z.string().nullable().optional(),
     handoffId: z.string().nullable().optional(),
     handoffVersion: z.number().int().positive().nullable().optional(),
-    reason: z.string().min(1)
+    reason: z.string().min(1),
+    recentRepoCount: z.number().int().positive().optional()
 })
 export type TaskHandoffRejectedPayload = z.infer<typeof TaskHandoffRejectedPayloadSchema>
 
@@ -130,7 +131,10 @@ export const TaskCorrectionDetectedPayloadSchema = z.object({
     summary: z.string().min(1),
     messageId: z.string().nullable().optional(),
     messageSeq: z.number().int().nullable().optional(),
-    signals: z.array(z.string()).optional()
+    signals: z.array(z.string()).optional(),
+    recentRepoCount: z.number().int().positive().optional(),
+    target: z.enum(['lint', 'rule', 'skill', 'memory']).optional(),
+    captureSource: z.enum(['chat_signal', 'auto_memory', 'manual_apply']).optional()
 })
 export type TaskCorrectionDetectedPayload = z.infer<typeof TaskCorrectionDetectedPayloadSchema>
 

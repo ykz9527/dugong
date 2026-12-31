@@ -192,6 +192,7 @@ export function createAssistantRoutes(options: {
         if (!store.assistant.deleteMemory(id, namespace)) {
             return c.json({ error: 'Memory not found' }, 404)
         }
+        store.taskCorrections.deleteByCreatedMemoryId(id, namespace)
         memoryChanged(namespace, current.workspaceUserId, id)
         return c.json({ ok: true })
     })

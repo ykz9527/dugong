@@ -123,6 +123,9 @@ import type {
     AgentFlavor,
     ApplyCorrectionRequest,
     ApplyCorrectionResponse,
+    AutoMemoryCorrectionRequest,
+    AutoMemoryCorrectionResponse,
+    AutoSavedMemorySummary,
     BugReportListResponse,
     BugReportResponse,
     DeployInvestigateResponse,
@@ -2097,7 +2100,10 @@ export class ApiClient {
         })
     }
 
-    async rejectTaskHandoff(taskId: string, reason: string): Promise<{ task: Task; handoff: TaskHandoff | null }> {
+    async rejectTaskHandoff(
+        taskId: string,
+        reason: string
+    ): Promise<{ task: Task; handoff: TaskHandoff | null; autoSavedMemory?: AutoSavedMemorySummary }> {
         return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/handoff/reject`, {
             method: 'POST',
             body: JSON.stringify({ reason })
@@ -2123,6 +2129,13 @@ export class ApiClient {
 
     async applyCorrection(payload: ApplyCorrectionRequest): Promise<ApplyCorrectionResponse> {
         return await this.request<ApplyCorrectionResponse>('/api/corrections/apply', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async autoSaveCorrectionMemory(payload: AutoMemoryCorrectionRequest): Promise<AutoMemoryCorrectionResponse> {
+        return await this.request<AutoMemoryCorrectionResponse>('/api/corrections/auto-memory', {
             method: 'POST',
             body: JSON.stringify(payload)
         })

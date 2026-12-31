@@ -700,6 +700,20 @@ export default function ConsoleGardenerPage() {
                                                 <span className={`truncate text-[15px] font-medium ${config.enabled ? 'text-[var(--app-fg)]' : 'text-[var(--app-hint)] line-through'}`}>
                                                     {config.name}
                                                 </span>
+                                                <span
+                                                    data-testid="gardener-watch-state"
+                                                    className={`rounded-full border px-2 py-0 text-[10px] font-semibold leading-4 ${
+                                                        config.enabled
+                                                            ? 'border-[var(--app-fg)] text-[var(--app-fg)]'
+                                                            : 'border-[var(--app-border)] text-[var(--app-hint)]'
+                                                    }`}
+                                                >
+                                                    {!config.enabled
+                                                        ? t('console.gardener.watchState.paused')
+                                                        : config.autoCreateCards
+                                                            ? t('console.gardener.watchState.autoCard')
+                                                            : t('console.gardener.watchState.silent')}
+                                                </span>
                                                 <span className="rounded-full border border-[var(--app-border)] px-2 py-0 text-[10px] font-semibold leading-4 text-[var(--app-hint)]">
                                                     {t('console.gardener.cadenceTag', { days: config.cadenceDays })}
                                                 </span>
@@ -742,17 +756,23 @@ export default function ConsoleGardenerPage() {
                                             </Button>
                                             <button
                                                 type="button"
+                                                data-testid="gardener-toggle-enabled"
                                                 disabled={busyKey !== null}
                                                 onClick={() => void handleToggleEnabled(config)}
-                                                className="cursor-pointer px-1 py-1 text-[13px] text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                                className={`cursor-pointer rounded-full border px-2.5 py-1 text-[12px] font-semibold transition-colors disabled:opacity-50 ${
+                                                    config.enabled
+                                                        ? 'border-[var(--app-border)] text-[var(--app-hint)] hover:border-[var(--app-fg)] hover:text-[var(--app-fg)]'
+                                                        : 'border-[var(--app-fg)] text-[var(--app-fg)] hover:bg-[var(--app-fg)] hover:text-[var(--app-bg)]'
+                                                }`}
                                             >
-                                                {config.enabled ? t('settings.skills.repo.disable') : t('settings.skills.repo.enable')}
+                                                {config.enabled ? t('console.gardener.pause') : t('console.gardener.resume')}
                                             </button>
                                             <button
                                                 type="button"
                                                 disabled={busyKey !== null}
+                                                title={t('console.gardener.removeHint')}
                                                 onClick={() => void handleDelete(config)}
-                                                className="cursor-pointer px-1 py-1 text-[13px] text-[var(--app-hint)] hover:text-[var(--app-accent)] disabled:opacity-50"
+                                                className="cursor-pointer px-1 py-1 text-[12px] text-[var(--app-hint)] hover:text-[var(--app-accent)] disabled:opacity-50"
                                             >
                                                 {t('settings.skills.repo.remove')}
                                             </button>

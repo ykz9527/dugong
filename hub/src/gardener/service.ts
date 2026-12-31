@@ -1,5 +1,10 @@
 import {
+    CREATABLE_AGENT_FLAVORS,
+    GARDENER_DEFAULT_CADENCE_DAYS,
     assistantRepoKey,
+    defaultGardenerName,
+    isOwnedByWorkspaceUser,
+    normalizeWorkspacePath,
     type GardenerConfig,
     type GardenerFinding,
     type GardenerReport,
@@ -7,7 +12,9 @@ import {
     type GardenerSpawnCardResponse
 } from '@hapi/protocol'
 import type { Pilot } from '../pilot'
-import type { Store, StoredTask } from '../store'
+import { GardenerConfigExistsError, type Store, type StoredTask } from '../store'
+import type { SyncEngine } from '../sync/syncEngine'
+import { discoverWorkspaceRepos } from '../sync/workspaceRepoDiscovery'
 import { toTask } from '../web/routes/tasks'
 import type { GuiRegressionCheckMeta, GuiRegressionCheckRunner } from './guiRegression'
 import { scanRepositoryHygiene, type AstGrepRunner, type RawGardenerFinding } from './scanner'
@@ -15,15 +22,24 @@ import { scanRepositoryHygiene, type AstGrepRunner, type RawGardenerFinding } fr
 /**
  * dugong 2.0 F11 Weekly Gardener service.
  *
- * Orchestrates scheduled and on-demand repository hygiene scans, computes
- * week-over-week new/resolved finding deltas against each repo's previous
- * report, auto-links or opens focused GUI regression repair cards when new
- * regressions appear, and opens focused worktree cleanup cards in `backlog`.
+ * Orchestrates opt-out auto-watching of active bound repositories, scheduled
+ * and on-demand repository hygiene scans, week-over-week new/resolved finding
+ * deltas against each repo's previous report, focused GUI regression repair
+ * cards on new regressions, and on-demand worktree cleanup cards in `backlog`.
  */
 
 const DAY_MS = 86_400_000
 const DEFAULT_TICK_MS = 60_000
+export const GARDENER_AUTO_WATCH_MAX_PER_USER = 10
+export const GARDENER_AUTO_WATCH_RECENT_WINDOW_MS = 30 * DAY_MS
+export const DEFAULT_AUTO_WATCH_INTERVAL_MS = 10 * 60_000
 const GUI_REGRESSION_CARD_PREFIX = '[GUI 回归]'
+
+export function isGardenerAutoWatchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+    const raw = env.DUGONG_GARDENER_AUTO_WATCH?.trim().toLowerCase()
+    if (!raw) return true
+    return raw !== '0' && raw !== 'false' && raw !== 'off'
+}
 
 export type GuiRegressionFailureNotice = {
     config: GardenerConfig
@@ -273,8 +289,17 @@ export type GardenerServiceDeps = {
     pilot: Pilot
     pickDefaultMachineId: (namespace: string) => string | null
     onTaskChanged: (task: StoredTask) => void
+    getSyncEngine?: () => Pick<SyncEngine, 'getOnlineMachinesByNamespace' | 'listMachineDirectory'> | null
     dataDir?: string
     dryRunMode?: boolean
+    /** Enable opt-out auto-watching of active bound repositories (defaults to `DUGONG_GARDENER_AUTO_WATCH !== '0'`). */
+    autoWatch?: boolean
+    /** Minimum interval between auto-watch repo discovery passes inside `tick()` (ms). */
+    autoWatchIntervalMs?: number
+    /** Maximum new auto-watched repositories added per workspace user per discovery pass. */
+    maxAutoWatchPerUser?: number
+    /** Skip local filesystem probing in auto-watch discovery (primarily for tests). */
+    disableLocalAutoWatchFs?: boolean
     runAstGrep?: AstGrepRunner
     astGrepBin?: string
     runGuiRegression?: GuiRegressionCheckRunner
@@ -296,6 +321,7 @@ export class GardenerService {
     private readonly deps: GardenerServiceDeps
     private timer: ReturnType<typeof setInterval> | null = null
     private ticking = false
+    private lastAutoWatchAt: number | null = null
     private readonly runningConfigIds = new Set<string>()
 
     constructor(deps: GardenerServiceDeps) {
@@ -313,11 +339,129 @@ export class GardenerService {
         this.timer = null
     }
 
+    private isAutoWatchEnabled(): boolean {
+        if (this.deps.dryRunMode) return false
+        return this.deps.autoWatch ?? isGardenerAutoWatchEnabled()
+    }
+
+    /**
+     * Opt-out background discovery: auto-register active or directly bound Git
+     * repositories for every active workspace member with read-only weekly defaults.
+     * Any existing record (including `enabled: false`) is strictly preserved so
+     * pausing a repository acts as a durable opt-out.
+     */
+    async syncAutoWatchConfigs(now = (this.deps.now ?? Date.now)()): Promise<GardenerConfig[]> {
+        if (!this.deps.pilot.enabled || !this.isAutoWatchEnabled()) return []
+
+        const maxPerUser = Math.max(1, this.deps.maxAutoWatchPerUser ?? GARDENER_AUTO_WATCH_MAX_PER_USER)
+        const recentCutoff = now - GARDENER_AUTO_WATCH_RECENT_WINDOW_MS
+        const users = this.deps.store.workspaceUsers.listAll()
+        const tasksByNamespace = new Map<string, StoredTask[]>()
+        const created: GardenerConfig[] = []
+
+        for (const user of users) {
+            if (!this.deps.pilot.includesUser(user)) continue
+            if (user.paths.length === 0) continue
+
+            try {
+                let namespaceTasks = tasksByNamespace.get(user.namespace)
+                if (!namespaceTasks) {
+                    namespaceTasks = this.deps.store.tasks.list(user.namespace, { includeArchived: true })
+                    tasksByNamespace.set(user.namespace, namespaceTasks)
+                }
+
+                const boundRoots = new Set(
+                    user.paths.map((p) => normalizeWorkspacePath(p)).filter(Boolean)
+                )
+                const userTasks = namespaceTasks.filter((task) =>
+                    isOwnedByWorkspaceUser([task.workdir, task.worktreePath], user.paths)
+                )
+                const activeTaskWorkdirs = new Set<string>()
+                for (const task of userTasks) {
+                    const normalizedWorkdir = normalizeWorkspacePath(task.workdir)
+                    if (!normalizedWorkdir) continue
+                    const isOpen = task.archivedAt === null && task.column !== 'done'
+                    if (isOpen || task.updatedAt >= recentCutoff) {
+                        activeTaskWorkdirs.add(normalizedWorkdir)
+                    }
+                }
+
+                const discovered = await discoverWorkspaceRepos({
+                    userPaths: user.paths,
+                    tasks: userTasks,
+                    namespace: user.namespace,
+                    syncEngine: this.deps.getSyncEngine?.() ?? null,
+                    sshConfigText: null,
+                    disableLocalFs: this.deps.disableLocalAutoWatchFs
+                })
+
+                const existingConfigs = this.deps.store.gardener.listForUser(user.namespace, user.id)
+                const existingWorkdirs = new Set(
+                    existingConfigs.map((cfg) => normalizeWorkspacePath(cfg.workdir))
+                )
+
+                let addedForUser = 0
+                for (const repo of discovered) {
+                    if (addedForUser >= maxPerUser) break
+                    const normalizedWorkdir = normalizeWorkspacePath(repo.workdir)
+                    if (!normalizedWorkdir) continue
+                    // Only auto-watch repos with recent/open task activity or bound directly as a workspace path.
+                    if (!boundRoots.has(normalizedWorkdir) && !activeTaskWorkdirs.has(normalizedWorkdir)) {
+                        continue
+                    }
+                    // Strictly respect any existing row, especially `enabled === false` opt-outs.
+                    if (existingWorkdirs.has(normalizedWorkdir)) {
+                        continue
+                    }
+
+                    try {
+                        const cfg = this.deps.store.gardener.create({
+                            namespace: user.namespace,
+                            workspaceUserId: user.id,
+                            name: repo.name || defaultGardenerName(repo.workdir),
+                            workdir: repo.workdir,
+                            machineId: repo.machineId ?? null,
+                            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+                            enabled: true,
+                            cadenceDays: GARDENER_DEFAULT_CADENCE_DAYS,
+                            autoCreateCards: false,
+                            createdAt: now
+                        })
+                        existingWorkdirs.add(normalizedWorkdir)
+                        addedForUser += 1
+                        created.push(cfg)
+                    } catch (error) {
+                        if (error instanceof GardenerConfigExistsError) {
+                            existingWorkdirs.add(normalizedWorkdir)
+                            continue
+                        }
+                        throw error
+                    }
+                }
+            } catch (error) {
+                this.deps.log?.(
+                    `[gardener] auto-watch discovery failed for ${user.namespace}/${user.id}: ${
+                        error instanceof Error ? error.message : String(error)
+                    }`
+                )
+            }
+        }
+
+        return created
+    }
+
     async tick(): Promise<void> {
         const now = (this.deps.now ?? Date.now)()
         if (!this.deps.pilot.enabled || this.ticking) return
         this.ticking = true
         try {
+            if (this.isAutoWatchEnabled()) {
+                const intervalMs = this.deps.autoWatchIntervalMs ?? DEFAULT_AUTO_WATCH_INTERVAL_MS
+                if (this.lastAutoWatchAt === null || now - this.lastAutoWatchAt >= intervalMs) {
+                    this.lastAutoWatchAt = now
+                    await this.syncAutoWatchConfigs(now)
+                }
+            }
             const enabled = this.deps.store.gardener.listAllEnabled()
             for (const config of enabled) {
                 const cadenceMs = config.cadenceDays * DAY_MS

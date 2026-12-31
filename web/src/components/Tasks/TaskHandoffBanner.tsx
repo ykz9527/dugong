@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
     getTaskKind,
     type AcceptTaskHandoffResponse,
+    type AutoSavedMemorySummary,
     type MergeTaskPullRequestResponse,
     type TaskAutoReview,
     type TaskHandoff,
@@ -53,6 +54,10 @@ type PostMergeNotice = ClosureNoticePayload & {
 type PostRejectPrompt = {
     taskId: string
     reason: string
+    autoSavedMemory?: AutoSavedMemorySummary | null
+    memoryUndone?: boolean
+    undoingMemory?: boolean
+    undoError?: string | null
 }
 
 type SecondaryAction = {
@@ -246,11 +251,26 @@ export function TaskHandoffBanner(props: {
 
     const canSaveCorrection = Boolean(activeUser?.id)
 
-    const openCorrection = (text: string) => {
+    const openCorrection = (text: string, options?: { preferRuleUpgrade?: boolean }) => {
         if (!canSaveCorrection) return
         setPostRejectPrompt(null)
         correctionFue.engage()
-        setCorrectionRequest({ text })
+        setCorrectionRequest({ text, ...(options?.preferRuleUpgrade ? { preferRuleUpgrade: true } : {}) })
+    }
+
+    const handleUndoRejectMemory = async () => {
+        const memoryId = postRejectPrompt?.autoSavedMemory?.id
+        if (!memoryId || postRejectPrompt?.undoingMemory) return
+        setPostRejectPrompt((prev) => (prev ? { ...prev, undoingMemory: true, undoError: null } : prev))
+        try {
+            await api.deleteAssistantMemory(memoryId)
+            setPostRejectPrompt((prev) => (prev ? { ...prev, undoingMemory: false, memoryUndone: true } : prev))
+            if (activeUser?.id) {
+                await queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(activeUser.id) })
+            }
+        } catch (error) {
+            setPostRejectPrompt((prev) => (prev ? { ...prev, undoingMemory: false, undoError: readableError(error) } : prev))
+        }
     }
 
     const handleUndoArchive = () => {
@@ -407,17 +427,64 @@ export function TaskHandoffBanner(props: {
                         data-testid="task-handoff-reject-correction-bar"
                         className="border-b border-[var(--app-rule)] bg-[var(--app-bg)]"
                     >
-                        <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-2.5 px-4 py-2 text-xs sm:px-6">
-                            <span role="status" className="text-[var(--app-fg)]">
-                                {t('handoff.rejectSavedPrompt')}
-                            </span>
-                            <button
-                                type="button"
-                                onClick={() => openCorrection(activeRejectPrompt.reason)}
-                                className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
-                            >
-                                {t('correction.action')}
-                            </button>
+                        <div className="mx-auto flex w-full max-w-content flex-wrap items-center gap-2 px-4 py-2 text-xs sm:px-6">
+                            {activeRejectPrompt.autoSavedMemory && !activeRejectPrompt.memoryUndone ? (
+                                <>
+                                    <span role="status" className="text-[var(--app-fg)]">
+                                        {t('correction.autoMemory.saved')}
+                                    </span>
+                                    <span aria-hidden="true" className="text-[var(--app-hint)]">·</span>
+                                    <button
+                                        type="button"
+                                        data-testid="handoff-auto-memory-undo"
+                                        disabled={activeRejectPrompt.undoingMemory}
+                                        onClick={() => void handleUndoRejectMemory()}
+                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                    >
+                                        {t('correction.done.undo')}
+                                    </button>
+                                    <span aria-hidden="true" className="text-[var(--app-hint)]">/</span>
+                                    <button
+                                        type="button"
+                                        data-testid="handoff-auto-memory-promote"
+                                        onClick={() => openCorrection(activeRejectPrompt.reason, { preferRuleUpgrade: true })}
+                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                                    >
+                                        {t('correction.autoMemory.promote')}
+                                    </button>
+                                </>
+                            ) : activeRejectPrompt.memoryUndone ? (
+                                <>
+                                    <span role="status" className="text-[var(--app-hint)]">
+                                        {t('correction.done.undone')}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => openCorrection(activeRejectPrompt.reason, { preferRuleUpgrade: true })}
+                                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                                    >
+                                        {t('correction.autoMemory.promote')}
+                                    </button>
+                                </>
+                            ) : (
+                                <>
+                                    <span role="status" className="text-[var(--app-fg)]">
+                                        {t('handoff.rejectSavedPrompt')}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        onClick={() => openCorrection(activeRejectPrompt.reason)}
+                                        className="pw-ghost-sweep cursor-pointer rounded-full border border-[var(--app-fg)] px-3 py-0.5 text-xs font-semibold hover:text-[var(--app-bg)]"
+                                    >
+                                        {t('correction.action')}
+                                    </button>
+                                </>
+                            )}
+                            {activeRejectPrompt.undoError ? (
+                                <span role="alert" className="text-[var(--app-accent)]">
+                                    {activeRejectPrompt.undoError}
+                                </span>
+                            ) : null}
                             <button
                                 type="button"
                                 onClick={() => setPostRejectPrompt(null)}
@@ -443,6 +510,7 @@ export function TaskHandoffBanner(props: {
                 canSaveCorrection={canSaveCorrection}
                 postRejectPrompt={activeRejectPrompt}
                 onDismissRejectPrompt={() => setPostRejectPrompt(null)}
+                onUndoRejectMemory={handleUndoRejectMemory}
                 onOpenCorrection={canSaveCorrection ? openCorrection : undefined}
                 onOpenDeploys={onOpenDeploys}
                 onUndoArchive={handleUndoArchive}
@@ -451,11 +519,14 @@ export function TaskHandoffBanner(props: {
                 finishingWorktree={finishingWorktree}
                 onSettled={props.onSettled}
                 onMergeNotice={(notice) => setPostMergeNotice(notice ? { taskId: task.id, ...notice } : null)}
-                onRejected={canSaveCorrection ? (reason, saveAsRule) => {
+                onRejected={canSaveCorrection ? (reason, saveAsRule, autoSavedMemory) => {
+                    if (autoSavedMemory && activeUser?.id) {
+                        void queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(activeUser.id) })
+                    }
                     if (saveAsRule) {
-                        openCorrection(reason)
+                        openCorrection(reason, autoSavedMemory ? { preferRuleUpgrade: true } : undefined)
                     } else {
-                        setPostRejectPrompt({ taskId: task.id, reason })
+                        setPostRejectPrompt({ taskId: task.id, reason, autoSavedMemory: autoSavedMemory ?? null })
                     }
                 } : undefined}
             />
@@ -470,7 +541,8 @@ export function TaskHandoffBannerInner(props: {
     canSaveCorrection?: boolean
     postRejectPrompt?: PostRejectPrompt | null
     onDismissRejectPrompt?: () => void
-    onOpenCorrection?: (text: string) => void
+    onUndoRejectMemory?: () => void | Promise<void>
+    onOpenCorrection?: (text: string, options?: { preferRuleUpgrade?: boolean }) => void
     onOpenDeploys?: () => void
     onUndoArchive?: () => void
     undoingArchive?: boolean
@@ -478,7 +550,7 @@ export function TaskHandoffBannerInner(props: {
     finishingWorktree?: boolean
     onSettled?: () => void
     onMergeNotice?: (notice: ClosureNoticePayload | null) => void
-    onRejected?: (reason: string, saveAsRule: boolean) => void
+    onRejected?: (reason: string, saveAsRule: boolean, autoSavedMemory?: AutoSavedMemorySummary | null) => void
 }) {
     const {
         api,
@@ -486,6 +558,7 @@ export function TaskHandoffBannerInner(props: {
         canSaveCorrection = true,
         postRejectPrompt,
         onDismissRejectPrompt,
+        onUndoRejectMemory,
         onOpenCorrection,
         onOpenDeploys,
         onUndoArchive,
@@ -661,11 +734,11 @@ export function TaskHandoffBannerInner(props: {
         setActionError(null)
         setActionNotice(null)
         try {
-            await api.rejectTaskHandoff(task.id, trimmed)
+            const result = await api.rejectTaskHandoff(task.id, trimmed)
             setRejectReason('')
             setSaveAsRule(false)
             setRejectOpen(false)
-            onRejected?.(trimmed, shouldSaveRule)
+            onRejected?.(trimmed, shouldSaveRule, result?.autoSavedMemory ?? null)
             await refreshTaskQueries()
             // Saving a rule opens its dialog next; that is still to answer.
             if (!shouldSaveRule) onSettled?.()
@@ -1140,14 +1213,58 @@ export function TaskHandoffBannerInner(props: {
                     data-testid="task-handoff-reject-correction-bar"
                     className="ml-auto flex flex-wrap items-center gap-2 text-xs"
                 >
-                    <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
-                    <button
-                        type="button"
-                        onClick={() => onOpenCorrection(postRejectPrompt.reason)}
-                        className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
-                    >
-                        {t('correction.action')}
-                    </button>
+                    {postRejectPrompt.autoSavedMemory && !postRejectPrompt.memoryUndone ? (
+                        <>
+                            <span role="status" className="text-[var(--app-hint)]">
+                                {t('correction.autoMemory.saved')}
+                            </span>
+                            <span aria-hidden="true" className="text-[var(--app-hint)]">·</span>
+                            {onUndoRejectMemory ? (
+                                <button
+                                    type="button"
+                                    data-testid="handoff-auto-memory-undo"
+                                    disabled={postRejectPrompt.undoingMemory}
+                                    onClick={() => void onUndoRejectMemory()}
+                                    className="pw-underline cursor-pointer font-semibold text-[var(--app-hint)] hover:text-[var(--app-fg)] disabled:opacity-50"
+                                >
+                                    {t('correction.done.undo')}
+                                </button>
+                            ) : null}
+                            <span aria-hidden="true" className="text-[var(--app-hint)]">/</span>
+                            <button
+                                type="button"
+                                data-testid="handoff-auto-memory-promote"
+                                onClick={() => onOpenCorrection(postRejectPrompt.reason, { preferRuleUpgrade: true })}
+                                className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                            >
+                                {t('correction.autoMemory.promote')}
+                            </button>
+                        </>
+                    ) : postRejectPrompt.memoryUndone ? (
+                        <>
+                            <span role="status" className="text-[var(--app-hint)]">
+                                {t('correction.done.undone')}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => onOpenCorrection(postRejectPrompt.reason, { preferRuleUpgrade: true })}
+                                className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                            >
+                                {t('correction.autoMemory.promote')}
+                            </button>
+                        </>
+                    ) : (
+                        <>
+                            <span className="text-[var(--app-hint)]">{t('handoff.rejectSavedPrompt')}</span>
+                            <button
+                                type="button"
+                                onClick={() => onOpenCorrection(postRejectPrompt.reason)}
+                                className="pw-underline cursor-pointer font-semibold text-[var(--app-fg)]"
+                            >
+                                {t('correction.action')}
+                            </button>
+                        </>
+                    )}
                     {onDismissRejectPrompt ? (
                         <button
                             type="button"

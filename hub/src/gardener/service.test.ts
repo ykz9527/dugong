@@ -2,10 +2,12 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { CREATABLE_AGENT_FLAVORS, HUB_DOMAIN_EVENT } from '@hapi/protocol'
 import { createPilot } from '../pilot'
 import { Store, type StoredTask } from '../store'
+import { HubEventRouter } from '../sync/hubEventRouter'
 import type { GuiRegressionCheckOutcome } from './guiRegression'
-import { GardenerService, type GuiRegressionFailureNotice } from './service'
+import { GardenerService, isGardenerAutoWatchEnabled, type GuiRegressionFailureNotice } from './service'
 
 const tempDirs: string[] = []
 afterEach(() => {
@@ -339,6 +341,156 @@ describe('GardenerService', () => {
         expect(dryScan!.report.checks.find((c) => c.check === 'gui_regression')?.status).toBe('skipped')
         expect(dryNotices).toHaveLength(0)
 
+        store.close()
+    })
+
+    it('auto-watches active and directly bound repos opt-out, respects paused configs, caps at 10 per user, stays silent when clean, and emits gardener.new_findings on new issues', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-gardener-optout-'))
+        tempDirs.push(root)
+        const directRepo = join(root, 'bound-direct-repo')
+        const parentWorkspace = join(root, 'workspace')
+        const activeRepo = join(parentWorkspace, 'demo-app')
+        const dormantRepo = join(parentWorkspace, 'dormant-repo')
+
+        for (const dir of [directRepo, activeRepo, dormantRepo]) {
+            mkdirSync(join(dir, '.git'), { recursive: true })
+            writeFileSync(join(dir, 'README.md'), '# Clean repo\n', 'utf8')
+        }
+
+        // Create 12 active repos for a second member to verify the per-member cap of 10.
+        const bulkWorkspace = join(root, 'bulk-workspace')
+        const bulkRepos: string[] = []
+        for (let i = 1; i <= 12; i += 1) {
+            const dir = join(bulkWorkspace, `demo-service-${String(i).padStart(2, '0')}`)
+            mkdirSync(join(dir, '.git'), { recursive: true })
+            writeFileSync(join(dir, 'README.md'), `# Service ${i}\n`, 'utf8')
+            bulkRepos.push(dir)
+        }
+
+        const store = new Store(':memory:')
+        const alice = store.workspaceUsers.create({
+            namespace: 'default',
+            name: 'alice',
+            paths: [directRepo, parentWorkspace]
+        })
+        const bob = store.workspaceUsers.create({
+            namespace: 'default',
+            name: 'bob',
+            paths: [bulkWorkspace]
+        })
+        const pilot = createPilot(store.workspaceUsers)
+        const now = 1_750_000_000_000
+        let clock = now
+
+        // Recent task makes activeRepo eligible; dormantRepo has no tasks and is not a bound root.
+        store.tasks.create({
+            namespace: 'default',
+            title: 'Recent demo work',
+            prompt: 'Fix demo-app',
+            workdir: activeRepo,
+            machineId: 'box-1',
+            column: 'review',
+            isolation: 'worktree',
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+            createdAt: now - 2 * 86_400_000
+        })
+        for (const repoDir of bulkRepos) {
+            store.tasks.create({
+                namespace: 'default',
+                title: `Task for ${repoDir}`,
+                prompt: 'Work',
+                workdir: repoDir,
+                machineId: 'box-1',
+                column: 'review',
+                isolation: 'worktree',
+                spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
+                createdAt: now - 86_400_000
+            })
+        }
+
+        const router = new HubEventRouter({
+            store,
+            getOwnerUserId: () => '1',
+            now: () => clock
+        })
+        const changedTasks: StoredTask[] = []
+        const reportNotices: Array<{ configId: string; newFindings: number }> = []
+        const service = new GardenerService({
+            store,
+            pilot,
+            pickDefaultMachineId: () => 'box-1',
+            onTaskChanged: (task) => changedTasks.push(task),
+            onReportCreated: (notice) => {
+                reportNotices.push({ configId: notice.config.id, newFindings: notice.report.newFindings })
+                router.onGardenerNewFindings(notice)
+            },
+            autoWatch: true,
+            autoWatchIntervalMs: 0,
+            now: () => clock
+        })
+
+        // 1. First tick auto-watches directRepo + activeRepo (not dormantRepo) and caps bob at 10 repos.
+        await service.tick()
+        const aliceConfigs = store.gardener.listForUser('default', alice.id)
+        expect(aliceConfigs.map((c) => c.workdir).sort()).toEqual([directRepo, activeRepo].sort())
+        for (const cfg of aliceConfigs) {
+            expect(cfg.enabled).toBe(true)
+            expect(cfg.cadenceDays).toBe(7)
+            expect(cfg.autoCreateCards).toBe(false)
+            expect(cfg.spawn).toEqual({ flavor: CREATABLE_AGENT_FLAVORS[0] })
+            expect(cfg.lastRunAt).toBe(now)
+        }
+        expect(store.gardener.listForUser('default', bob.id)).toHaveLength(10)
+
+        // All-green initial scans produce zero tasks, zero hooks, and zero domain events.
+        expect(changedTasks).toHaveLength(0)
+        expect(reportNotices).toHaveLength(0)
+        expect(router.getUserEventDigest('default', alice.id, { now: clock }).gardenerFindings).toHaveLength(0)
+
+        // 2. Opt-out: user pauses activeRepo -> subsequent ticks MUST NOT re-enable or scan it.
+        const activeConfig = aliceConfigs.find((c) => c.workdir === activeRepo)!
+        const directConfig = aliceConfigs.find((c) => c.workdir === directRepo)!
+        store.gardener.update(activeConfig.id, 'default', { enabled: false })
+        writeFileSync(join(activeRepo, 'README.md'), 'See [Broken](missing-optout.md)\n', 'utf8')
+        writeFileSync(join(directRepo, 'README.md'), 'See [Broken](missing-direct.md)\n', 'utf8')
+
+        // Advance past the 7-day cadence and run another tick.
+        clock += 8 * 86_400_000
+        await service.tick()
+
+        const refreshedActive = store.gardener.get(activeConfig.id, 'default')!
+        expect(refreshedActive.enabled).toBe(false)
+        expect(refreshedActive.lastRunAt).toBe(now) // untouched since pause
+
+        // directRepo stayed enabled, detected the new broken link, emitted gardener.new_findings, and stayed read-only (no cards).
+        const refreshedDirect = store.gardener.get(directConfig.id, 'default')!
+        expect(refreshedDirect.lastRunAt).toBe(clock)
+        expect(changedTasks).toHaveLength(0)
+        expect(reportNotices).toEqual([{ configId: directConfig.id, newFindings: 1 }])
+        const digest = router.getUserEventDigest('default', alice.id, { now: clock })
+        expect(digest.countsByType[HUB_DOMAIN_EVENT.GARDENER_NEW_FINDINGS]).toBe(1)
+        expect(digest.gardenerFindings).toHaveLength(1)
+        expect(digest.gardenerFindings[0]?.workdir).toBe(directRepo)
+        expect(digest.gardenerFindings[0]?.newFindings).toBe(1)
+
+        // 3. Env toggle & dryRunMode disable auto-watch cleanly.
+        expect(isGardenerAutoWatchEnabled({})).toBe(true)
+        expect(isGardenerAutoWatchEnabled({ DUGONG_GARDENER_AUTO_WATCH: '0' })).toBe(false)
+        const dryStore = new Store(':memory:')
+        dryStore.workspaceUsers.create({ namespace: 'default', name: 'charlie', paths: [directRepo] })
+        const dryService = new GardenerService({
+            store: dryStore,
+            pilot: createPilot(dryStore.workspaceUsers),
+            dryRunMode: true,
+            autoWatch: true,
+            pickDefaultMachineId: () => 'box-1',
+            onTaskChanged: () => {}
+        })
+        expect(await dryService.syncAutoWatchConfigs(now)).toEqual([])
+        expect(dryStore.gardener.listAllEnabled()).toHaveLength(0)
+
+        dryStore.close()
+        router.stop()
         store.close()
     })
 })

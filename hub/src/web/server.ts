@@ -614,7 +614,8 @@ export function createWebApp(options: {
         getTaskOrchestrator: options.getTaskOrchestrator,
         skillRepoService,
         isReviewing: options.isTaskAutoReviewing,
-        publish: (event) => options.getSseManager()?.broadcast(event)
+        publish: (event) => options.getSseManager()?.broadcast(event),
+        onCorrectionRecorded: (notice) => options.getHubEventRouter?.()?.onCorrectionRecorded(notice)
     }))
     app.route('/api', createTrustRoutes({
         store: options.store,

@@ -45,8 +45,12 @@ function renderUserMessage(options: {
     index?: number
     threadLength?: number
     dismissed?: boolean
-    onMarkCorrection?: (payload: { text: string; messageId?: string }) => void
+    onMarkCorrection?: (payload: { text: string; messageId?: string; preferRuleUpgrade?: boolean }) => void
     onDismissCorrectionHint?: (messageId: string) => void
+    onAutoSaveCorrectionMemory?: (payload: { text: string; messageId: string }) => void
+    autoSavedMemory?: NonNullable<HappyChatContextValue['getAutoSavedMemory']> extends (id: string) => infer R ? R : never
+    onUndoAutoSavedMemory?: (messageId: string) => void
+    onPromoteAutoSavedMemory?: (payload: { text: string; messageId: string }) => void
 }) {
     const length = options.threadLength ?? 3
     mockState = {
@@ -66,6 +70,9 @@ function renderUserMessage(options: {
 
     const onMarkCorrection = options.onMarkCorrection ?? vi.fn()
     const onDismissCorrectionHint = options.onDismissCorrectionHint ?? vi.fn()
+    const onAutoSaveCorrectionMemory = options.onAutoSaveCorrectionMemory
+    const onUndoAutoSavedMemory = options.onUndoAutoSavedMemory ?? vi.fn()
+    const onPromoteAutoSavedMemory = options.onPromoteAutoSavedMemory ?? vi.fn()
 
     const ctx: HappyChatContextValue = {
         api: {} as ApiClient,
@@ -81,7 +88,13 @@ function renderUserMessage(options: {
         loadOlderMessagesPreservingScroll: vi.fn(async () => 'loaded' as const),
         onMarkCorrection,
         isCorrectionHintDismissed: () => options.dismissed === true,
-        onDismissCorrectionHint
+        onDismissCorrectionHint,
+        ...(onAutoSaveCorrectionMemory ? { onAutoSaveCorrectionMemory } : {}),
+        ...(options.autoSavedMemory !== undefined ? {
+            getAutoSavedMemory: () => options.autoSavedMemory ?? null,
+            onUndoAutoSavedMemory,
+            onPromoteAutoSavedMemory
+        } : {})
     }
 
     render(
@@ -92,7 +105,13 @@ function renderUserMessage(options: {
         </I18nProvider>
     )
 
-    return { onMarkCorrection, onDismissCorrectionHint }
+    return {
+        onMarkCorrection,
+        onDismissCorrectionHint,
+        onAutoSaveCorrectionMemory,
+        onUndoAutoSavedMemory,
+        onPromoteAutoSavedMemory
+    }
 }
 
 describe('HappyUserMessage proactive correction hint', () => {
@@ -140,5 +159,50 @@ describe('HappyUserMessage proactive correction hint', () => {
         })
         expect(screen.queryByTestId('correction-hint')).toBeNull()
         expect(screen.getByTestId('mark-correction-button')).toBeTruthy()
+    })
+
+    it('auto-saves high-confidence directives, ignores questions, and renders single-line Undo / Promote feedback', () => {
+        const onAutoSave = vi.fn()
+        const directive = '以后一律使用 DESIGN.md 里的单色变量，不要写死 hex 颜色'
+        renderUserMessage({ text: directive, onAutoSaveCorrectionMemory: onAutoSave })
+        expect(onAutoSave).toHaveBeenCalledWith({ text: directive, messageId: 'm-3' })
+        cleanup()
+
+        const onAutoSaveQuestion = vi.fn()
+        renderUserMessage({ text: '以后一律用 bun 跑测试吗？', onAutoSaveCorrectionMemory: onAutoSaveQuestion })
+        expect(onAutoSaveQuestion).not.toHaveBeenCalled()
+        cleanup()
+
+        const { onUndoAutoSavedMemory, onPromoteAutoSavedMemory } = renderUserMessage({
+            text: directive,
+            autoSavedMemory: {
+                memory: {
+                    id: 'mem-auto-2',
+                    namespace: 'default',
+                    workspaceUserId: 'u-1',
+                    scope: 'repo',
+                    scopeRef: '/workspace/demo-app',
+                    name: '使用 DESIGN.md 变量',
+                    description: directive,
+                    type: 'feedback',
+                    body: directive,
+                    createdBy: 'human',
+                    lastEditedBy: 'human',
+                    source: { sessionId: 's-1', messageSeq: null },
+                    previous: null,
+                    createdAt: 1,
+                    updatedAt: 1
+                }
+            }
+        })
+        expect(screen.getByTestId('auto-memory-feedback')).toBeTruthy()
+        expect(screen.queryByTestId('correction-hint')).toBeNull()
+        expect(screen.queryByTestId('mark-correction-button')).toBeNull()
+
+        fireEvent.click(screen.getByTestId('auto-memory-undo'))
+        expect(onUndoAutoSavedMemory).toHaveBeenCalledWith('m-3')
+
+        fireEvent.click(screen.getByTestId('auto-memory-promote'))
+        expect(onPromoteAutoSavedMemory).toHaveBeenCalledWith({ text: directive, messageId: 'm-3' })
     })
 })

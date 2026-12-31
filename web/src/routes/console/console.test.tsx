@@ -715,6 +715,13 @@ describe('console workspace', () => {
         await waitFor(() => {
             expect(api.spawnGardenerCard).toHaveBeenCalledWith('rep-1', 'docs:broken-links')
         })
+
+        // Shows monochrome auto-watch status pill and explicit Pause scans opt-out control.
+        expect(screen.getByTestId('gardener-watch-state')).toHaveTextContent('Auto-watching')
+        fireEvent.click(screen.getByTestId('gardener-toggle-enabled'))
+        await waitFor(() => {
+            expect(api.updateGardenerConfig).toHaveBeenCalledWith('gd-1', { enabled: false })
+        })
     })
 
     it('opens a card in place, keeps it there while it changes lane or session, and folds once answered', async () => {
