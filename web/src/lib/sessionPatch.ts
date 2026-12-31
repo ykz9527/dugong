@@ -94,6 +94,35 @@ export function applySessionDetailPatch(session: Session, patch: SessionPatch): 
     if (patch.backgroundAgentCount !== undefined) assign('backgroundAgentCount', patch.backgroundAgentCount)
     if (patch.backgroundAwaitedCount !== undefined) assign('backgroundAwaitedCount', patch.backgroundAwaitedCount)
     if (patch.derivedToolWork !== undefined) assign('derivedToolWork', patch.derivedToolWork)
+    if (Object.prototype.hasOwnProperty.call(patch, 'usageLimitContinue')) {
+        const nextValue = patch.usageLimitContinue ?? null
+        const prevValue = nextSession.usageLimitContinue ?? null
+        const same = prevValue === nextValue || (
+            prevValue !== null
+            && nextValue !== null
+            && prevValue.resetsAt === nextValue.resetsAt
+            && (prevValue.rateLimitType ?? null) === (nextValue.rateLimitType ?? null)
+        )
+        if (!same) {
+            nextSession.usageLimitContinue = nextValue
+            changed = true
+        }
+    }
+    if (Object.prototype.hasOwnProperty.call(patch, 'queuePause')) {
+        const nextValue = patch.queuePause ?? null
+        const prevValue = nextSession.queuePause ?? null
+        const same = prevValue === nextValue || (
+            prevValue !== null
+            && nextValue !== null
+            && prevValue.reason === nextValue.reason
+            && prevValue.pausedAt === nextValue.pausedAt
+            && prevValue.pausedAtSeq === nextValue.pausedAtSeq
+        )
+        if (!same) {
+            nextSession.queuePause = nextValue
+            changed = true
+        }
+    }
     // Version gates: dual SSE can deliver duplicates out of order.
     // Only mark changed when a strictly newer version lands —
     // otherwise keep previous object identity (no redundant render).

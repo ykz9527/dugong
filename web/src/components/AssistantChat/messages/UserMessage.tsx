@@ -363,6 +363,9 @@ export function HappyUserMessage() {
 }
 
 function automationLabelKey(kind: string): string {
+    if (kind === 'usage-limit-continue') {
+        return 'chat.automation.usageLimitContinue'
+    }
     return kind === 'ci' || kind === 'conflict' || kind === 'review' || kind === 'autoreview'
         ? `chat.automation.${kind}`
         : 'chat.automation.feedback'

@@ -684,6 +684,68 @@ export function createSessionsRoutes(
         return c.json({ ok: true })
     })
 
+    app.get('/sessions/:id/usage-limit-continue', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        return c.json({
+            usageLimitContinue: engine.getUsageLimitContinueState(sessionResult.sessionId)
+        })
+    })
+
+    app.delete('/sessions/:id/usage-limit-continue', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const cancelled = engine.cancelUsageLimitContinue(sessionResult.sessionId)
+        return c.json({ ok: true, cancelled })
+    })
+
+    app.get('/sessions/:id/queue/pause', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine)
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        return c.json({
+            queuePause: engine.getQueuePauseState(sessionResult.sessionId)
+        })
+    })
+
+    app.post('/sessions/:id/queue/resume', (c) => {
+        const engine = requireSyncEngine(c, getSyncEngine)
+        if (engine instanceof Response) {
+            return engine
+        }
+
+        const sessionResult = requireSessionFromParam(c, engine, { store, rejectArchivedTask: true })
+        if (sessionResult instanceof Response) {
+            return sessionResult
+        }
+
+        const { resumed, releasedCount } = engine.resumeQueuedMessages(sessionResult.sessionId)
+        return c.json({ ok: true, resumed, releasedCount })
+    })
+
     app.post('/sessions/:id/fork', async (c) => {
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) {

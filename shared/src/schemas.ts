@@ -331,6 +331,25 @@ export const DecryptedMessageSchema = z.object({
 
 export type DecryptedMessage = z.infer<typeof DecryptedMessageSchema>
 
+export const UsageLimitContinueStateSchema = z.object({
+    resetsAt: z.number(),
+    rateLimitType: z.string().nullable().optional()
+})
+
+export type UsageLimitContinueState = z.infer<typeof UsageLimitContinueStateSchema>
+
+export const QueuePauseReasonSchema = z.enum(['failed', 'stopped', 'restarted'])
+
+export type QueuePauseReason = z.infer<typeof QueuePauseReasonSchema>
+
+export const QueuePauseStateSchema = z.object({
+    reason: QueuePauseReasonSchema,
+    pausedAt: z.number(),
+    pausedAtSeq: z.number().nullable()
+})
+
+export type QueuePauseState = z.infer<typeof QueuePauseStateSchema>
+
 export const SessionSchema = z.object({
     id: z.string(),
     namespace: z.string(),
@@ -388,7 +407,11 @@ export const SessionSchema = z.object({
      */
     activePermissionMode: PermissionModeSchema.optional(),
     collaborationMode: CodexCollaborationModeSchema.optional(),
-    copilotAgentMode: CopilotAgentModeSchema.optional()
+    copilotAgentMode: CopilotAgentModeSchema.optional(),
+    /** Hub-managed auto-continue scheduled after a deterministic usage-limit cutoff. */
+    usageLimitContinue: UsageLimitContinueStateSchema.nullable().optional(),
+    /** Hub-managed pause state holding remaining queued prompts after turn failure/stop/restart. */
+    queuePause: QueuePauseStateSchema.nullable().optional()
 })
 
 export type Session = z.infer<typeof SessionSchema>
@@ -454,6 +477,10 @@ export const SessionPatchSchema = z.object({
     backgroundAwaitedCount: z.number().optional(),
     /** See `SessionSchema.derivedToolWork`. */
     derivedToolWork: z.boolean().optional(),
+    /** See `SessionSchema.usageLimitContinue`. Null clears an active schedule. */
+    usageLimitContinue: UsageLimitContinueStateSchema.nullable().optional(),
+    /** See `SessionSchema.queuePause`. Null clears an active queue pause. */
+    queuePause: QueuePauseStateSchema.nullable().optional(),
     // tiann/hapi#893 (scratchlist v2). Bumped whenever any entry on the
     // session_scratchlist table mutates. Web client uses the change as a
     // trigger to refetch the entries query - the timestamp itself is the

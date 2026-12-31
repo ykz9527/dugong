@@ -4,12 +4,17 @@ import type {
     CopilotAgentMode,
     DecryptedMessage as ProtocolDecryptedMessage,
     Machine,
+    QueuePauseReason,
+    QueuePauseState,
     RunnerState,
     Session,
     SessionSummary,
     SyncEvent as ProtocolSyncEvent,
+    UsageLimitContinueState,
     WorktreeMetadata
 } from '@hapi/protocol/types'
+
+export type { QueuePauseReason, QueuePauseState, UsageLimitContinueState }
 
 export type {
     AdminCreateUserRequest,

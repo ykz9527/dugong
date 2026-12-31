@@ -10,6 +10,8 @@ export type {
     MachineMetadata,
     MachinePatch,
     MachineUpdatedData,
+    QueuePauseReason,
+    QueuePauseState,
     RunnerState,
     Session,
     SessionPatch,
@@ -22,6 +24,7 @@ export type {
     ThreadGoal,
     ThreadGoalStatus,
     TodoItem,
+    UsageLimitContinueState,
     WorktreeMetadata
 } from './schemas'
 

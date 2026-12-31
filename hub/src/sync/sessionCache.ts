@@ -1,5 +1,13 @@
 import { AgentStateSchema, MetadataSchema, SessionPatchSchema, TeamStateSchema } from '@hapi/protocol/schemas'
-import type { CodexCollaborationMode, CopilotAgentMode, PermissionMode, Session, SessionPatch } from '@hapi/protocol/types'
+import type {
+    CodexCollaborationMode,
+    CopilotAgentMode,
+    PermissionMode,
+    QueuePauseState,
+    Session,
+    SessionPatch,
+    UsageLimitContinueState
+} from '@hapi/protocol/types'
 import type { Store } from '../store'
 import { clampAliveTime } from './aliveTime'
 import { EventPublisher } from './eventPublisher'
@@ -224,7 +232,9 @@ export class SessionCache {
             // about what any live process was started with until it says so.
             activePermissionMode: existing?.activePermissionMode,
             collaborationMode: existing?.collaborationMode,
-            copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode
+            copilotAgentMode: existing?.copilotAgentMode ?? metadata?.preferredCopilotAgentMode,
+            ...(existing?.usageLimitContinue ? { usageLimitContinue: existing.usageLimitContinue } : {}),
+            ...(existing?.queuePause ? { queuePause: existing.queuePause } : {})
         }
 
         this.sessions.set(sessionId, session)
@@ -344,6 +354,12 @@ export class SessionCache {
         if (patch.backgroundAgentCount !== undefined) session.backgroundAgentCount = patch.backgroundAgentCount
         if (patch.backgroundAwaitedCount !== undefined) session.backgroundAwaitedCount = patch.backgroundAwaitedCount
         if (patch.derivedToolWork !== undefined) session.derivedToolWork = patch.derivedToolWork
+        if (Object.prototype.hasOwnProperty.call(patch, 'usageLimitContinue')) {
+            session.usageLimitContinue = patch.usageLimitContinue ?? null
+        }
+        if (Object.prototype.hasOwnProperty.call(patch, 'queuePause')) {
+            session.queuePause = patch.queuePause ?? null
+        }
         if (patch.todos !== undefined) {
             session.todos = patch.todos.value
             session.todosUpdatedAt = patch.todos.version
@@ -724,6 +740,44 @@ export class SessionCache {
             sessionId,
             namespace,
             data: { scratchlistUpdatedAt: updatedAt } satisfies SessionPatch
+        })
+    }
+
+    setUsageLimitContinue(sessionId: string, state: UsageLimitContinueState | null): void {
+        const session = this.sessions.get(sessionId)
+        if (session) {
+            if (state) {
+                session.usageLimitContinue = state
+            } else {
+                delete session.usageLimitContinue
+            }
+        }
+        const namespace = session?.namespace ?? this.store.sessions.getSession(sessionId)?.namespace
+        if (!namespace) return
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            namespace,
+            data: { usageLimitContinue: state } satisfies SessionPatch
+        })
+    }
+
+    setQueuePause(sessionId: string, state: QueuePauseState | null): void {
+        const session = this.sessions.get(sessionId)
+        if (session) {
+            if (state) {
+                session.queuePause = state
+            } else {
+                delete session.queuePause
+            }
+        }
+        const namespace = session?.namespace ?? this.store.sessions.getSession(sessionId)?.namespace
+        if (!namespace) return
+        this.publisher.emit({
+            type: 'session-updated',
+            sessionId,
+            namespace,
+            data: { queuePause: state } satisfies SessionPatch
         })
     }
 
