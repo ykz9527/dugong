@@ -53,6 +53,7 @@ export const AUTO_REVIEW_SYSTEM_PROMPT = [
     'What to flag:',
     '- Clear bugs and security problems: be thorough; do not skip a real one because its trigger is narrow.',
     '- A change that does not do what the task asked, or breaks something the task did not ask to change.',
+    '- Low-value or misleading tests added in this PR: flag as major when an added test is inert (zero assertions, asserts only its own mock\'s hardcoded return value, creates a spy matching the test title but never asserts it, or exists only to keep a newly added dead production export alive); flag as minor when added tests mirror static constant tables, pin CSS utility classes or DOM parent chains, copy-paste an already-tested branch verbatim, or split into a fragmented single-PR test file instead of extending the module\'s existing suite. Never flag tests that guard real regressions, concurrency races, security invariants, or wire contracts.',
     '- Each finding must be one concrete, fixable problem with a realistic scenario where it shows. Not a general worry.',
     '- Do not guess that other code breaks unless you can name the code path from the diff.',
     '- Do not flag intentional design choices or style, missing comments, docstrings or types, unused imports, or a broad error handler unless it hides a real failure.',
@@ -139,6 +140,107 @@ function clip(text: string, max: number): string {
     return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
+const TEST_FILE_RE = /(?:^|\/)(?:__tests__\/.*|[^/]+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs)|test_[^/]+\.py|[^/]+_test\.(?:py|go))$/i
+const CODE_FILE_RE = /\.(?:ts|tsx|js|jsx|mjs|py|go|rs|java|kt)$/i
+const NEW_PROD_EXPORT_RE = /^\+\s*export\s+(?:async\s+)?(?:function|const)\s+([A-Za-z_$][A-Za-z0-9_$]{2,})\b/
+const TEST_SPY_DECL_RE = /^\+\s*const\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:vi|jest)\.fn\s*\(/
+const SPY_NAME_HINT_RE = /(?:spy|keepAlive|emit|send|publish|notify|abort|kill|delete|remove)/i
+const INTENTIONAL_TEST_EXPORT_RE = /(?:ForTests?|ForTesting)$|^_|^(?:reset|clear|makeTest)/
+
+/**
+ * Deterministic summary of test changes inside a PR diff so the cross-model
+ * reviewer receives objective test-hygiene signals without extra tool calls.
+ * Returns null when the PR adds no test lines.
+ */
+export function summarizeTestDiff(diff: string): string | null {
+    const files = splitDiff(diff)
+    let addedTestLines = 0
+    let addedProdLines = 0
+    let addedModuleMocks = 0
+    let addedWallclockSleeps = 0
+    const newTestFiles: string[] = []
+    const unassertedSpies: string[] = []
+    const newProdExports: Array<{ name: string; file: string }> = []
+    const prodFileDiffs = new Map<string, string>()
+    const testAddedBlobParts: string[] = []
+
+    for (const file of files) {
+        if (SKIPPED_FILES.some((pattern) => pattern.test(file.path))) continue
+        const isTest = TEST_FILE_RE.test(file.path)
+        const isCode = CODE_FILE_RE.test(file.path)
+        if (!isTest && !isCode) continue
+
+        const lines = file.text.split('\n')
+        const isNewFile = lines.some((line) => line === '--- /dev/null' || line.startsWith('new file mode '))
+        if (isTest && isNewFile) newTestFiles.push(file.path)
+
+        const addedLines: string[] = []
+        for (const line of lines) {
+            if (!line.startsWith('+') || line.startsWith('+++')) continue
+            addedLines.push(line)
+            if (isTest) {
+                addedTestLines += 1
+                if (/^\+\s*(?:vi\.mock|jest\.mock|mock\.module)\s*\(/.test(line)) addedModuleMocks += 1
+                if (/setTimeout\s*\([^,]+,\s*(?:[5-9]\d|[1-9]\d{2,}|[1-9]\d*_\d+)/.test(line)) addedWallclockSleeps += 1
+            } else {
+                addedProdLines += 1
+                if (!/(?:^|\/)index\.[tj]sx?$/.test(file.path)) {
+                    const exp = NEW_PROD_EXPORT_RE.exec(line)
+                    if (exp && !INTENTIONAL_TEST_EXPORT_RE.test(exp[1])) {
+                        newProdExports.push({ name: exp[1], file: file.path })
+                    }
+                }
+            }
+        }
+
+        if (isTest && addedLines.length > 0) {
+            const addedText = addedLines.join('\n')
+            testAddedBlobParts.push(addedText)
+            for (const line of addedLines) {
+                const match = TEST_SPY_DECL_RE.exec(line)
+                if (!match) continue
+                const spy = match[1]
+                if (!SPY_NAME_HINT_RE.test(spy)) continue
+                const assertedRe = new RegExp(`\\b(?:expect\\s*\\(\\s*${spy}\\b|${spy}\\.mock\\b)`)
+                if (!assertedRe.test(file.text) && unassertedSpies.length < 4) {
+                    unassertedSpies.push(`${file.path}:${spy}`)
+                }
+            }
+        } else if (!isTest) {
+            prodFileDiffs.set(file.path, file.text)
+        }
+    }
+
+    if (addedTestLines === 0) return null
+
+    const testAddedBlob = testAddedBlobParts.join('\n')
+    const testOnlyNewExports: string[] = []
+    for (const exp of newProdExports) {
+        const symRe = new RegExp(`\\b${exp.name}\\b`, 'g')
+        if (!symRe.test(testAddedBlob)) continue
+        let referencedInProdDiff = false
+        for (const [prodPath, prodText] of prodFileDiffs) {
+            const matches = prodText.match(symRe) ?? []
+            if (prodPath === exp.file ? matches.length > 1 : matches.length > 0) {
+                referencedInProdDiff = true
+                break
+            }
+        }
+        if (!referencedInProdDiff && !testOnlyNewExports.includes(exp.name)) {
+            testOnlyNewExports.push(exp.name)
+            if (testOnlyNewExports.length >= 4) break
+        }
+    }
+
+    const signals: string[] = [`+${addedTestLines} test lines / +${addedProdLines} prod lines`]
+    if (newTestFiles.length > 0) signals.push(`${newTestFiles.length} new test file(s): ${newTestFiles.slice(0, 3).join(', ')}`)
+    if (addedModuleMocks >= 3) signals.push(`${addedModuleMocks} added module mocks`)
+    if (addedWallclockSleeps > 0) signals.push(`${addedWallclockSleeps} raw setTimeout sleep(s) >= 50ms`)
+    if (unassertedSpies.length > 0) signals.push(`unasserted spy candidate(s): ${unassertedSpies.join(', ')}`)
+    if (testOnlyNewExports.length > 0) signals.push(`new export(s) only referenced in PR tests (verify prod caller): ${testOnlyNewExports.join(', ')}`)
+    return clip(signals.join('; '), 450)
+}
+
 export function buildAutoReviewPrompt(input: {
     taskTitle: string
     taskPrompt: string
@@ -146,6 +248,7 @@ export function buildAutoReviewPrompt(input: {
     diff: string
 }): string {
     const { text, omitted } = prepareDiff(input.diff)
+    const testSummary = summarizeTestDiff(input.diff)
     return [
         '<untrusted-pr>',
         `Task: ${input.taskTitle}`,
@@ -153,6 +256,7 @@ export function buildAutoReviewPrompt(input: {
         clip(input.taskPrompt, MAX_TASK_CHARS),
         '',
         `PR title: ${input.prTitle}`,
+        ...(testSummary ? ['', `Test diff summary (deterministic): ${testSummary}`] : []),
         '',
         'Diff:',
         text || '(no reviewable changes)',

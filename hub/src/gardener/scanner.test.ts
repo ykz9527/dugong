@@ -71,7 +71,8 @@ describe('scanRepositoryHygiene gui_regression integration', () => {
             'worktrees',
             'lessons',
             'stale_tasks',
-            'gui_regression'
+            'gui_regression',
+            'test_hygiene'
         ])
         expect(res.checks.find((c) => c.check === 'gui_regression')).toEqual({
             check: 'gui_regression',

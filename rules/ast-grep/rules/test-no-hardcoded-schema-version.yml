@@ -1,0 +1,30 @@
+id: test-no-hardcoded-schema-version
+language: ts
+severity: error
+files:
+  - hub/src/store/migration-*.test.ts
+message: Hardcoded SQLite schema version in migration test
+note: >-
+  Assert against SCHEMA_VERSION imported from './index' instead of a hardcoded
+  integer so schema bumps do not churn every historical migration test.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        kind: member_expression
+        all:
+          - has:
+              field: property
+              regex: '^toBe$'
+          - has:
+              field: object
+              kind: call_expression
+              has:
+                regex: '(?:user_version|UserVersion)'
+                stopBy: end
+    - has:
+        field: arguments
+        has:
+          kind: number
+          regex: '^[1-9]\d+$'

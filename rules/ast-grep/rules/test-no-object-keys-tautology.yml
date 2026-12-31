@@ -1,0 +1,15 @@
+id: test-no-object-keys-tautology
+language: ts
+severity: error
+files:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: Tautological constant-table assertion loop
+note: >-
+  Iterating keys derived from a static map only to assert map[key] is defined
+  duplicates TypeScript compile-time checks and adds zero regression coverage.
+rule:
+  pattern: |
+    for (const $KEY of $KEYS) {
+      expect($MAP[$KEY]).toBeDefined()
+    }

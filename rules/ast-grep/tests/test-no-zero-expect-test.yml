@@ -1,0 +1,26 @@
+id: test-no-zero-expect
+valid:
+  - |
+    it('returns parsed value', () => {
+      expect(parse('ok')).toBe('ok')
+    })
+  - |
+    test('delegates to named assertion helper', () => {
+      assertValidState(build())
+    })
+  - |
+    it('throws on invalid input', () => {
+      if (!ok) throw new Error('expected ok')
+    })
+  - |
+    it.todo('pending test')
+invalid:
+  - |
+    it('does not write if not spawned', () => {
+      const manager = new AgentPtyManager()
+      manager.write('data')
+    })
+  - |
+    test('runs without throwing', async () => {
+      await doWork()
+    })

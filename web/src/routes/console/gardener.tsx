@@ -156,6 +156,10 @@ function localizeFindingTitle(
     if (finding.key === 'lessons:promote-memories') return t('console.gardener.finding.promoteMemories')
     if (finding.key === 'lessons:stale-learning-cards') return t('console.gardener.finding.staleLearningCards')
     if (finding.key === 'stale_tasks:review-blocked') return t('console.gardener.finding.staleTasks')
+    if (finding.key === 'test_hygiene:dead-exports') return t('console.gardener.finding.testDeadExports')
+    if (finding.key === 'test_hygiene:fragmented-suites') return t('console.gardener.finding.testFragmented')
+    if (finding.key === 'test_hygiene:bloated-files') return t('console.gardener.finding.testBloated')
+    if (finding.key === 'test_hygiene:smell-hotspots') return t('console.gardener.finding.testSmells')
     return finding.title
 }
 
@@ -697,7 +701,7 @@ export default function ConsoleGardenerPage() {
                                 || report?.checks.some((c) => c.status === 'error')
                             )
                             const visibleChecks = report
-                                ? report.checks.filter((chk) => !(chk.check === 'gui_regression' && chk.status === 'skipped'))
+                                ? report.checks.filter((chk) => !((chk.check === 'gui_regression' || chk.check === 'test_hygiene') && chk.status === 'skipped'))
                                 : []
                             const guiErrorCheck = report?.checks.find(
                                 (chk) => chk.check === 'gui_regression' && chk.status === 'error' && chk.detail

@@ -1,0 +1,12 @@
+id: test-no-dom-parent-chain
+valid:
+  - |
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByRole('heading')).toBeInTheDocument()
+invalid:
+  - |
+    expect(button.parentElement.parentElement).toHaveClass('flex')
+  - |
+    const headerRow = searchInput.parentElement?.parentElement
+  - |
+    const pill = chip.parentElement!.parentElement!

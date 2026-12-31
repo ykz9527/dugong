@@ -1,0 +1,39 @@
+id: test-no-zero-expect
+language: ts
+severity: error
+files:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+ignores:
+  - "**/*.integration.test.ts"
+  - "**/*.e2e.test.ts"
+  - "e2e/**"
+message: Test case has no assertion
+note: >-
+  Add a concrete behavioral expect() assertion or remove the inert test case.
+  If assertions live inside a helper, name the helper expect*, assert*, verify*, or check*.
+rule:
+  kind: call_expression
+  all:
+    - has:
+        field: function
+        kind: identifier
+        regex: '^(?:it|test)$'
+    - has:
+        field: arguments
+        has:
+          any:
+            - kind: arrow_function
+            - kind: function_expression
+          has:
+            field: body
+            kind: statement_block
+            not:
+              has:
+                any:
+                  - kind: call_expression
+                    has:
+                      field: function
+                      regex: '(?:^|\.)(?:expect|assert|fail|[a-zA-Z0-9_$]*(?:Expect|Assert)|(?:expect|assert|verify|check)[A-Z][A-Za-z0-9_$]*)$'
+                  - kind: throw_statement
+                stopBy: end
