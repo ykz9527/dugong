@@ -1,4 +1,4 @@
-import type { Task, TaskAutoReview, TaskAutoReviewSummary, TaskHandoffSummary } from '@hapi/protocol'
+import type { Task, TaskAutoReview, TaskAutoReviewSummary, TaskHandoffSummary, TaskQueueSummary } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
 import { toTaskHandoffSummary } from '../store/taskHandoffStore'
 import type { SyncEvent } from '../sync/syncEngine'
@@ -6,6 +6,7 @@ import type { SyncEvent } from '../sync/syncEngine'
 export type TaskSummaryExtra = {
     autoReviewSummary?: TaskAutoReviewSummary | null
     handoffSummary?: TaskHandoffSummary | null
+    queueSummary?: TaskQueueSummary | null
     isGoalLead?: boolean
 }
 
@@ -29,7 +30,8 @@ export function computeAutoReviewSummary(
 export function hydrateTasksWithSummaries<T extends Pick<Task, 'id'>>(
     store: Store,
     tasks: readonly T[],
-    isReviewing?: (taskId: string) => boolean
+    isReviewing?: (taskId: string) => boolean,
+    getQueueSummary?: (taskId: string) => TaskQueueSummary | null
 ): Array<T & TaskSummaryExtra> {
     if (tasks.length === 0) return []
     const ids = tasks.map((task) => task.id)
@@ -42,12 +44,14 @@ export function hydrateTasksWithSummaries<T extends Pick<Task, 'id'>>(
             isReviewing?.(task.id) === true
         )
         const handoffSummary = handoffs.get(task.id) ?? null
+        const queueSummary = getQueueSummary?.(task.id) ?? null
         const isGoalLead = leadIds.has(task.id)
-        if (!autoReviewSummary && !handoffSummary && !isGoalLead) return task
+        if (!autoReviewSummary && !handoffSummary && !queueSummary && !isGoalLead) return task
         return {
             ...task,
             ...(autoReviewSummary ? { autoReviewSummary } : {}),
             ...(handoffSummary ? { handoffSummary } : {}),
+            ...(queueSummary ? { queueSummary } : {}),
             ...(isGoalLead ? { isGoalLead: true } : {})
         }
     })
@@ -56,18 +60,21 @@ export function hydrateTasksWithSummaries<T extends Pick<Task, 'id'>>(
 export function hydrateSingleTask(
     store: Store,
     task: Task,
-    isReviewing?: (taskId: string) => boolean
+    isReviewing?: (taskId: string) => boolean,
+    getQueueSummary?: (taskId: string) => TaskQueueSummary | null
 ): Task {
     const latestReview = store.taskAutoReviews.list(task.id)[0] ?? null
     const latestHandoff = store.taskHandoffs.latest(task.id)
     const autoReviewSummary = computeAutoReviewSummary(latestReview, isReviewing?.(task.id) === true)
     const handoffSummary = latestHandoff ? toTaskHandoffSummary(latestHandoff) : null
+    const queueSummary = getQueueSummary?.(task.id) ?? null
     const isGoalLead = store.taskGoals.getByLeadTask(task.id) !== null
-    if (!autoReviewSummary && !handoffSummary && !isGoalLead) return task
+    if (!autoReviewSummary && !handoffSummary && !queueSummary && !isGoalLead) return task
     return {
         ...task,
         ...(autoReviewSummary ? { autoReviewSummary } : {}),
         ...(handoffSummary ? { handoffSummary } : {}),
+        ...(queueSummary ? { queueSummary } : {}),
         ...(isGoalLead ? { isGoalLead: true } : {})
     }
 }
@@ -76,19 +83,22 @@ export function hydrateSingleTask(
 export function buildHydratedTaskUpdatedEvent(
     store: Store,
     row: StoredTask,
-    isReviewing?: (taskId: string) => boolean
+    isReviewing?: (taskId: string) => boolean,
+    getQueueSummary?: (taskId: string) => TaskQueueSummary | null
 ): SyncEvent {
     const latestReview = store.taskAutoReviews.list(row.id)[0] ?? null
     const latestHandoff = store.taskHandoffs.latest(row.id)
     const autoReviewSummary = computeAutoReviewSummary(latestReview, isReviewing?.(row.id) === true)
     const handoffSummary = latestHandoff ? toTaskHandoffSummary(latestHandoff) : null
+    const queueSummary = getQueueSummary?.(row.id) ?? null
     const isGoalLead = store.taskGoals.getByLeadTask(row.id) !== null
-    const data = (!autoReviewSummary && !handoffSummary && !isGoalLead)
+    const data = (!autoReviewSummary && !handoffSummary && !queueSummary && !isGoalLead && getQueueSummary === undefined)
         ? row
         : {
             ...row,
             autoReviewSummary,
             handoffSummary,
+            ...(getQueueSummary !== undefined ? { queueSummary } : {}),
             ...(isGoalLead ? { isGoalLead: true } : {})
         }
     return {

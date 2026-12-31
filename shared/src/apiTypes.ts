@@ -10,7 +10,7 @@ import {
     SessionSchema
 } from './schemas'
 import { AgentFlavorSchema } from './modes'
-import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskSpawnConfigSchema } from './task'
+import { TaskColumnSchema, TaskHandoffCheckSchema, TaskHandoffEvidenceSchema, TaskIsolationSchema, TaskKindSchema, TaskQueueReasonSchema, TaskSpawnConfigSchema } from './task'
 import type { Task, TaskHandoff, TaskPullRequest, TaskRun, TaskSummary } from './task'
 import { WORKSPACE_USER_MAX_PATHS, WORKSPACE_USER_NAME_MAX_LENGTH, normalizeWorkspacePath } from './workspaceUser'
 import { GOAL_LEAD_FLAVORS, TaskGoalGrantLevelSchema } from './taskGoal'
@@ -1893,6 +1893,83 @@ export const FinishTaskWorktreeRequestSchema = z.object({
     branch: z.string().min(1).optional()
 })
 export type FinishTaskWorktreeRequest = z.infer<typeof FinishTaskWorktreeRequestSchema>
+
+// --- Task queue, global capacity pulse, batch merge & worktree commits ---
+
+const MachineCapacityPulseItemSchema = z.object({
+    machineId: z.string(),
+    name: z.string(),
+    online: z.boolean(),
+    diskLow: z.boolean(),
+    running: z.number().int().nonnegative(),
+    maxConcurrent: z.number().int().positive(),
+    availableSlots: z.number().int().nonnegative(),
+    quotaDegradedFlavors: z.array(z.string())
+})
+export type MachineCapacityPulseItem = z.infer<typeof MachineCapacityPulseItemSchema>
+
+const QueuedTaskPulseItemSchema = z.object({
+    taskId: z.string(),
+    title: z.string(),
+    workdir: z.string(),
+    position: z.number().int().positive(),
+    queuedAt: z.number(),
+    reason: TaskQueueReasonSchema,
+    machineId: z.string().nullable()
+})
+export type QueuedTaskPulseItem = z.infer<typeof QueuedTaskPulseItemSchema>
+
+const TaskQueuePulseResponseSchema = z.object({
+    machines: z.array(MachineCapacityPulseItemSchema),
+    queued: z.array(QueuedTaskPulseItemSchema),
+    totalRunning: z.number().int().nonnegative(),
+    totalCapacity: z.number().int().nonnegative(),
+    totalAvailableSlots: z.number().int().nonnegative(),
+    totalQueued: z.number().int().nonnegative()
+})
+export type TaskQueuePulseResponse = z.infer<typeof TaskQueuePulseResponseSchema>
+
+export const DequeueTaskRequestSchema = z.object({
+    /** Move the dequeued task from `ready` back to `backlog` (defaults to true). */
+    moveToBacklog: z.boolean().optional()
+})
+
+export const BatchMergeTasksRequestSchema = z.object({
+    taskIds: z.array(z.string().trim().min(1)).min(1).max(50),
+    method: z.enum(['squash', 'merge', 'rebase']).optional()
+})
+
+const BATCH_MERGE_ITEM_STATUSES = ['merged', 'conflict_requeued', 'skipped', 'failed'] as const
+
+const BatchMergeItemResultSchema = z.object({
+    taskId: z.string(),
+    prNumber: z.number().int().positive().nullable(),
+    status: z.enum(BATCH_MERGE_ITEM_STATUSES),
+    message: z.string()
+})
+export type BatchMergeItemResult = z.infer<typeof BatchMergeItemResultSchema>
+
+const BatchMergeTasksResponseSchema = z.object({
+    results: z.array(BatchMergeItemResultSchema),
+    summary: z.object({
+        total: z.number().int().nonnegative(),
+        merged: z.number().int().nonnegative(),
+        conflictRequeued: z.number().int().nonnegative(),
+        skipped: z.number().int().nonnegative(),
+        failed: z.number().int().nonnegative()
+    })
+})
+export type BatchMergeTasksResponse = z.infer<typeof BatchMergeTasksResponseSchema>
+
+const WorktreeCommitsResponseSchema = z.object({
+    hasCommitsAhead: z.boolean(),
+    aheadCount: z.number().int().nonnegative(),
+    branch: z.string().nullable(),
+    baseRef: z.string().nullable(),
+    dirty: z.boolean(),
+    reason: z.string().optional()
+})
+export type WorktreeCommitsResponse = z.infer<typeof WorktreeCommitsResponseSchema>
 
 export const MachineWorktreeCleanupResultSchema = z.object({
     scanned: z.number().int().nonnegative(),

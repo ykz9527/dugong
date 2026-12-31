@@ -64,6 +64,13 @@ export interface Settings {
      * web clients and alert channels. Deduplicated and sorted on write.
      */
     mutedSignIns?: string[]
+    /**
+     * Default per-machine concurrent running task slot limit.
+     * Overridden by `DUGONG_MACHINE_MAX_CONCURRENT` env var when set.
+     */
+    machineMaxConcurrent?: number
+    /** Optional per-machine concurrent running task slot overrides keyed by machineId. */
+    machineConcurrencyLimits?: Record<string, number>
 }
 
 export function getSettingsFile(dataDir: string): string {

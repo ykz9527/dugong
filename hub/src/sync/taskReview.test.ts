@@ -648,3 +648,138 @@ describe('owner-only', () => {
         expect(commands).toHaveLength(0)
     })
 })
+
+describe('checkWorktreeCommits', () => {
+    it('detects commits ahead of baseRef and dirty status via read-only --no-optional-locks git commands', async () => {
+        const task = reviewableTask({ baseRef: 'main', isolation: 'worktree' })
+        commandImpl = async (_sessionId, options) => {
+            if (options.command.includes('status --porcelain')) {
+                return { success: true, stdout: ' M src/index.ts\n', exitCode: 0 }
+            }
+            if (options.command.includes('rev-list --count')) {
+                return { success: true, stdout: '3\n', exitCode: 0 }
+            }
+            return { success: false, stderr: 'unexpected command', exitCode: 1 }
+        }
+
+        const result = await service.checkWorktreeCommits(task.id, 'default')
+        expect(result).toEqual({
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: true,
+                aheadCount: 3,
+                branch: 'hapi/fix',
+                baseRef: 'main',
+                dirty: true
+            }
+        })
+        expect(commands.every((entry) => entry.command.startsWith('git --no-optional-locks '))).toBe(true)
+        expect(commands.every((entry) => entry.cwd === '/repo-worktrees/fix')).toBe(true)
+    })
+
+    it('resolves origin/HEAD when baseRef is null and skips tasks that are simple or already have a PR', async () => {
+        const unpinned = reviewableTask({ baseRef: null, isolation: 'worktree' })
+        commandImpl = async (_sessionId, options) => {
+            if (options.command.includes('status --porcelain')) {
+                return { success: true, stdout: '', exitCode: 0 }
+            }
+            if (options.command.includes('symbolic-ref')) {
+                return { success: true, stdout: 'origin/main\n', exitCode: 0 }
+            }
+            if (options.command.includes(`'origin/main..HEAD'`)) {
+                return { success: true, stdout: '2\n', exitCode: 0 }
+            }
+            return { success: false, exitCode: 1 }
+        }
+
+        const result = await service.checkWorktreeCommits(unpinned.id, 'default')
+        expect(result).toEqual({
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: true,
+                aheadCount: 2,
+                branch: 'hapi/fix',
+                baseRef: 'origin/main',
+                dirty: false
+            }
+        })
+
+        // Task with existing PR short-circuits without running git.
+        commands.length = 0
+        store.tasks.setPullRequest(unpinned.id, 'default', {
+            url: 'https://github.com/acme/widget/pull/7',
+            number: 7,
+            state: 'open',
+            title: 'PR',
+            headBranch: 'hapi/fix',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            checkedAt: Date.now()
+        })
+        const withPr = await service.checkWorktreeCommits(unpinned.id, 'default')
+        expect(withPr).toEqual({
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: 'hapi/fix',
+                baseRef: null,
+                dirty: false,
+                reason: 'has_pull_request'
+            }
+        })
+        expect(commands).toHaveLength(0)
+
+        // Simple-mode task short-circuits without running git.
+        const simple = store.tasks.create({
+            namespace: 'default',
+            title: 'Simple',
+            prompt: 'p',
+            workdir: '/workspace/repo',
+            isolation: 'simple',
+            spawn: { flavor: 'claude' }
+        })
+        const simpleRes = await service.checkWorktreeCommits(simple.id, 'default')
+        expect(simpleRes.outcome === 'ok' && simpleRes.value.reason).toBe('not_worktree')
+    })
+
+    it('falls back gracefully to probeWorktree when session is offline and tolerates command timeouts', async () => {
+        const task = reviewableTask({ baseRef: 'main', isolation: 'worktree' })
+        const offlineService = new TaskReviewService({
+            store,
+            runCommand: async () => { throw new Error('should not call runCommand when session is inactive') },
+            isSessionActive: () => false,
+            probeWorktree: async () => ({ outcome: 'unmerged', branch: 'hapi/fix' }),
+            readTokens: async () => tokens
+        })
+
+        const probed = await offlineService.checkWorktreeCommits(task.id, 'default')
+        expect(probed).toEqual({
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: true,
+                aheadCount: 1,
+                branch: 'hapi/fix',
+                baseRef: 'main',
+                dirty: false
+            }
+        })
+
+        // Timeout fault tolerance: returns safe zero result instead of throwing.
+        commandImpl = async () => ({ success: false, error: 'Command timed out', exitCode: -1 })
+        const timedOut = await service.checkWorktreeCommits(task.id, 'default')
+        expect(timedOut).toEqual({
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: 'hapi/fix',
+                baseRef: 'main',
+                dirty: false,
+                reason: 'timeout'
+            }
+        })
+    })
+})

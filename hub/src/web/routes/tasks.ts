@@ -2,7 +2,9 @@ import {
     AcceptTaskHandoffRequestSchema,
     AdoptTaskRequestSchema,
     ArchiveTaskRequestSchema,
+    BatchMergeTasksRequestSchema,
     CreateTaskRequestSchema,
+    DequeueTaskRequestSchema,
     FinishTaskWorktreeRequestSchema,
     MergeTaskPullRequestSchema,
     MoveTaskRequestSchema,
@@ -12,12 +14,16 @@ import {
     TaskSpawnConfigSchema,
     TASK_RUN_ORIGINS,
     UpdateTaskRequestSchema,
+    countRunningTasksByMachine,
+    getMachineDisplayName,
     getTaskKind,
+    isMachineDiskLow,
     isOwnedByWorkspaceUser,
     isPermissionModeAllowedForFlavor,
     isTaskColumn,
     isTaskIsolation,
     isTaskRunStatus,
+    resolveMachineConcurrencyLimit,
     toTaskSummary,
     type AutoSavedMemorySummary,
     type Task,
@@ -26,6 +32,7 @@ import {
     type TaskHandoff,
     type TaskHandoffListResponse,
     type TaskListResponse,
+    type TaskQueuePulseResponse,
     type TaskRun,
     type TaskRunOrigin
 } from '@hapi/protocol'
@@ -34,20 +41,24 @@ import { z } from 'zod'
 import type { BugFixService } from '../../bugReports/fixer'
 import { saveSilentRepoFeedbackMemory } from '../../corrections/autoMemory'
 import type { DeployService } from '../../deploy/service'
-import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
+import { GIT_HOST_OWNER_NAMESPACE, isGitHostOwner } from '../../gitHost'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
 import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
 import { createPilot, type Pilot } from '../../pilot'
 import { createAndStartTask } from '../../tasks/createAndStartTask'
 import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../tasks/taskMemories'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
+import { BatchMergeService } from '../../sync/batchMerge'
+import { resolveMachineConcurrencyConfig } from '../../sync/machineSelection'
+import type { QuotaHealthTracker } from '../../sync/quotaHealthTracker'
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
-import type { AdoptSessionResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
+import type { AdoptSessionResult, StartTaskResult, TaskOrchestrator } from '../../sync/taskOrchestrator'
+import type { TaskQueueService } from '../../sync/taskQueue'
 import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from '../../sync/taskReview'
 import type { TaskWorktreeService, WorktreeTeardownResult } from '../../sync/taskWorktree'
 import { normalizeWorktreePath } from '../../sync/taskWorktreeReaper'
 import type { WebAppEnv } from '../middleware/auth'
-import { assertSessionAccess, assertTaskAccess, assertWorkdirAccess, getAuthUser } from '../middleware/authz'
+import { assertSessionAccess, assertTaskAccess, assertWorkdirAccess, getAuthUser, isTaskVisibleToUser } from '../middleware/authz'
 import { requireMachine, requireSyncEngine } from './guards'
 import { resolveWorkspaceScope, taskInScope, type WorkspaceScope } from './workspaceScope'
 
@@ -353,10 +364,305 @@ function buildFinishWorktreePrompt(options: {
     return `该任务当前分支${branchNote}仍有未合入主线的本地提交。请检查 git status 与近期提交记录，确认无误后推送当前分支到远端并打开或更新 PR，完成后汇报结果。`
 }
 
+function buildFallbackQueuePulse(
+    store: Store,
+    engine: SyncEngine | null,
+    quotaHealth: QuotaHealthTracker | null,
+    namespace: string
+): TaskQueuePulseResponse {
+    const machines = engine ? engine.getMachinesByNamespace(namespace) : []
+    const runningCounts = countRunningTasksByMachine(
+        typeof store.tasks.listRunningTasks === 'function'
+            ? store.tasks.listRunningTasks()
+            : store.tasks.list(namespace, { column: 'running' })
+    )
+    const concurrency = resolveMachineConcurrencyConfig()
+    const machineItems = machines
+        .map((machine) => {
+            const online = machine.active === true
+            const maxConcurrent = resolveMachineConcurrencyLimit(machine.id, {
+                defaultLimit: concurrency.defaultLimit,
+                limitsByMachine: concurrency.limitsByMachine
+            })
+            const running = runningCounts[machine.id] ?? 0
+            return {
+                machineId: machine.id,
+                name: getMachineDisplayName(machine),
+                online,
+                diskLow: isMachineDiskLow(machine.health),
+                running,
+                maxConcurrent,
+                availableSlots: online ? Math.max(0, maxConcurrent - running) : 0,
+                quotaDegradedFlavors: quotaHealth?.getDegradedFlavorsForMachine(machine.id) ?? []
+            }
+        })
+        .sort((left, right) => left.machineId.localeCompare(right.machineId))
+
+    let totalRunning = 0
+    let totalCapacity = 0
+    let totalAvailableSlots = 0
+    for (const item of machineItems) {
+        totalRunning += item.running
+        if (!item.online) continue
+        totalCapacity += item.maxConcurrent
+        totalAvailableSlots += item.availableSlots
+    }
+
+    return {
+        machines: machineItems,
+        queued: [],
+        totalRunning,
+        totalCapacity,
+        totalAvailableSlots,
+        totalQueued: 0
+    }
+}
+
+function createFallbackBatchMergeService(deps: {
+    store: Store
+    review: TaskReviewService
+    orchestrator: TaskOrchestrator
+    getSyncEngine: () => SyncEngine | null
+    onTaskChanged: (row: StoredTask) => void
+}): BatchMergeService {
+    return new BatchMergeService({
+        store: deps.store,
+        review: deps.review,
+        isSessionActive: (sessionId) => deps.getSyncEngine()?.getSession(sessionId)?.active === true,
+        sendMessage: async (sessionId, text, meta) => {
+            const engine = deps.getSyncEngine()
+            if (!engine) throw new Error('Not connected')
+            await engine.sendMessage(sessionId, {
+                text,
+                sentFrom: 'automation',
+                automation: 'conflict',
+                ...(meta ? { automationMeta: meta } : {})
+            })
+        },
+        continueTask: (taskId, namespace, continueOptions) =>
+            deps.orchestrator.continueTask(taskId, namespace, continueOptions),
+        onTaskChanged: deps.onTaskChanged
+    })
+}
+
+function replyStartTaskResult(
+    c: Context<WebAppEnv>,
+    result: StartTaskResult,
+    deps: {
+        store: Store
+        isReviewing?: (taskId: string) => boolean
+        getQueueSummary?: (taskId: string) => ReturnType<TaskQueueService['getQueueSummary']>
+    }
+): Response {
+    switch (result.outcome) {
+        case 'started': {
+            const task = toTask(result.task)
+            return task
+                ? c.json({
+                    task: hydrateSingleTask(deps.store, task, deps.isReviewing, deps.getQueueSummary),
+                    runId: result.runId,
+                    sessionId: result.sessionId
+                })
+                : c.json({ error: 'Task row is not readable' }, 500)
+        }
+        case 'queued': {
+            const task = toTask(result.task)
+            return task
+                ? c.json({
+                    task: hydrateSingleTask(deps.store, task, deps.isReviewing, deps.getQueueSummary),
+                    queued: true,
+                    queue: {
+                        position: result.position,
+                        queuedAt: result.queuedAt,
+                        reason: result.reason
+                    },
+                    message: result.message
+                }, 202)
+                : c.json({ error: 'Task row is not readable' }, 500)
+        }
+        case 'task-not-found':
+            return c.json({ error: 'Task not found' }, 404)
+        case 'already-running':
+            return c.json({ error: 'Task is already running', code: 'task_running' }, 409)
+        case 'archived':
+            return c.json({ error: 'Task is archived; unarchive it first', code: 'task_archived' }, 409)
+        case 'no-machine':
+            return c.json({ error: 'Task has no machine assigned', code: 'task_no_machine' }, 400)
+        case 'invalid-spawn-config':
+            return c.json({ error: `Invalid agent config: ${result.message}` }, 400)
+        case 'spawn-failed':
+            // The runner refused or was unreachable: upstream failure. The
+            // run is already settled as failed and the task is in `blocked`.
+            return c.json({ error: result.message, code: 'spawn_failed' }, 502)
+        case 'prompt-failed':
+            // The agent came up but never received the task. The run is
+            // already settled as failed and the task is in `blocked`;
+            // Start again to retry.
+            return c.json({
+                error: `Agent started but the prompt could not be delivered: ${result.message}`,
+                code: 'prompt_delivery_failed'
+            }, 502)
+    }
+}
+
+function registerTaskSchedulingRoutes(
+    app: Hono<WebAppEnv>,
+    deps: {
+        store: Store
+        getSyncEngine: () => SyncEngine | null
+        getTaskOrchestrator: () => TaskOrchestrator | null
+        getTaskQueue?: () => TaskQueueService | null
+        getBatchMerge?: () => BatchMergeService | null
+        getQuotaHealth?: () => QuotaHealthTracker | null
+        getTaskReview: () => TaskReviewService | null
+        isReviewing?: (taskId: string) => boolean
+        getQueueSummaryFn: () => ((taskId: string) => ReturnType<TaskQueueService['getQueueSummary']>) | undefined
+        publishTaskRow: (row: StoredTask) => void
+    }
+): void {
+    let fallbackBatchMerge: BatchMergeService | null = null
+
+    const resolveBatchMergeService = (): BatchMergeService | null => {
+        const configured = deps.getBatchMerge?.() ?? null
+        if (configured) return configured
+        const review = deps.getTaskReview()
+        const orchestrator = deps.getTaskOrchestrator()
+        if (!review || !orchestrator) return null
+        if (!fallbackBatchMerge) {
+            fallbackBatchMerge = createFallbackBatchMergeService({
+                store: deps.store,
+                review,
+                orchestrator,
+                getSyncEngine: deps.getSyncEngine,
+                onTaskChanged: deps.publishTaskRow
+            })
+        }
+        return fallbackBatchMerge
+    }
+
+    const handleQueuePulse = (c: Context<WebAppEnv>): Response => {
+        const namespace = c.get('namespace')
+        const scope = resolveWorkspaceScope(c, deps.store, c.req.query('workspaceUser'))
+        if (scope instanceof Response) return scope
+
+        const queue = deps.getTaskQueue?.() ?? null
+        c.header('Cache-Control', 'no-store')
+        if (queue) {
+            return c.json(queue.getPulse(namespace, (row) => taskInScope(row, scope)))
+        }
+        return c.json(buildFallbackQueuePulse(
+            deps.store,
+            deps.getSyncEngine(),
+            deps.getQuotaHealth?.() ?? null,
+            namespace
+        ))
+    }
+
+    /** Global per-machine concurrency pulse and FIFO queued tasks (namespace + workspace-user scoped). */
+    app.get('/tasks/queue', handleQueuePulse)
+    app.get('/tasks/capacity', handleQueuePulse)
+
+    /** Low-risk PR serial safe batch merge with automatic conflict requeue back to the original agent. */
+    app.post('/tasks/batch-merge', async (c) => {
+        const namespace = c.get('namespace')
+        if (!isGitHostOwner(namespace)) {
+            return c.json({
+                error: 'Pull requests use the hub owner\'s git host tokens and are only available to the owner',
+                code: 'git_host_owner_only'
+            }, 403)
+        }
+
+        const json = await c.req.json().catch(() => null)
+        const parsed = BatchMergeTasksRequestSchema.safeParse(json)
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const authUser = getAuthUser(c)
+        for (const taskId of parsed.data.taskIds) {
+            const row = deps.store.tasks.getByNamespace(taskId, namespace)
+            if (!row) continue
+            const denied = assertTaskAccess(c, deps.store, row)
+            if (denied) return denied
+        }
+
+        const batchMerge = resolveBatchMergeService()
+        if (!batchMerge) {
+            return c.json({ error: 'Not connected' }, 503)
+        }
+
+        const result = await batchMerge.batchMerge({
+            namespace,
+            taskIds: parsed.data.taskIds,
+            method: parsed.data.method,
+            isTaskAllowed: (row) => isTaskVisibleToUser(row, authUser, deps.store)
+        })
+        if (!result.ok) {
+            return c.json({
+                error: 'Pull requests use the hub owner\'s git host tokens and are only available to the owner',
+                code: 'git_host_owner_only'
+            }, 403)
+        }
+
+        return c.json(result.value)
+    })
+
+    /** Cancel a queued task, removing it from the concurrency queue (and returning it to `backlog` by default). */
+    app.post('/tasks/:id/dequeue', async (c) => {
+        const resolved = requireTask(c, deps.store)
+        if (resolved instanceof Response) return resolved
+
+        const parsed = DequeueTaskRequestSchema.safeParse(await c.req.json().catch(() => ({})))
+        if (!parsed.success) {
+            return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
+        }
+
+        const queue = deps.getTaskQueue?.() ?? null
+        if (!queue) {
+            return c.json({ error: 'Task queue unavailable', code: 'task_queue_unavailable' }, 503)
+        }
+
+        const result = queue.dequeueTask(resolved.row.id, c.get('namespace'), {
+            moveToBacklog: parsed.data.moveToBacklog
+        })
+        if (result.outcome === 'task-not-found') {
+            return c.json({ error: 'Task not found' }, 404)
+        }
+        if (result.outcome === 'not-queued') {
+            return c.json({ error: 'Task is not queued', code: 'task_not_queued' }, 409)
+        }
+
+        const task = toTask(result.task)
+        return task
+            ? c.json({
+                task: hydrateSingleTask(deps.store, task, deps.isReviewing, deps.getQueueSummaryFn()),
+                dequeued: true
+            })
+            : c.json({ error: 'Task row is not readable' }, 500)
+    })
+
+    /** Read-only check whether a worktree task with no PR has commits ahead of its baseRef. */
+    app.get('/tasks/:id/worktree-commits', async (c) => {
+        const resolved = requireTask(c, deps.store)
+        if (resolved instanceof Response) return resolved
+
+        const review = deps.getTaskReview()
+        if (!review) return c.json({ error: 'Not connected' }, 503)
+
+        const result = await review.checkWorktreeCommits(resolved.row.id, c.get('namespace'))
+        if (result.outcome !== 'ok') return reviewFailureResponse(c, result)
+        c.header('Cache-Control', 'no-store')
+        return c.json(result.value)
+    })
+}
+
 export function createTasksRoutes(options: {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    getTaskQueue?: () => TaskQueueService | null
+    getBatchMerge?: () => BatchMergeService | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
     dataDir?: string
@@ -378,6 +684,9 @@ export function createTasksRoutes(options: {
         store,
         getSyncEngine,
         getTaskOrchestrator,
+        getTaskQueue,
+        getBatchMerge,
+        getQuotaHealth,
         getTaskReview,
         getTaskWorktree,
         dataDir,
@@ -390,6 +699,16 @@ export function createTasksRoutes(options: {
     } = options
 
     const rejectingTaskIds = new Set<string>()
+
+    const getQueueSummaryFn = () => {
+        const queue = getTaskQueue?.() ?? null
+        return queue ? (taskId: string) => queue.getQueueSummary(taskId) : undefined
+    }
+
+    const publishTaskRow = (row: StoredTask): void => {
+        publish?.(buildHydratedTaskUpdatedEvent(store, row, isReviewing, getQueueSummaryFn()))
+        getTaskQueue?.()?.onTaskChanged(row)
+    }
 
     const requireReview = (c: Context<WebAppEnv>): TaskReviewService | Response => {
         const review = getTaskReview()
@@ -530,7 +849,8 @@ export function createTasksRoutes(options: {
         const tasks = hydrateTasksWithSummaries(
             store,
             limited.map(toTask).filter((task): task is Task => task !== null).map(toTaskSummary),
-            isReviewing
+            isReviewing,
+            getQueueSummaryFn()
         )
         const response: TaskListResponse = { tasks, counts: countColumns(store, namespace, scope, hiddenTaskIds) }
         return c.json(response)
@@ -548,7 +868,16 @@ export function createTasksRoutes(options: {
         if (workdirDenied) return workdirDenied
 
         const created = await createAndStartTask(
-            { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish },
+            {
+                store,
+                getSyncEngine,
+                getTaskOrchestrator,
+                getTaskQueue,
+                getQuotaHealth,
+                isReviewing,
+                getQueueSummary: getQueueSummaryFn(),
+                publish
+            },
             {
                 namespace: c.get('namespace'),
                 prompt: body.prompt,
@@ -578,12 +907,26 @@ export function createTasksRoutes(options: {
 
         // The task exists either way - a failed start is reported alongside it
         // rather than as an error, so the client keeps the task it just made.
+        const hydrated = hydrateSingleTask(store, task, isReviewing, getQueueSummaryFn())
         return c.json(
             created.start
-                ? { task: hydrateSingleTask(store, task, isReviewing), start: created.start }
-                : { task: hydrateSingleTask(store, task, isReviewing) },
+                ? { task: hydrated, start: created.start }
+                : { task: hydrated },
             201
         )
+    })
+
+    registerTaskSchedulingRoutes(app, {
+        store,
+        getSyncEngine,
+        getTaskOrchestrator,
+        getTaskQueue,
+        getBatchMerge,
+        getQuotaHealth,
+        getTaskReview,
+        isReviewing,
+        getQueueSummaryFn,
+        publishTaskRow
     })
 
     /**
@@ -651,7 +994,7 @@ export function createTasksRoutes(options: {
             .filter((run): run is TaskRun => run !== null)
 
         const response: TaskDetailResponse = {
-            task: hydrateSingleTask(store, resolved.task, isReviewing),
+            task: hydrateSingleTask(store, resolved.task, isReviewing, getQueueSummaryFn()),
             runs
         }
         return c.json(response)
@@ -729,10 +1072,12 @@ export function createTasksRoutes(options: {
         if (!moved) {
             return c.json({ error: 'Task not found' }, 404)
         }
-        publish?.(buildHydratedTaskUpdatedEvent(store, moved, isReviewing))
+        publishTaskRow(moved)
 
         const task = toTask(moved)
-        return task ? c.json({ task: hydrateSingleTask(store, task, isReviewing) }) : c.json({ error: 'Task row is not readable' }, 500)
+        return task
+            ? c.json({ task: hydrateSingleTask(store, task, isReviewing, getQueueSummaryFn()) })
+            : c.json({ error: 'Task row is not readable' }, 500)
     })
 
     app.post('/tasks/:id/start', async (c) => {
@@ -742,37 +1087,15 @@ export function createTasksRoutes(options: {
         const orchestrator = requireOrchestrator(c, getTaskOrchestrator)
         if (orchestrator instanceof Response) return orchestrator
 
-        const result = await orchestrator.startTask(resolved.row.id, c.get('namespace'))
-        switch (result.outcome) {
-            case 'started': {
-                const task = toTask(result.task)
-                return task
-                    ? c.json({ task, runId: result.runId, sessionId: result.sessionId })
-                    : c.json({ error: 'Task row is not readable' }, 500)
-            }
-            case 'task-not-found':
-                return c.json({ error: 'Task not found' }, 404)
-            case 'already-running':
-                return c.json({ error: 'Task is already running', code: 'task_running' }, 409)
-            case 'archived':
-                return c.json({ error: 'Task is archived; unarchive it first', code: 'task_archived' }, 409)
-            case 'no-machine':
-                return c.json({ error: 'Task has no machine assigned', code: 'task_no_machine' }, 400)
-            case 'invalid-spawn-config':
-                return c.json({ error: `Invalid agent config: ${result.message}` }, 400)
-            case 'spawn-failed':
-                // The runner refused or was unreachable: upstream failure. The
-                // run is already settled as failed and the task is in `blocked`.
-                return c.json({ error: result.message, code: 'spawn_failed' }, 502)
-            case 'prompt-failed':
-                // The agent came up but never received the task. The run is
-                // already settled as failed and the task is in `blocked`;
-                // Start again to retry.
-                return c.json({
-                    error: `Agent started but the prompt could not be delivered: ${result.message}`,
-                    code: 'prompt_delivery_failed'
-                }, 502)
-        }
+        const result = await orchestrator.startTask(resolved.row.id, c.get('namespace'), {
+            origin: 'user',
+            workspaceUserId: getAuthUser(c)?.workspaceUserId ?? null
+        })
+        return replyStartTaskResult(c, result, {
+            store,
+            isReviewing,
+            getQueueSummary: getQueueSummaryFn()
+        })
     })
 
     app.post('/tasks/:id/cancel', async (c) => {
@@ -940,7 +1263,7 @@ export function createTasksRoutes(options: {
         if (archived.namespace === GIT_HOST_OWNER_NAMESPACE) {
             getFixer?.()?.onTaskArchived(archived.id)
         }
-        publish?.(buildHydratedTaskUpdatedEvent(store, archived, isReviewing))
+        publishTaskRow(archived)
 
         const task = toTask(archived)
         // The teardown outcomes ride along for the same reason they do on
@@ -1157,7 +1480,7 @@ export function createTasksRoutes(options: {
             archiveSkipped = closed.archiveSkipped
         }
 
-        publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+        publishTaskRow(current)
         const task = toTask(current)
         return task
             ? c.json({
@@ -1518,7 +1841,7 @@ export function createTasksRoutes(options: {
         }
 
         if (routeMutated) {
-            publish?.(buildHydratedTaskUpdatedEvent(store, current, isReviewing))
+            publishTaskRow(current)
         }
         const task = toTask(current)
         return task
@@ -1603,6 +1926,7 @@ export function createTasksRoutes(options: {
         if (resolved.row.namespace === GIT_HOST_OWNER_NAMESPACE) {
             getFixer?.()?.onTaskDeleted(resolved.row.id)
         }
+        getTaskQueue?.()?.onTaskDeleted(resolved.row.id, resolved.row.namespace)
         publish?.({
             type: 'task-updated',
             taskId: resolved.row.id,

@@ -8,6 +8,7 @@ import {
     TASK_GOAL_MAX_RUNNING,
     TaskIsolationSchema,
     TaskSpawnConfigSchema,
+    computeGoalMaxRunningCards,
     deriveTaskTitle,
     extractAssistantPlainText,
     formatTaskErrorText,
@@ -44,6 +45,8 @@ import type { CancelTaskResult, ContinueTaskResult, StartTaskResult } from './ta
  * cannot burn quota. What it may do without asking is the goal's grant
  * level; anything above becomes an ask for the owner.
  */
+
+export { computeGoalMaxRunningCards }
 
 export const DEFAULT_GOAL_WAKE_DEBOUNCE_MS = 60_000
 
@@ -124,6 +127,10 @@ export type GoalLeadDeps = {
     onGoalAttention?: (notice: GoalAttentionNotice) => void
     publishGoal: (goal: StoredTaskGoal) => void
     publishTask: (task: StoredTask) => void
+    /** Optional dynamic concurrency resolver backed by online machine slot capacity; defaults to `TASK_GOAL_MAX_RUNNING` (3). */
+    resolveMaxRunningCards?: (namespace: string, goal: StoredTaskGoal, runningCards: number) => number
+    /** Optional check whether a goal's child card is currently waiting in the concurrency queue. */
+    isTaskQueued?: (taskId: string) => boolean
     wakeDebounceMs?: number
     now?: () => number
 }
@@ -428,7 +435,7 @@ export class GoalLead {
         this.deps.publishTask(lead)
         const started = await this.deps.startTask(lead.id, namespace, this.kickoff(goal, body.text))
         this.changed(goal.id)
-        if (started.outcome !== 'started') {
+        if (started.outcome !== 'started' && started.outcome !== 'queued') {
             const detail = 'message' in started && typeof started.message === 'string' ? started.message : started.outcome
             return fail(503, `目标建好了，但主对话没能启动：${detail}`)
         }
@@ -455,11 +462,34 @@ export class GoalLead {
         return this.deps.store.tasks.getActiveRun(task.id) !== null
     }
 
+    private isCardQueued(taskId: string, existingTask?: StoredTask | null): boolean {
+        if (!this.deps.isTaskQueued) return false
+        const task = existingTask === undefined ? this.deps.store.tasks.get(taskId) : existingTask
+        if (!task || task.archivedAt !== null || task.column !== 'ready') return false
+        return this.deps.isTaskQueued(task.id) === true
+    }
+
+    private maxRunningCards(goal: StoredTaskGoal, runningCards: number): number {
+        if (!this.deps.resolveMaxRunningCards) {
+            return TASK_GOAL_MAX_RUNNING
+        }
+        const resolved = this.deps.resolveMaxRunningCards(goal.namespace, goal, runningCards)
+        if (!Number.isFinite(resolved) || resolved < 1) {
+            return TASK_GOAL_MAX_RUNNING
+        }
+        const floored = Math.floor(resolved)
+        return goal.cardBudget > 0 ? Math.min(floored, goal.cardBudget) : floored
+    }
+
     /** What the lead must not lose: sent with every message the hub writes to it. */
     context(goal: StoredTaskGoal): string {
         const fresh = this.deps.store.taskGoals.get(goal.id) ?? goal
         const brief = fresh.brief
         const running = fresh.taskIds.filter((id) => this.isCardActivelyRunning(id)).length
+        const queued = this.deps.isTaskQueued
+            ? fresh.taskIds.filter((id) => !this.isCardActivelyRunning(id) && this.isCardQueued(id)).length
+            : 0
+        const maxRunning = this.maxRunningCards(fresh, running)
         const lines = [
             '<goal-context>',
             `goal id: ${fresh.id} · status: ${fresh.status} · grant: ${grantName(fresh.grantLevel)}`,
@@ -478,7 +508,7 @@ export class GoalLead {
                 ].join('\n')
                 : 'brief: none yet — agree it with the owner, then save it with goal_brief_write',
             fresh.pendingBrief ? 'a rewrite of the brief waits for the owner; until then the confirmed one holds' : null,
-            `cards: ${fresh.taskIds.length} of ${fresh.cardBudget} opened, ${running} running (at most ${TASK_GOAL_MAX_RUNNING})`,
+            `cards: ${fresh.taskIds.length} of ${fresh.cardBudget} opened, ${running} running${queued > 0 ? `, ${queued} queued` : ''} (at most ${maxRunning})`,
             fresh.asks.length > 0 ? `open asks to the owner: ${fresh.asks.map((ask) => ask.title).join('; ')}` : null,
             '</goal-context>'
         ]
@@ -939,16 +969,20 @@ export class GoalLead {
         return ok({ state: 'pending' })
     }
 
-    async createCard(goal: StoredTaskGoal, input: z.output<typeof GoalTaskCreateSchema>): Promise<GoalResult<{ taskId: string; sessionId: string | null }>> {
+    async createCard(
+        goal: StoredTaskGoal,
+        input: z.output<typeof GoalTaskCreateSchema>
+    ): Promise<GoalResult<{ taskId: string; sessionId: string | null; queued?: boolean; queuePosition?: number }>> {
         const { store } = this.deps
         if (goal.status === 'aligning') return fail(409, 'The owner has not confirmed the brief yet. Write it with goal_brief_write and wait.')
         if (goal.status !== 'active') return fail(409, `The goal is ${goal.status}; no new cards`)
         if (goal.taskIds.length >= goal.cardBudget) {
             return fail(409, `All ${goal.cardBudget} cards of this goal are used. Ask the owner (goal_ask_owner) whether to allow more.`)
         }
-        const running = goal.taskIds.filter((id) => this.isCardActivelyRunning(id)).length
-        if (running >= TASK_GOAL_MAX_RUNNING) {
-            return fail(409, `${running} cards are running, the most at once. Wait for one to stop.`)
+        const running = goal.taskIds.filter((id) => this.isCardActivelyRunning(id) || this.isCardQueued(id)).length
+        const maxRunning = this.maxRunningCards(goal, running)
+        if (running >= maxRunning) {
+            return fail(409, `${running} cards are running, the most at once (${maxRunning}). Wait for one to stop.`)
         }
         const spawn = TaskSpawnConfigSchema.safeParse(goal.spawn)
         const base = spawn.success ? spawn.data : { flavor: 'claude' as const }
@@ -975,6 +1009,9 @@ export class GoalLead {
         const fresh = store.tasks.get(task.id)
         if (fresh) store.taskGoals.swapSeen(task.id, this.cardFacts(fresh).fingerprint)
         this.changed(goal.id)
+        if (started.outcome === 'queued') {
+            return ok({ taskId: task.id, sessionId: null, queued: true, queuePosition: started.position })
+        }
         if (started.outcome !== 'started') {
             const detail = 'message' in started && typeof started.message === 'string' ? started.message : started.outcome
             return fail(503, `Card ${task.id} was made but did not start: ${detail}`)

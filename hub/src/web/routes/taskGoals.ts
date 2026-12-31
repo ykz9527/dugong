@@ -13,6 +13,7 @@ import type { Pilot } from '../../pilot'
 import type { Store, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
 import type { GoalLead, GoalResult } from '../../sync/goalLead'
 import { selectMachineForHub } from '../../sync/machineSelection'
+import type { QuotaHealthTracker } from '../../sync/quotaHealthTracker'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
 import { assertWorkdirAccess, resolveCallerWorkspaceUserId } from '../middleware/authz'
@@ -34,8 +35,9 @@ export function createTaskGoalRoutes(options: {
     pilot: Pilot
     getSyncEngine: () => SyncEngine | null
     getGoalLead: () => GoalLead | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
 }): Hono<WebAppEnv> {
-    const { store, pilot, getSyncEngine, getGoalLead } = options
+    const { store, pilot, getSyncEngine, getGoalLead, getQuotaHealth } = options
     const app = new Hono<WebAppEnv>()
 
     const requireWorkspaceUser = (c: Context<WebAppEnv>, workspaceUserId: string | undefined): StoredWorkspaceUser | Response => {
@@ -105,7 +107,9 @@ export function createTaskGoalRoutes(options: {
                 store,
                 namespace: c.get('namespace'),
                 workdir: parsed.data.workdir,
-                workspaceUserId: user.id
+                workspaceUserId: user.id,
+                flavor: parsed.data.spawn.flavor,
+                quotaHealth: getQuotaHealth?.() ?? null
             })
             if (!selected) {
                 return c.json({

@@ -2,13 +2,17 @@ import {
     deriveTaskTitle,
     type TaskColumn,
     type TaskIsolation,
+    type TaskQueueReason,
+    type TaskQueueSummary,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import { buildHydratedTaskUpdatedEvent } from '../handoff/taskSummaries'
 import type { Store, StoredTask } from '../store'
 import { selectMachineForHub } from '../sync/machineSelection'
+import type { QuotaHealthTracker } from '../sync/quotaHealthTracker'
 import type { SyncEngine, SyncEvent } from '../sync/syncEngine'
 import type { StartTaskResult, TaskOrchestrator } from '../sync/taskOrchestrator'
+import type { TaskQueueService } from '../sync/taskQueue'
 
 export type CreateAndStartTaskInput = {
     namespace: string
@@ -29,13 +33,17 @@ export type CreateAndStartTaskDeps = {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    getTaskQueue?: () => TaskQueueService | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
     isReviewing?: (taskId: string) => boolean
+    getQueueSummary?: (taskId: string) => TaskQueueSummary | null
     publish?: (event: SyncEvent) => void
 }
 
 export type CreateAndStartTaskStartSummary =
     | { outcome: 'started'; runId: string; sessionId: string }
-    | { outcome: Exclude<StartTaskResult['outcome'], 'started'>; message?: string }
+    | { outcome: 'queued'; position: number; queuedAt: number; reason: TaskQueueReason; message: string }
+    | { outcome: Exclude<StartTaskResult['outcome'], 'started' | 'queued'>; message?: string }
 
 export type CreateAndStartTaskResult =
     | {
@@ -89,19 +97,20 @@ export async function createAndStartTask(
         return { ok: false, status: 503, error: 'Not connected' }
     }
 
+    const taskQueue = deps.getTaskQueue?.() ?? null
+    const quotaHealth = deps.getQuotaHealth?.() ?? null
+    const getQueueSummary = deps.getQueueSummary
+        ?? (taskQueue ? (taskId: string) => taskQueue.getQueueSummary(taskId) : undefined)
+
     if (input.start && !resolvedMachineId) {
         const engine = deps.getSyncEngine()
         if (!engine) {
             return { ok: false, status: 503, error: 'Not connected' }
         }
-        const selected = await selectMachineForHub({
-            engine,
-            store: deps.store,
-            namespace: input.namespace,
-            workdir: input.workdir,
-            workspaceUserId: input.workspaceUserId ?? null
-        })
-        if (!selected) {
+        const onlineMachines = typeof engine.getOnlineMachinesByNamespace === 'function'
+            ? engine.getOnlineMachinesByNamespace(input.namespace)
+            : []
+        if (onlineMachines.length === 0) {
             return {
                 ok: false,
                 status: 400,
@@ -109,7 +118,26 @@ export async function createAndStartTask(
                 code: 'no_online_machine'
             }
         }
-        resolvedMachineId = selected.id
+        if (!taskQueue) {
+            const selected = await selectMachineForHub({
+                engine,
+                store: deps.store,
+                namespace: input.namespace,
+                workdir: input.workdir,
+                workspaceUserId: input.workspaceUserId ?? null,
+                flavor: input.spawn.flavor,
+                quotaHealth
+            })
+            if (!selected) {
+                return {
+                    ok: false,
+                    status: 400,
+                    error: 'No online machine available to start this task',
+                    code: 'no_online_machine'
+                }
+            }
+            resolvedMachineId = selected.id
+        }
     }
 
     const row = deps.store.tasks.create({
@@ -118,7 +146,7 @@ export async function createAndStartTask(
         prompt: input.prompt,
         workdir: input.workdir,
         spawn: input.spawn,
-        column: input.column,
+        column: input.column ?? (input.start && !resolvedMachineId && taskQueue ? 'ready' : undefined),
         machineId: resolvedMachineId,
         isolation: input.isolation,
         worktreeName: input.worktreeName,
@@ -126,14 +154,23 @@ export async function createAndStartTask(
     })
 
     if (!orchestrator) {
-        deps.publish?.(buildHydratedTaskUpdatedEvent(deps.store, row, deps.isReviewing))
+        deps.publish?.(buildHydratedTaskUpdatedEvent(deps.store, row, deps.isReviewing, getQueueSummary))
         return { ok: true, row }
     }
 
-    const started = await orchestrator.startTask(row.id, input.namespace)
+    const started = await orchestrator.startTask(row.id, input.namespace, {
+        origin: 'user',
+        workspaceUserId: input.workspaceUserId ?? null
+    })
     const refreshed = deps.store.tasks.get(row.id)
-    if (refreshed && started.outcome !== 'started' && started.outcome !== 'spawn-failed' && started.outcome !== 'prompt-failed') {
-        deps.publish?.(buildHydratedTaskUpdatedEvent(deps.store, refreshed, deps.isReviewing))
+    if (
+        refreshed
+        && started.outcome !== 'started'
+        && started.outcome !== 'queued'
+        && started.outcome !== 'spawn-failed'
+        && started.outcome !== 'prompt-failed'
+    ) {
+        deps.publish?.(buildHydratedTaskUpdatedEvent(deps.store, refreshed, deps.isReviewing, getQueueSummary))
     }
 
     return {
@@ -141,6 +178,14 @@ export async function createAndStartTask(
         row: refreshed ?? row,
         start: started.outcome === 'started'
             ? { outcome: started.outcome, runId: started.runId, sessionId: started.sessionId }
-            : { outcome: started.outcome, message: 'message' in started ? started.message : undefined }
+            : started.outcome === 'queued'
+                ? {
+                    outcome: started.outcome,
+                    position: started.position,
+                    queuedAt: started.queuedAt,
+                    reason: started.reason,
+                    message: started.message
+                }
+                : { outcome: started.outcome, message: 'message' in started ? started.message : undefined }
     }
 }

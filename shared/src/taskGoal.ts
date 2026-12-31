@@ -30,10 +30,47 @@ export const DEFAULT_TASK_GOAL_GRANT: TaskGoalGrantLevel = 2
 
 /** Cards a goal may open before its owner allows more. */
 export const TASK_GOAL_CARD_BUDGET = 12
-/** Cards of one goal running at once. */
+/** Baseline cards of one goal running at once. */
 export const TASK_GOAL_MAX_RUNNING = 3
+/** Upper ceiling when goal concurrency scales elastically with online machine capacity. */
+export const TASK_GOAL_ELASTIC_MAX_RUNNING = 12
 /** Times a day the hub wakes a lead before it pauses the goal. */
 export const TASK_GOAL_DAILY_WAKES = 60
+
+/**
+ * Elastically compute a goal's concurrent running card cap from online machine
+ * capacity: keeps `TASK_GOAL_MAX_RUNNING` (3) as baseline floor, expands up to
+ * `TASK_GOAL_ELASTIC_MAX_RUNNING` (12) as online capacity grows, and respects
+ * current available headroom plus `cardBudget`.
+ */
+export function computeGoalMaxRunningCards(options: {
+    totalOnlineCapacity: number
+    totalAvailableSlots?: number
+    goalRunningCards?: number
+    cardBudget?: number
+    minRunning?: number
+    maxRunning?: number
+}): number {
+    const floor = Math.max(1, Math.floor(options.minRunning ?? TASK_GOAL_MAX_RUNNING))
+    const ceiling = Math.max(floor, Math.floor(options.maxRunning ?? TASK_GOAL_ELASTIC_MAX_RUNNING))
+    const totalCapacity = Number.isFinite(options.totalOnlineCapacity) && options.totalOnlineCapacity > 0
+        ? Math.floor(options.totalOnlineCapacity)
+        : 0
+    const effectiveAvailable = options.totalAvailableSlots !== undefined
+        ? (Number.isFinite(options.totalAvailableSlots) && options.totalAvailableSlots > 0
+            ? Math.floor(options.totalAvailableSlots)
+            : 0)
+        + (Number.isFinite(options.goalRunningCards ?? 0) && (options.goalRunningCards ?? 0) > 0
+            ? Math.floor(options.goalRunningCards ?? 0)
+            : 0)
+        : totalCapacity
+    const capacityBound = Math.min(totalCapacity, effectiveAvailable)
+    let resolved = Math.max(floor, Math.min(ceiling, capacityBound))
+    if (options.cardBudget !== undefined && Number.isFinite(options.cardBudget) && options.cardBudget > 0) {
+        resolved = Math.min(resolved, Math.floor(options.cardBudget))
+    }
+    return Math.max(1, resolved)
+}
 
 const briefField = z.string().trim().min(1).max(4000)
 export const TaskGoalBriefSchema = z.object({
