@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
+    CREATABLE_AGENT_FLAVORS,
     detectCorrectionSignal,
     detectQuotaOrAuthUnavailable,
     HUB_DOMAIN_EVENT,
@@ -38,7 +39,7 @@ function createTestTask(store: Store, overrides?: {
         prompt: 'Implement demo feature',
         workdir: overrides?.workdir ?? '/workspace/demo-app',
         column: overrides?.column ?? 'running',
-        spawn: { flavor: 'claude' }
+        spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] }
     })
     if (overrides?.currentSessionId && !store.sessions.getSession(overrides.currentSessionId)) {
         store.sessions.getOrCreateSession(
@@ -662,7 +663,7 @@ describe('HubEventRouter', () => {
             machineId: null,
             workdir: '/workspace/demo-app',
             isolation: 'worktree',
-            spawn: { flavor: 'claude' },
+            spawn: { flavor: CREATABLE_AGENT_FLAVORS[0] },
             leadTaskId: leadTask.id
         })
         store.taskGoals.setBrief(goal.id, {
