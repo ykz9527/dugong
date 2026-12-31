@@ -19,6 +19,7 @@ import {
 import { readableError, type ApiClient } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import type { Session } from '@/types/api'
+import { isImeComposing } from '@/lib/ime'
 import { approveForSessionOptions } from '@/lib/permissionApproval'
 import { queryKeys } from '@/lib/query-keys'
 import { formatTaskError } from '@/lib/taskError'
@@ -507,7 +508,7 @@ export function TaskDetail(props: {
                 onBlur={() => void commitTitle()}
                 onKeyDown={(event) => {
                     // An IME's Enter picks a candidate; it is not a submit.
-                    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                    if (event.key !== 'Enter' || isImeComposing(event)) return
                     event.preventDefault()
                     void commitTitle()
                 }}

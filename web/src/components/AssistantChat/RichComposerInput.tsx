@@ -27,6 +27,7 @@ import {
     type ComposerSegment,
     type ComposerSelection,
 } from '@/lib/composerSegments'
+import { isImeComposing } from '@/lib/ime'
 import {
     formatSessionMentionTooltip,
     type SessionMentionTooltipModel,
@@ -1070,7 +1071,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
     }, [domIsEmpty, placeholder])
 
     const handleKeyDown = useCallback((e: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (e.nativeEvent.isComposing || composingRef.current) {
+        if (composingRef.current || isImeComposing(e)) {
             return
         }
         if (e.key === 'Backspace' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -1098,7 +1099,7 @@ export const RichComposerInput = forwardRef<RichComposerInputHandle, Props>(func
         // that would collapse to "line1line2" on serialize.
         // Any Enter the parent left unprevented (incl. Alt/Ctrl when !canSend) must
         // become a <br> — never Chromium block <div>s (offset/serialize footguns).
-        if (!e.defaultPrevented && e.key === 'Enter') {
+        if (!e.defaultPrevented && e.key === 'Enter' && !composingRef.current && !isImeComposing(e)) {
             const root = rootRef.current
             if (!root) return
             e.preventDefault()

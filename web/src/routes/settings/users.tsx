@@ -27,6 +27,7 @@ import { useMachines } from '@/hooks/queries/useMachines'
 import { resolveIsAdmin } from '@/components/settings/SettingsNav'
 import { useAppContext } from '@/lib/app-context'
 import { safeCopyToClipboard } from '@/lib/clipboard'
+import { isImeComposing } from '@/lib/ime'
 import { queryKeys } from '@/lib/query-keys'
 import { useTranslation } from '@/lib/use-translation'
 
@@ -92,6 +93,7 @@ function PathsEditor(props: {
                     value={manualPath}
                     onChange={(e) => setManualPath(e.target.value)}
                     onKeyDown={(e) => {
+                        if (isImeComposing(e)) return
                         if (e.key === 'Enter') {
                             e.preventDefault()
                             addPath(manualPath)

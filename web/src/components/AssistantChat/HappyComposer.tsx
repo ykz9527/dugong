@@ -24,6 +24,7 @@ import {
     useState
 } from 'react'
 import { isRichComposerMentionsEnabled, resolveComposerPlaceholderKey } from '@/lib/composerSegments'
+import { isImeComposing } from '@/lib/ime'
 import type { SessionMentionResolveResult } from '@/components/AssistantChat/RichComposerInput'
 import {
     RichComposerInput,
@@ -1289,7 +1290,7 @@ export function HappyComposer(props: {
         const key = e.key
 
         // Avoid intercepting IME composition keystrokes (Enter, arrows, etc.)
-        if (e.nativeEvent.isComposing) {
+        if (isImeComposing(e)) {
             return
         }
 

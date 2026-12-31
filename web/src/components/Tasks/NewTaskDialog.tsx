@@ -30,6 +30,7 @@ import type { AdoptTaskInput } from '@/hooks/mutations/useTaskActions'
 import { useAgyModels } from '@/hooks/queries/useAgyModels'
 import { useClaudeModels } from '@/hooks/queries/useClaudeModels'
 import { useAppContext } from '@/lib/app-context'
+import { isImeComposing } from '@/lib/ime'
 import { useTranslation } from '@/lib/use-translation'
 import { Button } from '@/components/ui/button'
 import { SelectControl } from '@/components/ui/select-control'
@@ -475,7 +476,8 @@ export function NewTaskDialog(props: {
     }
 
     const handlePromptKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.nativeEvent.isComposing) {
+        if (isImeComposing(event)) return
+        if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
             event.preventDefault()
             submit(hasOnlineMachine)
         }

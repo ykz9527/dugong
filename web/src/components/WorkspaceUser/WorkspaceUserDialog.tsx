@@ -3,6 +3,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import type { Machine, WorkspaceUser } from '@hapi/protocol'
 import { WORKSPACE_USER_MAX_PATHS, normalizeWorkspacePath } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
+import { isImeComposing } from '@/lib/ime'
 import { useTranslation } from '@/lib/use-translation'
 import { useWorkspaceUsers } from '@/hooks/queries/useWorkspaceUsers'
 import { useWorkspaceUserActions } from '@/hooks/mutations/useWorkspaceUserActions'
@@ -82,6 +83,7 @@ function WorkspaceUserRow(props: {
                     onChange={(event) => setName(event.target.value)}
                     onBlur={commitName}
                     onKeyDown={(event) => {
+                        if (isImeComposing(event)) return
                         if (event.key === 'Enter') event.currentTarget.blur()
                     }}
                     aria-label={t('workspaceUser.nameLabel')}
@@ -248,6 +250,7 @@ export function WorkspaceUserDialog(props: {
                             value={newName}
                             onChange={(event) => setNewName(event.target.value)}
                             onKeyDown={(event) => {
+                                if (isImeComposing(event)) return
                                 if (event.key === 'Enter') handleCreate()
                             }}
                             placeholder={t('workspaceUser.newPlaceholder')}

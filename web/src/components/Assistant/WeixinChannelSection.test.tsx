@@ -1,14 +1,22 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { UpdateWeixinConfigRequest, WeixinBindingSummary } from '@hapi/protocol'
+import type { UpdateWeixinConfigRequest, WeixinBindingSummary, WeixinLoginStatusResponse } from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
 import { WeixinChannelSection } from './WeixinChannelSection'
 
+const qrToDataUrlMock = vi.hoisted(() => vi.fn(async (url: string) => `data:image/png;base64,qr:${url}`))
+
+vi.mock('qrcode', () => ({
+    toDataURL: qrToDataUrlMock,
+    default: { toDataURL: qrToDataUrlMock },
+}))
+
 afterEach(() => {
     cleanup()
     localStorage.clear()
+    qrToDataUrlMock.mockClear()
     vi.restoreAllMocks()
 })
 
@@ -45,7 +53,14 @@ function makeBinding(overrides: Partial<WeixinBindingSummary> = {}): WeixinBindi
     }
 }
 
-function makeApi(binding: WeixinBindingSummary | null = makeBinding()) {
+function makeApi(
+    binding: WeixinBindingSummary | null = makeBinding(),
+    overrides: Partial<{
+        startWeixinLogin: (workspaceUserId: string, force?: boolean) => Promise<WeixinLoginStatusResponse>
+        getWeixinLoginStatus: (workspaceUserId: string, sessionKey: string) => Promise<WeixinLoginStatusResponse>
+        submitWeixinVerifyCode: (workspaceUserId: string, sessionKey: string, code: string) => Promise<WeixinLoginStatusResponse>
+    }> = {}
+) {
     return {
         getWeixinBinding: vi.fn(async () => ({ binding })),
         updateWeixinConfig: vi.fn(async (req: UpdateWeixinConfigRequest) => {
@@ -56,6 +71,23 @@ function makeApi(binding: WeixinBindingSummary | null = makeBinding()) {
         }),
         sendWeixinTestMessage: vi.fn(async () => ({ ok: true })),
         unbindWeixin: vi.fn(async () => ({ ok: true })),
+        startWeixinLogin: vi.fn(overrides.startWeixinLogin ?? (async () => ({
+            sessionKey: 'qr-session-1',
+            status: 'wait' as const,
+            message: 'Scan QR',
+            qrcodeUrl: 'https://weixin.example/qr/1',
+        }))),
+        getWeixinLoginStatus: vi.fn(overrides.getWeixinLoginStatus ?? (async () => ({
+            sessionKey: 'qr-session-1',
+            status: 'wait' as const,
+            message: 'Scan QR',
+            qrcodeUrl: 'https://weixin.example/qr/1',
+        }))),
+        submitWeixinVerifyCode: vi.fn(overrides.submitWeixinVerifyCode ?? (async () => ({
+            sessionKey: 'qr-session-1',
+            status: 'wait' as const,
+            message: 'Verified',
+        }))),
     } as unknown as ApiClient
 }
 
@@ -129,5 +161,43 @@ describe('WeixinChannelSection', () => {
 
         fireEvent.click(screen.getByRole('button', { name: /Full settings/ }))
         expect(onOpenFullSettings).toHaveBeenCalledTimes(1)
+    })
+
+    it('loads qrcode dynamically only when starting QR login', async () => {
+        const api = makeApi(null)
+        renderSection(api)
+
+        const startBtn = await screen.findByRole('button', { name: /Start QR|扫码绑定|Generate QR/i })
+        expect(qrToDataUrlMock).not.toHaveBeenCalled()
+
+        fireEvent.click(startBtn)
+
+        const qrImage = await screen.findByRole('img')
+        expect(qrToDataUrlMock).toHaveBeenCalledTimes(1)
+        expect(qrImage).toHaveAttribute('src', 'data:image/png;base64,qr:https://weixin.example/qr/1')
+    })
+
+    it('ignores Enter in the verify code input during IME composition', async () => {
+        const api = makeApi(null, {
+            startWeixinLogin: async () => ({
+                sessionKey: 'qr-verify-1',
+                status: 'need_verifycode',
+                message: 'Enter verification code',
+            }),
+        })
+        renderSection(api)
+
+        const startBtn = await screen.findByRole('button', { name: /Start QR|扫码绑定|Generate QR/i })
+        fireEvent.click(startBtn)
+
+        const input = await screen.findByRole('textbox')
+        fireEvent.change(input, { target: { value: '123456' } })
+
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 229 })
+        expect(api.submitWeixinVerifyCode).not.toHaveBeenCalled()
+
+        fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 13 })
+        await waitFor(() => expect(api.submitWeixinVerifyCode).toHaveBeenCalledWith('u-1', 'qr-verify-1', '123456'))
     })
 })

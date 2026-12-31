@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import QRCode from 'qrcode'
 import {
     WEIXIN_ALERT_TYPES,
     type WeixinAlertType,
@@ -15,6 +14,7 @@ import {
 } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
 import { useWeixinBinding, useWeixinMutations } from '@/hooks/queries/useWeixin'
+import { isImeComposing } from '@/lib/ime'
 import { useTranslation } from '@/lib/use-translation'
 
 const POLL_INTERVAL_MS = 1800
@@ -87,22 +87,31 @@ export function WeixinChannelSection(props: {
         setTestFeedback(null)
     }, [props.workspaceUserId])
 
-    // Render crisp monochrome QR SVG data URL whenever QR link changes.
+    // Render crisp monochrome QR data URL lazily only when a QR link is active.
     useEffect(() => {
         if (!activeQrUrl) {
             setQrDataUrl(null)
             return
         }
         let cancelled = false
-        void QRCode.toDataURL(activeQrUrl, {
-            width: 220,
-            margin: 1,
-            color: { dark: '#0b0b0b', light: '#ffffff' }
-        }).then((url) => {
-            if (!cancelled) setQrDataUrl(url)
-        }).catch(() => {
-            if (!cancelled) setQrDataUrl(null)
-        })
+        void (async () => {
+            try {
+                const mod = await import('qrcode')
+                const qr = typeof mod.toDataURL === 'function' ? mod : mod.default
+                if (!qr || typeof qr.toDataURL !== 'function') {
+                    if (!cancelled) setQrDataUrl(null)
+                    return
+                }
+                const url = await qr.toDataURL(activeQrUrl, {
+                    width: 220,
+                    margin: 1,
+                    color: { dark: '#0b0b0b', light: '#ffffff' }
+                })
+                if (!cancelled) setQrDataUrl(url)
+            } catch {
+                if (!cancelled) setQrDataUrl(null)
+            }
+        })()
         return () => { cancelled = true }
     }, [activeQrUrl])
 
@@ -256,6 +265,7 @@ export function WeixinChannelSection(props: {
                                         value={verifyCode}
                                         onChange={(e) => setVerifyCode(e.target.value)}
                                         onKeyDown={(e) => {
+                                            if (isImeComposing(e)) return
                                             if (e.key === 'Enter') {
                                                 e.preventDefault()
                                                 void submitVerify()

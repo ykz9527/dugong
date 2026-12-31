@@ -21,6 +21,7 @@ import { useActiveSuggestions, type Suggestion } from '@/hooks/useActiveSuggesti
 import { useDirectorySuggestions } from '@/hooks/useDirectorySuggestions'
 import { useRecentPaths } from '@/hooks/useRecentPaths'
 import { useTranslation } from '@/lib/use-translation'
+import { isImeComposing } from '@/lib/ime'
 import { getCodexModelReasoningEfforts } from '@/lib/codexModelCapabilities'
 import {
     buildNewSessionCursorModelCatalog,
@@ -1373,6 +1374,7 @@ export function NewSession(props: {
     }, [])
 
     const handleDirectoryKeyDown = useCallback((event: ReactKeyboardEvent<HTMLInputElement>) => {
+        if (isImeComposing(event)) return
         if (suggestions.length === 0) return
 
         if (event.key === 'ArrowUp') {

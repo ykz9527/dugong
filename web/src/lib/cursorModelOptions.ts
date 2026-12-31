@@ -23,6 +23,8 @@ export type CursorModelCatalog = {
 /** User-facing label for Cursor automatic model selection (`auto` / ACP `default[]`). */
 export const CURSOR_AUTO_MODEL_LABEL = 'Auto'
 
+const baseLabelCollator = new Intl.Collator(undefined, { sensitivity: 'base' })
+
 /** Base model id before ACP wire suffix, e.g. `composer-2.5[fast=true]` → `composer-2.5`. */
 export function cursorModelBaseId(modelId: string): string {
     const trimmed = modelId.trim()
@@ -241,7 +243,7 @@ export function buildCursorModelCatalog(
     }
 
     const sortedBaseEntries = [...baseLabels.entries()]
-        .sort((a, b) => a[1].localeCompare(b[1], undefined, { sensitivity: 'base' }))
+        .sort((a, b) => baseLabelCollator.compare(a[1], b[1]))
 
     const baseOptions: CursorModelOption[] = [
         { value: defaultValue, label: CURSOR_AUTO_MODEL_LABEL },

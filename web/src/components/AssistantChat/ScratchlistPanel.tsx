@@ -21,6 +21,7 @@ import {
 import type { ApiClient } from '@/api/client'
 import type { ScratchlistAttachmentMetadata } from '@hapi/protocol'
 import { isImageMimeType } from '@/lib/fileAttachments'
+import { isImeComposing } from '@/lib/ime'
 import { safeCopyToClipboard } from '@/lib/clipboard'
 import { useTranslation } from '@/lib/use-translation'
 import { formatAbsoluteDateTime, formatRelativeTime } from '@/lib/relativeTime'
@@ -646,10 +647,11 @@ export function ScratchlistPanel({
     }, [draft, handleAdd])
 
     const handleKeyDown = useCallback((e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+        if (isImeComposing(e)) return
         // Plain Enter adds; Shift+Enter inserts a newline. Mirrors the
         // composer's default keyboard-send behavior so muscle memory carries
         // over and reduces accidental newlines in scratchlist titles.
-        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+        if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault()
             handleAdd(draft)
         }
