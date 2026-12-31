@@ -740,6 +740,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         workspaceUserId: z.string()
     }),
     SessionEventBaseSchema.extend({
+        type: z.literal('assistant-proposals-updated'),
+        workspaceUserId: z.string(),
+        proposalId: z.string()
+    }),
+    SessionEventBaseSchema.extend({
         type: z.literal('weixin-binding-updated'),
         workspaceUserId: z.string()
     }),

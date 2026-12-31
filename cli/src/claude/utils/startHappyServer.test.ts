@@ -406,7 +406,8 @@ describe('startHappyServer skill_lookup', () => {
             'peer_respond',
             'question_add',
             'question_list',
-            'question_withdraw'
+            'question_withdraw',
+            'propose_action'
         ]
 
         const expectedTaskCreateProperties = [

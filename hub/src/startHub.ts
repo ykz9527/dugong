@@ -13,6 +13,7 @@ import { TaskPrSync } from './sync/taskPrSync'
 import { TaskTriggerService } from './sync/taskTriggerService'
 import { GardenerService } from './gardener/service'
 import { HubEventRouter } from './sync/hubEventRouter'
+import { ProactiveAssistantService } from './sync/proactiveAssistant'
 import { AutoReviewUnavailableError, TaskAutoReviewService } from './sync/taskAutoReview'
 import { readAutoReviewConfig } from './sync/taskAutoReviewPrompt'
 import { createAstGrepRuleChecker } from './sync/taskAutoReviewRules'
@@ -182,6 +183,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let gardenerService: GardenerService | null = null
     let taskAutoReview: TaskAutoReviewService | null = null
     let hubEventRouter: HubEventRouter | null = null
+    let proactiveAssistant: ProactiveAssistantService | null = null
     let happyBot: HappyBot | null = null
     let weixinService: WeixinService | null = null
     let webServer: BunServer<WebSocketData> | null = null
@@ -824,8 +826,14 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         }
     }
 
+    // Observe assistant replies for proactive pulse turns BEFORE NotificationHub
+    // checks `suppressReady`, so silent `HEARTBEAT_OK` confirmations suppress pushes cleanly.
+    syncEngine.subscribe((event) => proactiveAssistant?.handleSyncEvent(event))
+
     notificationHub = new NotificationHub(syncEngine, notificationChannels, {
-        suppressReady: (sessionId) => assistantCompaction.consumeQuietReady(sessionId)
+        suppressReady: (sessionId) =>
+            assistantCompaction.consumeQuietReady(sessionId)
+            || Boolean(proactiveAssistant?.consumeQuietReady(sessionId))
     })
 
     weixinService = new WeixinService({
@@ -834,7 +842,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getAssistantService: () => assistantService,
         publish: (event) => sseManager?.broadcast(event),
         visibilityTracker,
-        suppressReady: (sessionId) => assistantCompaction.isQuietCompactionInFlight(sessionId),
+        suppressReady: (sessionId) =>
+            assistantCompaction.isQuietCompactionInFlight(sessionId)
+            || Boolean(proactiveAssistant?.isQuietPulseInFlight(sessionId)),
         isSignInMuted: (signInKey) => isSignInMutedSync(config.dataDir, signInKey)
     })
 
@@ -1153,6 +1163,30 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         }
     })
 
+    // Proactive personal assistant ("sous-chef"): debounced high-value domain events
+    // + zero-cost pre-filtered periodic heartbeat + pre-execution proposals.
+    proactiveAssistant = new ProactiveAssistantService({
+        store,
+        hubEventRouter,
+        getAssistantService: () => assistantService,
+        getSyncEngine: () => syncEngine,
+        getTaskOrchestrator: () => taskOrchestrator,
+        getTaskReview: () => taskReview,
+        getGoalLead: () => goalLead,
+        getDeployer: () => deployer ? {
+            matchesPullUrl: (url) => deployer.matchesPullUrl(url),
+            startCheckForPull: async (pull) => {
+                const result = await deployer.startCheckForPull(pull)
+                if (!result.ok) return { ok: false, error: result.error }
+                if (result.queued) return { ok: true, queued: true, message: result.message }
+                return { ok: true, run: { id: result.run.id } }
+            }
+        } : null,
+        isReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
+        publish: (event) => sseManager?.broadcast(event),
+        dryRunMode
+    })
+
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
         getSyncEngine: () => syncEngine,
@@ -1167,6 +1201,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getGardenerService: () => gardenerService,
         getWeixinService: () => weixinService,
         getHubEventRouter: () => hubEventRouter,
+        getProactiveAssistant: () => proactiveAssistant,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
         jwtSecret,
@@ -1206,6 +1241,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         deployer?.start()
     }
     hubEventRouter.start()
+    proactiveAssistant.start()
     const configuredBugAdmins = readBugAdmins()
     if (!bugCenter) {
         if (configuredBugAdmins) {
@@ -1299,6 +1335,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await tunnelManager?.stop()
             await happyBot?.stop()
             await weixinService?.stop()
+            proactiveAssistant?.stop()
             hubEventRouter?.stop()
             notificationHub?.stop()
             bugForwarder?.stop()

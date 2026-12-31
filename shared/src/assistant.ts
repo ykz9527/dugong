@@ -374,12 +374,31 @@ export type AssistantToolTaskCreate = z.infer<typeof AssistantToolTaskCreateSche
 export const ASSISTANT_CURATE_MARKER = '[dugong:curate-memory]'
 /** The person answered a question differently from what the assistant chose. */
 export const ASSISTANT_ANSWER_MARKER = '[dugong:answer-changed]'
+/** Proactive assistant pulse triggered by domain events or periodic heartbeat. */
+export const ASSISTANT_PROACTIVE_MARKER = '[dugong:proactive-pulse]'
+/** Silent confirmation token returned when a proactive pulse requires no owner action. */
+export const ASSISTANT_HEARTBEAT_OK_TOKEN = 'HEARTBEAT_OK'
 export const ASSISTANT_COMPACT_COMMAND = '/compact'
 
-export function assistantSystemNoticeKind(text: string): 'curate' | 'compact' | 'answer' | null {
+const HEARTBEAT_SILENT_DECORATION_PATTERN = /^[\s"'`*_~[\]().,;:!?。，；：！？✓✔—–-]+|[\s"'`*_~[\]().,;:!?。，；：！？✓✔—–-]+$/g
+
+/**
+ * True when an assistant reply to a proactive pulse is a pure silent
+ * acknowledgement (`HEARTBEAT_OK`, optionally wrapped in light punctuation or
+ * markdown emphasis) and should suppress push notifications.
+ */
+export function isProactiveHeartbeatSilentReply(text: string): boolean {
+    const trimmed = text.trim()
+    if (!trimmed || trimmed.length > 48) return false
+    const stripped = trimmed.replace(HEARTBEAT_SILENT_DECORATION_PATTERN, '')
+    return stripped === ASSISTANT_HEARTBEAT_OK_TOKEN
+}
+
+export function assistantSystemNoticeKind(text: string): 'curate' | 'compact' | 'answer' | 'proactive' | null {
     const trimmed = text.trim()
     if (trimmed.startsWith(ASSISTANT_CURATE_MARKER)) return 'curate'
     if (trimmed.startsWith(ASSISTANT_ANSWER_MARKER)) return 'answer'
+    if (trimmed.startsWith(ASSISTANT_PROACTIVE_MARKER)) return 'proactive'
     if (trimmed === ASSISTANT_COMPACT_COMMAND) return 'compact'
     return null
 }
@@ -387,6 +406,11 @@ export function assistantSystemNoticeKind(text: string): 'curate' | 'compact' | 
 /** The line a chat shows for an answer notice: "question → answer". */
 export function assistantAnswerSummary(text: string): string {
     return text.trim().split('\n')[0].slice(ASSISTANT_ANSWER_MARKER.length).trim()
+}
+
+/** Optional short headline on the first line of a proactive pulse notice. */
+export function assistantProactiveSummary(text: string): string {
+    return text.trim().split('\n')[0].slice(ASSISTANT_PROACTIVE_MARKER.length).trim()
 }
 
 /**

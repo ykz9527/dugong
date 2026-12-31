@@ -122,6 +122,17 @@ describe('sanitizeDryRunDatabase', () => {
             number: 77,
             mergeCommit: '7'.repeat(40)
         }, 1)
+        store.assistantProposals.create({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            kind: 'custom',
+            severity: 'attention',
+            title: 'Pending proposal',
+            summary: 'Check queue',
+            rationale: 'Transient dry-run proposal',
+            action: { type: 'custom', instruction: 'check' }
+        })
+        store.assistantProposals.tryConsumeWake('default', user.id, 12, '2026-12-31', 'event', 1)
 
         const cleared = sanitizeDryRunDatabase(db)
         expect(cleared).toContain('task_goal_events')
@@ -129,6 +140,8 @@ describe('sanitizeDryRunDatabase', () => {
         expect(cleared).toContain('weixin_pending_alerts')
         expect(cleared).toContain('weixin_active_turns')
         expect(cleared).toContain('deploy_pending_pulls')
+        expect(cleared).toContain('assistant_proposals')
+        expect(cleared).toContain('assistant_proactive_state')
 
         // Transient wake/outbound queues are cleared.
         expect(store.taskGoals.goalIdsWithEvents()).toEqual([])
@@ -136,6 +149,8 @@ describe('sanitizeDryRunDatabase', () => {
         expect((db.prepare('SELECT COUNT(*) AS n FROM weixin_pending_alerts').get() as { n: number }).n).toBe(0)
         expect((db.prepare('SELECT COUNT(*) AS n FROM weixin_active_turns').get() as { n: number }).n).toBe(0)
         expect(store.deployRuns.listPendingPulls()).toEqual([])
+        expect(store.assistantProposals.listByUser('default', user.id)).toEqual([])
+        expect(store.assistantProposals.getProactiveState('default', user.id)).toBeNull()
 
         // Main data remains untouched.
         expect(store.tasks.get(leadTask.id)?.title).toBe('Goal lead')

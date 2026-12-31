@@ -5,6 +5,7 @@ import {
     type AssistantAgent,
     type AssistantGrant,
     type AssistantMemory,
+    type AssistantProposal,
     type AssistantQuestion,
     type CreateAssistantMemoryRequest,
     type UpdateAssistantMemoryRequest
@@ -142,6 +143,63 @@ export function useAssistantQuestions(api: ApiClient | null, workspaceUserId: st
         enabled: Boolean(api && workspaceUserId)
     })
     return { questions: query.data ?? [], isLoading: query.isLoading }
+}
+
+export function useAssistantProposals(api: ApiClient | null, workspaceUserId: string | null): {
+    proposals: AssistantProposal[]
+    isLoading: boolean
+} {
+    const query = useQuery({
+        queryKey: queryKeys.assistantProposals(workspaceUserId ?? ''),
+        queryFn: async () => {
+            const scope = requireScope(api, workspaceUserId)
+            if (typeof scope.api.getAssistantProposals !== 'function') return []
+            return (await scope.api.getAssistantProposals(scope.workspaceUserId)).proposals
+        },
+        enabled: Boolean(api && workspaceUserId)
+    })
+    return { proposals: query.data ?? [], isLoading: query.isLoading }
+}
+
+export function useApproveAssistantProposal(api: ApiClient | null, workspaceUserId: string | null) {
+    const queryClient = useQueryClient()
+    const mutation = useMutation({
+        mutationFn: async (id: string) => await requireApi(api).approveAssistantProposal(id),
+        onSettled: () => {
+            if (workspaceUserId) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantProposals(workspaceUserId) })
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantMemories(workspaceUserId) })
+                void queryClient.invalidateQueries({ queryKey: queryKeys.taskGoals(workspaceUserId) })
+            }
+            void queryClient.invalidateQueries({ queryKey: queryKeys.tasks })
+            void queryClient.invalidateQueries({ queryKey: queryKeys.sessions })
+        }
+    })
+    return {
+        approve: mutation.mutateAsync,
+        pendingId: mutation.isPending ? mutation.variables : null,
+        isPending: mutation.isPending,
+        error: mutation.error ? readableError(mutation.error) : null
+    }
+}
+
+export function useRejectAssistantProposal(api: ApiClient | null, workspaceUserId: string | null) {
+    const queryClient = useQueryClient()
+    const mutation = useMutation({
+        mutationFn: async (input: { id: string; note?: string }) =>
+            await requireApi(api).rejectAssistantProposal(input.id, input.note),
+        onSettled: () => {
+            if (workspaceUserId) {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantProposals(workspaceUserId) })
+            }
+        }
+    })
+    return {
+        reject: mutation.mutateAsync,
+        pendingId: mutation.isPending ? mutation.variables?.id ?? null : null,
+        isPending: mutation.isPending,
+        error: mutation.error ? readableError(mutation.error) : null
+    }
 }
 
 /** Answer one of the assistant's questions for later. */

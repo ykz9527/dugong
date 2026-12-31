@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AssistantMemory } from '@hapi/protocol'
+import type { AssistantMemory, AssistantProposal } from '@hapi/protocol'
 import { ApiError, type ApiClient } from '@/api/client'
 import { AppContextProvider } from '@/lib/app-context'
 import { I18nProvider } from '@/lib/i18n-context'
@@ -36,6 +36,30 @@ function makeMemory(overrides: Partial<AssistantMemory> = {}): AssistantMemory {
     }
 }
 
+function makeProposal(overrides: Partial<AssistantProposal> = {}): AssistantProposal {
+    return {
+        id: 'prop-1',
+        namespace: 'default',
+        workspaceUserId: 'user-kai',
+        kind: 'batch_merge',
+        severity: 'urgent',
+        title: 'Merge 2 green PRs',
+        summary: 'Merge both passing PRs in /workspace/demo-app',
+        rationale: 'Both PRs passed CI with zero major review findings.',
+        action: { type: 'batch_merge', taskIds: ['task-1', 'task-2'] },
+        dedupeKey: 'batch:demo-app',
+        status: 'open',
+        decisionNote: null,
+        executionResult: null,
+        sourceTrigger: 'heartbeat',
+        createdAt: Date.now() - 60_000,
+        updatedAt: Date.now() - 60_000,
+        decidedAt: null,
+        expiresAt: Date.now() + 86_400_000,
+        ...overrides
+    }
+}
+
 function makeMachine(id: string, host: string) {
     return {
         id, namespace: 'default', seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1,
@@ -55,6 +79,18 @@ function makeApi(overrides: Partial<Record<keyof ApiClient, unknown>> = {}): Api
         getAssistantMemories: vi.fn(async () => ({ memories: [makeMemory()] })),
         getAssistantGrants: vi.fn(async () => ({ grants: [] })),
         getAssistantQuestions: vi.fn(async () => ({ questions: [] })),
+        getAssistantProposals: vi.fn(async () => ({ proposals: [] })),
+        approveAssistantProposal: vi.fn(async (id: string) => ({
+            proposal: makeProposal({
+                id,
+                status: 'executed',
+                executionResult: { ok: true, summary: 'Merged 2 PRs' }
+            }),
+            result: { ok: true, summary: 'Merged 2 PRs' }
+        })),
+        rejectAssistantProposal: vi.fn(async (id: string) => ({
+            proposal: makeProposal({ id, status: 'rejected' })
+        })),
         getWeixinBinding: vi.fn(async () => ({ binding: null })),
         getTasks: vi.fn(async () => ({ tasks: [], counts: {} })),
         deleteAssistantMemory: vi.fn(async () => {}),
@@ -260,5 +296,52 @@ describe('AssistantPanel', () => {
         expect(screen.queryByLabelText('New feature')).toBeNull()
         fireEvent.click(toggle)
         expect(screen.queryByText('Got it')).toBeNull()
+    })
+
+    it('renders open and settled proactive proposals, counts them on the tab badge, and runs approve/dismiss actions', async () => {
+        const openProposal = makeProposal({ id: 'prop-open' })
+        const settledProposal = makeProposal({
+            id: 'prop-done',
+            severity: 'attention',
+            title: 'Save bun test rule',
+            status: 'executed',
+            executionResult: {
+                ok: true,
+                summary: 'Saved repo memory "bun-test"',
+                details: ['demo-app: memory created']
+            }
+        })
+        const approveAssistantProposal = vi.fn(async () => ({
+            proposal: makeProposal({
+                id: 'prop-open',
+                status: 'executed',
+                executionResult: { ok: true, summary: 'Merged 2 PRs' }
+            }),
+            result: { ok: true, summary: 'Merged 2 PRs' }
+        }))
+        const rejectAssistantProposal = vi.fn(async () => ({
+            proposal: makeProposal({ id: 'prop-open', status: 'rejected' })
+        }))
+
+        renderPanel(makeApi({
+            getAssistantProposals: vi.fn(async () => ({ proposals: [openProposal, settledProposal] })),
+            approveAssistantProposal,
+            rejectAssistantProposal
+        }))
+
+        // Badge count includes open proposals.
+        const questionsTab = await screen.findByRole('tab', { name: /To answer\s*1/ })
+        fireEvent.click(questionsTab)
+
+        expect(await screen.findByText('Merge 2 green PRs')).toBeTruthy()
+        expect(screen.getByText('Urgent')).toBeTruthy()
+        expect(screen.getByText('Merge both passing PRs in /workspace/demo-app')).toBeTruthy()
+        expect(screen.getByText('Saved repo memory "bun-test"')).toBeTruthy()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Approve & run' }))
+        await waitFor(() => expect(approveAssistantProposal).toHaveBeenCalledWith('prop-open'))
+
+        fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
+        await waitFor(() => expect(rejectAssistantProposal).toHaveBeenCalledWith('prop-open', undefined))
     })
 })

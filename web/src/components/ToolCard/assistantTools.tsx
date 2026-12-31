@@ -129,6 +129,11 @@ export const assistantKnownTools: Record<string, Entry> = {
         icon: () => <EyeIcon className={ICON_CLASS} />,
         title: (opts) => label(opts, 'assistant.tool.inspect_peer', 'Look at a task\'s session'),
         minimal: true
+    },
+    mcp__dugong__propose_action: {
+        icon: () => <ClipboardIcon className={ICON_CLASS} />,
+        title: (opts) => label(opts, 'assistant.tool.propose_action', 'Propose action'),
+        subtitle: (opts) => getInputStringAny(unwrapAssistantToolInput(opts.input), ['title'])
     }
 }
 

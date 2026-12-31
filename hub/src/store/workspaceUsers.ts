@@ -97,6 +97,13 @@ export function listWorkspaceUsers(db: Database, namespace: string): StoredWorks
     return rows.map(toStoredWorkspaceUser)
 }
 
+export function listAllWorkspaceUsers(db: Database): StoredWorkspaceUser[] {
+    const rows = db.prepare(
+        'SELECT * FROM workspace_users ORDER BY namespace ASC, name COLLATE NOCASE ASC, created_at ASC'
+    ).all() as DbWorkspaceUserRow[]
+    return rows.map(toStoredWorkspaceUser)
+}
+
 export function getWorkspaceUser(db: Database, id: string, namespace: string): StoredWorkspaceUser | null {
     const row = db.prepare(
         'SELECT * FROM workspace_users WHERE id = ? AND namespace = ? LIMIT 1'

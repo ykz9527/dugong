@@ -2,6 +2,7 @@ import {
     AssistantToolMemoryRefSchema,
     AssistantToolMemoryWriteSchema,
     AssistantToolPeerRespondSchema,
+    AssistantToolProposeActionSchema,
     AssistantToolQuestionAddSchema,
     AssistantToolTaskCreateSchema,
     CreatableAgentFlavorSchema,
@@ -34,6 +35,7 @@ import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { Pilot } from '../../pilot'
 import type { GoalLead } from '../../sync/goalLead'
+import type { ProactiveAssistantService } from '../../sync/proactiveAssistant'
 import { RpcTargetMissingError } from '../../sync/rpcGateway'
 import { cliAuth, type CliEnv } from './cli'
 
@@ -70,8 +72,9 @@ export function createCliAssistantRoutes(options: {
     /** Optional active-user eligibility policy; active workspace users are allowed by default. */
     pilot?: Pilot
     getGoalLead?: () => GoalLead | null
+    getProactiveAssistant?: () => ProactiveAssistantService | null
 }): Hono<CliEnv> {
-    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish, pilot, getGoalLead } = options
+    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish, pilot, getGoalLead, getProactiveAssistant } = options
     const app = new Hono<CliEnv>()
     app.use('*', cliAuth)
 
@@ -538,6 +541,97 @@ export function createCliAssistantRoutes(options: {
         const tool = c.req.query('tool') ?? ''
         const id = tool.startsWith('mcp__') ? tool : toAssistantToolId(tool)
         return c.json({ granted: store.assistant.hasGrant(caller.user.id, id) })
+    })
+
+    app.post('/assistant/tools/proposals', async (c) => {
+        const body = await c.req.json().catch(() => null) as { sessionId?: string } | null
+        const caller = resolveCaller(c, body?.sessionId)
+        if (caller instanceof Response) return caller
+        const parsed = AssistantToolProposeActionSchema.safeParse(body)
+        if (!parsed.success) {
+            return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
+        }
+
+        const proactive = getProactiveAssistant?.() ?? null
+        if (proactive) {
+            const result = proactive.createProposal({
+                namespace: caller.session.namespace,
+                workspaceUserId: caller.user.id,
+                kind: parsed.data.kind,
+                severity: parsed.data.severity,
+                title: parsed.data.title,
+                summary: parsed.data.summary,
+                rationale: parsed.data.rationale,
+                action: parsed.data.action,
+                dedupeKey: parsed.data.dedupeKey,
+                expiresInHours: parsed.data.expiresInHours,
+                sourceTrigger: parsed.data.sourceTrigger,
+                callingSessionId: caller.session.id
+            })
+            if (!result.ok) {
+                return c.json({ error: result.error }, result.status)
+            }
+            return c.json(
+                {
+                    proposal: result.proposal,
+                    created: result.created,
+                    deduped: result.deduped,
+                    ...(result.dedupeReason ? { dedupeReason: result.dedupeReason } : {})
+                },
+                result.created ? 201 : 200
+            )
+        }
+
+        // Direct fallback when ProactiveAssistantService is not wired (e.g. isolated route tests).
+        const action = parsed.data.action
+        if (action.type === 'batch_merge') {
+            for (const taskId of action.taskIds) {
+                const task = requireOwnTask(c, caller, taskId)
+                if (task instanceof Response) return task
+            }
+        } else if (action.type === 'recover_stalled' || action.type === 'recover_quota') {
+            const task = requireOwnTask(c, caller, action.taskId)
+            if (task instanceof Response) return task
+        } else if (action.type === 'codify_correction' || action.type === 'gardener_fix' || action.type === 'create_goal') {
+            const dir = resolveAllowedWorkdir(c, caller.user, action.workdir)
+            if (dir instanceof Response) return dir
+        }
+
+        const now = Date.now()
+        const expiresAt = parsed.data.expiresInHours !== undefined
+            ? now + Math.round(parsed.data.expiresInHours * 60 * 60_000)
+            : undefined
+        const result = store.assistantProposals.create({
+            namespace: caller.session.namespace,
+            workspaceUserId: caller.user.id,
+            kind: parsed.data.kind ?? action.type,
+            severity: parsed.data.severity ?? 'attention',
+            title: parsed.data.title,
+            summary: parsed.data.summary,
+            rationale: parsed.data.rationale,
+            action,
+            dedupeKey: parsed.data.dedupeKey,
+            sourceTrigger: parsed.data.sourceTrigger ?? 'assistant',
+            expiresAt,
+            now
+        })
+        if (result.created) {
+            publish({
+                type: 'assistant-proposals-updated',
+                namespace: caller.session.namespace,
+                workspaceUserId: caller.user.id,
+                proposalId: result.proposal.id
+            })
+        }
+        return c.json(
+            {
+                proposal: result.proposal,
+                created: result.created,
+                deduped: result.deduped,
+                ...(result.dedupeReason ? { dedupeReason: result.dedupeReason } : {})
+            },
+            result.created ? 201 : 200
+        )
     })
 
     return app
