@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -53,7 +53,7 @@ describe('schema migration v25 to v26', () => {
         expect(columnNames(db, 'sessions').has('task_id')).toBe(true)
 
         const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-        expect(version.user_version).toBe(57)
+        expect(version.user_version).toBe(SCHEMA_VERSION)
 
         store.close()
     })
@@ -89,7 +89,7 @@ describe('schema migration v25 to v26', () => {
         expect(columnNames(db, 'sessions').has('task_id')).toBe(true)
 
         const version = db.prepare('PRAGMA user_version').get() as { user_version: number }
-        expect(version.user_version).toBe(57)
+        expect(version.user_version).toBe(SCHEMA_VERSION)
 
         // The pre-existing session survives, unattached to any task.
         const session = migrated.sessions.getSession('sess-1')

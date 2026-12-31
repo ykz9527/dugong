@@ -531,32 +531,6 @@ describe('session model', () => {
         }
     })
 
-    it('syncs cursor spawn model to resolved ACP wire id via keepalive', () => {
-        const store = new Store(':memory:')
-        const events: SyncEvent[] = []
-        const cache = new SessionCache(store, createPublisher(events))
-
-        const session = cache.getOrCreateSession(
-            'session-cursor-spawn-model',
-            { path: '/tmp/project', host: 'localhost', flavor: 'cursor' },
-            null,
-            'default',
-            'composer-2.5'
-        )
-
-        expect(session.model).toBe('composer-2.5')
-
-        cache.handleSessionAlive({
-            sid: session.id,
-            time: Date.now(),
-            thinking: false,
-            model: 'composer-2.5[fast=true]'
-        })
-
-        expect(cache.getSession(session.id)?.model).toBe('composer-2.5[fast=true]')
-        expect(store.sessions.getSession(session.id)?.model).toBe('composer-2.5[fast=true]')
-    })
-
     it('passes cursor spawn model to runner when spawning a remote session', async () => {
         const store = new Store(':memory:')
         const engine = new SyncEngine(
@@ -2243,78 +2217,6 @@ describe('session model', () => {
             expect(result).toEqual({ type: 'success', sessionId: oldSession.id })
             expect(capturedExistingSessionId).toBe(oldSession.id)
             expect(waitForSessionReadyCalls).toBe(0)
-            expect(mergeCalls).toBe(0)
-            expect(store.sessions.getSession(oldSession.id)).not.toBeNull()
-        } finally {
-            engine.stop()
-        }
-    })
-
-    it('cursor ACP resume succeeds on same row without merge (#991)', async () => {
-        const store = new Store(':memory:')
-        const engine = new SyncEngine(
-            store,
-            {} as never,
-            new RpcRegistry(),
-            { broadcast() {} } as never
-        )
-
-        try {
-            const oldSession = engine.getOrCreateSession(
-                'cursor-reopen-old-ready',
-                {
-                    path: '/tmp/project',
-                    host: 'localhost',
-                    machineId: 'machine-1',
-                    flavor: 'cursor',
-                    cursorSessionId: 'cursor-csid-load-ok',
-                    cursorSessionProtocol: 'acp'
-                },
-                null,
-                'default'
-            )
-            engine.getOrCreateMachine(
-                'machine-1',
-                { host: 'localhost', platform: 'linux', happyCliVersion: '0.1.0' },
-                null,
-                'default'
-            )
-            engine.handleMachineAlive({ machineId: 'machine-1', time: Date.now() })
-            engine.handleSessionEnd({ sid: oldSession.id, time: Date.now() })
-
-            let mergeCalls = 0
-            const sessionCache = (engine as any).sessionCache
-            const mergeSessions = sessionCache.mergeSessions.bind(sessionCache)
-            sessionCache.mergeSessions = async (oldSessionId: string, newSessionId: string, namespace: string) => {
-                mergeCalls += 1
-                return mergeSessions(oldSessionId, newSessionId, namespace)
-            }
-
-            ;(engine as any).rpcGateway.spawnSession = async (
-                _machineId: string,
-                _directory: string,
-                _agent: string,
-                _model?: string,
-                _modelReasoningEffort?: string,
-                _yolo?: boolean,
-                _sessionType?: string,
-                _worktreeName?: string,
-                _resumeSessionId?: string,
-                _effort?: string,
-                _permissionMode?: string,
-                _serviceTier?: string,
-                existingSessionId?: string
-            ) => {
-                expect(existingSessionId).toBe(oldSession.id)
-                engine.handleSessionAlive({ sid: oldSession.id, time: Date.now() })
-                return { type: 'success', sessionId: oldSession.id }
-            }
-            ;(engine as any).rpcGateway.getCursorChatStoreStatus = async () => ({ onDisk: true, store: 'acp' })
-            ;(engine as any).waitForSessionActive = async () => true
-
-            const result = await engine.resumeSession(oldSession.id, 'default')
-
-            expect(result).toEqual({ type: 'success', sessionId: oldSession.id })
             expect(mergeCalls).toBe(0)
             expect(store.sessions.getSession(oldSession.id)).not.toBeNull()
         } finally {

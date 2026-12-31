@@ -33,7 +33,6 @@ const runtime = vi.hoisted(() => ({
     setSnapshot: null as null | ((updater: (current: FakeRuntimeState) => FakeRuntimeState) => void),
     pendingSendIntentRef: { current: 'default' },
     sentIntents: [] as ComposerSendIntent[],
-    narrowViewport: false,
     toolbarLayout: null as ComposerToolbarLayout | null,
     cancelRuns: 0,
 }))
@@ -100,9 +99,6 @@ vi.mock('@/hooks/useComposerToolbarLayout', async () => {
         useComposerToolbarLayout: () => ({ layout: runtime.toolbarLayout ?? actual.DEFAULT_COMPOSER_TOOLBAR_LAYOUT }),
     }
 })
-vi.mock('@/hooks/useNarrowViewport', () => ({
-    useNarrowViewport: () => runtime.narrowViewport,
-}))
 vi.mock('@/hooks/useComposerDraft', () => ({
     useComposerDraft: () => ({ sessionId: undefined, complete: true, restoredAny: false, hasStoredAttachments: false }),
 }))
@@ -150,14 +146,12 @@ describe('HappyComposer session settings sheet', () => {
     afterEach(() => {
         cleanup()
         runtime.setSnapshot = null
-        runtime.narrowViewport = false
         runtime.toolbarLayout = null
         runtime.snapshot.thread.isDisabled = false
         runtime.sentIntents = []
     })
 
-    it.each([false, true])('folds settings into More tools by default without standalone gear or FUE callout (narrow=%s)', (narrow) => {
-        runtime.narrowViewport = narrow
+    it('folds settings into More tools by default without standalone gear or FUE callout', () => {
         renderComposer('claude')
         expect(screen.queryByRole('button', { name: 'Settings' })).toBeNull()
         expect(moreToolsButton()).toBeTruthy()
@@ -361,7 +355,6 @@ describe('HappyComposer session settings sheet', () => {
     })
 
     it('keeps the Pi settings live mid-turn', () => {
-        runtime.narrowViewport = true
         runtime.snapshot.thread.isDisabled = true
         renderComposer('pi', {
             piModels: [

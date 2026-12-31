@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -40,7 +40,7 @@ describe('schema migration v29 to v30', () => {
         expect(columns(db, 'assistant_memories')).toContain('previous_json')
         expect(columns(db, 'assistant_grants')).toContain('tool')
         expect(columns(db, 'workspace_users')).toContain('assistant_session_id')
-        expect(userVersion(db)).toBe(57)
+        expect(userVersion(db)).toBe(SCHEMA_VERSION)
 
         store.close()
     })
@@ -62,7 +62,7 @@ describe('schema migration v29 to v30', () => {
         legacy.close()
 
         const migrated = new Store(dbPath)
-        expect(userVersion(internalDb(migrated))).toBe(57)
+        expect(userVersion(internalDb(migrated))).toBe(SCHEMA_VERSION)
         expect(migrated.workspaceUsers.get(kai.id, 'default')?.name).toBe('Kai')
         expect(migrated.assistant.getSessionId(kai.id, 'default')).toBeNull()
 

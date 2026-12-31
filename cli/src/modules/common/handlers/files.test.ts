@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdir, rm, stat, writeFile } from 'fs/promises'
+import { mkdir, readFile, rm, stat, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { RpcHandlerManager } from '../../../api/rpc/RpcHandlerManager'
@@ -45,5 +45,28 @@ describe('file RPC handlers', () => {
         expect(parsed.content).toBe(Buffer.from('# test').toString('base64'))
         expect(parsed.size).toBe(expectedStats.size)
         expect(parsed.modified).toBe(expectedStats.mtime.getTime())
+    })
+
+    it('resolves relative writeFile paths against workingDirectory instead of process.cwd()', async () => {
+        const createRes = JSON.parse(await rpc.handleRequest({
+            method: 'session-test:writeFile',
+            params: JSON.stringify({
+                path: 'notes.txt',
+                content: Buffer.from('v1').toString('base64')
+            })
+        })) as { success: boolean; hash?: string }
+        expect(createRes.success).toBe(true)
+        expect(await readFile(join(rootDir, 'notes.txt'), 'utf8')).toBe('v1')
+
+        const updateRes = JSON.parse(await rpc.handleRequest({
+            method: 'session-test:writeFile',
+            params: JSON.stringify({
+                path: 'notes.txt',
+                content: Buffer.from('v2').toString('base64'),
+                expectedHash: createRes.hash
+            })
+        })) as { success: boolean }
+        expect(updateRes.success).toBe(true)
+        expect(await readFile(join(rootDir, 'notes.txt'), 'utf8')).toBe('v2')
     })
 })

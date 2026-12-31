@@ -1,3 +1,4 @@
+import { createServer } from 'node:net';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const constructorCalls: Array<{ command: string; args?: string[]; env?: Record<string, string> }> = [];
@@ -23,16 +24,18 @@ describe('allocateFreePort', () => {
         expect(port).toBeLessThan(65536);
     });
 
-    it('releases the port so it can be reused by a later caller', async () => {
+    it('releases the port so a later caller can bind the exact returned port', async () => {
         // Each call must close its probe socket before resolving, otherwise a
-        // consumer that immediately tries to bind the returned port (e.g. the
-        // spawned `opencode acp --port <port>` process) would collide with it.
-        const first = await allocateFreePort('127.0.0.1');
-        const second = await allocateFreePort('127.0.0.1');
-        expect(typeof second).toBe('number');
-        // Not asserting first !== second (OS may reuse immediately-freed ports),
-        // only that a second allocation does not hang or throw EADDRINUSE.
-        expect(first).toBeGreaterThan(0);
+        // consumer that immediately binds the returned port would hit EADDRINUSE.
+        const port = await allocateFreePort('127.0.0.1');
+        await new Promise<void>((resolve, reject) => {
+            const server = createServer();
+            server.once('error', reject);
+            server.listen(port, '127.0.0.1', () => {
+                server.close((err) => (err ? reject(err) : resolve()));
+            });
+        });
+        expect(port).toBeGreaterThan(0);
     });
 });
 

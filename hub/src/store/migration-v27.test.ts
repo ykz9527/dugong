@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Store } from './index'
+import { SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -42,7 +42,7 @@ describe('schema migration v26 to v27', () => {
 
         const columns = db.prepare('PRAGMA table_info(tasks)').all() as Array<{ name: string }>
         expect(columns.some((column) => column.name === 'pull_request')).toBe(true)
-        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(57)
+        expect((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(SCHEMA_VERSION)
 
         // The pre-existing card survives, with no pull request attached.
         const kept = migrated.tasks.get('task-keep')

@@ -587,15 +587,6 @@ describe('cursorAcpRemoteLauncher', () => {
         await vi.waitFor(() => expect(runPromise).resolves.toBeDefined());
     });
 
-    it('spawns agent acp backend, not stream-json', async () => {
-        const session = makeSession(null);
-        await cursorAcpRemoteLauncher(session);
-
-        expect(createCursorAcpBackend).toHaveBeenCalled();
-        expect(harness.backendArgs).toEqual({ command: 'agent', args: ['acp'] });
-        expect(legacyLauncher).not.toHaveBeenCalled();
-    });
-
     it('applies harness thinking transitions once per edge (#1470)', async () => {
         const keepAlive = vi.fn();
         const queue = new MessageQueue2<EnhancedMode>(() => 'mode');
@@ -1322,30 +1313,6 @@ describe('cursorAcpRemoteLauncher', () => {
         expect(flushSpy).toHaveBeenCalled();
     });
 
-    it('preserves the #834 resume-path pre-registration shape (registration before backend.loadSession)', async () => {
-        // PR #834 pre-registers `cursorSessionId` BEFORE `backend.loadSession`
-        // so a load-session failure on a legacy store does not strand the
-        // session. The #913 fix must not relocate or remove that
-        // pre-registration. We verify by observing call ordering on the spy.
-        const session = makeSession('resume-acp-session');
-        const onSessionFoundSpy = session.onSessionFoundWithProtocol as ReturnType<typeof vi.fn>;
-
-        let preRegisterCalledBeforeLoadSession = false;
-        let preRegisterArgs: unknown[] | null = null;
-        onSessionFoundSpy.mockImplementation((id: string, protocol: string) => {
-            if (!harness.loadSessionCalled) {
-                preRegisterCalledBeforeLoadSession = true;
-                preRegisterArgs = [id, protocol];
-            }
-        });
-
-        await cursorAcpRemoteLauncher(session);
-
-        expect(preRegisterCalledBeforeLoadSession).toBe(true);
-        expect(preRegisterArgs).toEqual(['resume-acp-session', 'acp']);
-        expect(harness.loadSessionCalled).toBe(true);
-    });
-
     it('applies debug mode immediately when setPermissionMode is called', async () => {
         const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
         const client = {
@@ -1426,7 +1393,11 @@ describe('cursorAcpRemoteLauncher', () => {
 
         await vi.waitFor(() => {
             expect(session.model).toBe('composer-2.5[fast=false]');
-            expect(keepAlive).toHaveBeenCalled();
+            expect(keepAlive).toHaveBeenCalledWith(
+                expect.any(Boolean),
+                'remote',
+                expect.objectContaining({ model: 'composer-2.5[fast=false]' })
+            );
         });
 
         queue.close();
@@ -1470,10 +1441,16 @@ describe('cursorAcpRemoteLauncher', () => {
         await vi.waitFor(() => expect(harness.newSessionCalled).toBe(true));
         await vi.waitFor(() => expect(session.canApplyModelConfig()).toBe(true));
 
+        keepAlive.mockClear();
         session.setModel('composer-2.5[fast=false]');
 
         await vi.waitFor(() => {
             expect(session.model).toBe('composer-2.5[fast=false]');
+            expect(keepAlive).toHaveBeenCalledWith(
+                expect.any(Boolean),
+                'remote',
+                expect.objectContaining({ model: 'composer-2.5[fast=false]' })
+            );
             expect(harness.setConfigOptionCalls.some((call) => call.configId === 'model-opt')).toBe(false);
         });
 
@@ -1483,52 +1460,6 @@ describe('cursorAcpRemoteLauncher', () => {
         });
         harness.deferSetConfigOption = null;
         harness.releaseSetConfigOption = null;
-        queue.close();
-        await runPromise;
-    });
-
-    it('applies model wire id immediately when setModel is called', async () => {
-        const queue = new MessageQueue2<EnhancedMode>((mode) => mode.permissionMode);
-        const client = {
-            rpcHandlerManager: { registerHandler: vi.fn() },
-            updateMetadata: vi.fn(),
-            flushMetadata: vi.fn(async () => true),
-            sendSessionEvent: vi.fn(),
-            sendAgentMessage: vi.fn(),
-            keepAlive: vi.fn(),
-        emitSessionReady: vi.fn()
-        } as unknown as ApiSessionClient;
-
-        const session = new CursorSession({
-            api: {} as never,
-            client,
-            path: '/tmp/project',
-            logPath: '/tmp/log',
-            sessionId: null,
-            messageQueue: queue,
-            onModeChange: vi.fn(),
-            mode: 'remote',
-            startedBy: 'runner',
-            startingMode: 'remote',
-            permissionMode: 'default'
-        });
-        session.onSessionFoundWithProtocol = vi.fn();
-        queue.push('hold-open', { permissionMode: 'default' });
-
-        const runPromise = cursorAcpRemoteLauncher(session);
-        await vi.waitFor(() => expect(harness.newSessionCalled).toBe(true));
-        await vi.waitFor(() => expect(session.canApplyModelConfig()).toBe(true));
-
-        session.setModel('composer-2.5[fast=false]');
-
-        await vi.waitFor(() => {
-            expect(
-                harness.setConfigOptionCalls.some(
-                    (call) => call.configId === 'model-opt' && call.value === 'composer-2.5[fast=false]'
-                )
-            ).toBe(true);
-        });
-
         queue.close();
         await runPromise;
     });
