@@ -2,6 +2,7 @@ import { Server as Engine } from '@socket.io/bun-engine'
 import { Server, type DefaultEventsMap } from 'socket.io'
 import { jwtVerify } from 'jose'
 import { z } from 'zod'
+import type { SessionEndReason } from '@hapi/protocol'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
 import type { SessionProgressReport } from '@hapi/protocol/schemas'
 import type { DugongAuth } from '../auth'
@@ -48,7 +49,7 @@ export type SocketServerDeps = {
     onWebappEvent?: (event: SyncEvent) => void
     onSessionAlive?: (payload: { sid: string; time: number; thinking?: boolean; mode?: 'local' | 'remote' }) => void
     onSessionReady?: (payload: { sid: string; time: number }) => void
-    onSessionEnd?: (payload: { sid: string; time: number }) => void
+    onSessionEnd?: (payload: { sid: string; time: number; reason?: SessionEndReason }) => void
     onMachineAlive?: (payload: { machineId: string; time: number; health?: unknown }) => void
     onSessionChildExited?: (payload: { machineId: string; sid: string; pid: number; processStartMarker?: string; time: number; namespace: string }) => void
     onBackgroundTaskDelta?: (sessionId: string, delta: { started: number; completed: number }) => void
@@ -63,6 +64,7 @@ export function createSocketServer(deps: SocketServerDeps): {
     io: SocketServer
     engine: Engine
     rpcRegistry: RpcRegistry
+    terminalRegistry: TerminalRegistry
 } {
     const configuration = getConfiguration()
     const corsOrigins = deps.corsOrigins ?? configuration.corsOrigins
@@ -212,5 +214,5 @@ export function createSocketServer(deps: SocketServerDeps): {
         })
     })
 
-    return { io, engine, rpcRegistry }
+    return { io, engine, rpcRegistry, terminalRegistry }
 }

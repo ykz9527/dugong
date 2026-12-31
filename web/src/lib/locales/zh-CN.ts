@@ -213,6 +213,7 @@ export default {
 
   // Session inactive
   'session.inactive.autoResume': '此会话已停止。发送消息即可恢复。',
+  'session.inactive.hibernatedAutoResume': '此会话空闲已休眠。发送消息将自动唤醒。',
   'session.inactive.cannotResume': '此会话已停止，无法恢复。',
   'session.archived.readonlyHint': '任务已归档，聊天记录仅可浏览。如需继续对话，请先恢复任务。',
   'session.archived.unarchive': '恢复任务',

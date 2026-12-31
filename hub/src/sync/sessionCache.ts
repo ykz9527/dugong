@@ -428,7 +428,9 @@ export class SessionCache {
         session.active = true
         session.activeAt = Math.max(session.activeAt, hubNow)
         session.thinking = requestedThinking || preserveQueuedThinking
-        session.thinkingAt = t
+        if (!wasActive || session.thinking || wasThinking) {
+            session.thinkingAt = t
+        }
         if (!requestedThinking && preserveQueuedThinking && hasUnconsumedPrompt) {
             session.activeTurnStartedAt = hubNow
         } else if (wasThinking && !session.thinking) {
@@ -1071,6 +1073,85 @@ export class SessionCache {
         // contract and surface this as an error so non-RPC failures stay
         // 5xx per the issue's acceptance criteria.
         throw new Error('Session was modified concurrently while archiving from hub')
+    }
+
+    /**
+     * Hub fallback for idle hibernation when an older CLI exits without writing
+     * `lifecycleState: 'hibernated'`. Preserves all other metadata fields and
+     * never overwrites a session that has already reactivated.
+     */
+    markSessionHibernatedFromHub(sessionId: string, now: number = Date.now()): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session || session.active || !session.metadata) return false
+            const current = session.metadata
+            if (
+                current.lifecycleState === 'hibernated'
+                && current.archivedBy === undefined
+                && current.archiveReason === undefined
+            ) {
+                return true
+            }
+
+            const { archivedBy: _archivedBy, archiveReason: _archiveReason, ...rest } = current
+            const next: Record<string, unknown> = {
+                ...rest,
+                lifecycleState: 'hibernated',
+                lifecycleStateSince: now
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return true
+            }
+            this.refreshSession(sessionId)
+        }
+        return false
+    }
+
+    /**
+     * Clear `lifecycleState: 'hibernated'` after transparent wake succeeds when
+     * the resumed process has not yet overwritten metadata with `'running'`.
+     */
+    clearSessionHibernatedState(sessionId: string, now: number = Date.now()): boolean {
+        for (let attempt = 0; attempt < METADATA_RETRY_ATTEMPTS; attempt += 1) {
+            const session = this.sessions.get(sessionId) ?? this.refreshSession(sessionId)
+            if (!session || !session.metadata || session.metadata.lifecycleState !== 'hibernated') {
+                return false
+            }
+
+            const { archivedBy: _archivedBy, archiveReason: _archiveReason, ...rest } = session.metadata
+            const next: Record<string, unknown> = {
+                ...rest,
+                lifecycleState: 'running',
+                lifecycleStateSince: now
+            }
+
+            const result = this.store.sessions.updateSessionMetadata(
+                sessionId,
+                next,
+                session.metadataVersion,
+                session.namespace,
+                { touchUpdatedAt: false }
+            )
+
+            if (result.result === 'error') return false
+            if (result.result === 'success') {
+                this.refreshSession(sessionId)
+                return true
+            }
+            this.refreshSession(sessionId)
+        }
+        return false
     }
 
     async renameSession(sessionId: string, name: string): Promise<void> {

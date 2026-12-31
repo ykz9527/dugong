@@ -62,4 +62,29 @@ describe('registerKillSessionHandler (tiann/hapi#914)', () => {
 
         expect(cleanupAndExit).toHaveBeenCalled()
     })
+
+    it('marks sessionEndReason=hibernated without setting archiveReason when hibernate=true', async () => {
+        const registry = makeRegistry()
+        const lifecycle = {
+            setArchiveReason: vi.fn(),
+            setSessionEndReason: vi.fn(),
+            cleanupAndExit: vi.fn(async () => {})
+        }
+
+        registerKillSessionHandler(
+            registry as unknown as Parameters<typeof registerKillSessionHandler>[0],
+            lifecycle
+        )
+
+        const handler = registry.handlers.get(RPC_METHODS.KillSession)
+        const result = await handler?.({ hibernate: true })
+
+        expect(result).toEqual({ success: true, message: 'Hibernating dugong CLI process' })
+        expect(lifecycle.setArchiveReason).not.toHaveBeenCalled()
+        expect(lifecycle.setSessionEndReason).toHaveBeenCalledWith('hibernated')
+        expect(lifecycle.setSessionEndReason.mock.invocationCallOrder[0]).toBeLessThan(
+            lifecycle.cleanupAndExit.mock.invocationCallOrder[0]
+        )
+        expect(lifecycle.cleanupAndExit).toHaveBeenCalled()
+    })
 })

@@ -1,5 +1,5 @@
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
-import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import { RPC_METHODS, type KillSessionRequest } from '@hapi/protocol/rpcMethods'
 import {
     AgentQuotasResponseSchema,
     ArchiveCodexSessionRpcResponseSchema,
@@ -250,8 +250,8 @@ export class RpcGateway {
         return await this.sessionRpc(sessionId, RPC_METHODS.SetSessionConfig, config)
     }
 
-    async killSession(sessionId: string): Promise<void> {
-        await this.sessionRpc(sessionId, RPC_METHODS.KillSession, {})
+    async killSession(sessionId: string, request: KillSessionRequest = {}): Promise<void> {
+        await this.sessionRpc(sessionId, RPC_METHODS.KillSession, request)
     }
 
     async stopRunnerSession(machineId: string, sessionId: string): Promise<'stopped' | 'already_gone' | 'still_alive'> {

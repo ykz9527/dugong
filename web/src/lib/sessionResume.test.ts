@@ -321,6 +321,19 @@ describe('sessionResume — pi flavor', () => {
             metadata: { path: '/tmp/project', host: 'localhost', flavor: 'pi' },
         }), 3)).toBe(true)
     })
+
+    it('inactiveSessionCanResume allows hibernated sessions with a flavor resume id', () => {
+        expect(inactiveSessionCanResume(makeSession({
+            active: false,
+            metadata: {
+                path: '/workspace/project',
+                host: 'devbox',
+                flavor: 'claude',
+                claudeSessionId: 'claude-hib-1',
+                lifecycleState: 'hibernated',
+            },
+        }), 5)).toBe(true)
+    })
 })
 
 describe('sessionResume — regression for all other flavor ids', () => {

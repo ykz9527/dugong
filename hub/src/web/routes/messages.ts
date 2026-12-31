@@ -143,11 +143,15 @@ export function createMessagesRoutes(
             return engine
         }
 
-        const sessionResult = requireSessionFromParam(c, engine, { requireActive: true, store, rejectArchivedTask: true })
+        const sessionResult = requireSessionFromParam(c, engine, { store, rejectArchivedTask: true })
         if (sessionResult instanceof Response) {
             return sessionResult
         }
-        const sessionId = sessionResult.sessionId
+        const isHibernated = sessionResult.session.metadata?.lifecycleState === 'hibernated'
+        if (!sessionResult.session.active && !isHibernated) {
+            return c.json({ error: 'Session is inactive', code: 'session_inactive' }, 409)
+        }
+        let sessionId = sessionResult.sessionId
 
         const body = await c.req.json().catch(() => null)
         const parsed = SendMessageRequestSchema.safeParse(body)
@@ -158,6 +162,22 @@ export function createMessagesRoutes(
         // Require text or attachments
         if (!parsed.data.text && (!parsed.data.attachments || parsed.data.attachments.length === 0)) {
             return c.json({ error: 'Message requires text or attachments' }, 400)
+        }
+
+        if (!sessionResult.session.active) {
+            const wake = await engine.wakeHibernatedSession(sessionId, c.get('namespace'))
+            if (wake.type !== 'success') {
+                if (wake.type === 'not-hibernated') {
+                    return c.json({ error: 'Session is inactive', code: 'session_inactive' }, 409)
+                }
+                const status = wake.code === 'access_denied'
+                    ? 403
+                    : wake.code === 'session_not_found'
+                        ? 404
+                        : 409
+                return c.json({ error: wake.message, code: wake.code ?? 'session_inactive' }, status)
+            }
+            sessionId = wake.sessionId
         }
 
         await engine.sendMessage(sessionId, {

@@ -1,10 +1,7 @@
 import { RpcHandlerManager } from "@/api/rpc/RpcHandlerManager";
 import { logger } from "@/lib";
-import { RPC_METHODS } from '@hapi/protocol/rpcMethods';
-
-interface KillSessionRequest {
-    // No parameters needed
-}
+import type { SessionEndReason } from '@hapi/protocol';
+import { RPC_METHODS, type KillSessionRequest } from '@hapi/protocol/rpcMethods';
 
 interface KillSessionResponse {
     success: boolean;
@@ -12,16 +9,15 @@ interface KillSessionResponse {
 }
 
 /**
- * tiann/hapi#914: callers can pass either a bare `cleanupAndExit` closure
- * (legacy) or an options object that lets the kill-RPC stamp an explicit
- * `archiveReason` before the lifecycle teardown runs. The hub only sends
- * KillSession when the operator clicked Archive in the UI, so this RPC is
- * the authoritative "user-terminated" signal; out-of-band SIGTERM from a
- * hub-restart cascade no longer collides with the default archive reason.
+ * Callers can pass either a bare `cleanupAndExit` closure (legacy) or a
+ * lifecycle object. Standard archive stamps `archiveReason = 'User terminated'`,
+ * whereas `{ hibernate: true }` marks the exit as `'hibernated'` so the hub
+ * and web UI preserve the session as transparently resumable.
  */
 export interface KillSessionLifecycle {
     cleanupAndExit: () => Promise<void>;
     setArchiveReason?: (reason: string) => void;
+    setSessionEndReason?: (reason: SessionEndReason) => void;
 }
 
 export function registerKillSessionHandler(
@@ -32,24 +28,31 @@ export function registerKillSessionHandler(
         ? { cleanupAndExit: lifecycleOrCleanup }
         : lifecycleOrCleanup;
 
-    rpcHandlerManager.registerHandler<KillSessionRequest, KillSessionResponse>(RPC_METHODS.KillSession, async () => {
-        logger.debug('Kill session request received');
+    rpcHandlerManager.registerHandler<KillSessionRequest | undefined, KillSessionResponse>(
+        RPC_METHODS.KillSession,
+        async (request) => {
+            if (request?.hibernate === true) {
+                logger.debug('Hibernate session request received');
+                lifecycle.setSessionEndReason?.('hibernated');
+                void lifecycle.cleanupAndExit();
+                return {
+                    success: true,
+                    message: 'Hibernating dugong CLI process'
+                };
+            }
 
-        // tiann/hapi#914: stamp the archive reason from the RPC path so the
-        // default in `runnerLifecycle.ts` can be reassigned away from
-        // 'User terminated'. A hub-restart-cascade SIGTERM does NOT go
-        // through this handler — it hits the SIGTERM signal handler — so
-        // those archives now stay labelled `'Hub restart'` (the new default).
-        lifecycle.setArchiveReason?.('User terminated');
+            logger.debug('Kill session request received');
+            lifecycle.setArchiveReason?.('User terminated');
 
-        // This will start the cleanup process
-        void lifecycle.cleanupAndExit();
+            // This will start the cleanup process
+            void lifecycle.cleanupAndExit();
 
-        // We should still be able to respond to the client, though they
-        // should optimistically assume the session is dead.
-        return {
-            success: true,
-            message: 'Killing dugong CLI process'
-        };
-    });
+            // We should still be able to respond to the client, though they
+            // should optimistically assume the session is dead.
+            return {
+                success: true,
+                message: 'Killing dugong CLI process'
+            };
+        }
+    );
 }

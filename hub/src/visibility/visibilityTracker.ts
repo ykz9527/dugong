@@ -3,6 +3,14 @@ export type VisibilityState = 'visible' | 'hidden'
 export class VisibilityTracker {
     private readonly visibleConnections = new Map<string, Set<string>>()
     private readonly subscriptionToNamespace = new Map<string, string>()
+    private readonly visibilityListeners = new Set<(subscriptionId: string, state: VisibilityState) => void>()
+
+    onVisibilityChange(listener: (subscriptionId: string, state: VisibilityState) => void): () => void {
+        this.visibilityListeners.add(listener)
+        return () => {
+            this.visibilityListeners.delete(listener)
+        }
+    }
 
     registerConnection(subscriptionId: string, namespace: string, state: VisibilityState): void {
         this.removeConnection(subscriptionId)
@@ -18,12 +26,18 @@ export class VisibilityTracker {
             return false
         }
 
+        const wasVisible = this.isVisibleConnection(subscriptionId)
         if (state === 'visible') {
             this.addVisibleConnection(trackedNamespace, subscriptionId)
-            return true
+        } else {
+            this.removeVisibleConnection(trackedNamespace, subscriptionId)
         }
 
-        this.removeVisibleConnection(trackedNamespace, subscriptionId)
+        if (wasVisible !== (state === 'visible')) {
+            for (const listener of this.visibilityListeners) {
+                listener(subscriptionId, state)
+            }
+        }
         return true
     }
 

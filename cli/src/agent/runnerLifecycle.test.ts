@@ -220,4 +220,49 @@ describe('createRunnerLifecycle archiveReason defaults (tiann/hapi#914)', () => 
             archiveReason: 'User terminated'
         })
     })
+
+    it('writes lifecycleState=hibernated, clears archive fields, and sends hibernated session-end', async () => {
+        const metadataWrites: Array<Record<string, unknown>> = []
+        const session = {
+            updateMetadata: vi.fn((handler: (m: Record<string, unknown>) => Record<string, unknown>) => {
+                const next = handler({
+                    path: '/workspace/demo',
+                    host: 'devbox',
+                    lifecycleState: 'running',
+                    archivedBy: 'cli',
+                    archiveReason: 'User terminated'
+                })
+                metadataWrites.push(next)
+                return next
+            }),
+            sendSessionDeath: vi.fn(),
+            flush: vi.fn(async () => true),
+            close: vi.fn(async () => {}),
+        } as unknown as Parameters<typeof createRunnerLifecycle>[0]['session']
+
+        let lifecycleRef!: RunnerLifecycle
+        lifecycleRef = createRunnerLifecycle({
+            session,
+            logTag: 'test',
+            onBeforeClose: async () => {
+                // Simulate outer runner loop catching child stop during hibernation teardown
+                lifecycleRef.setSessionEndReason('completed')
+                lifecycleRef.markCrash(new Error('child exited on teardown'))
+            }
+        })
+
+        lifecycleRef.setSessionEndReason('hibernated')
+        await lifecycleRef.cleanup()
+
+        expect(metadataWrites).toHaveLength(1)
+        expect(metadataWrites[0]).toMatchObject({
+            path: '/workspace/demo',
+            host: 'devbox',
+            lifecycleState: 'hibernated'
+        })
+        expect(typeof metadataWrites[0].lifecycleStateSince).toBe('number')
+        expect(metadataWrites[0]).not.toHaveProperty('archivedBy')
+        expect(metadataWrites[0]).not.toHaveProperty('archiveReason')
+        expect(session.sendSessionDeath).toHaveBeenCalledWith('hibernated')
+    })
 })

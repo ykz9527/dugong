@@ -73,6 +73,11 @@ describe('isFinishedSession', () => {
         expect(isFinishedSession(session, new Set())).toBe(true)
     })
 
+    it('keeps a hibernated session visible instead of treating it as archived', () => {
+        const session = makeSession({ metadata: { path: '/srv', lifecycleState: 'hibernated' } })
+        expect(isFinishedSession(session, new Set())).toBe(false)
+    })
+
     it('hides the session of a done card', () => {
         expect(isFinishedSession(makeSession({ id: 'sess-done' }), done)).toBe(true)
     })

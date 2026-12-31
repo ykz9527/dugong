@@ -10,7 +10,7 @@ export const CopilotAgentModeSchema = z.union([
     z.enum(COPILOT_AGENT_MODES),
     z.literal('fleet').transform((): CopilotAgentMode => 'interactive'),
 ])
-export const SessionEndReasonSchema = z.enum(['completed', 'terminated', 'error', 'handoff', 'cleared'])
+export const SessionEndReasonSchema = z.enum(['completed', 'terminated', 'error', 'handoff', 'cleared', 'hibernated'])
 export type SessionEndReason = z.infer<typeof SessionEndReasonSchema>
 
 const MetadataSummarySchema = z.object({

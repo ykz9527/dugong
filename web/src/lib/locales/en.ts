@@ -213,6 +213,7 @@ export default {
 
   // Session inactive
   'session.inactive.autoResume': 'This session is inactive. Send a message to resume.',
+  'session.inactive.hibernatedAutoResume': 'This session is hibernated while idle. Send a message to wake it automatically.',
   'session.inactive.cannotResume': 'This session is inactive and cannot be resumed.',
   'session.archived.readonlyHint': 'This task is archived. Chat history is read-only; unarchive to continue.',
   'session.archived.unarchive': 'Unarchive task',

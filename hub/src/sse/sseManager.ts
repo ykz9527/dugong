@@ -78,10 +78,45 @@ export class SSEManager {
     private readonly eventBuffer: Array<{ seq: number; event: SyncEvent; bytes: number }> = []
     private eventBufferBytes = 0
     private readonly namespaceTags = new Map<string, string>()
+    private readonly sessionVisibilityListeners = new Set<(sessionId: string, visible: boolean) => void>()
+    private readonly unsubscribeVisibility: () => void
 
     constructor(heartbeatMs = 30_000, visibilityTracker: VisibilityTracker) {
         this.heartbeatMs = heartbeatMs
         this.visibilityTracker = visibilityTracker
+        this.unsubscribeVisibility = this.visibilityTracker.onVisibilityChange?.((subscriptionId, state) => {
+            const connection = this.connections.get(subscriptionId)
+            if (!connection?.sessionId) {
+                return
+            }
+            if (state === 'visible') {
+                this.emitSessionVisibility(connection.sessionId, true)
+            } else if (!this.hasVisibleSessionViewer(connection.sessionId)) {
+                this.emitSessionVisibility(connection.sessionId, false)
+            }
+        }) ?? (() => {})
+    }
+
+    hasVisibleSessionViewer(sessionId: string): boolean {
+        for (const connection of this.connections.values()) {
+            if (connection.sessionId === sessionId && this.visibilityTracker.isVisibleConnection(connection.id)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    subscribeSessionVisibility(listener: (sessionId: string, visible: boolean) => void): () => void {
+        this.sessionVisibilityListeners.add(listener)
+        return () => {
+            this.sessionVisibilityListeners.delete(listener)
+        }
+    }
+
+    private emitSessionVisibility(sessionId: string, visible: boolean): void {
+        for (const listener of this.sessionVisibilityListeners) {
+            listener(sessionId, visible)
+        }
     }
 
     subscribe(options: {
@@ -133,6 +168,9 @@ export class SSEManager {
             subscription.namespace,
             options.visibility ?? 'hidden'
         )
+        if (subscription.sessionId && (options.visibility ?? 'hidden') === 'visible') {
+            this.emitSessionVisibility(subscription.sessionId, true)
+        }
         this.ensureHeartbeat()
         return {
             id: subscription.id,
@@ -241,8 +279,15 @@ export class SSEManager {
     }
 
     unsubscribe(id: string): void {
+        const connection = this.connections.get(id)
+        const wasVisibleSession = Boolean(
+            connection?.sessionId && this.visibilityTracker.isVisibleConnection(id)
+        )
         this.connections.delete(id)
         this.visibilityTracker.removeConnection(id)
+        if (wasVisibleSession && connection?.sessionId && !this.hasVisibleSessionViewer(connection.sessionId)) {
+            this.emitSessionVisibility(connection.sessionId, false)
+        }
         if (this.connections.size === 0) {
             this.stopHeartbeat()
         }
@@ -365,6 +410,8 @@ export class SSEManager {
 
     stop(): void {
         this.stopHeartbeat()
+        this.unsubscribeVisibility()
+        this.sessionVisibilityListeners.clear()
         for (const id of this.connections.keys()) {
             this.visibilityTracker.removeConnection(id)
         }
