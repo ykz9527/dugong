@@ -263,4 +263,147 @@ describe('WorkGraphStore', () => {
         expect(untouched?.relatedSessionId).toBe('sess-old')
         expect(untouched?.sourceRef).toBe('sess-old')
     })
+
+    it('lists recent events with sinceTs, eventTypes, tag, sourceKinds, and expiration filters', () => {
+        const store = new Store(':memory:')
+        const now = 100_000
+
+        const expired = store.workGraph.insertEvent('default', {
+            source_kind: 'task',
+            source_ref: 'task-expired',
+            event_type: 'task.blocked',
+            tags: ['user:u1', 'repo:/workspace/demo-app'],
+            expires_at: now - 1,
+            principal: humanPrincipal
+        }, { ts: now - 5_000 })
+
+        const oldEvent = store.workGraph.insertEvent('default', {
+            source_kind: 'task',
+            source_ref: 'task-old',
+            event_type: 'task.blocked',
+            tags: ['user:u1', 'repo:/workspace/demo-app'],
+            expires_at: now + 60_000,
+            principal: humanPrincipal
+        }, { ts: now - 20_000 })
+
+        const freshMatch = store.workGraph.insertEvent('default', {
+            source_kind: 'pr',
+            source_ref: 'https://github.com/example/demo-app/pull/12',
+            event_type: 'task.pr_mergeable',
+            tags: ['user:u1', 'repo:/workspace/demo-app'],
+            expires_at: now + 60_000,
+            principal: humanPrincipal
+        }, { ts: now - 2_000 })
+
+        const similarUserTag = store.workGraph.insertEvent('default', {
+            source_kind: 'pr',
+            source_ref: 'https://github.com/example/demo-app/pull/13',
+            event_type: 'task.pr_mergeable',
+            tags: ['user:u10', 'repo:/workspace/demo-app'],
+            principal: humanPrincipal
+        }, { ts: now - 1_000 })
+
+        store.workGraph.insertEvent('other-ns', {
+            source_kind: 'pr',
+            source_ref: 'https://github.com/example/demo-app/pull/14',
+            event_type: 'task.pr_mergeable',
+            tags: ['user:u1', 'repo:/workspace/demo-app'],
+            principal: humanPrincipal
+        }, { ts: now - 500 })
+
+        // Default excludes expired and sorts ts DESC.
+        const allForU1 = store.workGraph.listRecentEvents('default', { tag: 'user:u1', now })
+        expect(allForU1.map((e) => e.id)).toEqual([freshMatch.event.id, oldEvent.event.id])
+        expect(allForU1.some((e) => e.id === similarUserTag.event.id)).toBe(false)
+        expect(allForU1.some((e) => e.id === expired.event.id)).toBe(false)
+
+        // Include expired explicitly.
+        const withExpired = store.workGraph.listRecentEvents('default', {
+            tag: 'user:u1',
+            excludeExpired: false,
+            now
+        })
+        expect(withExpired.map((e) => e.id)).toEqual([
+            freshMatch.event.id,
+            expired.event.id,
+            oldEvent.event.id
+        ])
+
+        // Combine sinceTs, eventTypes, and sourceKinds.
+        const filtered = store.workGraph.listRecentEvents('default', {
+            sinceTs: now - 10_000,
+            eventTypes: ['task.pr_mergeable'],
+            sourceKinds: ['pr'],
+            tag: 'user:u1',
+            now
+        })
+        expect(filtered.map((e) => e.id)).toEqual([freshMatch.event.id])
+
+        // Empty filter array returns empty list without SQL error.
+        expect(store.workGraph.listRecentEvents('default', { eventTypes: [], now })).toEqual([])
+    })
+
+    it('checks recent dedupe keys and counts dedupe prefixes safely across wildcards', () => {
+        const store = new Store(':memory:')
+        const now = 500_000
+
+        store.workGraph.insertEvent('default', {
+            source_kind: 'handoff',
+            source_ref: 'h1',
+            event_type: 'task.handoff_rejected',
+            dedupe_key: 'handoff_rejected:/workspace/demo_app:task-1:h1',
+            tags: ['user:u1', 'repo:/workspace/demo_app'],
+            principal: humanPrincipal
+        }, { ts: now - 10_000 })
+
+        store.workGraph.insertEvent('default', {
+            source_kind: 'handoff',
+            source_ref: 'h2',
+            event_type: 'task.handoff_rejected',
+            dedupe_key: 'handoff_rejected:/workspace/demo_app:task-2:h2',
+            tags: ['user:u1', 'repo:/workspace/demo_app'],
+            principal: humanPrincipal
+        }, { ts: now - 4_000 })
+
+        // Underscore in demo_app must not act as SQL LIKE wildcard matching demoXapp.
+        store.workGraph.insertEvent('default', {
+            source_kind: 'handoff',
+            source_ref: 'h3',
+            event_type: 'task.handoff_rejected',
+            dedupe_key: 'handoff_rejected:/workspace/demoXapp:task-3:h3',
+            tags: ['user:u1', 'repo:/workspace/demoXapp'],
+            principal: humanPrincipal
+        }, { ts: now - 2_000 })
+
+        expect(store.workGraph.hasRecentDedupeKey(
+            'default',
+            'handoff_rejected:/workspace/demo_app:task-1:h1',
+            now - 15_000
+        )).toBe(true)
+        expect(store.workGraph.hasRecentDedupeKey(
+            'default',
+            'handoff_rejected:/workspace/demo_app:task-1:h1',
+            now - 5_000
+        )).toBe(false)
+        expect(store.workGraph.hasRecentDedupeKey(
+            'other',
+            'handoff_rejected:/workspace/demo_app:task-1:h1',
+            0
+        )).toBe(false)
+
+        expect(store.workGraph.countRecentByDedupePrefix(
+            'default',
+            'handoff_rejected:/workspace/demo_app:',
+            now - 20_000,
+            { now }
+        )).toBe(2)
+
+        const byTag = store.workGraph.listByTagSince(
+            'default',
+            'repo:/workspace/demo_app',
+            now - 20_000,
+            { eventTypes: ['task.handoff_rejected'], now }
+        )
+        expect(byTag).toHaveLength(2)
+    })
 })

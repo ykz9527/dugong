@@ -415,6 +415,140 @@ export function reassignWorkGraphNotifySession(
     })()
 }
 
+export type ListRecentWorkGraphEventsOptions = {
+    sinceTs?: number
+    eventTypes?: readonly string[]
+    tag?: string
+    sourceKinds?: readonly string[]
+    limit?: number
+    excludeExpired?: boolean
+    now?: number
+}
+
+export function listRecentWorkGraphEvents(
+    db: Database,
+    namespace: string,
+    options?: ListRecentWorkGraphEventsOptions
+): WorkGraphEvent[] {
+    const clauses = ['namespace = @namespace']
+    const params: Record<string, string | number> = { namespace }
+
+    if (options?.sinceTs !== undefined) {
+        clauses.push('ts >= @since_ts')
+        params.since_ts = options.sinceTs
+    }
+
+    if (options?.eventTypes !== undefined) {
+        const types = options.eventTypes.map((value) => value.trim()).filter(Boolean)
+        if (types.length === 0) return []
+        const placeholders = types.map((type, index) => {
+            const key = `event_type_${index}`
+            params[key] = type
+            return `@${key}`
+        })
+        clauses.push(`event_type IN (${placeholders.join(', ')})`)
+    }
+
+    if (options?.sourceKinds !== undefined) {
+        const kinds = options.sourceKinds.map((value) => value.trim()).filter(Boolean)
+        if (kinds.length === 0) return []
+        const placeholders = kinds.map((kind, index) => {
+            const key = `source_kind_${index}`
+            params[key] = kind
+            return `@${key}`
+        })
+        clauses.push(`source_kind IN (${placeholders.join(', ')})`)
+    }
+
+    if (options?.tag !== undefined) {
+        const tag = options.tag.trim()
+        if (!tag) return []
+        clauses.push('json_valid(tags) AND EXISTS (SELECT 1 FROM json_each(tags) WHERE json_each.value = @tag)')
+        params.tag = tag
+    }
+
+    if (options?.excludeExpired ?? true) {
+        clauses.push('(expires_at IS NULL OR expires_at > @now)')
+        params.now = options?.now ?? Date.now()
+    }
+
+    const limit = Math.min(Math.max(Math.trunc(options?.limit ?? 100), 1), 500)
+    params.limit = limit
+
+    const rows = db.prepare(`
+        SELECT * FROM events
+        WHERE ${clauses.join(' AND ')}
+        ORDER BY ts DESC, rowid DESC
+        LIMIT @limit
+    `).all(params) as EventRow[]
+    return rows.map(toEvent)
+}
+
+export function hasRecentWorkGraphDedupeKey(
+    db: Database,
+    namespace: string,
+    dedupeKey: string,
+    sinceTs: number
+): boolean {
+    if (!dedupeKey) return false
+    const row = db.prepare(`
+        SELECT 1 AS ok FROM events
+        WHERE namespace = ? AND dedupe_key = ? AND ts >= ?
+        LIMIT 1
+    `).get(namespace, dedupeKey, sinceTs) as { ok: number } | undefined
+    return Boolean(row)
+}
+
+export function countRecentWorkGraphEventsByDedupePrefix(
+    db: Database,
+    namespace: string,
+    dedupePrefix: string,
+    sinceTs: number,
+    options?: { tag?: string; excludeExpired?: boolean; now?: number }
+): number {
+    if (!dedupePrefix) return 0
+    const clauses = [
+        'namespace = @namespace',
+        'dedupe_key IS NOT NULL',
+        'substr(dedupe_key, 1, length(@prefix)) = @prefix',
+        'ts >= @since_ts'
+    ]
+    const params: Record<string, string | number> = {
+        namespace,
+        prefix: dedupePrefix,
+        since_ts: sinceTs
+    }
+    if (options?.tag !== undefined) {
+        const tag = options.tag.trim()
+        if (!tag) return 0
+        clauses.push('json_valid(tags) AND EXISTS (SELECT 1 FROM json_each(tags) WHERE json_each.value = @tag)')
+        params.tag = tag
+    }
+    if (options?.excludeExpired ?? true) {
+        clauses.push('(expires_at IS NULL OR expires_at > @now)')
+        params.now = options?.now ?? Date.now()
+    }
+    const row = db.prepare(`
+        SELECT COUNT(*) AS count FROM events
+        WHERE ${clauses.join(' AND ')}
+    `).get(params) as { count: number } | undefined
+    return row?.count ?? 0
+}
+
+export function listWorkGraphEventsByTagSince(
+    db: Database,
+    namespace: string,
+    tag: string,
+    sinceTs: number,
+    options?: Omit<ListRecentWorkGraphEventsOptions, 'tag' | 'sinceTs'>
+): WorkGraphEvent[] {
+    return listRecentWorkGraphEvents(db, namespace, {
+        ...options,
+        tag,
+        sinceTs
+    })
+}
+
 export function listWorkGraphEventLinksForEvent(
     db: Database,
     namespace: string,

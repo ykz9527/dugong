@@ -1,4 +1,5 @@
 import {
+    detectQuotaOrAuthUnavailable,
     TaskSpawnConfigSchema,
     type OneShotPromptFlavor,
     type TaskAutoReview,
@@ -42,13 +43,6 @@ export const AUTO_REVIEW_LIMIT_KEY = 'autoreview-limit'
 const UNAVAILABLE_BACKOFF_MS = 10 * 60_000
 const MAX_COMBINED_FINDINGS = 12
 const MAX_UNAVAILABLE_BANNER_CHARS = 400
-const PROVIDER_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
-    /\byou(?:'ve| have)\s+hit\s+your\b[\s\S]{0,60}\blimit\b/i,
-    /\busage\s+limit\s+(?:reached|exceeded)\b/i,
-    /\b(?:weekly|daily|hourly|session)\s+limit\b[\s\S]{0,60}\b(?:resets?|reached|exceeded)\b/i,
-    /\b(?:rate[_ ]?limit(?:ed)?\s+(?:exceeded|reached|hit|error)|too\s+many\s+requests|http\s*429|quota\s+exceeded|insufficient_quota|credit\s+balance\s+is\s+too\s+low|overloaded_error)\b/i,
-    /\b(?:not\s+logged\s+in|please\s+(?:log\s?in|sign\s?in)|authentication\s+failed|invalid\s+api\s+key|oauth\s+token\s+(?:expired|invalid|not\s+found))\b/i
-]
 
 /**
  * Detects short plain-text quota, rate-limit, or authentication banners
@@ -56,9 +50,7 @@ const PROVIDER_UNAVAILABLE_PATTERNS: readonly RegExp[] = [
  * flavor instead of recording a permanent failed review.
  */
 export function isProviderUnavailableReply(text: string): boolean {
-    const trimmed = text.trim()
-    if (!trimmed || trimmed.length > MAX_UNAVAILABLE_BANNER_CHARS) return false
-    return PROVIDER_UNAVAILABLE_PATTERNS.some((pattern) => pattern.test(trimmed))
+    return detectQuotaOrAuthUnavailable(text, { maxChars: MAX_UNAVAILABLE_BANNER_CHARS }).matched
 }
 
 /** Merge deterministic rule hits with model findings: deduplicate, keep major first. */

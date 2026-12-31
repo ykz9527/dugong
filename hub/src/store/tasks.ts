@@ -887,6 +887,16 @@ export function listRunningTaskRuns(db: Database): Array<{ runId: string; sessio
     return rows.map((row) => ({ runId: row.id, sessionId: row.session_id }))
 }
 
+/** Every live, unarchived task currently sitting in the `running` column across all namespaces. */
+export function listRunningTasks(db: Database): StoredTask[] {
+    const rows = db.prepare(
+        `SELECT * FROM tasks
+         WHERE column_id = 'running' AND archived_at IS NULL
+         ORDER BY updated_at ASC, id ASC`
+    ).all() as DbTaskRow[]
+    return rows.map(toStoredTask)
+}
+
 /**
  * Boot reconciliation: settle runs whose agent is provably gone.
  *
