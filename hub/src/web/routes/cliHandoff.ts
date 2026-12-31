@@ -16,7 +16,7 @@ import { cliAuth, type CliEnv } from './cli'
  * `submit_handoff` / `dugong handoff submit` endpoint (CLI token auth).
  *
  * The session id identifies the card: an agent can only submit a handoff for
- * the task its own session belongs to, and only for cards inside the pilot.
+ * the task its own session belongs to.
  */
 export function createCliHandoffRoutes(options: {
     store: Store
@@ -41,7 +41,7 @@ export function createCliHandoffRoutes(options: {
             return c.json({ error: 'This session is not attached to a task' }, 404)
         }
         if (!options.pilot.includesTask(task)) {
-            return c.json({ error: 'Handoffs are only enabled for pilot tasks' }, 403)
+            return c.json({ error: 'Task handoff is disabled for this account' }, 403)
         }
 
         const handoffId = randomUUID()

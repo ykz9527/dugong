@@ -110,7 +110,7 @@ describe('TaskTriggerService', () => {
             repoUrl: 'https://github.com/ykz9527/dugong',
             repoSlug: 'ykz9527/dugong',
             label: 'dugong',
-            workdir: '/home/kzz/dugong',
+            workdir: '/workspace/demo-app',
             spawn: { flavor: 'agy' },
             autoStart: false
         })
@@ -182,7 +182,7 @@ describe('TaskTriggerService', () => {
             repoUrl: 'https://github.com/ykz9527/dugong',
             repoSlug: 'ykz9527/dugong',
             label: 'dugong',
-            workdir: '/home/kzz/dugong',
+            workdir: '/workspace/demo-app',
             spawn: { flavor: 'agy' },
             autoStart: true
         })
@@ -204,7 +204,7 @@ describe('TaskTriggerService', () => {
             repoUrl: 'https://github.com/ykz9527/dugong',
             repoSlug: 'ykz9527/dugong',
             label: 'dugong',
-            workdir: '/home/kzz/dugong',
+            workdir: '/workspace/demo-app',
             spawn: { flavor: 'agy' }
         })
 
@@ -224,7 +224,7 @@ describe('TaskTriggerService', () => {
             repoUrl: 'https://github.com/ykz9527/dugong',
             repoSlug: 'ykz9527/dugong',
             label: 'dugong',
-            workdir: '/home/kzz/dugong',
+            workdir: '/workspace/demo-app',
             spawn: { flavor: 'agy' },
             pollIntervalSec: 120
         })
@@ -243,5 +243,25 @@ describe('TaskTriggerService', () => {
         advanceNow(100_000)
         await service.tick()
         expect(store.taskTriggers.get(trigger.id, 'default')!.lastPolledAt).toBe(1_700_000_230_000)
+    })
+
+    it('silently skips scheduled tick() when no Git Host token is configured', async () => {
+        const { store, user, service } = buildHarness({ tokens: {} })
+        const trigger = store.taskTriggers.create({
+            namespace: 'default',
+            workspaceUserId: user.id,
+            name: 'dugong · #dugong',
+            kind: 'github_issue_label',
+            repoUrl: 'https://github.com/ykz9527/dugong',
+            repoSlug: 'ykz9527/dugong',
+            label: 'dugong',
+            workdir: '/workspace/demo-app',
+            spawn: { flavor: 'agy' }
+        })
+
+        await service.tick()
+        const afterTick = store.taskTriggers.get(trigger.id, 'default')!
+        expect(afterTick.lastPolledAt).toBeNull()
+        expect(afterTick.lastError).toBeNull()
     })
 })

@@ -187,7 +187,7 @@ function buildHarness(options?: {
 }
 
 describe('task handoffs end-to-end routes', () => {
-    it('submits versioned handoffs with verified screenshots, blocks non-pilot cards, and serves assets', async () => {
+    it('submits versioned handoffs with verified screenshots for any active task and serves assets', async () => {
         const h = buildHarness({ deployRepoMatch: true })
         const { task: pilotTask, sessionId: pilotSessionId } = h.createTaskWithSession('/home/kzz/dugong', 'sess-pilot', {
             url: 'https://github.com/ykz9527/dugong/pull/42',
@@ -202,16 +202,16 @@ describe('task handoffs end-to-end routes', () => {
             checkedAt: 1,
             headSha: 'aaaaaaa1111'
         })
-        const { task: nonPilotTask, sessionId: otherSessionId } = h.createTaskWithSession('/home/other/app', 'sess-other')
+        const { task: otherTask, sessionId: otherSessionId } = h.createTaskWithSession('/home/other/app', 'sess-other')
 
-        // Non-pilot task is rejected with 403.
-        const denied = await h.cliApp.request('/cli/tasks/handoff', {
+        // Regular member task is also allowed to submit handoffs by default.
+        const regularOk = await h.cliApp.request('/cli/tasks/handoff', {
             method: 'POST',
             headers: { Authorization: 'Bearer test-cli-token', 'Content-Type': 'application/json' },
             body: JSON.stringify({ sessionId: otherSessionId, changes: ['changed x'] })
         })
-        expect(denied.status).toBe(403)
-        expect(h.store.taskHandoffs.list(nonPilotTask.id)).toEqual([])
+        expect(regularOk.status).toBe(201)
+        expect(h.store.taskHandoffs.list(otherTask.id)).toHaveLength(1)
 
         // Spoofed PNG magic bytes rejected with 400.
         const badPng = await h.cliApp.request('/cli/tasks/handoff', {
@@ -261,7 +261,7 @@ describe('task handoffs end-to-end routes', () => {
         expect(assetRes.headers.get('x-content-type-options')).toBe('nosniff')
         expect(Buffer.from(await assetRes.arrayBuffer())).toEqual(TINY_PNG)
 
-        const crossTask = await h.apiApp.request(`/tasks/${nonPilotTask.id}/handoffs/${body1.handoff.id}/assets/${shot!.assetId}`)
+        const crossTask = await h.apiApp.request(`/tasks/${otherTask.id}/handoffs/${body1.handoff.id}/assets/${shot!.assetId}`)
         expect(crossTask.status).toBe(404)
 
         // Task list hydrates handoffSummary and autoReviewSummary (including pending reviewing state).

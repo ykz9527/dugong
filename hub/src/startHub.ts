@@ -312,24 +312,18 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         return goal ? store.taskGoals.leadMarker(goal.id) : null
     })
 
-    const pilot = createPilot(store.workspaceUsers, readPilotUsers(), (userId) => dugongAuth.isPilotUser(userId))
-    if (pilot.enabled) {
-        const envPilots = readPilotUsers()
-        if (envPilots.length > 0) {
-            console.log(`[Hub] dugong 2.0 pilot (env seed): ${envPilots.join(', ')}`)
-        }
-        syncEngine.setPilotHandoffPolicy(({ existingSessionId }) => {
-            if (!existingSessionId) return false
-            const task = store.tasks.getBySession(existingSessionId)
-            return Boolean(task && pilot.includesTask(task))
-        })
-        syncEngine.setTaskMemoryPolicy(({ existingSessionId }) => {
-            if (!existingSessionId) return null
-            const task = store.tasks.getBySession(existingSessionId)
-            if (!task) return null
-            return buildTaskMemoryIndex(store, pilot, task)
-        })
-    }
+    const pilot = createPilot(store.workspaceUsers, readPilotUsers(), (userId) => dugongAuth.isActiveUser(userId))
+    syncEngine.setPilotHandoffPolicy(({ existingSessionId }) => {
+        if (!existingSessionId) return false
+        const task = store.tasks.getBySession(existingSessionId)
+        return Boolean(task && pilot.includesTask(task))
+    })
+    syncEngine.setTaskMemoryPolicy(({ existingSessionId }) => {
+        if (!existingSessionId) return null
+        const task = store.tasks.getBySession(existingSessionId)
+        if (!task) return null
+        return buildTaskMemoryIndex(store, pilot, task)
+    })
 
     // Board orchestration: translates session signals into kanban column moves.
     // Started here, before any client can connect, because `start()` also
@@ -594,7 +588,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         }
     })
 
-    // dugong 2.0 B1, pilot cards only: claim PRs agents open themselves and
+    // dugong 2.0 B1 (owner namespace): claim PRs agents open themselves and
     // keep every open one current.
     // B2: feedback goes into the card's own conversation, reopened if the
     // agent has finished, marked as the hub's so it never counts as a
@@ -685,7 +679,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     syncEngine.subscribe((event) => taskPrSync?.handleEvent(event))
     if (!dryRunMode) taskPrSync.start()
 
-    // dugong 2.0 F10: intranet-safe GitHub polling triggers (pilot only).
+    // dugong 2.0 F10: intranet-safe GitHub polling triggers (owner namespace).
     taskTriggers = new TaskTriggerService({
         store,
         pilot,
@@ -708,7 +702,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (!dryRunMode) taskTriggers.start()
 
 
-    // dugong 2.0 F11: periodic repository hygiene gardener (pilot only).
+    // dugong 2.0 F11: periodic repository hygiene gardener.
     gardenerService = new GardenerService({
         store,
         pilot,
@@ -1055,7 +1049,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         sendToTask: sendToFixCard
     }) : null
 
-    // Goals: a lead conversation per goal that opens and drives its cards (pilot only).
+    // Goals: a lead conversation per goal that opens and drives its cards.
     goalLead = new GoalLead({
         store,
         isPilotUser: (namespace, workspaceUserId) => {

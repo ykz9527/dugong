@@ -346,18 +346,25 @@ export class DugongAuth {
     }
 
     /**
-     * Database-backed pilot check for `hub/src/pilot.ts`.
-     * Returns `null` when no `auth_user` row exists yet so unit tests without
-     * Better Auth state fall back cleanly to `DUGONG_PILOT_USERS`.
+     * Database-backed active-account check for `hub/src/pilot.ts`.
+     * Returns `false` for banned accounts, `true` for active accounts, and
+     * `null` when no `auth_user` row exists yet.
      */
-    isPilotUser(userId: string): boolean | null {
+    isActiveUser(userId: string): boolean | null {
         if (!this.hasAuthTables()) return null
         const row = this.db.prepare(
-            'SELECT pilot, banned FROM auth_user WHERE id = ? LIMIT 1'
-        ).get(userId) as { pilot: number | null; banned: number | null } | undefined
+            'SELECT banned FROM auth_user WHERE id = ? LIMIT 1'
+        ).get(userId) as { banned: number | null } | undefined
         if (!row) return null
-        if (row.banned) return false
-        return Boolean(row.pilot)
+        return !row.banned
+    }
+
+    /**
+     * Backward-compatible alias for `isActiveUser`: dugong 2.0 automation is
+     * enabled by default for all active (non-banned) workspace accounts.
+     */
+    isPilotUser(userId: string): boolean | null {
+        return this.isActiveUser(userId)
     }
 
     /** Active non-banned admin user IDs in the given namespace. */

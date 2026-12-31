@@ -255,11 +255,8 @@ function SessionsPage() {
         [sessions]
     )
     const attentionCount = useMemo(
-        () => countAttentionTasks(sidebarTasks, {
-            pilot: activeUser?.pilot === true,
-            pendingBySession
-        }),
-        [sidebarTasks, activeUser?.pilot, pendingBySession]
+        () => countAttentionTasks(sidebarTasks, { pendingBySession }),
+        [sidebarTasks, pendingBySession]
     )
     const split = useIsSplitLayout()
     const browseButton = canBrowse ? (

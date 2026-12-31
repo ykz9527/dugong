@@ -478,7 +478,7 @@ describe('new-user minimalist default UX walkthrough', () => {
                 evidenceDir,
                 instance: 'new-user-walkthrough',
                 mode: 'dev',
-                pilotUsers: ['pilotuser'],
+                pilotUsers: [],
                 withBrowser: false,
                 timeoutMs: 45_000
             })
@@ -495,7 +495,7 @@ describe('new-user minimalist default UX walkthrough', () => {
 
             runner = await startMockRunner(hubUrl, cliToken)
 
-            // Bootstrap admin + create zero-background regular member (role: member, pilot: false) + pilot user for goal page
+            // Bootstrap admin + create zero-background regular members (role: member, pilot: false)
             const bootRes = await apiJson<{ token: string }>(`${hubUrl}/api/auth/bootstrap/complete`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -524,6 +524,7 @@ describe('new-user minimalist default UX walkthrough', () => {
                 })
             })
             expect(memberCreate.status).toBe(201)
+            const memberUserId = memberCreate.data.user.id
             const memberAct = await apiJson<{ token: string; user: Record<string, unknown> }>(`${hubUrl}/api/auth/activate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -535,32 +536,32 @@ describe('new-user minimalist default UX walkthrough', () => {
             expect(memberAct.status).toBe(200)
             const memberAuth = memberAct.data
 
-            const pilotCreate = await apiJson<{ user: { id: string }; activationToken: string }>(`${hubUrl}/api/admin/users`, {
+            const goalMemberCreate = await apiJson<{ user: { id: string }; activationToken: string }>(`${hubUrl}/api/admin/users`, {
                 method: 'POST',
                 headers: {
                     Authorization: `Bearer ${adminToken}`,
                     'Content-Type': 'application/json'
                 },
                 body: JSON.stringify({
-                    username: 'pilotuser',
-                    name: '目标评审',
+                    username: 'goalmember',
+                    name: '目标成员',
                     role: 'member',
-                    pilot: true,
+                    pilot: false,
                     paths: [GOAL_WORKDIR]
                 })
             })
-            expect(pilotCreate.status).toBe(201)
-            const pilotAct = await apiJson<{ token: string; user: Record<string, unknown> }>(`${hubUrl}/api/auth/activate`, {
+            expect(goalMemberCreate.status).toBe(201)
+            const goalMemberAct = await apiJson<{ token: string; user: Record<string, unknown> }>(`${hubUrl}/api/auth/activate`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                    token: pilotCreate.data.activationToken,
-                    password: 'PilotPassword123!'
+                    token: goalMemberCreate.data.activationToken,
+                    password: 'MemberPassword123!'
                 })
             })
-            expect(pilotAct.status).toBe(200)
-            const pilotAuth = pilotAct.data
-            const pilotUserId = pilotCreate.data.user.id
+            expect(goalMemberAct.status).toBe(200)
+            const goalMemberAuth = goalMemberAct.data
+            const goalMemberUserId = goalMemberCreate.data.user.id
 
             browser = await chromium.launch({
                 headless: true,
@@ -883,7 +884,7 @@ describe('new-user minimalist default UX walkthrough', () => {
             await runner.attachSession(goalConfirmLeadSessionId, { thinking: false })
             const confirmGoal = store.taskGoals.create({
                 namespace: 'default',
-                workspaceUserId: pilotUserId,
+                workspaceUserId: goalMemberUserId,
                 title: '极简体验升级',
                 machineId: MACHINE_ID,
                 workdir: GOAL_WORKDIR,
@@ -913,7 +914,7 @@ describe('new-user minimalist default UX walkthrough', () => {
             await runner.attachSession(goalActiveLeadSessionId, { thinking: false })
             const activeGoal = store.taskGoals.create({
                 namespace: 'default',
-                workspaceUserId: pilotUserId,
+                workspaceUserId: goalMemberUserId,
                 title: '移动端打磨',
                 machineId: MACHINE_ID,
                 workdir: GOAL_WORKDIR,
@@ -1172,8 +1173,62 @@ describe('new-user minimalist default UX walkthrough', () => {
                 expect(`${url.pathname}${url.hash}`).toBe(expected)
             }
 
-            // 6. Goal page noise reduction + no spurious task review bar on lead conversation (isolated pilot view)
-            await session.setAuth(pilotAuth)
+            // 5b. Regular non-admin member has default-on access to goals, gardener, trust, and corrections while admin & cross-member boundaries stay locked
+            const memberHeaders = {
+                Authorization: `Bearer ${memberAuth.token}`,
+                'Content-Type': 'application/json'
+            }
+            expect((await apiJson(`${hubUrl}/api/goals?workspaceUser=${memberUserId}`, { headers: memberHeaders })).status).toBe(200)
+            expect((await apiJson(`${hubUrl}/api/gardener?workspaceUser=${memberUserId}`, { headers: memberHeaders })).status).toBe(200)
+            expect((await apiJson(`${hubUrl}/api/trust/summary?workspaceUser=${memberUserId}`, { headers: memberHeaders })).status).toBe(200)
+            expect((await apiJson(`${hubUrl}/api/corrections/suggest`, {
+                method: 'POST',
+                headers: memberHeaders,
+                body: JSON.stringify({
+                    workspaceUserId: memberUserId,
+                    sessionId: reviewSessionId,
+                    messageText: '界面文案统一保持简洁'
+                })
+            })).status).toBe(200)
+            expect((await apiJson(`${hubUrl}/api/corrections/apply`, {
+                method: 'POST',
+                headers: memberHeaders,
+                body: JSON.stringify({
+                    workspaceUserId: memberUserId,
+                    sessionId: reviewSessionId,
+                    target: 'memory',
+                    title: '界面文案简洁',
+                    description: '所有界面保持简洁无冗余术语',
+                    content: '保持界面文案简洁，不引入工程术语。'
+                })
+            })).status).toBe(201)
+
+            // Cross-member and admin-only isolation remain strictly 403
+            expect((await apiJson(`${hubUrl}/api/goals?workspaceUser=${goalMemberUserId}`, { headers: memberHeaders })).status).toBe(403)
+            expect((await apiJson(`${hubUrl}/api/gardener?workspaceUser=${goalMemberUserId}`, { headers: memberHeaders })).status).toBe(403)
+            expect((await apiJson(`${hubUrl}/api/admin/users`, { headers: memberHeaders })).status).toBe(403)
+            expect((await apiJson(`${hubUrl}/api/usage/summary`, { headers: memberHeaders })).status).toBe(403)
+            expect((await apiJson(`${hubUrl}/api/bug-reports/deploys`, { headers: memberHeaders })).status).toBe(403)
+
+            // Console Automation (Gardener) & Knowledge (Trust) are unlocked for regular members, while Reports stays admin-only
+            await session.gotoReady(`${webUrl}/console/gardener`, '[data-testid="console-layout"]')
+            const consoleNav = await page.evaluate(() => {
+                const buttons = Array.from(document.querySelectorAll('[data-testid="console-layout"] header nav button'))
+                    .map((el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim())
+                return {
+                    hasAutomation: buttons.some((b) => /自动化|Automation/i.test(b)),
+                    hasKnowledge: buttons.some((b) => /技能|知识|Skills/i.test(b)),
+                    hasAdminReports: buttons.some((b) => /问题报告|Reports/i.test(b))
+                }
+            })
+            expect(consoleNav.hasAutomation).toBe(true)
+            expect(consoleNav.hasKnowledge).toBe(true)
+            expect(consoleNav.hasAdminReports).toBe(false)
+
+            await session.gotoReady(`${webUrl}/console/trust`, '[data-testid="trust-kpi-grid"]')
+
+            // 6. Goal page noise reduction + no spurious task review bar on lead conversation (regular non-pilot member)
+            await session.setAuth(goalMemberAuth)
             await session.gotoReady(`${webUrl}/sessions/goals/${confirmGoal.id}`, [
                 '[data-testid="goal-grant-summary"]',
                 '[data-testid="composer-toolbar-items"]'

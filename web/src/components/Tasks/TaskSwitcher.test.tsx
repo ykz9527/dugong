@@ -203,7 +203,7 @@ describe('dugong 2.0 lanes', () => {
         expect(screen.queryByText('Finished child 1')).toBeNull()
     })
 
-    it('groups non-pilot users into smart intent lanes too, hiding inline column selects and pilot-only goals', async () => {
+    it('groups regular (pilot: false) users into smart intent lanes and shows their goals too', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([
             ...tasks,
@@ -212,7 +212,7 @@ describe('dugong 2.0 lanes', () => {
         vi.mocked(api.getWorkspaceUsers).mockResolvedValue({ workspaceUsers: users(false) })
         ;(api as unknown as { getTaskGoals: unknown }).getTaskGoals = vi.fn(async () => ({
             goals: [{
-                id: 'goal-1', namespace: 'default', workspaceUserId: 'u1', title: 'Hidden pilot goal', status: 'active',
+                id: 'goal-1', namespace: 'default', workspaceUserId: 'u1', title: 'Regular member goal', status: 'active',
                 pauseReason: null, machineId: 'box-1', workdir: '/srv/repo',
                 brief: { goal: 'g', accept: 'a', dont: '' }, briefConfirmedAt: 1, pendingBrief: null, grantLevel: 2,
                 leadTaskId: 'g-lead', taskIds: [], cardBudget: 12, wakesToday: 1, asks: [],
@@ -221,9 +221,9 @@ describe('dugong 2.0 lanes', () => {
         }))
         renderSwitcher(api)
 
-        await screen.findByText('Needs you')
-        expect(headings()).toEqual(['Needs you1', 'In review1', 'Working1'])
-        expect(screen.queryByText('Hidden pilot goal')).toBeNull()
+        await screen.findByText('Regular member goal')
+        expect(headings()).toEqual(['Goals1', 'Needs you1', 'In review1'])
+        expect(screen.queryByText('Goal lead')).toBeNull()
         expect(within(await findRow('Waiting')).queryByRole('combobox')).toBeNull()
     })
 

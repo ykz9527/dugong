@@ -71,10 +71,10 @@ describe('DugongAuth (Better Auth embedded)', () => {
         // Foreign-keyed assistant memory remains untouched
         expect(store.assistant.listMemories('default', kzz.id)).toHaveLength(1)
 
-        // Pilot & bug-admin resolvers read DB roles/flags live
-        const pilot = createPilot(store.workspaceUsers, [], (userId) => auth.isPilotUser(userId))
+        // Default-on automation includes all active accounts regardless of legacy pilot column, while bug-admin remains DB role-gated
+        const pilot = createPilot(store.workspaceUsers, [], (userId) => auth.isActiveUser(userId))
         expect(pilot.includesUser(kzz)).toBe(true)
-        expect(pilot.includesUser(lee)).toBe(false)
+        expect(pilot.includesUser(lee)).toBe(true)
         expect(resolveBugAdminUsers(store.workspaceUsers, null, auth.listActiveAdminUserIds()).map((u) => u.id)).toEqual([kzz.id])
 
         // Re-running initialize is idempotent
@@ -166,15 +166,14 @@ describe('DugongAuth (Better Auth embedded)', () => {
         const relogin = await auth.signInWithUsername('lee', 'LeeNewPass456')
         expect(relogin.user.id).toBe(created.user.id)
 
-        // Toggling pilot in DB updates pilot check live
-        const pilot = createPilot(store.workspaceUsers, [], (userId) => auth.isPilotUser(userId))
+        // Active members are eligible by default; banning disables eligibility and revokes sessions immediately
+        const pilot = createPilot(store.workspaceUsers, [], (userId) => auth.isActiveUser(userId))
         const leeWs = store.workspaceUsers.get(created.user.id, 'default')!
-        expect(pilot.includesUser(leeWs)).toBe(false)
-        await auth.updateAdminUser(created.user.id, { pilot: true }, adminId)
         expect(pilot.includesUser(leeWs)).toBe(true)
 
         // Banning revokes all active sessions immediately and blocks sign-in
         await auth.updateAdminUser(created.user.id, { banned: true }, adminId)
+        expect(pilot.includesUser(leeWs)).toBe(false)
         expect(await auth.verifySessionToken(relogin.token)).toBeNull()
         await expect(auth.signInWithUsername('lee', 'LeeNewPass456')).rejects.toThrow(AuthServiceError)
 

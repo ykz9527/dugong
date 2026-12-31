@@ -1,5 +1,5 @@
 import { unwrapRoleWrappedRecordEnvelope, type TaskPullRequest } from '@hapi/protocol'
-import { GIT_HOST_OWNER_NAMESPACE } from '../gitHost'
+import { GIT_HOST_OWNER_NAMESPACE, isGitHostOwner } from '../gitHost'
 import type { Pilot } from '../pilot'
 import type { Store, StoredTask } from '../store'
 import type { SyncEvent } from './syncEngine'
@@ -124,7 +124,7 @@ export class TaskPrSync {
             const task = event.namespace
                 ? this.deps.store.tasks.getByNamespace(event.taskId, event.namespace)
                 : this.deps.store.tasks.get(event.taskId)
-            if (!task || !this.deps.pilot.includesTask(task)) return
+            if (!task || !isGitHostOwner(task.namespace) || !this.deps.pilot.includesTask(task)) return
             const pull = readStoredPull(task)
             if (task.column === 'done' || (pull && pull.state !== 'open')) {
                 void this.cancelStaleQueuedFeedback(task, pull)
@@ -135,11 +135,11 @@ export class TaskPrSync {
         const urls = extractPullRequestUrls(event.message.content)
         if (urls.length === 0) return
         const task = this.deps.store.tasks.getBySession(event.sessionId)
-        if (!task || !this.deps.pilot.includesTask(task)) return
+        if (!task || !isGitHostOwner(task.namespace) || !this.deps.pilot.includesTask(task)) return
         void this.claim(task.id, task.namespace, urls)
     }
 
-    /** One pass over every open PR on a pilot card. Exposed for tests. */
+    /** One pass over every open PR on active cards in the owner namespace. Exposed for tests. */
     async poll(): Promise<void> {
         const now = this.deps.now ?? Date.now
         if (this.polling || now() < this.pausedUntil) return
@@ -155,6 +155,9 @@ export class TaskPrSync {
                     this.log(`rate limited until ${new Date(result.retryAt).toISOString()}`)
                     return
                 }
+                if (result.outcome === 'no-token' || result.outcome === 'unsupported-host' || result.outcome === 'owner-only') {
+                    continue
+                }
                 if (result.outcome !== 'ok') {
                     this.log(`refresh ${task.id}: ${result.outcome}`)
                     continue
@@ -167,6 +170,7 @@ export class TaskPrSync {
     }
 
     private async claim(taskId: string, namespace: string, urls: string[]): Promise<void> {
+        if (!isGitHostOwner(namespace)) return
         // `gh pr create` prints exactly one; if several show up, the last is the newest.
         for (const url of urls.reverse()) {
             const result = await this.deps.review.adoptPullRequest(taskId, namespace, url)
@@ -174,6 +178,9 @@ export class TaskPrSync {
                 const task = this.deps.store.tasks.getByNamespace(taskId, namespace)
                 if (task) await this.afterRead(task, result.value)
                 return
+            }
+            if (result.outcome === 'no-token' || result.outcome === 'unsupported-host' || result.outcome === 'owner-only') {
+                continue
             }
             this.log(`claim ${url} for ${taskId}: ${'message' in result ? result.message : result.outcome}`)
         }

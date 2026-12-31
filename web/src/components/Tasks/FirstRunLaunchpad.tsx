@@ -277,11 +277,8 @@ export function FirstRunLaunchpad() {
         [sessions]
     )
     const attentionCount = useMemo(
-        () => countAttentionTasks(activeTasks, {
-            pilot: activeUser?.pilot === true,
-            pendingBySession
-        }),
-        [activeTasks, activeUser?.pilot, pendingBySession]
+        () => countAttentionTasks(activeTasks, { pendingBySession }),
+        [activeTasks, pendingBySession]
     )
 
     const flavor: AgentFlavor = isCreatableFlavor(preferences?.lastFlavor)

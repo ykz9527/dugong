@@ -32,7 +32,6 @@ export default function ConsoleKnowledgePage() {
     const queryClient = useQueryClient()
     const { activeUser } = useActiveWorkspaceUser(api)
 
-    const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
 
     const [syncingId, setSyncingId] = useState<string | null>(null)
@@ -57,7 +56,7 @@ export default function ConsoleKnowledgePage() {
             if (!api || !workspaceUserId) throw new Error('API unavailable')
             return await api.getTrustSummary(workspaceUserId, '30d')
         },
-        enabled: Boolean(api && isPilot && workspaceUserId),
+        enabled: Boolean(api && workspaceUserId),
         staleTime: 30_000,
         refetchOnWindowFocus: false,
         retry: false,
@@ -191,213 +190,209 @@ export default function ConsoleKnowledgePage() {
                 </div>
             </section>
 
-            {isPilot ? (
-                <section className="pw-section" data-testid="knowledge-lessons-section">
-                    <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                            <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
-                                {t('console.knowledge.lessons.title')}
-                            </h3>
-                            <span className="text-[12.5px] text-[var(--app-hint)]">
-                                {t('console.knowledge.lessons.hint')}
-                            </span>
-                        </div>
-                        {corrections && corrections.total > 0 ? (
-                            <span className="text-[12.5px] tabular-nums text-[var(--app-hint)]">
-                                {t('console.knowledge.lessons.summary', {
-                                    total: corrections.total,
-                                    rate: formatPercent(corrections.repoLevelRate),
-                                })}
-                            </span>
-                        ) : null}
+            <section className="pw-section" data-testid="knowledge-lessons-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                            {t('console.knowledge.lessons.title')}
+                        </h3>
+                        <span className="text-[12.5px] text-[var(--app-hint)]">
+                            {t('console.knowledge.lessons.hint')}
+                        </span>
                     </div>
-
-                    {lessonError ? (
-                        <div role="alert" className="py-2 text-[13px] text-[var(--app-accent)]">
-                            {lessonError}
-                        </div>
+                    {corrections && corrections.total > 0 ? (
+                        <span className="text-[12.5px] tabular-nums text-[var(--app-hint)]">
+                            {t('console.knowledge.lessons.summary', {
+                                total: corrections.total,
+                                rate: formatPercent(corrections.repoLevelRate),
+                            })}
+                        </span>
                     ) : null}
+                </div>
 
-                    <div className="border-b border-[var(--app-border)]">
-                        {trustQuery.isLoading ? (
-                            <div className={`${settingsRowClass} text-[13px] text-[var(--app-hint)]`}>
-                                {t('common.loading')}
-                            </div>
-                        ) : !corrections || corrections.total === 0 ? (
-                            <div className={`${settingsRowClass} text-[13.5px] text-[var(--app-hint)]`}>
-                                {t('console.knowledge.lessons.empty')}
-                            </div>
-                        ) : (
-                            corrections.recent.slice(0, 8).map((entry) => {
-                                const formattedTargetLabel = entry.target === 'memory' && entry.targetLabel === 'user'
-                                    ? t('settings.trust.corrections.scopeUser')
-                                    : entry.target === 'memory' && entry.targetLabel === 'repo'
-                                        ? null
-                                        : entry.targetLabel
-                                const metaParts = [entry.repoName, formattedTargetLabel].filter(Boolean).join(' · ')
-                                const landed = entry.status === 'merged' || entry.status === 'done' || entry.status === 'saved'
-                                const needsAttention = entry.status === 'pr_open' || entry.status === 'failed'
-                                const canStart = Boolean(entry.createdTaskId) && (entry.status === 'open' || entry.status === 'failed')
-                                const isStarting = startingLessonId === entry.id
-                                return (
-                                    <div key={entry.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex flex-wrap items-center gap-2">
-                                                <span className="text-[14px] font-medium text-[var(--app-fg)]">{entry.title}</span>
-                                                <span
-                                                    className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                                        entry.target === 'memory'
-                                                            ? 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
-                                                            : 'border border-[var(--app-border)] text-[var(--app-fg)]'
-                                                    }`}
-                                                >
-                                                    {t(`correction.target.${entry.target}`)}
-                                                </span>
-                                                <span
-                                                    className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                                                        landed
-                                                            ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
-                                                            : needsAttention
-                                                                ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
-                                                                : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
-                                                    }`}
-                                                >
-                                                    {t(`settings.trust.corrections.status.${entry.status}`)}
-                                                </span>
-                                            </div>
-                                            {metaParts ? (
-                                                <div className="mt-1 truncate text-[12px] text-[var(--app-hint)]">
-                                                    {metaParts}
-                                                </div>
-                                            ) : null}
-                                            {entry.status === 'failed' && entry.lastError ? (
-                                                <div className="mt-1 truncate text-[12px] text-[var(--app-accent)]">
-                                                    {formatTaskError(entry.lastError, t)}
-                                                </div>
-                                            ) : null}
-                                        </div>
-
-                                        <div className="flex shrink-0 flex-wrap items-center gap-2">
-                                            {entry.pullRequestUrl ? (
-                                                <a
-                                                    href={entry.pullRequestUrl}
-                                                    target="_blank"
-                                                    rel="noreferrer"
-                                                    className={`inline-flex cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1 text-[12px] font-semibold transition-colors ${
-                                                        entry.status === 'pr_open'
-                                                            ? 'pw-sweep border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
-                                                            : 'border-[var(--app-border)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
-                                                    }`}
-                                                >
-                                                    {entry.pullRequestNumber
-                                                        ? t('console.knowledge.lessons.openPr', { n: entry.pullRequestNumber })
-                                                        : t('console.knowledge.lessons.openPrNoNum')}
-                                                </a>
-                                            ) : null}
-                                            {canStart && entry.createdTaskId ? (
-                                                <button
-                                                    type="button"
-                                                    disabled={startingLessonId !== null}
-                                                    onClick={() => void handleStartLesson(entry.id, entry.createdTaskId as string)}
-                                                    className="pw-sweep shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-bg)] disabled:opacity-50"
-                                                >
-                                                    {isStarting
-                                                        ? t('console.knowledge.lessons.starting')
-                                                        : entry.status === 'failed'
-                                                            ? t('console.knowledge.lessons.retry')
-                                                            : t('console.knowledge.lessons.start')}
-                                                </button>
-                                            ) : null}
-                                            {entry.createdTaskSessionId ? (
-                                                <button
-                                                    type="button"
-                                                    onClick={() => void navigate({
-                                                        to: '/sessions/$sessionId',
-                                                        params: { sessionId: entry.createdTaskSessionId as string },
-                                                        ...PRESERVE_SESSION_SIDEBAR_SCROLL,
-                                                    })}
-                                                    className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)]"
-                                                >
-                                                    {t('console.knowledge.lessons.openSession')}
-                                                </button>
-                                            ) : null}
-                                        </div>
-                                    </div>
-                                )
-                            })
-                        )}
+                {lessonError ? (
+                    <div role="alert" className="py-2 text-[13px] text-[var(--app-accent)]">
+                        {lessonError}
                     </div>
-                </section>
-            ) : null}
+                ) : null}
 
-            {isPilot ? (
-                <section className="pw-section" data-testid="knowledge-trends-section">
-                    <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
-                        <div className="flex flex-wrap items-baseline gap-2.5">
-                            <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
-                                {t('console.knowledge.trends.title')}
-                            </h3>
-                            <span className="text-[12.5px] text-[var(--app-hint)]">
-                                {t('console.knowledge.trends.hint')}
-                            </span>
+                <div className="border-b border-[var(--app-border)]">
+                    {trustQuery.isLoading ? (
+                        <div className={`${settingsRowClass} text-[13px] text-[var(--app-hint)]`}>
+                            {t('common.loading')}
                         </div>
-                        <button
-                            type="button"
-                            onClick={() => void navigate({ to: '/console/trust' })}
-                            className="cursor-pointer whitespace-nowrap text-[12.5px] font-medium text-[var(--app-hint)] underline-offset-4 hover:text-[var(--app-fg)] hover:underline"
-                        >
-                            {t('console.knowledge.trends.openDetail')}
-                        </button>
-                    </div>
-
-                    {hasTrendData && trustData ? (
-                        <div className="grid grid-cols-1 gap-5 border-b border-[var(--app-border)] py-4 sm:grid-cols-3">
-                            <div>
-                                <p className="pw-eyebrow text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.acceptance')}
-                                </p>
-                                <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
-                                    {formatPercent(trustData.handoffs.acceptanceRate)}
-                                </p>
-                                <p className="mt-0.5 text-[12px] tabular-nums text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.acceptanceNote', {
-                                        accepted: acceptedHandoffs,
-                                        total: decidedHandoffs,
-                                    })}
-                                </p>
-                            </div>
-
-                            <div>
-                                <p className="pw-eyebrow text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.interventions')}
-                                </p>
-                                <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
-                                    {formatNumber(trustData.interventions.medianPerTask)}
-                                </p>
-                                <p className="mt-0.5 text-[12px] text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.interventionsNote')}
-                                </p>
-                            </div>
-
-                            <div>
-                                <p className="pw-eyebrow text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.hardened')}
-                                </p>
-                                <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
-                                    {formatPercent(trustData.corrections.repoLevelRate)}
-                                </p>
-                                <p className="mt-0.5 text-[12px] text-[var(--app-hint)]">
-                                    {t('console.knowledge.trends.hardenedNote')}
-                                </p>
-                            </div>
+                    ) : !corrections || corrections.total === 0 ? (
+                        <div className={`${settingsRowClass} text-[13.5px] text-[var(--app-hint)]`}>
+                            {t('console.knowledge.lessons.empty')}
                         </div>
                     ) : (
-                        <div className="border-b border-[var(--app-border)] py-4 text-[13.5px] text-[var(--app-hint)]">
-                            {t('console.knowledge.trends.empty')}
-                        </div>
+                        corrections.recent.slice(0, 8).map((entry) => {
+                            const formattedTargetLabel = entry.target === 'memory' && entry.targetLabel === 'user'
+                                ? t('settings.trust.corrections.scopeUser')
+                                : entry.target === 'memory' && entry.targetLabel === 'repo'
+                                    ? null
+                                    : entry.targetLabel
+                            const metaParts = [entry.repoName, formattedTargetLabel].filter(Boolean).join(' · ')
+                            const landed = entry.status === 'merged' || entry.status === 'done' || entry.status === 'saved'
+                            const needsAttention = entry.status === 'pr_open' || entry.status === 'failed'
+                            const canStart = Boolean(entry.createdTaskId) && (entry.status === 'open' || entry.status === 'failed')
+                            const isStarting = startingLessonId === entry.id
+                            return (
+                                <div key={entry.id} className={`${settingsRowClass} flex flex-wrap items-center justify-between gap-3`}>
+                                    <div className="min-w-0 flex-1">
+                                        <div className="flex flex-wrap items-center gap-2">
+                                            <span className="text-[14px] font-medium text-[var(--app-fg)]">{entry.title}</span>
+                                            <span
+                                                className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                    entry.target === 'memory'
+                                                        ? 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                                        : 'border border-[var(--app-border)] text-[var(--app-fg)]'
+                                                }`}
+                                            >
+                                                {t(`correction.target.${entry.target}`)}
+                                            </span>
+                                            <span
+                                                className={`whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                                                    landed
+                                                        ? 'bg-[var(--app-badge-success-bg)] text-[var(--app-badge-success-text)]'
+                                                        : needsAttention
+                                                            ? 'border border-[var(--app-accent)] text-[var(--app-accent)]'
+                                                            : 'bg-[var(--app-subtle-bg)] text-[var(--app-hint)]'
+                                                }`}
+                                            >
+                                                {t(`settings.trust.corrections.status.${entry.status}`)}
+                                            </span>
+                                        </div>
+                                        {metaParts ? (
+                                            <div className="mt-1 truncate text-[12px] text-[var(--app-hint)]">
+                                                {metaParts}
+                                            </div>
+                                        ) : null}
+                                        {entry.status === 'failed' && entry.lastError ? (
+                                            <div className="mt-1 truncate text-[12px] text-[var(--app-accent)]">
+                                                {formatTaskError(entry.lastError, t)}
+                                            </div>
+                                        ) : null}
+                                    </div>
+
+                                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                                        {entry.pullRequestUrl ? (
+                                            <a
+                                                href={entry.pullRequestUrl}
+                                                target="_blank"
+                                                rel="noreferrer"
+                                                className={`inline-flex cursor-pointer items-center whitespace-nowrap rounded-full border px-3 py-1 text-[12px] font-semibold transition-colors ${
+                                                    entry.status === 'pr_open'
+                                                        ? 'pw-sweep border-[var(--app-fg)] bg-[var(--app-fg)] text-[var(--app-bg)]'
+                                                        : 'border-[var(--app-border)] text-[var(--app-fg)] hover:border-[var(--app-fg)]'
+                                                }`}
+                                            >
+                                                {entry.pullRequestNumber
+                                                    ? t('console.knowledge.lessons.openPr', { n: entry.pullRequestNumber })
+                                                    : t('console.knowledge.lessons.openPrNoNum')}
+                                            </a>
+                                        ) : null}
+                                        {canStart && entry.createdTaskId ? (
+                                            <button
+                                                type="button"
+                                                disabled={startingLessonId !== null}
+                                                onClick={() => void handleStartLesson(entry.id, entry.createdTaskId as string)}
+                                                className="pw-sweep shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-fg)] bg-[var(--app-fg)] px-3 py-1 text-[12px] font-semibold text-[var(--app-bg)] disabled:opacity-50"
+                                            >
+                                                {isStarting
+                                                    ? t('console.knowledge.lessons.starting')
+                                                    : entry.status === 'failed'
+                                                        ? t('console.knowledge.lessons.retry')
+                                                        : t('console.knowledge.lessons.start')}
+                                            </button>
+                                        ) : null}
+                                        {entry.createdTaskSessionId ? (
+                                            <button
+                                                type="button"
+                                                onClick={() => void navigate({
+                                                    to: '/sessions/$sessionId',
+                                                    params: { sessionId: entry.createdTaskSessionId as string },
+                                                    ...PRESERVE_SESSION_SIDEBAR_SCROLL,
+                                                })}
+                                                className="shrink-0 cursor-pointer whitespace-nowrap rounded-full border border-[var(--app-border)] px-3 py-1 text-[12px] font-semibold text-[var(--app-fg)] hover:border-[var(--app-fg)]"
+                                            >
+                                                {t('console.knowledge.lessons.openSession')}
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </div>
+                            )
+                        })
                     )}
-                </section>
-            ) : null}
+                </div>
+            </section>
+
+            <section className="pw-section" data-testid="knowledge-trends-section">
+                <div className="flex flex-wrap items-baseline justify-between gap-3 border-b border-[var(--app-rule)] pb-2.5">
+                    <div className="flex flex-wrap items-baseline gap-2.5">
+                        <h3 className="text-[15px] font-semibold text-[var(--app-fg)]">
+                            {t('console.knowledge.trends.title')}
+                        </h3>
+                        <span className="text-[12.5px] text-[var(--app-hint)]">
+                            {t('console.knowledge.trends.hint')}
+                        </span>
+                    </div>
+                    <button
+                        type="button"
+                        onClick={() => void navigate({ to: '/console/trust' })}
+                        className="cursor-pointer whitespace-nowrap text-[12.5px] font-medium text-[var(--app-hint)] underline-offset-4 hover:text-[var(--app-fg)] hover:underline"
+                    >
+                        {t('console.knowledge.trends.openDetail')}
+                    </button>
+                </div>
+
+                {hasTrendData && trustData ? (
+                    <div className="grid grid-cols-1 gap-5 border-b border-[var(--app-border)] py-4 sm:grid-cols-3">
+                        <div>
+                            <p className="pw-eyebrow text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.acceptance')}
+                            </p>
+                            <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
+                                {formatPercent(trustData.handoffs.acceptanceRate)}
+                            </p>
+                            <p className="mt-0.5 text-[12px] tabular-nums text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.acceptanceNote', {
+                                    accepted: acceptedHandoffs,
+                                    total: decidedHandoffs,
+                                })}
+                            </p>
+                        </div>
+
+                        <div>
+                            <p className="pw-eyebrow text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.interventions')}
+                            </p>
+                            <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
+                                {formatNumber(trustData.interventions.medianPerTask)}
+                            </p>
+                            <p className="mt-0.5 text-[12px] text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.interventionsNote')}
+                            </p>
+                        </div>
+
+                        <div>
+                            <p className="pw-eyebrow text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.hardened')}
+                            </p>
+                            <p className="mt-1 text-[26px] font-semibold tracking-[-0.03em] tabular-nums text-[var(--app-fg)]">
+                                {formatPercent(trustData.corrections.repoLevelRate)}
+                            </p>
+                            <p className="mt-0.5 text-[12px] text-[var(--app-hint)]">
+                                {t('console.knowledge.trends.hardenedNote')}
+                            </p>
+                        </div>
+                    </div>
+                ) : (
+                    <div className="border-b border-[var(--app-border)] py-4 text-[13.5px] text-[var(--app-hint)]">
+                        {t('console.knowledge.trends.empty')}
+                    </div>
+                )}
+            </section>
         </SettingsPageContent>
     )
 }

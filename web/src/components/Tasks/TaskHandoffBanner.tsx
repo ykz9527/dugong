@@ -244,7 +244,7 @@ export function TaskHandoffBanner(props: {
         return null
     }
 
-    const canSaveCorrection = activeUser?.pilot === true && Boolean(activeUser.id)
+    const canSaveCorrection = Boolean(activeUser?.id)
 
     const openCorrection = (text: string) => {
         if (!canSaveCorrection) return

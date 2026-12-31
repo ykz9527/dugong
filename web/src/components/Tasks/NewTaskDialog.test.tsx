@@ -611,11 +611,11 @@ describe('New task composer', () => {
         await waitFor(() => expect(api.createTask).toHaveBeenCalled())
     })
 
-    it('moves Goal mode into Advanced options for pilot users and updates dialog title and submit button', async () => {
+    it('moves Goal mode into Advanced options for all members regardless of pilot flag and updates dialog title and submit button', async () => {
         setActiveWorkspaceUserId('u1')
         const api = makeApi([], {
             getWorkspaceUsers: vi.fn(async () => ({
-                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot: true, createdAt: 0, updatedAt: 0 }]
+                workspaceUsers: [{ id: 'u1', namespace: 'default', name: 'kzz', paths: ['/srv'], pilot: false, createdAt: 0, updatedAt: 0 }]
             })),
             createTaskGoal: vi.fn(async () => ({ goal: { id: 'g1' } }))
         })

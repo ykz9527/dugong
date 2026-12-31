@@ -408,6 +408,13 @@ export function createWebApp(options: {
         }
     }
 
+    const activePilot = options.pilot ?? createPilot(
+        options.store.workspaceUsers,
+        [],
+        (userId) => options.dugongAuth?.isActiveUser(userId) ?? null
+    )
+    const skillRepoService = options.skillRepoService ?? new SkillRepoService(options.store, configuration.dataDir, { syncIntervalMs: 0 })
+
     app.route('/cli', createCliRoutes(options.getSyncEngine))
     app.route('/cli', createCliPeerRoutes({
         getSyncEngine: options.getSyncEngine,
@@ -420,7 +427,7 @@ export function createWebApp(options: {
         getTaskOrchestrator: options.getTaskOrchestrator,
         isReviewing: options.isTaskAutoReviewing,
         publish: publishAndNotify,
-        pilot: options.pilot,
+        pilot: activePilot,
         getGoalLead: options.getGoalLead
     }))
     app.route('/cli', createCliWeixinRoutes({
@@ -428,8 +435,6 @@ export function createWebApp(options: {
         getWeixinService: options.getWeixinService ?? (() => null)
     }))
     app.route('/cli', createCliGoalLeadRoutes({ getGoalLead: options.getGoalLead ?? (() => null) }))
-    const activePilot = options.pilot ?? createPilot(options.store.workspaceUsers, [])
-    const skillRepoService = options.skillRepoService ?? new SkillRepoService(options.store, configuration.dataDir, { syncIntervalMs: 0 })
     app.route('/cli', createCliBugfixRoutes({
         getSyncEngine: options.getSyncEngine,
         getFixer: () => options.bugReports?.getFixer?.() ?? null

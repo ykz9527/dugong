@@ -144,8 +144,7 @@ export function TaskSwitcher(props: {
         () => mineBugReports.some((report) => !isBugReportSettled(report.status)),
         [mineBugReports]
     )
-    // Goals remain scoped to pilot users; smart intent lanes apply to everyone.
-    const showGoals = activeUser?.pilot === true
+    const showGoals = Boolean(activeUser?.id)
     const { goals } = useTaskGoals(props.api)
     const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
     const goalViews = useMemo(() => {

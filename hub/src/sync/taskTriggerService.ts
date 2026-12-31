@@ -200,6 +200,9 @@ export class TaskTriggerService {
         this.ticking = true
         try {
             const enabledTriggers = this.deps.store.taskTriggers.listAllEnabled(GIT_HOST_OWNER_NAMESPACE)
+            if (enabledTriggers.length === 0) return
+            const tokens = await this.deps.readTokens().catch(() => undefined)
+            if (!tokens || Object.keys(tokens).length === 0) return
             for (const trigger of enabledTriggers) {
                 if ((this.deps.now ?? Date.now)() < this.pausedUntil) return
                 const lastPolled = trigger.lastPolledAt ?? 0

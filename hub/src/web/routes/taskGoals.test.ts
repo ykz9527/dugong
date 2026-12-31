@@ -143,4 +143,88 @@ describe('POST /api/goals auto machine selection', () => {
             code: 'no_online_machine'
         })
     })
+
+    it('allows non-pilot members to create and list own goals while enforcing member and workdir isolation', async () => {
+        const bob = store.workspaceUsers.create({ namespace: 'default', name: 'bob', paths: ['/workspace/demo-app'] })
+        const lead = new GoalLead({
+            store,
+            isPilotUser: () => true,
+            startTask: async (taskId) => ({
+                outcome: 'started',
+                task: store.tasks.get(taskId)!,
+                runId: 'r-bob',
+                sessionId: 's-bob'
+            }),
+            continueTask: async () => ({ outcome: 'task-not-found' }),
+            cancelTask: async () => ({ outcome: 'task-not-found' }),
+            getSession: () => null,
+            sendMessage: async () => {},
+            answerRequest: async () => {},
+            mergePull: async () => ({ ok: false, error: 'n/a' }),
+            getDeployer: () => null,
+            notify: () => {},
+            publishGoal: () => {},
+            publishTask: () => {}
+        })
+        const engine = {
+            getMachine: (id: string) => onlineMachines.find((machine) => machine.id === id),
+            getOnlineMachinesByNamespace: () => onlineMachines,
+            checkPathsExist: async () => ({ '/workspace/demo-app': true })
+        } as unknown as SyncEngine
+
+        const memberApp = new Hono<WebAppEnv>()
+        memberApp.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            c.set('userId', 2)
+            c.set('authUser', {
+                id: bob.id,
+                username: 'bob',
+                name: 'bob',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: bob.id,
+                mustChangePassword: false
+            })
+            await next()
+        })
+        memberApp.route('/api', createTaskGoalRoutes({
+            store,
+            pilot: createPilot(store.workspaceUsers, []),
+            getSyncEngine: () => engine,
+            getGoalLead: () => lead
+        }))
+
+        const createOwn = await memberApp.request('/api/goals', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: bob.id,
+                text: 'Ship demo feature',
+                workdir: '/workspace/demo-app',
+                spawn: { flavor: 'claude' }
+            })
+        })
+        expect(createOwn.status).toBe(201)
+
+        const listOwn = await memberApp.request(`/api/goals?workspaceUser=${bob.id}`)
+        expect(listOwn.status).toBe(200)
+        expect(((await listOwn.json()) as { goals: unknown[] }).goals).toHaveLength(1)
+
+        // Cannot list another user's goals (403)
+        expect((await memberApp.request(`/api/goals?workspaceUser=${userId}`)).status).toBe(403)
+
+        // Cannot create a goal outside assigned workspace paths (403)
+        const outsideRes = await memberApp.request('/api/goals', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: bob.id,
+                text: 'Sneaky goal',
+                workdir: '/srv/secret',
+                spawn: { flavor: 'claude' }
+            })
+        })
+        expect(outsideRes.status).toBe(403)
+    })
 })

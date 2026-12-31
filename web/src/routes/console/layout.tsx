@@ -11,7 +11,6 @@ import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
-import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useConsoleChrome } from '@/lib/consoleChrome'
@@ -46,7 +45,6 @@ export default function ConsoleLayout() {
     const navigate = useNavigate()
     const chrome = useConsoleChrome()
     const pathname = useLocation({ select: (location) => location.pathname })
-    const { activeUser } = useActiveWorkspaceUser(api)
     const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
@@ -55,7 +53,6 @@ export default function ConsoleLayout() {
     usePageEnter(mainRef, pathname)
 
     const isOwner = namespace === 'default'
-    const isPilot = activeUser?.pilot === true
     const activeTab = getConsoleTab(pathname)
 
     const inboxSummary = useMemo(() => {
@@ -91,14 +88,12 @@ export default function ConsoleLayout() {
     const visibleTabs = consoleTabs.filter((tab) => {
         if (tab.adminOnly && !isAdmin) return false
         if (tab.ownerOnly && !isOwner) return false
-        if (tab.pilotOnly && !isPilot) return false
         return true
     })
 
     const visibleSubTabs = (activeTab.subTabs ?? []).filter((sub) => {
         if (sub.adminOnly && !isAdmin) return false
         if (sub.ownerOnly && !isOwner) return false
-        if (sub.pilotOnly && !isPilot) return false
         return true
     })
 
@@ -134,7 +129,6 @@ export default function ConsoleLayout() {
                                         const firstVisibleSub = (tab.subTabs ?? []).find((sub) => {
                                             if (sub.adminOnly && !isAdmin) return false
                                             if (sub.ownerOnly && !isOwner) return false
-                                            if (sub.pilotOnly && !isPilot) return false
                                             return true
                                         })
                                         void navigate({ to: firstVisibleSub?.path ?? tab.path })

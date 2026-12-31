@@ -168,7 +168,6 @@ export default function ConsoleGardenerPage() {
     const { machines } = useMachines(api, true)
     const { tasks } = useTasks(api, { includeArchived: true })
 
-    const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
 
     const query = useQuery({
@@ -177,7 +176,7 @@ export default function ConsoleGardenerPage() {
             if (!api || !workspaceUserId) throw new Error('API unavailable')
             return await api.getGardener(workspaceUserId)
         },
-        enabled: Boolean(api && isPilot && workspaceUserId),
+        enabled: Boolean(api && workspaceUserId),
         staleTime: 15_000,
         refetchOnWindowFocus: false,
         retry: false
@@ -192,7 +191,7 @@ export default function ConsoleGardenerPage() {
             }
             return await api.discoverGardenerRepos(workspaceUserId)
         },
-        enabled: Boolean(api && isPilot && workspaceUserId),
+        enabled: Boolean(api && workspaceUserId),
         staleTime: 30_000,
         refetchOnWindowFocus: false,
         retry: false
@@ -372,19 +371,6 @@ export default function ConsoleGardenerPage() {
         } finally {
             setBusyKey(null)
         }
-    }
-
-    if (!usersLoading && !isPilot) {
-        return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow
-                        label={t('settings.trust.pilotOnly')}
-                        description={t('console.gardener.pilotOnlyHint')}
-                    />
-                </SettingsSection>
-            </SettingsPageContent>
-        )
     }
 
     const reportByConfigId = new Map(reports.map((r) => [r.configId, r]))

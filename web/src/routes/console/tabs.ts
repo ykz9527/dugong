@@ -4,7 +4,6 @@ export interface ConsoleSubTab {
     id: string
     path: string
     labelKey: string
-    pilotOnly?: boolean
     ownerOnly?: boolean
     adminOnly?: boolean
 }
@@ -16,7 +15,6 @@ export interface ConsoleTab {
     eyebrowKey: string
     titleKey: string
     leadKey: string
-    pilotOnly?: boolean
     ownerOnly?: boolean
     adminOnly?: boolean
     /** Route prefixes that highlight this top-level section. */
@@ -51,7 +49,6 @@ export const consoleTabs: readonly ConsoleTab[] = [
         eyebrowKey: 'console.automation.eyebrow',
         titleKey: 'console.automation.title',
         leadKey: 'console.automation.lead',
-        pilotOnly: true,
         matchPaths: ['/console/automation', '/console/triggers', '/console/gardener'],
         subTabs: [
             { id: 'triggers', path: '/console/triggers', labelKey: 'console.automation.sub.triggers', ownerOnly: true },
@@ -68,7 +65,7 @@ export const consoleTabs: readonly ConsoleTab[] = [
         matchPaths: ['/console/knowledge', '/console/skills', '/console/trust'],
         subTabs: [
             { id: 'skills', path: '/console/skills', labelKey: 'console.knowledge.sub.skills' },
-            { id: 'trust', path: '/console/trust', labelKey: 'console.knowledge.sub.trust', pilotOnly: true },
+            { id: 'trust', path: '/console/trust', labelKey: 'console.knowledge.sub.trust' },
         ],
     },
     {

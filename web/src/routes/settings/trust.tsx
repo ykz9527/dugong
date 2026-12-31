@@ -34,7 +34,6 @@ export default function SettingsTrustPage() {
     const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
     const [windowRange, setWindowRange] = useState<TrustWindow>('30d')
 
-    const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
 
     const query = useQuery({
@@ -43,24 +42,11 @@ export default function SettingsTrustPage() {
             if (!api || !workspaceUserId) throw new Error('API unavailable')
             return await api.getTrustSummary(workspaceUserId, windowRange)
         },
-        enabled: Boolean(api && isPilot && workspaceUserId),
+        enabled: Boolean(api && workspaceUserId),
         staleTime: 30_000,
         refetchOnWindowFocus: false,
         retry: false
     })
-
-    if (!usersLoading && !isPilot) {
-        return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow
-                        label={t('settings.trust.pilotOnly')}
-                        description={t('settings.trust.pilotOnlyHint')}
-                    />
-                </SettingsSection>
-            </SettingsPageContent>
-        )
-    }
 
     const data = query.data
     const decidedHandoffs = data ? data.handoffs.accepted + data.handoffs.merged + data.handoffs.rejected : 0
@@ -92,7 +78,7 @@ export default function SettingsTrustPage() {
                     size="sm"
                     variant="outline"
                     onClick={() => void query.refetch()}
-                    disabled={query.isLoading || query.isFetching || !isPilot}
+                    disabled={query.isLoading || query.isFetching || !workspaceUserId}
                 >
                     {query.isFetching ? t('settings.trust.refreshing') : t('settings.trust.refresh')}
                 </Button>

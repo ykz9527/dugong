@@ -25,8 +25,8 @@ import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 
 /**
  * dugong 2.0 F11 Weekly Gardener routes.
- * Strictly pilot-scoped (`pilot.includesUser(user)`), validating that every
- * watched repository directory belongs to the workspace user's configured paths.
+ * Available to all active workspace users; every watched repository directory
+ * is validated against the workspace user's configured paths.
  */
 
 function sanitizeSpawn(spawn: TaskSpawnConfig | undefined): TaskSpawnConfig {
@@ -57,7 +57,7 @@ export function createGardenerRoutes(options: {
     const { store, pilot, dataDir, getService, getSyncEngine } = options
     const app = new Hono<WebAppEnv>()
 
-    const requirePilotUser = (
+    const requireWorkspaceUser = (
         c: Context<WebAppEnv>,
         workspaceUserId: string | undefined
     ): { namespace: string; user: StoredWorkspaceUser } | Response => {
@@ -70,7 +70,7 @@ export function createGardenerRoutes(options: {
         const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
-            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         return { namespace, user }
     }
@@ -84,7 +84,7 @@ export function createGardenerRoutes(options: {
     }
 
     app.get('/gardener', (c) => {
-        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        const ctx = requireWorkspaceUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const configs = store.gardener.listForUser(ctx.namespace, ctx.user.id)
@@ -96,7 +96,7 @@ export function createGardenerRoutes(options: {
     })
 
     app.get('/gardener/discover-repos', async (c) => {
-        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        const ctx = requireWorkspaceUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
@@ -128,7 +128,7 @@ export function createGardenerRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid gardener config' }, 400)
         }
         const input = parsed.data
-        const ctx = requirePilotUser(c, input.workspaceUserId)
+        const ctx = requireWorkspaceUser(c, input.workspaceUserId)
         if (ctx instanceof Response) return ctx
 
         if (!isOwnedByWorkspaceUser([input.workdir], ctx.user.paths)) {
@@ -164,7 +164,7 @@ export function createGardenerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
 
         const body = await c.req.json().catch(() => null)
@@ -193,7 +193,7 @@ export function createGardenerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         store.gardener.delete(config.id, namespace)
         return c.json({ ok: true })
@@ -207,7 +207,7 @@ export function createGardenerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         const service = getService()
         if (!service) return c.json({ error: 'Gardener service is unavailable' }, 503)
@@ -226,7 +226,7 @@ export function createGardenerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(config.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Gardener is only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
 
         const rawBody = await c.req.json().catch(() => ({}))
@@ -250,8 +250,8 @@ export function createGardenerRoutes(options: {
         if (!config) return c.json({ error: 'Gardener config not found' }, 404)
         const ownerDenied = assertGardenerOwner(c, config.workspaceUserId)
         if (ownerDenied) return ownerDenied
-        const pilotCtx = requirePilotUser(c, config.workspaceUserId)
-        if (pilotCtx instanceof Response) return pilotCtx
+        const userCtx = requireWorkspaceUser(c, config.workspaceUserId)
+        if (userCtx instanceof Response) return userCtx
 
         const rawFindingIdx = c.req.param('findingIndex')
         const rawShotIdx = c.req.param('shotIndex')

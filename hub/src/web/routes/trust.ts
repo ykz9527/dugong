@@ -9,7 +9,8 @@ import { resolveCallerWorkspaceUserId } from '../middleware/authz'
 /**
  * dugong 2.0 F12 trust metrics route (`GET /api/trust/summary`).
  *
- * Pilot-scoped: workspace users outside `DUGONG_PILOT_USERS` receive 403.
+ * Available to all active workspace users, strictly scoped to their own
+ * workspace paths and correction ledger.
  */
 export function createTrustRoutes(options: {
     store: Store
@@ -40,7 +41,7 @@ export function createTrustRoutes(options: {
             return c.json({ error: 'Workspace user not found' }, 404)
         }
         if (!pilot.includesUser(user)) {
-            return c.json({ error: 'Trust metrics are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
 
         const summary = await computeTrustSummary(store, user, parsedWindow.data, { cache })

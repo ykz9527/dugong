@@ -9,6 +9,7 @@ import {
     SuggestCorrectionRequestSchema,
     TaskSpawnConfigSchema,
     assistantRepoKey,
+    isOwnedByWorkspaceUser,
     type AgentFlavor,
     type ApplyCorrectionResponse,
     type AssistantMemory,
@@ -38,7 +39,7 @@ import {
 import type { SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
 import type { WebAppEnv } from '../middleware/auth'
-import { resolveCallerWorkspaceUserId } from '../middleware/authz'
+import { assertTaskAccess, assertWorkdirAccess, getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 import { toTask } from './tasks'
 
 /**
@@ -51,14 +52,16 @@ import { toTask } from './tasks'
  *   `assistant_memories` (`type: 'feedback'`), or opens a `backlog` learning
  *   card in `tasks` for `lint` / `rule` / `skill`.
  *
- * Strictly pilot-scoped (`pilot.includesUser(workspaceUser)`).
+ * Available to all active workspace users within their own workspace paths.
  */
 
 type SessionMetaLike = {
     path?: unknown
     machineId?: unknown
     flavor?: unknown
-    worktree?: { basePath?: unknown } | null
+    role?: unknown
+    workspaceUserId?: unknown
+    worktree?: { basePath?: unknown; worktreePath?: unknown } | null
 }
 
 function readSessionMeta(session: StoredSession): SessionMetaLike {
@@ -216,7 +219,7 @@ export function createCorrectionRoutes(options: {
     const { store, pilot, getSyncEngine, getTaskOrchestrator, skillRepoService, isReviewing, publish } = options
     const app = new Hono<WebAppEnv>()
 
-    const resolvePilotContext = (
+    const resolveCorrectionContext = (
         c: Context<WebAppEnv>,
         workspaceUserId: string,
         sessionId: string
@@ -228,7 +231,7 @@ export function createCorrectionRoutes(options: {
         const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
-            return c.json({ error: 'Corrections are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         const session = store.sessions.getSession(sessionId)
         if (!session || session.namespace !== namespace) {
@@ -236,6 +239,27 @@ export function createCorrectionRoutes(options: {
         }
         const rawTask = store.tasks.getBySession(sessionId)
         const task = rawTask && rawTask.namespace === namespace ? rawTask : null
+        const authUser = getAuthUser(c)
+        if (authUser && authUser.role !== 'admin') {
+            if (task) {
+                const taskDenied = assertTaskAccess(c, store, task)
+                if (taskDenied) return taskDenied
+            } else {
+                const meta = readSessionMeta(session)
+                const isOwnAssistant = meta.role === 'assistant' && meta.workspaceUserId === user.id
+                const sessionOwned = isOwnAssistant || isOwnedByWorkspaceUser(
+                    [
+                        typeof meta.path === 'string' ? meta.path : null,
+                        typeof meta.worktree?.basePath === 'string' ? meta.worktree.basePath : null,
+                        typeof meta.worktree?.worktreePath === 'string' ? meta.worktree.worktreePath : null
+                    ],
+                    user.paths
+                )
+                if (!sessionOwned) {
+                    return c.json({ error: 'Session access denied' }, 403)
+                }
+            }
+        }
         return { namespace, user, session, task }
     }
 
@@ -257,7 +281,7 @@ export function createCorrectionRoutes(options: {
         if (!parsed.success) {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
-        const ctx = resolvePilotContext(c, parsed.data.workspaceUserId, parsed.data.sessionId)
+        const ctx = resolveCorrectionContext(c, parsed.data.workspaceUserId, parsed.data.sessionId)
         if (ctx instanceof Response) return ctx
 
         const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
@@ -295,7 +319,7 @@ export function createCorrectionRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid request' }, 400)
         }
         const input = parsed.data
-        const ctx = resolvePilotContext(c, input.workspaceUserId, input.sessionId)
+        const ctx = resolveCorrectionContext(c, input.workspaceUserId, input.sessionId)
         if (ctx instanceof Response) return ctx
 
         const workdir = resolveWorkdir(ctx.task, ctx.session, ctx.user)
@@ -377,6 +401,10 @@ export function createCorrectionRoutes(options: {
 
         if (!taskWorkdir) {
             return c.json({ error: 'No repository directory available to create a learning task' }, 400)
+        }
+        if (!skillTarget) {
+            const workdirDenied = assertWorkdirAccess(c, store, taskWorkdir)
+            if (workdirDenied) return workdirDenied
         }
 
         const engine = getSyncEngine()

@@ -9,8 +9,8 @@ import { cliAuth, type CliEnv } from './cli'
 /**
  * dugong 2.0 F3: `report_progress` CLI endpoint.
  *
- * Scoped strictly by `sessionId -> pilot task`: an agent can only update the
- * semantic progress of the pilot task its own session belongs to.
+ * Scoped strictly by `sessionId -> task`: an agent can only update the
+ * semantic progress of the task its own session belongs to.
  */
 export function createCliTaskProgressRoutes(options: {
     store: Store
@@ -34,7 +34,7 @@ export function createCliTaskProgressRoutes(options: {
             return c.json({ error: 'This session is not attached to a task' }, 404)
         }
         if (!options.pilot.includesTask(task)) {
-            return c.json({ error: 'Progress reporting is only enabled for pilot tasks' }, 403)
+            return c.json({ error: 'Progress reporting is disabled for this account' }, 403)
         }
 
         const progress: TaskProgress = {
