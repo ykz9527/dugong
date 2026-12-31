@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Manager, type Socket } from 'socket.io-client'
 
+export const MAX_PENDING_TERMINAL_INPUT_BYTES = 64 * 1024
+
 type TerminalConnectionState =
     | { status: 'idle' }
     | { status: 'connecting' }
@@ -34,11 +36,94 @@ type TerminalErrorPayload = {
     message: string
 }
 
+type PendingInputBuffer = {
+    terminalId: string | null
+    chunks: string[]
+    bytes: number
+    truncated: boolean
+}
+
 const MAX_PENDING_OUTPUT_CHARS = 256 * 1024
 const CLI_RECONNECT_ERROR = 'CLI is not connected for this session.'
 const SESSION_INACTIVE_ERROR = 'Session is inactive or unavailable.'
 // Cover CLI's Socket.IO reconnectionDelayMax (5s + jitter) after hub restarts.
 const CLI_RECONNECT_RETRY_DELAYS_MS = [500, 1000, 1500, 2000, 2500] as const
+
+// Ctrl+C (\x03), Ctrl+Z (\x1a), Ctrl+\ (\x1c)
+function findLastInterruptKeyIndex(data: string): number {
+    for (let i = data.length - 1; i >= 0; i -= 1) {
+        const code = data.charCodeAt(i)
+        if (code === 0x03 || code === 0x1a || code === 0x1c) {
+            return i
+        }
+    }
+    return -1
+}
+
+function utf8ByteLength(data: string): number {
+    let bytes = 0
+    for (let i = 0; i < data.length; i += 1) {
+        const code = data.charCodeAt(i)
+        if (code < 0x80) {
+            bytes += 1
+        } else if (code < 0x800) {
+            bytes += 2
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < data.length) {
+            const next = data.charCodeAt(i + 1)
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                bytes += 4
+                i += 1
+            } else {
+                bytes += 3
+            }
+        } else {
+            bytes += 3
+        }
+    }
+    return bytes
+}
+
+function truncateUtf8Safe(data: string, maxBytes: number): { text: string; bytes: number } {
+    if (maxBytes <= 0 || !data) {
+        return { text: '', bytes: 0 }
+    }
+    if (data.length * 3 <= maxBytes) {
+        return { text: data, bytes: utf8ByteLength(data) }
+    }
+
+    let bytes = 0
+    let cut = 0
+    while (cut < data.length) {
+        const code = data.charCodeAt(cut)
+        let charBytes: number
+        let step = 1
+        if (code < 0x80) {
+            charBytes = 1
+        } else if (code < 0x800) {
+            charBytes = 2
+        } else if (code >= 0xd800 && code <= 0xdbff && cut + 1 < data.length) {
+            const next = data.charCodeAt(cut + 1)
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                charBytes = 4
+                step = 2
+            } else {
+                charBytes = 3
+            }
+        } else {
+            charBytes = 3
+        }
+        if (bytes + charBytes > maxBytes) {
+            break
+        }
+        bytes += charBytes
+        cut += step
+    }
+
+    return {
+        text: cut === data.length ? data : data.slice(0, cut),
+        bytes
+    }
+}
 
 export function useTerminalSocket(options: UseTerminalSocketOptions): {
     state: TerminalConnectionState
@@ -50,6 +135,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     onExit: (handler: (code: number | null, signal: string | null) => void) => void
 } {
     const [state, setState] = useState<TerminalConnectionState>({ status: 'idle' })
+    const statusRef = useRef<TerminalConnectionState['status']>('idle')
     const socketRef = useRef<Socket | null>(null)
     const outputHandlerRef = useRef<((data: string) => void) | null>(null)
     const pendingOutputRef = useRef<string>('')
@@ -62,6 +148,26 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     const tokenRef = useRef(options.token)
     const baseUrlRef = useRef(options.baseUrl)
     const lastSizeRef = useRef<{ cols: number; rows: number } | null>(null)
+    const pendingInputRef = useRef<PendingInputBuffer>({
+        terminalId: null,
+        chunks: [],
+        bytes: 0,
+        truncated: false
+    })
+
+    const setConnectionState = useCallback((next: TerminalConnectionState) => {
+        statusRef.current = next.status
+        setState(next)
+    }, [])
+
+    const clearPendingInput = useCallback(() => {
+        pendingInputRef.current = {
+            terminalId: null,
+            chunks: [],
+            bytes: 0,
+            truncated: false
+        }
+    }, [])
 
     const clearCliRetry = useCallback(() => {
         if (cliRetryTimerRef.current) {
@@ -71,11 +177,90 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         cliRetryAttemptRef.current = 0
     }, [])
 
+    const isCurrentTerminal = useCallback((terminalId: string) => terminalId === terminalIdRef.current, [])
+
+    const enqueuePendingInput = useCallback((terminalId: string, data: string) => {
+        if (!data) {
+            return
+        }
+        const pending = pendingInputRef.current
+        if (pending.terminalId !== terminalId) {
+            pending.terminalId = terminalId
+            pending.chunks = []
+            pending.bytes = 0
+            pending.truncated = false
+        }
+
+        let incoming = data
+        if (pending.chunks.length > 0) {
+            const interruptIndex = findLastInterruptKeyIndex(incoming)
+            if (interruptIndex !== -1) {
+                pending.chunks = []
+                pending.bytes = 0
+                pending.truncated = false
+                incoming = incoming.slice(interruptIndex)
+            }
+        }
+
+        if (pending.truncated) {
+            return
+        }
+
+        const remainingBytes = MAX_PENDING_TERMINAL_INPUT_BYTES - pending.bytes
+        if (remainingBytes <= 0) {
+            pending.truncated = true
+            return
+        }
+
+        const { text, bytes } = truncateUtf8Safe(incoming, remainingBytes)
+        if (text.length < incoming.length) {
+            pending.truncated = true
+        }
+        if (!text) {
+            return
+        }
+        pending.chunks.push(text)
+        pending.bytes += bytes
+    }, [])
+
+    const flushPendingInput = useCallback((socket: Socket, terminalId: string) => {
+        const pending = pendingInputRef.current
+        if (pending.chunks.length === 0) {
+            pending.terminalId = null
+            pending.bytes = 0
+            pending.truncated = false
+            return
+        }
+        if (pending.terminalId !== terminalId || !socket.connected || !isCurrentTerminal(terminalId)) {
+            clearPendingInput()
+            return
+        }
+        const queued = pending.chunks
+        clearPendingInput()
+        for (const chunk of queued) {
+            if (!socket.connected || !isCurrentTerminal(terminalId)) {
+                return
+            }
+            socket.emit('terminal:write', { terminalId, data: chunk })
+        }
+    }, [clearPendingInput, isCurrentTerminal])
+
     useEffect(() => {
+        const terminalChanged =
+            sessionIdRef.current !== options.sessionId ||
+            terminalIdRef.current !== options.terminalId
         sessionIdRef.current = options.sessionId
         terminalIdRef.current = options.terminalId
         baseUrlRef.current = options.baseUrl
-    }, [options.sessionId, options.terminalId, options.baseUrl])
+        if (terminalChanged) {
+            clearPendingInput()
+            pendingOutputRef.current = ''
+            clearCliRetry()
+            if (statusRef.current === 'connected' || statusRef.current === 'connecting') {
+                setConnectionState({ status: 'idle' })
+            }
+        }
+    }, [options.sessionId, options.terminalId, options.baseUrl, clearCliRetry, clearPendingInput, setConnectionState])
 
     useEffect(() => {
         tokenRef.current = options.token
@@ -84,6 +269,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             return
         }
         if (!options.token) {
+            clearPendingInput()
             if (socket.connected) {
                 socket.disconnect()
             }
@@ -91,12 +277,26 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         }
         socket.auth = { token: options.token }
         if (socket.connected) {
+            clearPendingInput()
             socket.disconnect()
             socket.connect()
         }
-    }, [options.token])
+    }, [options.token, clearPendingInput])
 
-    const isCurrentTerminal = useCallback((terminalId: string) => terminalId === terminalIdRef.current, [])
+    useEffect(() => {
+        return () => {
+            clearCliRetry()
+            clearPendingInput()
+            pendingOutputRef.current = ''
+            const socket = socketRef.current
+            if (socket) {
+                socket.removeAllListeners()
+                socket.disconnect()
+                socketRef.current = null
+            }
+            statusRef.current = 'idle'
+        }
+    }, [clearCliRetry, clearPendingInput])
 
     const emitCreate = useCallback((socket: Socket, size: { cols: number; rows: number }) => {
         socket.emit('terminal:create', {
@@ -108,8 +308,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
     }, [])
 
     const setErrorState = useCallback((message: string) => {
-        setState({ status: 'error', error: message })
-    }, [])
+        setConnectionState({ status: 'error', error: message })
+    }, [setConnectionState])
 
     const connect = useCallback((cols: number, rows: number) => {
         clearCliRetry()
@@ -119,19 +319,24 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         const terminalId = terminalIdRef.current
 
         if (!token || !sessionId || !terminalId) {
+            clearPendingInput()
             setErrorState('Missing terminal credentials.')
             return
+        }
+
+        if (pendingInputRef.current.terminalId !== terminalId) {
+            clearPendingInput()
         }
 
         if (socketRef.current) {
             const socket = socketRef.current
             socket.auth = { token }
+            setConnectionState({ status: 'connecting' })
             if (socket.connected) {
                 emitCreate(socket, { cols, rows })
             } else {
                 socket.connect()
             }
-            setState({ status: 'connecting' })
             return
         }
 
@@ -155,12 +360,12 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
         })
 
         socketRef.current = socket
-        setState({ status: 'connecting' })
+        setConnectionState({ status: 'connecting' })
 
         socket.on('connect', () => {
             clearCliRetry()
             const size = lastSizeRef.current ?? { cols, rows }
-            setState({ status: 'connecting' })
+            setConnectionState({ status: 'connecting' })
             emitCreate(socket, size)
         })
 
@@ -170,7 +375,8 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
             }
             hadConnectedRef.current = true
             clearCliRetry()
-            setState({ status: 'connected' })
+            setConnectionState({ status: 'connected' })
+            flushPendingInput(socket, payload.terminalId)
         })
 
         socket.on('terminal:output', (payload: TerminalOutputPayload) => {
@@ -193,6 +399,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
                 return
             }
             clearCliRetry()
+            clearPendingInput()
             exitHandlerRef.current(payload.code, payload.signal)
             setErrorState('Terminal exited.')
         })
@@ -217,7 +424,7 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
                 if (cliRetryTimerRef.current) {
                     clearTimeout(cliRetryTimerRef.current)
                 }
-                setState({ status: 'connecting' })
+                setConnectionState({ status: 'connecting' })
                 cliRetryTimerRef.current = setTimeout(() => {
                     cliRetryTimerRef.current = null
                     if (socketRef.current === socket && socket.connected) {
@@ -228,34 +435,48 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
                 return
             }
             clearCliRetry()
+            clearPendingInput()
             setErrorState(payload.message)
         })
 
         socket.on('connect_error', (error) => {
             clearCliRetry()
+            clearPendingInput()
             const message = error instanceof Error ? error.message : 'Connection error'
             setErrorState(message)
         })
 
         socket.on('disconnect', (reason) => {
             clearCliRetry()
+            clearPendingInput()
             if (reason === 'io client disconnect') {
-                setState({ status: 'idle' })
+                setConnectionState({ status: 'idle' })
                 return
             }
             setErrorState(`Disconnected: ${reason}`)
         })
 
         socket.connect()
-    }, [clearCliRetry, emitCreate, setErrorState, isCurrentTerminal])
+    }, [clearCliRetry, clearPendingInput, emitCreate, flushPendingInput, isCurrentTerminal, setConnectionState, setErrorState])
 
     const write = useCallback((data: string) => {
-        const socket = socketRef.current
-        if (!socket || !socket.connected) {
+        if (!data) {
             return
         }
-        socket.emit('terminal:write', { terminalId: terminalIdRef.current, data })
-    }, [])
+        const socket = socketRef.current
+        const terminalId = terminalIdRef.current
+        if (!socket || !terminalId) {
+            return
+        }
+        if (statusRef.current === 'connecting') {
+            enqueuePendingInput(terminalId, data)
+            return
+        }
+        if (statusRef.current !== 'connected' || !socket.connected) {
+            return
+        }
+        socket.emit('terminal:write', { terminalId, data })
+    }, [enqueuePendingInput])
 
     const resize = useCallback((cols: number, rows: number) => {
         lastSizeRef.current = { cols, rows }
@@ -268,17 +489,19 @@ export function useTerminalSocket(options: UseTerminalSocketOptions): {
 
     const disconnect = useCallback(() => {
         clearCliRetry()
+        clearPendingInput()
         hadConnectedRef.current = false
         pendingOutputRef.current = ''
         const socket = socketRef.current
         if (!socket) {
+            setConnectionState({ status: 'idle' })
             return
         }
         socket.removeAllListeners()
         socket.disconnect()
         socketRef.current = null
-        setState({ status: 'idle' })
-    }, [clearCliRetry])
+        setConnectionState({ status: 'idle' })
+    }, [clearCliRetry, clearPendingInput, setConnectionState])
 
     const onOutput = useCallback((handler: (data: string) => void) => {
         outputHandlerRef.current = handler

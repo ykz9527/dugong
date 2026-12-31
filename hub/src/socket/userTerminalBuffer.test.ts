@@ -60,4 +60,21 @@ describe('userTerminalBuffer', () => {
         // Should contain the most recent data (tail preserved)
         expect(buf.endsWith(small)).toBe(true)
     })
+
+    it('trims safely at 256KB without splitting UTF-16 surrogate pairs or ANSI CSI sequences', () => {
+        const MAX = 256 * 1024
+        clearUserTerminalBuffer('s-safe', 't-surrogate')
+        appendUserTerminalOutput('s-safe', 't-surrogate', `${'x'.repeat(50)}\ud83d\ude80${'y'.repeat(MAX - 1)}`)
+        const surrogateBuf = getUserTerminalBuffer('s-safe', 't-surrogate')
+        expect(surrogateBuf.length).toBeLessThanOrEqual(MAX)
+        expect(surrogateBuf.charCodeAt(0)).toBe('y'.charCodeAt(0))
+        clearUserTerminalBuffer('s-safe', 't-surrogate')
+
+        clearUserTerminalBuffer('s-safe', 't-ansi')
+        appendUserTerminalOutput('s-safe', 't-ansi', `${'x'.repeat(50)}\x1b[38;5;196m${'z'.repeat(MAX - 5)}`)
+        const ansiBuf = getUserTerminalBuffer('s-safe', 't-ansi')
+        expect(ansiBuf.length).toBeLessThanOrEqual(MAX)
+        expect(ansiBuf.startsWith('zzzz')).toBe(true)
+        clearUserTerminalBuffer('s-safe', 't-ansi')
+    })
 })

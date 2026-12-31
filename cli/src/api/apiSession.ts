@@ -22,6 +22,7 @@ import {
     TerminalClosePayloadSchema,
     TerminalOpenPayloadSchema,
     TerminalResizePayloadSchema,
+    TerminalScrollbackBuffer,
     TerminalWritePayloadSchema
 } from '@hapi/protocol'
 import type {
@@ -220,7 +221,7 @@ export class ApiSessionClient extends EventEmitter {
     private agentTerminalActive = false
     // In-memory copy of the recent agent-PTY screen, captured regardless of the
     // network gate so a subscribing viewer can be replayed the current screen.
-    private agentTerminalLocalBuffer = ''
+    private readonly agentTerminalLocalBuffer = new TerminalScrollbackBuffer(AGENT_TERMINAL_LOCAL_BUFFER_BYTES)
     private agentStateLock = new AsyncLock()
     private metadataLock = new AsyncLock()
     private state: ApiSessionClientState
@@ -1035,8 +1036,7 @@ export class ApiSessionClient extends EventEmitter {
         // subscriber can be replayed the CURRENT screen without depending on a
         // TUI repaint — resumed (`--resume`) sessions don't reliably redraw on
         // SIGWINCH, which is what caused the reopen black screen.
-        this.agentTerminalLocalBuffer =
-            (this.agentTerminalLocalBuffer + data).slice(-AGENT_TERMINAL_LOCAL_BUFFER_BYTES)
+        this.agentTerminalLocalBuffer.append(data)
         // Gate only the NETWORK forward: with no viewer the hub would relay this
         // high-frequency byte stream (spinners ~10Hz) to an empty room. On
         // subscribe, 'agent-terminal:refresh' flips this on and replays the local
@@ -1051,11 +1051,12 @@ export class ApiSessionClient extends EventEmitter {
     }
 
     private emitAgentTerminalLocalReplay(): void {
-        if (!this.agentTerminalLocalBuffer) return
+        const buffered = this.agentTerminalLocalBuffer.read()
+        if (!buffered) return
         this.socket.emit('agent-terminal:output', {
             sessionId: this.sessionId,
             terminalId: 'agent',
-            data: this.agentTerminalLocalBuffer
+            data: buffered
         })
     }
 
@@ -1068,7 +1069,7 @@ export class ApiSessionClient extends EventEmitter {
     resetAgentTerminal(): void {
         // New PTY → drop the previous screen from both the hub buffer and our
         // local copy so neither replays stale output.
-        this.agentTerminalLocalBuffer = ''
+        this.agentTerminalLocalBuffer.clear()
         this.socket.emit('agent-terminal:reset', { sessionId: this.sessionId })
     }
 

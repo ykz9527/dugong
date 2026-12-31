@@ -12,17 +12,20 @@
 // possibly-truncated escape sequences at the head are overwritten by later
 // redraws).
 
+import { TerminalScrollbackBuffer } from '@hapi/protocol'
+
 const MAX_BUFFER_BYTES = 256 * 1024
 
-const buffers = new Map<string, string>()
+const buffers = new Map<string, TerminalScrollbackBuffer>()
 
 export function appendAgentTerminalOutput(sessionId: string, data: string): void {
     if (!data) return
-    const next = (buffers.get(sessionId) ?? '') + data
-    buffers.set(
-        sessionId,
-        next.length > MAX_BUFFER_BYTES ? next.slice(next.length - MAX_BUFFER_BYTES) : next
-    )
+    let buffer = buffers.get(sessionId)
+    if (!buffer) {
+        buffer = new TerminalScrollbackBuffer(MAX_BUFFER_BYTES)
+        buffers.set(sessionId, buffer)
+    }
+    buffer.append(data)
 }
 
 // Replay variant: when a full-screen TUI exits (e.g. an archived agy/bubbletea
@@ -33,7 +36,7 @@ export function appendAgentTerminalOutput(sessionId: string, data: string): void
 // stay in the alt screen (no trailing exit), so this is a no-op for them.
 const TRAILING_ALT_EXIT = /\x1b\[\?1049l(?:(?!\x1b\[\?1049h)[\s\S])*$/
 export function getAgentTerminalReplay(sessionId: string): string {
-    const raw = buffers.get(sessionId) ?? ''
+    const raw = buffers.get(sessionId)?.read() ?? ''
     return raw.replace(TRAILING_ALT_EXIT, '')
 }
 
