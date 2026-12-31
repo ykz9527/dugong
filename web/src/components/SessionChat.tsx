@@ -567,6 +567,7 @@ function SessionChatInner(props: SessionChatProps) {
         if (pendingRequestCount <= 1) onSettled?.()
     }, [onRefresh, onSettled, pendingRequestCount])
     const sessionInactive = !props.session.active
+    const isHibernated = props.session.metadata?.lifecycleState === 'hibernated'
     const inactiveCanResume = inactiveSessionCanResume(
         props.session,
         props.messages.length,
@@ -1872,7 +1873,9 @@ function SessionChatInner(props: SessionChatProps) {
             {sessionInactive && !isTaskArchived ? (
                 <div className="mx-auto w-full max-w-content bg-[var(--app-subtle-bg)] p-3 text-sm text-[var(--app-hint)]">
                     {inactiveCanResume
-                        ? t('session.inactive.autoResume')
+                        ? isHibernated
+                            ? t('session.inactive.hibernatedAutoResume')
+                            : t('session.inactive.autoResume')
                         : t('session.inactive.cannotResume')}
                 </div>
             ) : null}

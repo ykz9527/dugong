@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { registerKillSessionHandler } from './registerKillSessionHandler'
 
-// tiann/hapi#914: the KillSession RPC is the authoritative "user-terminated"
-// signal because the hub only sends it when the operator clicks Archive in
-// the web UI. Out-of-band SIGTERM (hub-restart cascade, host-level `kill`)
-// hits the SIGTERM signal handler in runnerLifecycle, which now keeps the
-// default reason 'Hub restart' so the audit trail stays correct.
-describe('registerKillSessionHandler (tiann/hapi#914)', () => {
+// The KillSession RPC is the authoritative "user-terminated" signal when the
+// hub sends it for Archive in the web UI (or hibernation when `hibernate: true`
+// is set). Out-of-band SIGTERM (hub-restart cascade, host-level `kill`) hits
+// the SIGTERM signal handler in runnerLifecycle, which keeps the default
+// reason 'Hub restart' so the audit trail stays correct.
+describe('registerKillSessionHandler', () => {
     function makeRegistry() {
         const handlers = new Map<string, (params?: unknown) => unknown>()
         return {
@@ -61,5 +61,30 @@ describe('registerKillSessionHandler (tiann/hapi#914)', () => {
         await handler?.()
 
         expect(cleanupAndExit).toHaveBeenCalled()
+    })
+
+    it('marks sessionEndReason=hibernated without setting archiveReason when hibernate=true', async () => {
+        const registry = makeRegistry()
+        const lifecycle = {
+            setArchiveReason: vi.fn(),
+            setSessionEndReason: vi.fn(),
+            cleanupAndExit: vi.fn(async () => {})
+        }
+
+        registerKillSessionHandler(
+            registry as unknown as Parameters<typeof registerKillSessionHandler>[0],
+            lifecycle
+        )
+
+        const handler = registry.handlers.get(RPC_METHODS.KillSession)
+        const result = await handler?.({ hibernate: true })
+
+        expect(result).toEqual({ success: true, message: 'Hibernating dugong CLI process' })
+        expect(lifecycle.setArchiveReason).not.toHaveBeenCalled()
+        expect(lifecycle.setSessionEndReason).toHaveBeenCalledWith('hibernated')
+        expect(lifecycle.setSessionEndReason.mock.invocationCallOrder[0]).toBeLessThan(
+            lifecycle.cleanupAndExit.mock.invocationCallOrder[0]
+        )
+        expect(lifecycle.cleanupAndExit).toHaveBeenCalled()
     })
 })

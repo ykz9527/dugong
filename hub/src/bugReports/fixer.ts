@@ -404,7 +404,9 @@ export class BugFixService {
         const sessionLifecycle = session?.metadata && typeof session.metadata === 'object'
             ? (session.metadata as { lifecycleState?: unknown }).lifecycleState
             : null
-        const sessionDead = session !== null && (!session.active || sessionLifecycle === 'archived')
+        const sessionDead = session !== null
+            && sessionLifecycle !== 'hibernated'
+            && (!session.active || sessionLifecycle === 'archived')
         const runDead = !activeRun && (
             task.lastRunStatus === 'orphaned'
             || task.lastRunStatus === 'failed'

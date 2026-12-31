@@ -1,4 +1,5 @@
 import type { ApiSessionClient } from '@/api/apiSession'
+import type { Metadata } from '@/api/types'
 import type { SessionEndReason } from '@hapi/protocol'
 import { logger } from '@/ui/logger'
 import { restoreTerminalState } from '@/ui/terminalState'
@@ -21,6 +22,28 @@ export type RunnerLifecycle = {
     cleanupConfirmed: (options?: { timeoutMs?: number }) => Promise<void>
     cleanupAndExit: (codeOverride?: number) => Promise<void>
     registerProcessHandlers: () => void
+}
+
+function buildExitMetadata(
+    currentMetadata: Metadata,
+    sessionEndReason: SessionEndReason,
+    archiveReason: string
+): Metadata {
+    if (sessionEndReason === 'hibernated') {
+        const { archivedBy: _archivedBy, archiveReason: _archiveReason, ...rest } = currentMetadata
+        return {
+            ...rest,
+            lifecycleState: 'hibernated',
+            lifecycleStateSince: Date.now()
+        }
+    }
+    return {
+        ...currentMetadata,
+        lifecycleState: 'archived',
+        lifecycleStateSince: Date.now(),
+        archivedBy: 'cli',
+        archiveReason
+    }
 }
 
 export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLifecycle {
@@ -56,13 +79,9 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     const logPrefix = `[${options.logTag}]`
 
     const archiveAndClose = async () => {
-        options.session.updateMetadata((currentMetadata) => ({
-            ...currentMetadata,
-            lifecycleState: 'archived',
-            lifecycleStateSince: Date.now(),
-            archivedBy: 'cli',
-            archiveReason
-        }))
+        options.session.updateMetadata((currentMetadata) =>
+            buildExitMetadata(currentMetadata, sessionEndReason, archiveReason)
+        )
 
         options.session.sendSessionDeath(sessionEndReason)
         await options.session.flush({ timeoutMs: 1_000 })
@@ -106,13 +125,9 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
             restoreTerminalState()
             options.stopKeepAlive?.()
             await options.onBeforeClose?.()
-            options.session.updateMetadata((currentMetadata) => ({
-                ...currentMetadata,
-                lifecycleState: 'archived',
-                lifecycleStateSince: Date.now(),
-                archivedBy: 'cli',
-                archiveReason
-            }))
+            options.session.updateMetadata((currentMetadata) =>
+                buildExitMetadata(currentMetadata, sessionEndReason, archiveReason)
+            )
             options.session.sendSessionDeath(sessionEndReason)
             confirmedCleanupPrepared = true
         }
@@ -146,25 +161,26 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
         }
     }
 
+    const isHibernationLocked = () => cleanupStarted && sessionEndReason === 'hibernated'
+
     const setExitCode = (code: number) => {
+        if (isHibernationLocked()) return
         exitCode = code
     }
 
     const setArchiveReason = (reason: string) => {
+        if (isHibernationLocked()) return
         archiveReason = reason
     }
 
     const setSessionEndReason = (reason: SessionEndReason) => {
+        if (isHibernationLocked()) return
         sessionEndReason = reason
         sessionEndReasonExplicit = true
-        // tiann/hapi#914 review round 4: every agent runner
-        // (runClaude / runCodex / runCursor / runGemini / runKimi /
-        // runOpencode) calls setSessionEndReason('completed') before
+        // Every agent runner calls setSessionEndReason('completed') before
         // cleanupAndExit() on the natural-exit path without setting an
-        // archive reason. With the SIGTERM-driven default of 'Hub restart',
-        // clean completions would otherwise be audit-trailed as restart
-        // cascades. Flip the default to 'Session completed' when the end
-        // reason transitions to 'completed' AND no caller has already
+        // archive reason. Flip the default to 'Session completed' when the end
+        // reason transitions to 'completed' and no caller has already
         // overridden the archive reason.
         if (reason === 'completed' && archiveReason === 'Hub restart') {
             archiveReason = 'Session completed'
@@ -174,6 +190,7 @@ export function createRunnerLifecycle(options: RunnerLifecycleOptions): RunnerLi
     const hasExplicitSessionEndReason = () => sessionEndReasonExplicit
 
     const markCrash = (error: unknown) => {
+        if (isHibernationLocked()) return
         logger.debug(`${logPrefix} Unhandled error:`, error)
         exitCode = 1
         archiveReason = 'Session crashed'

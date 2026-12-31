@@ -1,3 +1,4 @@
+import type { SessionEndReason } from '@hapi/protocol'
 import type { CodexCollaborationMode, PermissionMode } from '@hapi/protocol/types'
 import type { BackgroundTaskCounts } from '@hapi/protocol/messages'
 import type { SessionProgressReport } from '@hapi/protocol/schemas'
@@ -31,6 +32,7 @@ type SessionAlivePayload = {
 type SessionEndPayload = {
     sid: string
     time: number
+    reason?: SessionEndReason
 }
 
 type SessionReadyPayload = {

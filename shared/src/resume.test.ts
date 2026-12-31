@@ -46,6 +46,7 @@ describe('resume schemas', () => {
     it('accepts handoff as a session end reason', () => {
         expect(SessionEndReasonSchema.parse('handoff')).toBe('handoff')
         expect(SessionEndReasonSchema.parse('cleared')).toBe('cleared')
+        expect(SessionEndReasonSchema.parse('hibernated')).toBe('hibernated')
     })
 
     it('accepts handoff in session-ended sync events', () => {
@@ -64,6 +65,14 @@ describe('resume schemas', () => {
             sessionId: 'session-1',
             reason: 'cleared'
         })).toMatchObject({ reason: 'cleared' })
+    })
+
+    it('accepts hibernated in session-ended sync events', () => {
+        expect(SyncEventSchema.parse({
+            type: 'session-ended',
+            sessionId: 'session-1',
+            reason: 'hibernated'
+        })).toMatchObject({ reason: 'hibernated' })
     })
 
     it('requires invokedAt in messages-consumed sync events', () => {

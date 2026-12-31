@@ -63,6 +63,8 @@ export type OrchestratorSession = {
     /** The mode the operator chose for this session, carried onto a task
      *  adopted from it so Start resumes the way the conversation ran. */
     permissionMode?: string
+    /** Session metadata lifecycle state (e.g. 'running', 'hibernated', 'archived'). */
+    lifecycleState?: string | null
 }
 
 export type SpawnTaskSessionInput = {
@@ -290,6 +292,7 @@ export function runStatusForEndReason(reason: SessionEndReason | undefined): Tas
             return 'canceled'
         case 'handoff':
         case 'cleared':
+        case 'hibernated':
             return null
         case 'completed':
         case undefined:
@@ -1235,6 +1238,9 @@ export class TaskOrchestrator {
         //    the other, which is exactly the case the boot sweep used to get
         //    wrong.
         if (!session.active && !withinStartup && !this.withinReattachWindow(now)) {
+            if (session.lifecycleState === 'hibernated') {
+                return null
+            }
             if (activeRun) {
                 this.skipStartupGraceRunIds.delete(activeRun.id)
                 // The session pointer deliberately survives. The agent went

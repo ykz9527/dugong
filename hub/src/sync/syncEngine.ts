@@ -36,6 +36,7 @@ import type { SSEManager } from '../sse/sseManager'
 import { CursorLegacyMigrator, type CursorLegacyMigratorOptions } from '../cursor/cursorLegacyMigrator'
 
 import { EventPublisher, type SyncEventListener } from './eventPublisher'
+import { SessionHibernationCoordinator, type WakeHibernatedSessionResult } from './agentHibernation'
 import { MachineCache, type Machine } from './machineCache'
 import { MessageService, type RetryIndeterminateMessageResult } from './messageService'
 import { createTitleSuggestionService, type TitleSuggestionService } from './titleSuggestion'
@@ -245,6 +246,8 @@ export class SyncEngine {
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
+    /** Serialize per-session idle hibernation against wake, resume, and message sends. */
+    readonly hibernationCoordinator = new SessionHibernationCoordinator()
     /**
      * Hub owner id for accountable work-graph principals (A2A P1/P3).
      * Defaults to "1" for unit tests; startHub overwrites with getOrCreateOwnerId().
@@ -354,7 +357,14 @@ export class SyncEngine {
         return this.sessionCache.getSessions()
     }
 
-    private resolveOnlineMachineForSession(
+    hasInFlightSessionTransition(sessionId: string): boolean {
+        return this.historyActionsInFlight.has(sessionId)
+            || this.piResumeInFlightIds.has(sessionId)
+            || this.ptyResumeInFlightIds.has(sessionId)
+            || this.opencodeClearTails.has(sessionId)
+    }
+
+    resolveOnlineMachineForSession(
         session: Session,
         namespace: string,
         options?: { strictMachineId?: boolean }
@@ -717,6 +727,10 @@ export class SyncEngine {
             && before.metadata.cursorSessionProtocol === 'acp'
         const shouldRetryDedup = !ownsPiAttempt && !isPiAttemptChild && (!isCursorAcp || this.sessionReadyIds.has(payload.sid))
 
+        const effectiveReason: SessionEndReason | undefined = this.hibernationCoordinator.isHibernating(payload.sid)
+            ? 'hibernated'
+            : payload.reason
+
         this.sessionCache.handleSessionEnd(payload)
         if (payload.reason === 'error' || payload.reason === 'terminated') {
             this.queuedMessagePause.pauseIfQueued(payload.sid, 'restarted', {
@@ -726,7 +740,7 @@ export class SyncEngine {
         this.eventPublisher.emit({
             type: 'session-ended',
             sessionId: payload.sid,
-            reason: payload.reason
+            reason: effectiveReason
         })
         // Retry dedup now that this session is inactive — a prior dedup may have
         // skipped it because it was still active at the time. Cursor ACP rows that
@@ -746,7 +760,7 @@ export class SyncEngine {
 
         // Notify agent-terminal subscribers so the web UI shows a clear
         // termination message instead of staying connected with stale output.
-        if (typeof this.io.of === 'function') {
+        if (effectiveReason !== 'hibernated' && typeof this.io.of === 'function') {
             this.io.of('/terminal').to(`agent-session:${payload.sid}`).emit('agent-terminal:output', {
                 sessionId: payload.sid,
                 terminalId: 'agent',
@@ -793,7 +807,11 @@ export class SyncEngine {
         }
         if (!session.active && !session.thinking) return false
 
-        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'error' })
+        const endReason: SessionEndReason = this.hibernationCoordinator.isHibernating(session.id)
+            || session.metadata?.lifecycleState === 'hibernated'
+            ? 'hibernated'
+            : 'error'
+        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: endReason })
         return true
     }
 
@@ -1251,26 +1269,47 @@ export class SyncEngine {
         if (this.historyActionsInFlight.has(sessionId)) {
             throw new Error('Conversation history action already in progress')
         }
-        const sent = await this.messageService.sendMessage(sessionId, payload)
-        const { actualSessionId, createdAt: activeTurnStartedAt } = sent
-        if (payload.sentFrom !== 'automation') {
-            this.usageLimitContinue.cancelForSession(actualSessionId)
-            if (actualSessionId !== sessionId) {
-                this.usageLimitContinue.cancelForSession(sessionId)
-            }
-            if (!sent.isFutureScheduled) {
-                const resumed = this.queuedMessagePause.resume(actualSessionId)
-                if (resumed) {
-                    this.messageService.releaseDeliverableQueuedMessages(
-                        actualSessionId,
-                        Date.now(),
-                        sent.localId ? { excludeLocalIds: new Set([sent.localId]) } : undefined
-                    )
+        const releaseSend = await this.hibernationCoordinator.acquireSendGuard(sessionId)
+        try {
+            const targetSessionId = await this.ensureHibernatedSessionAwake(sessionId)
+            const sent = await this.messageService.sendMessage(targetSessionId, payload)
+            const { actualSessionId, createdAt: activeTurnStartedAt } = sent
+            if (payload.sentFrom !== 'automation') {
+                this.usageLimitContinue.cancelForSession(actualSessionId)
+                if (actualSessionId !== targetSessionId) {
+                    this.usageLimitContinue.cancelForSession(targetSessionId)
+                }
+                if (actualSessionId !== sessionId && targetSessionId !== sessionId) {
+                    this.usageLimitContinue.cancelForSession(sessionId)
+                }
+                if (!sent.isFutureScheduled) {
+                    const resumed = this.queuedMessagePause.resume(actualSessionId)
+                    if (resumed) {
+                        this.messageService.releaseDeliverableQueuedMessages(
+                            actualSessionId,
+                            Date.now(),
+                            sent.localId ? { excludeLocalIds: new Set([sent.localId]) } : undefined
+                        )
+                    }
                 }
             }
+            this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
+            this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+        } finally {
+            releaseSend()
         }
-        this.sessionCache.markMessageQueued(actualSessionId, Date.now(), activeTurnStartedAt)
-        this.sessionCache.recordSessionActivity(actualSessionId, Date.now())
+    }
+
+    private async ensureHibernatedSessionAwake(sessionId: string): Promise<string> {
+        const session = this.getSession(sessionId)
+        if (!session || session.active || session.metadata?.lifecycleState !== 'hibernated') {
+            return sessionId
+        }
+        const wake = await this.wakeHibernatedSession(session.id, session.namespace)
+        if (wake.type === 'success') {
+            return wake.sessionId
+        }
+        throw new Error(wake.type === 'error' ? wake.message : 'Session is inactive')
     }
 
     getUsageLimitContinueState(sessionId: string): UsageLimitContinueState | null {
@@ -2208,6 +2247,96 @@ export class SyncEngine {
             }
         }
         this.handleSessionEnd({ sid: sessionId, time: Date.now() })
+    }
+
+    async hibernateSession(sessionId: string, options?: { inactiveTimeoutMs?: number }): Promise<boolean> {
+        const releaseKill = this.hibernationCoordinator.markActiveKill(sessionId)
+        try {
+            let targetMissing = false
+            try {
+                await this.rpcGateway.killSession(sessionId, { hibernate: true })
+            } catch (error) {
+                if (error instanceof RpcTargetMissingError) {
+                    targetMissing = true
+                } else {
+                    throw error
+                }
+            }
+
+            const inactive = targetMissing
+                ? !this.getSession(sessionId)?.active
+                : await this.waitForSessionInactive(sessionId, options?.inactiveTimeoutMs ?? 5_000)
+
+            if (!inactive && !this.isSessionSocketAttached(sessionId)) {
+                this.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'hibernated' })
+            }
+
+            const latest = this.getSession(sessionId)
+            if (!latest || latest.active) {
+                return false
+            }
+            if (
+                latest.metadata?.lifecycleState !== 'hibernated'
+                || latest.metadata.archivedBy !== undefined
+                || latest.metadata.archiveReason !== undefined
+            ) {
+                this.sessionCache.markSessionHibernatedFromHub(sessionId)
+            }
+            return true
+        } finally {
+            releaseKill()
+        }
+    }
+
+    async wakeHibernatedSession(
+        sessionId: string,
+        namespace: string,
+        options?: { attachTimeoutMs?: number }
+    ): Promise<WakeHibernatedSessionResult> {
+        const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
+        if (!access.ok) {
+            return {
+                type: 'error',
+                message: access.reason === 'access-denied' ? 'Session access denied' : 'Session not found',
+                code: access.reason === 'access-denied' ? 'access_denied' : 'session_not_found'
+            }
+        }
+
+        await this.hibernationCoordinator.interruptAndWaitHibernate(access.sessionId)
+
+        return await this.hibernationCoordinator.runSingleFlightWake(access.sessionId, async () => {
+            const latest = this.getSessionByNamespace(access.sessionId, namespace)
+            if (!latest) {
+                return { type: 'error', message: 'Session not found', code: 'session_not_found' }
+            }
+            if (latest.active) {
+                this.sessionCache.clearSessionHibernatedState(latest.id)
+                return { type: 'success', sessionId: latest.id, woke: false }
+            }
+            if (latest.metadata?.lifecycleState !== 'hibernated') {
+                return { type: 'not-hibernated', sessionId: latest.id }
+            }
+
+            const resumed = await this.resumeSession(latest.id, namespace)
+            if (resumed.type !== 'success') {
+                return resumed
+            }
+
+            const attached = await this.waitForSessionSocketAttached(
+                resumed.sessionId,
+                options?.attachTimeoutMs ?? 10_000
+            )
+            if (!attached) {
+                return {
+                    type: 'error',
+                    message: 'Timed out waiting for hibernated session to attach',
+                    code: 'resume_failed'
+                }
+            }
+
+            this.sessionCache.clearSessionHibernatedState(resumed.sessionId)
+            return { type: 'success', sessionId: resumed.sessionId, woke: true }
+        })
     }
 
     /**
@@ -3330,6 +3459,15 @@ export class SyncEngine {
     }
 
     async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+        const releaseResume = await this.hibernationCoordinator.acquireResumeGuard(sessionId)
+        try {
+            return await this.runResumeSession(sessionId, namespace, opts)
+        } finally {
+            releaseResume()
+        }
+    }
+
+    private async runResumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {

@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
+import { AgentHibernationController, createHubAgentHibernation } from './sync/agentHibernation'
 import { RpcTargetMissingError } from './sync/rpcGateway'
 import { extractMessageEventType } from './notifications/eventParsing'
 import { TaskOrchestrator } from './sync/taskOrchestrator'
@@ -288,6 +289,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     let syncEngine: SyncEngine | null = null
+    let agentHibernation: AgentHibernationController | null = null
     let taskOrchestrator: TaskOrchestrator | null = null
     let taskQueue: TaskQueueService | null = null
     let batchMerge: BatchMergeService | null = null
@@ -468,7 +470,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 backgroundAgentCount: session.backgroundAgentCount,
                 backgroundAwaitedCount: session.backgroundAwaitedCount,
                 worktree: session.metadata?.worktree ?? null,
-                permissionMode: session.permissionMode
+                permissionMode: session.permissionMode,
+                lifecycleState: session.metadata?.lifecycleState ?? null
             }
         },
         spawnSession: async (input) => {
@@ -746,7 +749,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         }
         try {
             const live = task.currentSessionId ? engine.getSession(task.currentSessionId) : undefined
-            if (live?.active) return await send(live.id)
+            if (live && (live.active || live.metadata?.lifecycleState === 'hibernated')) return await send(live.id)
             const resumed = await taskOrchestrator?.continueTask(task.id, task.namespace, { origin: 'followup' })
             return resumed?.outcome === 'started' ? await send(resumed.sessionId) : false
         } catch (error) {
@@ -1077,7 +1080,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }) : null
     if (bugFixer) {
         syncEngine.subscribe((event) => {
-            if (event.type === 'session-ended') bugFixer?.onSessionEnded(event.sessionId)
+            if (event.type === 'session-ended' && event.reason !== 'hibernated') bugFixer?.onSessionEnded(event.sessionId)
             if (event.type === 'message-received' && extractMessageEventType(event) === 'ready') bugFixer?.onTurnEnded(event.sessionId)
         })
     }
@@ -1390,6 +1393,15 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
     hubEventRouter.start()
     proactiveAssistant.start()
+    agentHibernation = createHubAgentHibernation({
+        syncEngine,
+        store,
+        sseManager,
+        terminalRegistry: socketServer.terminalRegistry,
+        io: socketServer.io,
+        dryRunMode
+    })
+    agentHibernation.start()
     const configuredBugAdmins = readBugAdmins()
     if (!bugCenter) {
         if (configuredBugAdmins) {
@@ -1484,6 +1496,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await happyBot?.stop()
             await weixinService?.stop()
             proactiveAssistant?.stop()
+            agentHibernation?.stop()
             hubEventRouter?.stop()
             notificationHub?.stop()
             bugForwarder?.stop()
