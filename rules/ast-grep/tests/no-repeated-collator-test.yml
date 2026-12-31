@@ -1,0 +1,33 @@
+id: no-repeated-collator
+valid:
+  - |
+    const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
+    items.sort((a, b) => collator.compare(a.name, b.name))
+  - |
+    items.sort((a, b) => a.name.localeCompare(b.name))
+  - |
+    const cmp = a.localeCompare(b, 'en', { sensitivity: 'base' })
+invalid:
+  - |
+    items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  - |
+    items.toSorted((a, b) => a.localeCompare(b, 'en'))
+  - |
+    items.sort((a, b) => new Intl.Collator('en').compare(a, b))
+  - |
+    items.sort(function (a, b) {
+      return a['localeCompare'](b, undefined, { numeric: true })
+    })
+---
+id: no-repeated-collator-tsx
+valid:
+  - |
+    const collator = new Intl.Collator(undefined, { sensitivity: 'base' })
+    export const List = ({ items }: { items: string[] }) => (
+      <ul>{items.toSorted((a, b) => collator.compare(a, b)).map((x) => <li key={x}>{x}</li>)}</ul>
+    )
+invalid:
+  - |
+    export const List = ({ items }: { items: string[] }) => (
+      <ul>{items.toSorted((a, b) => a.localeCompare(b, undefined, { numeric: true })).map((x) => <li key={x}>{x}</li>)}</ul>
+    )

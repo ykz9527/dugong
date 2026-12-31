@@ -1,0 +1,69 @@
+id: web-ime-enter-guard
+language: tsx
+severity: error
+files:
+  - web/src/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Native input/textarea onKeyDown handles Enter without IME composition guard
+note: >-
+  Guard Enter handling on raw <input> and <textarea> elements with
+  `isImeComposing(event)` (from `@/lib/ime`), `isComposing`, or `keyCode === 229`
+  so CJK IME candidate confirmation does not prematurely submit.
+rule:
+  kind: jsx_attribute
+  all:
+    - inside:
+        any:
+          - kind: jsx_opening_element
+          - kind: jsx_self_closing_element
+        all:
+          - has:
+              field: name
+              kind: identifier
+              regex: '^(?:input|textarea)$'
+          - not:
+              has:
+                kind: jsx_attribute
+                has:
+                  kind: property_identifier
+                  regex: '^onComposition(?:Start|End)(?:Capture)?$'
+          - not:
+              has:
+                kind: jsx_attribute
+                all:
+                  - has:
+                      kind: property_identifier
+                      regex: '^type$'
+                  - has:
+                      stopBy: end
+                      kind: string_fragment
+                      regex: '^(?:button|checkbox|color|date|datetime-local|file|hidden|image|month|radio|range|reset|submit|time|week)$'
+    - has:
+        kind: property_identifier
+        regex: '^onKeyDown(?:Capture)?$'
+    - has:
+        kind: jsx_expression
+        has:
+          any:
+            - kind: arrow_function
+            - kind: function_expression
+          all:
+            - has:
+                stopBy: end
+                any:
+                  - kind: string_fragment
+                    regex: '^(?:Numpad)?Enter$'
+                  - kind: binary_expression
+                    regex: '(?:\b(?:keyCode|which|charCode)\s*[!=]==?\s*13\b|\b13\s*[!=]==?\s*[\w$.?]*\b(?:keyCode|which|charCode)\b)'
+            - not:
+                has:
+                  stopBy: end
+                  any:
+                    - kind: identifier
+                      regex: '^(?:isImeComposing|isComposing)$'
+                    - kind: property_identifier
+                      regex: '^isComposing$'
+                    - kind: number
+                      regex: '^229$'

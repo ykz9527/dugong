@@ -1,0 +1,77 @@
+# Keep startup bundle lean: qrcode should only be dynamically imported when needed.
+# Keep the TS and TSX documents in sync.
+id: no-eager-qrcode-import
+language: ts
+severity: error
+files:
+  - web/src/**/*.ts
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: Eager top-level import of qrcode in web bundle
+note: >-
+  qrcode is only needed on demand (e.g. QR login). Use `import type` for types
+  and `await import('qrcode')` at the call site so initial page load does not
+  parse the qrcode bundle.
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: '^[''"]qrcode(?:/.*)?[''"]$'
+  not:
+    any:
+      - regex: '^import\s+type\b'
+      - all:
+          - has:
+              kind: import_clause
+              has:
+                kind: named_imports
+          - not:
+              has:
+                kind: import_clause
+                has:
+                  kind: identifier
+          - not:
+              has:
+                stopBy: end
+                kind: import_specifier
+                not:
+                  regex: '^type\s'
+---
+id: no-eager-qrcode-import-tsx
+language: tsx
+severity: error
+files:
+  - web/src/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Eager top-level import of qrcode in web bundle
+note: >-
+  qrcode is only needed on demand (e.g. QR login). Use `import type` for types
+  and `await import('qrcode')` at the call site so initial page load does not
+  parse the qrcode bundle.
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: '^[''"]qrcode(?:/.*)?[''"]$'
+  not:
+    any:
+      - regex: '^import\s+type\b'
+      - all:
+          - has:
+              kind: import_clause
+              has:
+                kind: named_imports
+          - not:
+              has:
+                kind: import_clause
+                has:
+                  kind: identifier
+          - not:
+              has:
+                stopBy: end
+                kind: import_specifier
+                not:
+                  regex: '^type\s'

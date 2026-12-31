@@ -20,7 +20,17 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
+              with:
+                  fetch-depth: 0
             - uses: ./.github/actions/setup-bun-deps
+            - name: Run quality script tests
+              run: bun test scripts/quality
+            - name: Run ratchets (PR incremental + baseline)
+              if: github.event_name == 'pull_request'
+              run: bun run check:ratchets --base "origin/${{ github.base_ref }}"
+            - name: Run ratchets (baseline)
+              if: github.event_name != 'pull_request'
+              run: bun run check:ratchets
             - name: Install ast-grep
               run: |
                   curl -fsSL -o /tmp/ast-grep.zip https://github.com/ast-grep/ast-grep/releases/download/0.51.4/app-x86_64-unknown-linux-gnu.zip

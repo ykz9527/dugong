@@ -1,0 +1,107 @@
+# Resolving collation options inside a sort comparator repeats setup for every comparison.
+# Keep the TS and TSX documents in sync.
+id: no-repeated-collator
+language: ts
+severity: error
+files:
+  - cli/src/**/*.ts
+  - hub/src/**/*.ts
+  - web/src/**/*.ts
+  - shared/src/**/*.ts
+  - relay/src/**/*.ts
+  - scripts/**/*.ts
+ignores:
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: Repeated collation setup inside sort comparator
+note: >-
+  Create one Intl.Collator before sorting and reuse its compare method;
+  passing locale/options to localeCompare or constructing Intl.Collator inside
+  .sort()/.toSorted() repeats setup on every comparison.
+rule:
+  any:
+    - pattern: $S.localeCompare($A, $L)
+    - pattern: $S.localeCompare($A, $L, $O)
+    - pattern: $S['localeCompare']($A, $L)
+    - pattern: $S['localeCompare']($A, $L, $O)
+    - pattern: new Intl.Collator($$$ARGS)
+    - pattern: Intl.Collator($$$ARGS)
+  inside:
+    stopBy:
+      any:
+        - kind: arrow_function
+        - kind: function_expression
+        - kind: function_declaration
+        - kind: method_definition
+    any:
+      - kind: arrow_function
+      - kind: function_expression
+    nthChild: 1
+    inside:
+      kind: arguments
+      inside:
+        kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: member_expression
+              has:
+                field: property
+                regex: '^(?:sort|toSorted)$'
+            - kind: subscript_expression
+              has:
+                field: index
+                regex: '^.(?:sort|toSorted).$'
+---
+id: no-repeated-collator-tsx
+language: tsx
+severity: error
+files:
+  - cli/src/**/*.tsx
+  - hub/src/**/*.tsx
+  - web/src/**/*.tsx
+  - shared/src/**/*.tsx
+  - relay/src/**/*.tsx
+  - scripts/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Repeated collation setup inside sort comparator
+note: >-
+  Create one Intl.Collator before sorting and reuse its compare method;
+  passing locale/options to localeCompare or constructing Intl.Collator inside
+  .sort()/.toSorted() repeats setup on every comparison.
+rule:
+  any:
+    - pattern: $S.localeCompare($A, $L)
+    - pattern: $S.localeCompare($A, $L, $O)
+    - pattern: $S['localeCompare']($A, $L)
+    - pattern: $S['localeCompare']($A, $L, $O)
+    - pattern: new Intl.Collator($$$ARGS)
+    - pattern: Intl.Collator($$$ARGS)
+  inside:
+    stopBy:
+      any:
+        - kind: arrow_function
+        - kind: function_expression
+        - kind: function_declaration
+        - kind: method_definition
+    any:
+      - kind: arrow_function
+      - kind: function_expression
+    nthChild: 1
+    inside:
+      kind: arguments
+      inside:
+        kind: call_expression
+        has:
+          field: function
+          any:
+            - kind: member_expression
+              has:
+                field: property
+                regex: '^(?:sort|toSorted)$'
+            - kind: subscript_expression
+              has:
+                field: index
+                regex: '^.(?:sort|toSorted).$'

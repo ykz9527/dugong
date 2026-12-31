@@ -15,6 +15,7 @@ const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 2_000
 const MAX_LOCAL_CHILDREN_PER_ROOT = 200
 const MAX_REMOTE_CHILD_PROBES_PER_ROOT = 20
 const VALID_REPO_SEGMENT = /^[A-Za-z0-9._-]+$/
+const REPO_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base' })
 
 export type NormalizedDiscoveredRepo = {
     repoUrl: string
@@ -725,7 +726,7 @@ export async function discoverWorkspaceRepos(
         if (aHasRepo !== bHasRepo) {
             return bHasRepo - aHasRepo
         }
-        const byName = a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+        const byName = REPO_NAME_COLLATOR.compare(a.name, b.name)
         if (byName !== 0) return byName
         return a.workdir.localeCompare(b.workdir)
     })
