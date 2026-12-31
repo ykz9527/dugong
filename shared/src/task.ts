@@ -358,6 +358,17 @@ export const TaskHandoffSummarySchema = z.object({
 })
 export type TaskHandoffSummary = z.infer<typeof TaskHandoffSummarySchema>
 
+const TASK_QUEUE_REASONS = ['capacity_full', 'machine_offline'] as const
+export type TaskQueueReason = typeof TASK_QUEUE_REASONS[number]
+export const TaskQueueReasonSchema = z.enum(TASK_QUEUE_REASONS)
+
+const TaskQueueSummarySchema = z.object({
+    position: z.number().int().positive(),
+    queuedAt: z.number(),
+    reason: TaskQueueReasonSchema
+})
+export type TaskQueueSummary = z.infer<typeof TaskQueueSummarySchema>
+
 export const TaskSchema = z.object({
     id: z.string(),
     namespace: z.string(),
@@ -401,6 +412,8 @@ export const TaskSchema = z.object({
     /** Derived summaries for dugong 2.0 pilot cards (computed on read, not stored on `tasks`). */
     autoReviewSummary: TaskAutoReviewSummarySchema.nullable().optional(),
     handoffSummary: TaskHandoffSummarySchema.nullable().optional(),
+    /** Derived queue position/reason when the task is waiting in the concurrency queue (computed on read). */
+    queueSummary: TaskQueueSummarySchema.nullable().optional(),
     /** Derived flag set when this task is the lead conversation of a goal (computed on read). */
     isGoalLead: z.boolean().optional(),
     archivedAt: z.number().nullable(),

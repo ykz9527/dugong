@@ -3,10 +3,20 @@ import type { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GOAL_EVENT_MARKER, GOAL_LEAD_FLAVORS, TASK_GOAL_DAILY_WAKES, encodeTaskError, formatTaskErrorText, parseGoalLeadMessage, type TaskPullRequest } from '@hapi/protocol'
+import {
+    GOAL_EVENT_MARKER,
+    GOAL_LEAD_FLAVORS,
+    TASK_GOAL_DAILY_WAKES,
+    TASK_GOAL_ELASTIC_MAX_RUNNING,
+    TASK_GOAL_MAX_RUNNING,
+    encodeTaskError,
+    formatTaskErrorText,
+    parseGoalLeadMessage,
+    type TaskPullRequest
+} from '@hapi/protocol'
 import { Store, type StoredTask } from '../store'
 import { goalWakeDay } from '../store/taskGoalStore'
-import { GoalLead, cardWorkingDir, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, shouldCloseDeployAsk, type GoalAttentionNotice, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
+import { GoalLead, cardWorkingDir, computeGoalMaxRunningCards, detectMachineGitRepo, formatNonReadyDeployRunMessage, isTerminalDeployRunStatus, leadMayAnswer, resolveGoalCardPermissionMode, resolveGoalLeadPermissionMode, shouldCloseDeployAsk, type GoalAttentionNotice, type GoalLeadDeps, type GoalLeadSession } from './goalLead'
 
 const dirs: string[] = []
 const db = (store: Store) => (store as unknown as { db: Database }).db
@@ -951,6 +961,82 @@ describe('GoalLead', () => {
         expect(await ctx.lead.flush(goalId)).toBe('held')
         expect(notices.at(-1)).toMatchObject({ kind: 'paused', urgent: true })
         expect(notices.at(-1)?.goal.status).toBe('paused')
+        ctx.lead.stop()
+    })
+
+    it('elastically expands goal running card limit with online capacity while preserving floor=3 and ceiling=12', async () => {
+        expect(TASK_GOAL_MAX_RUNNING).toBe(3)
+        expect(TASK_GOAL_ELASTIC_MAX_RUNNING).toBe(12)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 0 })).toBe(3)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 4, totalAvailableSlots: 4 })).toBe(4)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 12, totalAvailableSlots: 12 })).toBe(12)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 24, totalAvailableSlots: 24 })).toBe(12)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 12, totalAvailableSlots: 5, goalRunningCards: 2 })).toBe(7)
+        expect(computeGoalMaxRunningCards({ totalOnlineCapacity: 12, totalAvailableSlots: 12, cardBudget: 6 })).toBe(6)
+
+        const queuedTaskIds = new Set<string>()
+        let dynamicCap = 5
+        let queueAfterIndex = 3
+        let createdCardCount = 0
+        const ctx = setup({
+            resolveMaxRunningCards: () => dynamicCap,
+            isTaskQueued: (taskId) => queuedTaskIds.has(taskId),
+            startTask: async (taskId) => {
+                const task = ctx.store.tasks.get(taskId)!
+                if (ctx.store.taskGoals.getByLeadTask(taskId) !== null) {
+                    const sessionId = 's-lead'
+                    ctx.store.sessions.getOrCreateSession(sessionId, { path: '/workspace/repo', host: 'box' }, null, 'default', undefined, undefined, undefined, sessionId)
+                    const run = ctx.store.tasks.startRun({ taskId, namespace: 'default', origin: 'user', sessionId })
+                    return { outcome: 'started', task: run.outcome === 'started' ? run.task : task, runId: 'r-lead', sessionId }
+                }
+                createdCardCount += 1
+                if (createdCardCount > queueAfterIndex) {
+                    queuedTaskIds.add(taskId)
+                    return {
+                        outcome: 'queued',
+                        task,
+                        position: createdCardCount - queueAfterIndex,
+                        queuedAt: Date.now(),
+                        reason: 'capacity_full',
+                        message: 'queued'
+                    }
+                }
+                const sessionId = `s-card-${createdCardCount}`
+                ctx.store.sessions.getOrCreateSession(sessionId, { path: '/workspace/repo', host: 'box' }, null, 'default', undefined, undefined, undefined, sessionId)
+                const run = ctx.store.tasks.startRun({ taskId, namespace: 'default', origin: 'user', sessionId })
+                return { outcome: 'started', task: run.outcome === 'started' ? run.task : task, runId: `r-${createdCardCount}`, sessionId }
+            }
+        })
+
+        let goal = await confirmedGoal(ctx)
+        expect(ctx.lead.context(goal)).toContain('(at most 5)')
+
+        // Open 5 cards (3 immediately running + 2 queued): all succeed under dynamic cap 5.
+        for (let i = 1; i <= 5; i += 1) {
+            const card = await ctx.lead.createCard(goal, { title: `Elastic card ${i}`, prompt: 'work' })
+            expect(card.ok).toBe(true)
+            if (card.ok && i > 3) {
+                expect(card.value.queued).toBe(true)
+                expect(card.value.sessionId).toBeNull()
+            }
+            goal = ctx.store.taskGoals.get(goal.id)!
+        }
+
+        expect(ctx.lead.context(goal)).toContain('3 running, 2 queued (at most 5)')
+
+        // 6th card is blocked by dynamic cap 5.
+        const blocked = await ctx.lead.createCard(goal, { title: 'Card 6 blocked', prompt: 'work' })
+        expect(blocked.ok).toBe(false)
+        if (!blocked.ok) {
+            expect(blocked.status).toBe(409)
+            expect(blocked.error).toContain('(5)')
+        }
+
+        // Expanding capacity to 6 immediately allows the 6th card.
+        dynamicCap = 6
+        queueAfterIndex = 10
+        const sixth = await ctx.lead.createCard(goal, { title: 'Card 6 allowed', prompt: 'work' })
+        expect(sixth.ok).toBe(true)
         ctx.lead.stop()
     })
 })

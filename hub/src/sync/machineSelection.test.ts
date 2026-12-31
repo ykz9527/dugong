@@ -1,7 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import type { Machine, MachineHealth } from '@hapi/protocol'
+import {
+    DEFAULT_MACHINE_CONCURRENCY_LIMIT,
+    computeMachineSlotSnapshots,
+    computeTotalAvailableCapacity,
+    parseMachineConcurrencyLimit,
+    type Machine,
+    type MachineHealth
+} from '@hapi/protocol'
 import { Store } from '../store'
-import { isMachineDiskLow, selectBestMachine, selectMachineForHub } from './machineSelection'
+import {
+    QuotaHealthTracker,
+    isMachineDiskLow,
+    resolveMachineConcurrencyConfig,
+    selectBestMachine,
+    selectMachineForHub
+} from './machineSelection'
 
 const GIB = 1024 ** 3
 
@@ -191,5 +204,216 @@ describe('selectMachineForHub', () => {
             workspaceUserId: user.id
         })
         expect(selected?.id).toBe('m2')
+    })
+
+    it('returns null when requireAvailableSlot is true and all eligible machines (including a single machine) are full', async () => {
+        store.tasks.create({
+            namespace: 'default', title: 'r1', prompt: 'p', workdir: '/workspace/repo',
+            machineId: 'm1', column: 'running', spawn: { flavor: 'claude' }
+        })
+        store.tasks.create({
+            namespace: 'default', title: 'r2', prompt: 'p', workdir: '/workspace/repo',
+            machineId: 'm1', column: 'running', spawn: { flavor: 'claude' }
+        })
+
+        const engine = {
+            getOnlineMachinesByNamespace: () => [makeMachine('m1')],
+            checkPathsExist: async (_machineId: string, paths: string[]) =>
+                Object.fromEntries(paths.map((p) => [p, true]))
+        }
+
+        expect(await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/repo',
+            maxConcurrentPerMachine: 2,
+            requireAvailableSlot: true
+        })).toBeNull()
+
+        // Backward compatible default (requireAvailableSlot omitted) still picks m1.
+        expect((await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/repo',
+            maxConcurrentPerMachine: 2
+        }))?.id).toBe('m1')
+    })
+
+    it('avoids quota-degraded machines for the degraded flavor and recovers on success or TTL expiry', async () => {
+        let now = 1_000_000
+        const tracker = new QuotaHealthTracker({ cooldownMs: 15 * 60_000, now: () => now })
+        tracker.markDegraded('m1', 'claude', { reason: 'rate limit reached' })
+
+        const engine = {
+            getOnlineMachinesByNamespace: () => [makeMachine('m1'), makeMachine('m2')],
+            checkPathsExist: async (_machineId: string, paths: string[]) =>
+                Object.fromEntries(paths.map((p) => [p, true]))
+        }
+
+        // m1 is degraded for claude -> prefers m2 even though m1 is preferredMachineId.
+        const pickedClaude = await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/repo',
+            flavor: 'claude',
+            preferredMachineId: 'm1',
+            quotaHealth: tracker
+        })
+        expect(pickedClaude?.id).toBe('m2')
+
+        // m1 is NOT degraded for codex -> preferred m1 still wins.
+        const pickedCodex = await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/repo',
+            flavor: 'codex',
+            preferredMachineId: 'm1',
+            quotaHealth: tracker
+        })
+        expect(pickedCodex?.id).toBe('m1')
+
+        // After cooldown TTL expires, m1 automatically recovers.
+        now += 15 * 60_000 + 1
+        expect(tracker.isDegraded('m1', 'claude')).toBe(false)
+        const pickedAfterCooldown = await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/repo',
+            flavor: 'claude',
+            preferredMachineId: 'm1',
+            quotaHealth: tracker
+        })
+        expect(pickedAfterCooldown?.id).toBe('m1')
+    })
+
+    it('enforces requireWorkdirMatch even with a single candidate machine', async () => {
+        const engine = {
+            getOnlineMachinesByNamespace: () => [makeMachine('m2')],
+            checkPathsExist: async (_machineId: string, paths: string[]) =>
+                Object.fromEntries(paths.map((p) => [p, false]))
+        }
+
+        expect(await selectMachineForHub({
+            engine,
+            store,
+            namespace: 'default',
+            workdir: '/workspace/missing-repo',
+            requireWorkdirMatch: true
+        })).toBeNull()
+    })
+})
+
+describe('concurrency slot limits & quota health helpers', () => {
+    it('parses DUGONG_MACHINE_MAX_CONCURRENT with settings fallback and default 4', () => {
+        expect(DEFAULT_MACHINE_CONCURRENCY_LIMIT).toBe(4)
+        expect(parseMachineConcurrencyLimit('6')).toBe(6)
+        expect(parseMachineConcurrencyLimit('0')).toBe(4)
+        expect(parseMachineConcurrencyLimit('-2')).toBe(4)
+        expect(parseMachineConcurrencyLimit('abc')).toBe(4)
+
+        expect(resolveMachineConcurrencyConfig({ env: {}, settings: null }).defaultLimit).toBe(4)
+        expect(resolveMachineConcurrencyConfig({ env: {}, settings: { machineMaxConcurrent: 6 } }).defaultLimit).toBe(6)
+        expect(resolveMachineConcurrencyConfig({ env: { DUGONG_MACHINE_MAX_CONCURRENT: '8' }, settings: { machineMaxConcurrent: 6 } }).defaultLimit).toBe(8)
+        expect(resolveMachineConcurrencyConfig({ env: { DUGONG_MACHINE_MAX_CONCURRENT: 'invalid' }, settings: { machineMaxConcurrent: 6 } }).defaultLimit).toBe(6)
+    })
+
+    it('computes per-machine slot snapshots, total capacity, and load-ratio selection across heterogeneous limits', () => {
+        const m1 = makeMachine('m1')
+        const m2 = makeMachine('m2')
+        const offline = makeMachine('m3', { active: false })
+
+        const snapshots = computeMachineSlotSnapshots({
+            machines: [m1, m2, offline],
+            runningTaskCounts: { m1: 2, m2: 1, m3: 1 },
+            maxConcurrentPerMachine: 4,
+            maxConcurrentByMachine: { m1: 8, m2: 2 },
+            quotaDegradedMachineIds: ['m2']
+        })
+        expect(snapshots).toEqual([
+            {
+                machineId: 'm1', online: true, diskLow: false,
+                running: 2, maxConcurrent: 8, availableSlots: 6, loadRatio: 0.25, quotaDegraded: false
+            },
+            {
+                machineId: 'm2', online: true, diskLow: false,
+                running: 1, maxConcurrent: 2, availableSlots: 1, loadRatio: 0.5, quotaDegraded: true
+            },
+            {
+                machineId: 'm3', online: false, diskLow: false,
+                running: 1, maxConcurrent: 4, availableSlots: 0, loadRatio: 0.25, quotaDegraded: false
+            }
+        ])
+
+        expect(computeTotalAvailableCapacity(snapshots)).toEqual({
+            totalRunning: 4,
+            totalCapacity: 10,
+            totalAvailableSlots: 7,
+            onlineMachineCount: 2,
+            healthyMachineCount: 1
+        })
+
+        // m1 has lower load ratio (2/8 = 0.25) than m2 (1/2 = 0.5), even with more raw running tasks.
+        const picked = selectBestMachine({
+            machines: [m1, m2],
+            runningTaskCounts: { m1: 2, m2: 1 },
+            maxConcurrentPerMachine: 4,
+            maxConcurrentByMachine: { m1: 8, m2: 2 }
+        })
+        expect(picked?.id).toBe('m1')
+    })
+
+    it('tracks task blocked quota errors and live usage probes with auto-recovery', () => {
+        const tracker = new QuotaHealthTracker({ cooldownMs: 60_000 })
+
+        tracker.recordTaskState({
+            machineId: 'm1',
+            column: 'blocked',
+            lastRunStatus: 'failed',
+            lastError: 'You hit your usage limit; please log in again',
+            spawn: { flavor: 'claude' },
+            archivedAt: null
+        })
+        expect(tracker.isDegraded('m1', 'claude')).toBe(true)
+        expect(tracker.getDegradedFlavorsForMachine('m1')).toEqual(['claude'])
+
+        // A subsequent successful run on (m1, claude) clears degradation immediately.
+        tracker.recordTaskState({
+            machineId: 'm1',
+            column: 'review',
+            lastRunStatus: 'succeeded',
+            lastError: null,
+            spawn: { flavor: 'claude' },
+            archivedAt: null
+        })
+        expect(tracker.isDegraded('m1', 'claude')).toBe(false)
+
+        // Usage probe detecting unauthenticated or exhausted bucket degrades; healthy probe recovers.
+        tracker.recordUsageQuotas('m2', [
+            { agent: 'codex', available: true, status: 'unauthenticated', buckets: [], updatedAt: 1 },
+            {
+                agent: 'claude',
+                available: true,
+                status: 'ok',
+                buckets: [{ id: 'w1', label: '5h', usedPercent: 100, remainingPercent: 0 }],
+                updatedAt: 1
+            }
+        ])
+        expect(tracker.getDegradedFlavorsForMachine('m2')).toEqual(['claude', 'codex'])
+
+        tracker.recordUsageQuotas('m2', [
+            {
+                agent: 'claude',
+                available: true,
+                status: 'ok',
+                buckets: [{ id: 'w1', label: '5h', usedPercent: 20, remainingPercent: 80 }],
+                updatedAt: 2
+            }
+        ])
+        expect(tracker.getDegradedFlavorsForMachine('m2')).toEqual(['codex'])
     })
 })

@@ -31,8 +31,10 @@ import {
 } from '../../store'
 import { buildHydratedTaskUpdatedEvent } from '../../handoff/taskSummaries'
 import { createAndStartTask } from '../../tasks/createAndStartTask'
+import type { QuotaHealthTracker } from '../../sync/quotaHealthTracker'
 import type { Session, SyncEngine, SyncEvent } from '../../sync/syncEngine'
 import type { TaskOrchestrator } from '../../sync/taskOrchestrator'
+import type { TaskQueueService } from '../../sync/taskQueue'
 import type { Pilot } from '../../pilot'
 import type { GoalLead } from '../../sync/goalLead'
 import type { ProactiveAssistantService } from '../../sync/proactiveAssistant'
@@ -67,6 +69,8 @@ export function createCliAssistantRoutes(options: {
     store: Store
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    getTaskQueue?: () => TaskQueueService | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
     /** Optional active-user eligibility policy; active workspace users are allowed by default. */
@@ -74,7 +78,18 @@ export function createCliAssistantRoutes(options: {
     getGoalLead?: () => GoalLead | null
     getProactiveAssistant?: () => ProactiveAssistantService | null
 }): Hono<CliEnv> {
-    const { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish, pilot, getGoalLead, getProactiveAssistant } = options
+    const {
+        store,
+        getSyncEngine,
+        getTaskOrchestrator,
+        getTaskQueue,
+        getQuotaHealth,
+        isReviewing,
+        publish,
+        pilot,
+        getGoalLead,
+        getProactiveAssistant
+    } = options
     const app = new Hono<CliEnv>()
     app.use('*', cliAuth)
 
@@ -370,7 +385,7 @@ export function createCliAssistantRoutes(options: {
 
         const shouldStart = parsed.data.start ?? true
         const created = await createAndStartTask(
-            { store, getSyncEngine, getTaskOrchestrator, isReviewing, publish },
+            { store, getSyncEngine, getTaskOrchestrator, getTaskQueue, getQuotaHealth, isReviewing, publish },
             {
                 namespace: caller.session.namespace,
                 prompt: parsed.data.prompt,
@@ -452,9 +467,21 @@ export function createCliAssistantRoutes(options: {
         if (task instanceof Response) return task
         const orchestrator = getTaskOrchestrator()
         if (!orchestrator) return c.json({ error: 'Not ready' }, 503)
-        const result = await orchestrator.startTask(task.id, caller.session.namespace)
+        const result = await orchestrator.startTask(task.id, caller.session.namespace, {
+            origin: 'user',
+            workspaceUserId: caller.user.id
+        })
         if (result.outcome === 'started') {
             return c.json({ outcome: 'started', sessionId: result.sessionId })
+        }
+        if (result.outcome === 'queued') {
+            return c.json({
+                outcome: 'queued',
+                position: result.position,
+                queuedAt: result.queuedAt,
+                reason: result.reason,
+                message: result.message
+            }, 202)
         }
         return c.json({ error: 'message' in result ? result.message : result.outcome, outcome: result.outcome }, 409)
     })

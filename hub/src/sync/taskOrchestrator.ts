@@ -11,12 +11,14 @@ import {
     type SyncEvent,
     type TaskColumn,
     type TaskKind,
+    type TaskQueueReason,
     type TaskRunStatus,
     type TaskSpawnConfig
 } from '@hapi/protocol'
 import type { Store, StoredTask } from '../store'
 import { RpcTargetMissingError } from './rpcGateway'
 import { shouldRecordSessionActivity, shouldSupersedePendingHandoff } from './sessionActivity'
+import type { TaskQueueController } from './taskQueue'
 
 /**
  * Task orchestration: turns session signals into column moves.
@@ -156,6 +158,8 @@ export type TaskOrchestratorDeps = {
     getTaskMemoryIndex?: (task: StoredTask) => string | null
     /** The goal `task` leads, if it is a goal's lead card. */
     goalLeadFor?: (task: StoredTask) => string | null
+    /** Optional concurrency queue controller; when present, `startTask` routes through it unless `bypassQueue` is set. */
+    getTaskQueue?: () => TaskQueueController | null
     /** Override `REATTACH_WINDOW_MS`. Tests pass 0 to sweep synchronously; the
      *  hub leaves it unset. */
     reattachWindowMs?: number
@@ -333,6 +337,14 @@ export function toTaskUpdatedEvent(task: StoredTask): SyncEvent {
 
 export type StartTaskResult =
     | { outcome: 'started'; task: StoredTask; runId: string; sessionId: string }
+    | {
+        outcome: 'queued'
+        task: StoredTask
+        position: number
+        queuedAt: number
+        reason: TaskQueueReason
+        message: string
+    }
     | { outcome: 'task-not-found' }
     | { outcome: 'already-running'; task: StoredTask }
     /** Archived tasks are not run; unarchive first. */
@@ -608,6 +620,26 @@ export class TaskOrchestrator {
         return result.taskIds
     }
 
+    private maybeStartViaQueue(
+        taskId: string,
+        namespace: string,
+        options?: {
+            origin?: 'user' | 'followup' | 'reconcile' | 'scheduled'
+            prompt?: string
+            bypassQueue?: boolean
+            workspaceUserId?: string | null
+        }
+    ): Promise<StartTaskResult> | null {
+        if (options?.bypassQueue) return null
+        const queue = this.deps.getTaskQueue?.() ?? null
+        if (!queue) return null
+        return queue.startOrEnqueue(taskId, namespace, {
+            origin: options?.origin,
+            prompt: options?.prompt,
+            workspaceUserId: options?.workspaceUserId
+        })
+    }
+
     async startTask(
         taskId: string,
         namespace: string,
@@ -615,8 +647,15 @@ export class TaskOrchestrator {
             origin?: 'user' | 'followup' | 'reconcile' | 'scheduled'
             /** Delivered instead of `task.prompt` (a scheduled run wraps it). */
             prompt?: string
+            /** Internal flag used by `TaskQueueService` after reserving a slot. */
+            bypassQueue?: boolean
+            /** Optional caller workspaceUserId for preference tie-breaking during queued machine selection. */
+            workspaceUserId?: string | null
         }
     ): Promise<StartTaskResult> {
+        const queued = this.maybeStartViaQueue(taskId, namespace, options)
+        if (queued) return await queued
+
         const store = this.deps.store
         const task = store.tasks.getByNamespace(taskId, namespace)
         if (!task) return { outcome: 'task-not-found' }

@@ -17,6 +17,9 @@ import { createQwenProxyWebSocketHandler } from './qwenProxyHandler'
 import { decodeVoiceSystemPromptParam } from '../voiceSystemPromptParam'
 import type { SyncEngine } from '../sync/syncEngine'
 import type { TaskOrchestrator } from '../sync/taskOrchestrator'
+import type { TaskQueueService } from '../sync/taskQueue'
+import type { BatchMergeService } from '../sync/batchMerge'
+import type { QuotaHealthTracker } from '../sync/quotaHealthTracker'
 import type { AssistantService } from '../sync/assistantService'
 import type { TaskReviewService } from '../sync/taskReview'
 import type { TaskWorktreeService } from '../sync/taskWorktree'
@@ -317,6 +320,9 @@ export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'o
 export function createWebApp(options: {
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    getTaskQueue?: () => TaskQueueService | null
+    getBatchMerge?: () => BatchMergeService | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
     getAssistantService?: () => AssistantService | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
@@ -402,11 +408,17 @@ export function createWebApp(options: {
         options.getWeixinService?.()?.handleSyncEvent(event)
         if (event.type === 'task-updated') {
             const router = options.getHubEventRouter?.()
-            if (router) {
+            const queue = options.getTaskQueue?.()
+            if (router || queue) {
                 const task = event.namespace
                     ? options.store.tasks.getByNamespace(event.taskId, event.namespace)
                     : options.store.tasks.get(event.taskId)
-                if (task) router.onTaskChanged(task)
+                if (task) {
+                    router?.onTaskChanged(task)
+                    queue?.onTaskChanged(task)
+                } else if (event.data === null && event.namespace) {
+                    queue?.onTaskDeleted(event.taskId, event.namespace)
+                }
             }
         }
     }
@@ -428,6 +440,8 @@ export function createWebApp(options: {
         store: options.store,
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
+        getTaskQueue: options.getTaskQueue,
+        getQuotaHealth: options.getQuotaHealth,
         isReviewing: options.isTaskAutoReviewing,
         publish: publishAndNotify,
         pilot: activePilot,
@@ -515,7 +529,8 @@ export function createWebApp(options: {
             dataDir: configuration.dataDir,
             publish: (event) => options.getSseManager()?.broadcast(event),
             onAccountRecovered: (signInKey) => options.getWeixinService?.()?.onQuotaAccountRecovered('default', signInKey),
-            onSignInsMuted: (keys) => options.getWeixinService?.()?.onSignInsMuted('default', keys)
+            onSignInsMuted: (keys) => options.getWeixinService?.()?.onSignInsMuted('default', keys),
+            onQuotasPolled: (machineId, accounts) => options.getQuotaHealth?.()?.recordUsageQuotas(machineId, accounts)
         }
     ))
     app.route('/api', createInsightsRoutes(options.store))
@@ -547,6 +562,9 @@ export function createWebApp(options: {
         store: options.store,
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
+        getTaskQueue: options.getTaskQueue,
+        getBatchMerge: options.getBatchMerge,
+        getQuotaHealth: options.getQuotaHealth,
         getTaskReview: options.getTaskReview,
         getTaskWorktree: options.getTaskWorktree,
         dataDir: configuration.dataDir,
@@ -561,7 +579,8 @@ export function createWebApp(options: {
         store: options.store,
         pilot: activePilot,
         getSyncEngine: options.getSyncEngine,
-        getGoalLead: options.getGoalLead ?? (() => null)
+        getGoalLead: options.getGoalLead ?? (() => null),
+        getQuotaHealth: options.getQuotaHealth
     }))
     app.route('/api', createTaskScheduleRoutes({
         store: options.store,
@@ -776,6 +795,9 @@ serve this hub's own frontend — including anything the official app does not h
 export async function startWebServer(options: {
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
+    getTaskQueue?: () => TaskQueueService | null
+    getBatchMerge?: () => BatchMergeService | null
+    getQuotaHealth?: () => QuotaHealthTracker | null
     getAssistantService?: () => AssistantService | null
     getTaskReview: () => TaskReviewService | null
     getTaskWorktree: () => TaskWorktreeService | null
@@ -808,6 +830,9 @@ export async function startWebServer(options: {
     const app = createWebApp({
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
+        getTaskQueue: options.getTaskQueue,
+        getBatchMerge: options.getBatchMerge,
+        getQuotaHealth: options.getQuotaHealth,
         getAssistantService: options.getAssistantService,
         getTaskReview: options.getTaskReview,
         getTaskWorktree: options.getTaskWorktree,

@@ -1,6 +1,14 @@
-import { getTaskKind, TaskPullRequestSchema, TaskSpawnConfigSchema, type TaskPullRequest } from '@hapi/protocol'
+import {
+    getTaskKind,
+    TaskPullRequestSchema,
+    TaskSpawnConfigSchema,
+    type TaskPullRequest,
+    type WorktreeCommitsResponse
+} from '@hapi/protocol'
 import { buildFixPullBody } from '../bugReports/fixPrompt'
 import type { Store, StoredTask } from '../store'
+import { RpcTargetMissingError } from './rpcGateway'
+import type { WorktreeProbeResult } from './taskWorktree'
 import {
     createPull,
     findPullByHead,
@@ -40,6 +48,8 @@ import {
 
 const PUSH_TIMEOUT_MS = 120_000
 const REMOTE_TIMEOUT_MS = 15_000
+const WORKTREE_COMMITS_TIMEOUT_MS = 10_000
+const DEFAULT_BASE_REF_CANDIDATES = ['origin/main', 'origin/master', 'main', 'master'] as const
 
 export type TaskReviewFailure =
     | GitHostFailure
@@ -61,6 +71,10 @@ export type RunCommand = (
 export type TaskReviewDeps = {
     store: Store
     runCommand: RunCommand
+    /** Optional liveness check for a session before sending read-only git RPCs. */
+    isSessionActive?: (sessionId: string) => boolean
+    /** Optional machine-level read-only worktree probe fallback when no live session is attached. */
+    probeWorktree?: (task: StoredTask) => Promise<WorktreeProbeResult>
     /** Host-keyed forge tokens, read fresh per call so a newly added token
      *  takes effect without a hub restart. */
     readTokens: () => Promise<Record<string, string> | undefined>
@@ -360,6 +374,215 @@ export class TaskReviewService {
         return { outcome: 'ok', value: updated }
     }
 
+    /**
+     * Safely inspect whether a worktree-isolated task without a PR has commits
+     * ahead of `baseRef` (plus uncommitted dirty state), using strictly read-only
+     * git commands (`--no-optional-locks`) with offline/timeout fault tolerance.
+     */
+    async checkWorktreeCommits(
+        taskId: string,
+        namespace: string
+    ): Promise<TaskReviewResult<WorktreeCommitsResponse>> {
+        const task = this.deps.store.tasks.getByNamespace(taskId, namespace)
+        if (!task) return { outcome: 'task-not-found' }
+
+        if (task.isolation !== 'worktree') {
+            return {
+                outcome: 'ok',
+                value: {
+                    hasCommitsAhead: false,
+                    aheadCount: 0,
+                    branch: task.branch,
+                    baseRef: task.baseRef,
+                    dirty: false,
+                    reason: 'not_worktree'
+                }
+            }
+        }
+
+        if (!task.branch || !task.worktreePath) {
+            return {
+                outcome: 'ok',
+                value: {
+                    hasCommitsAhead: false,
+                    aheadCount: 0,
+                    branch: task.branch,
+                    baseRef: task.baseRef,
+                    dirty: false,
+                    reason: 'no_worktree_or_branch'
+                }
+            }
+        }
+
+        if (readStoredPull(task) !== null) {
+            return {
+                outcome: 'ok',
+                value: {
+                    hasCommitsAhead: false,
+                    aheadCount: 0,
+                    branch: task.branch,
+                    baseRef: task.baseRef,
+                    dirty: false,
+                    reason: 'has_pull_request'
+                }
+            }
+        }
+
+        const sessionId = task.currentSessionId
+        const canUseSession = Boolean(
+            sessionId && (this.deps.isSessionActive ? this.deps.isSessionActive(sessionId) : true)
+        )
+
+        if (canUseSession && sessionId) {
+            const inspected = await this.inspectWorktreeCommitsViaSession(sessionId, task)
+            if (inspected) {
+                return { outcome: 'ok', value: inspected }
+            }
+        }
+
+        if (this.deps.probeWorktree) {
+            try {
+                const probe = await this.deps.probeWorktree(task)
+                return { outcome: 'ok', value: worktreeCommitsFromProbe(task, probe) }
+            } catch {
+                return {
+                    outcome: 'ok',
+                    value: {
+                        hasCommitsAhead: false,
+                        aheadCount: 0,
+                        branch: task.branch,
+                        baseRef: task.baseRef,
+                        dirty: false,
+                        reason: 'probe_failed'
+                    }
+                }
+            }
+        }
+
+        return {
+            outcome: 'ok',
+            value: {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: task.branch,
+                baseRef: task.baseRef,
+                dirty: false,
+                reason: 'session_offline'
+            }
+        }
+    }
+
+    private async inspectWorktreeCommitsViaSession(
+        sessionId: string,
+        task: StoredTask
+    ): Promise<WorktreeCommitsResponse | null> {
+        const cwd = task.worktreePath ?? task.workdir
+        const runReadOnly = async (command: string) => {
+            try {
+                return await this.deps.runCommand(sessionId, {
+                    command,
+                    cwd,
+                    timeout: WORKTREE_COMMITS_TIMEOUT_MS
+                })
+            } catch (error) {
+                if (error instanceof RpcTargetMissingError) {
+                    return { success: false, error: 'session_offline' }
+                }
+                const message = error instanceof Error ? error.message : String(error)
+                return { success: false, error: message }
+            }
+        }
+
+        const statusRes = await runReadOnly('git --no-optional-locks status --porcelain --untracked-files=normal')
+        if (statusRes.success === false) {
+            const errText = `${statusRes.error ?? ''} ${statusRes.stderr ?? ''}`.toLowerCase()
+            if (errText.includes('session_offline') || errText.includes('offline') || errText.includes('not connected')) {
+                return this.deps.probeWorktree ? null : {
+                    hasCommitsAhead: false,
+                    aheadCount: 0,
+                    branch: task.branch,
+                    baseRef: task.baseRef,
+                    dirty: false,
+                    reason: 'session_offline'
+                }
+            }
+            if (errText.includes('timed out') || errText.includes('timeout')) {
+                return {
+                    hasCommitsAhead: false,
+                    aheadCount: 0,
+                    branch: task.branch,
+                    baseRef: task.baseRef,
+                    dirty: false,
+                    reason: 'timeout'
+                }
+            }
+            return this.deps.probeWorktree ? null : {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: task.branch,
+                baseRef: task.baseRef,
+                dirty: false,
+                reason: 'git_error'
+            }
+        }
+
+        const dirty = (statusRes.stdout ?? '').trim().length > 0
+        const baseCandidates = await this.resolveWorktreeBaseCandidates(task.baseRef, runReadOnly)
+
+        for (const candidate of baseCandidates) {
+            const revList = await runReadOnly(
+                `git --no-optional-locks rev-list --count ${shellQuote(`${candidate}..HEAD`)}`
+            )
+            if (revList.success === false) continue
+            const rawCount = (revList.stdout ?? '').trim()
+            if (!/^\d+$/.test(rawCount)) continue
+            const aheadCount = Number.parseInt(rawCount, 10)
+            return {
+                hasCommitsAhead: aheadCount > 0,
+                aheadCount,
+                branch: task.branch,
+                baseRef: candidate,
+                dirty
+            }
+        }
+
+        return {
+            hasCommitsAhead: false,
+            aheadCount: 0,
+            branch: task.branch,
+            baseRef: task.baseRef,
+            dirty,
+            reason: 'base_ref_unresolved'
+        }
+    }
+
+    private async resolveWorktreeBaseCandidates(
+        pinnedBaseRef: string | null,
+        runReadOnly: (command: string) => Promise<{ success?: boolean; stdout?: string; stderr?: string; error?: string }>
+    ): Promise<string[]> {
+        const candidates: string[] = []
+        const trimmedPinned = pinnedBaseRef?.trim() ?? ''
+        if (trimmedPinned && isSafeGitRef(trimmedPinned)) {
+            candidates.push(trimmedPinned)
+            if (!trimmedPinned.startsWith('origin/') && !trimmedPinned.startsWith('refs/') && !/^[0-9a-f]{7,40}$/i.test(trimmedPinned)) {
+                candidates.push(`origin/${trimmedPinned}`)
+            }
+            return candidates
+        }
+
+        const originHead = await runReadOnly('git --no-optional-locks symbolic-ref --quiet --short refs/remotes/origin/HEAD')
+        const resolvedOriginHead = (originHead.stdout ?? '').trim()
+        if (originHead.success !== false && resolvedOriginHead && isSafeGitRef(resolvedOriginHead)) {
+            candidates.push(resolvedOriginHead)
+        }
+        for (const fallback of DEFAULT_BASE_REF_CANDIDATES) {
+            if (!candidates.includes(fallback)) {
+                candidates.push(fallback)
+            }
+        }
+        return candidates
+    }
+
     private async resolveBaseBranch(
         target: GitHostTarget,
         task: StoredTask
@@ -438,6 +661,61 @@ function samePullExceptCheckedAt(a: TaskPullRequest | null, b: TaskPullRequest):
     // Both through the schema so key order cannot make equal snapshots differ.
     const normal = (pull: TaskPullRequest) => JSON.stringify(TaskPullRequestSchema.parse({ ...pull, checkedAt: 0 }))
     return normal(a) === normal(b)
+}
+
+/** Reject leading dashes or control chars so a ref cannot be interpreted as a git option. */
+function isSafeGitRef(value: string): boolean {
+    if (!value || value.startsWith('-')) return false
+    if (value.includes('..') || value.includes('@{')) return false
+    return /^[\w./~^@+-]+$/.test(value)
+}
+
+function worktreeCommitsFromProbe(task: StoredTask, probe: WorktreeProbeResult): WorktreeCommitsResponse {
+    switch (probe.outcome) {
+        case 'clean':
+            return {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: probe.branch ?? task.branch,
+                baseRef: task.baseRef,
+                dirty: false
+            }
+        case 'unmerged':
+            return {
+                hasCommitsAhead: true,
+                aheadCount: 1,
+                branch: probe.branch ?? task.branch,
+                baseRef: task.baseRef,
+                dirty: false
+            }
+        case 'dirty':
+            return {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: probe.branch ?? task.branch,
+                baseRef: task.baseRef,
+                dirty: probe.changedFiles > 0
+            }
+        case 'skipped':
+            return {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: task.branch,
+                baseRef: task.baseRef,
+                dirty: false,
+                reason: probe.reason
+            }
+        case 'not-a-worktree':
+        case 'error':
+            return {
+                hasCommitsAhead: false,
+                aheadCount: 0,
+                branch: task.branch,
+                baseRef: task.baseRef,
+                dirty: false,
+                reason: probe.outcome
+            }
+    }
 }
 
 /** Single-quote a branch name for `sh -c`. Branch names allow very little, but

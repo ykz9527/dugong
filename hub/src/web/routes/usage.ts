@@ -25,6 +25,7 @@ export type UsageRoutesOptions = {
     publish?: (event: SyncEvent) => void
     onAccountRecovered?: (signInKey: string) => void
     onSignInsMuted?: (signInKeys: string[]) => void
+    onQuotasPolled?: (machineId: string, accounts: readonly AgentQuotaAccount[]) => void
 }
 
 /**
@@ -191,6 +192,7 @@ export function createUsageRoutes(
         const healthySignInKeys: string[] = []
         for (const machine of machines) {
             if (!machine.supported || machine.error) continue
+            options?.onQuotasPolled?.(machine.machineId, machine.accounts)
             for (const account of machine.accounts) {
                 if (account.status !== 'ok') continue
                 const key = `${machine.machineId}:${account.agent}`

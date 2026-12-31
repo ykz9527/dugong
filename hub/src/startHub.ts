@@ -1,9 +1,13 @@
+import { join } from 'node:path'
 import { createConfiguration, type ConfigSource } from './configuration'
 import { Store, type StoredBugReport, type StoredTask } from './store'
 import { SyncEngine, type SyncEvent } from './sync/syncEngine'
 import { RpcTargetMissingError } from './sync/rpcGateway'
 import { extractMessageEventType } from './notifications/eventParsing'
 import { TaskOrchestrator } from './sync/taskOrchestrator'
+import { TaskQueueService } from './sync/taskQueue'
+import { BatchMergeService } from './sync/batchMerge'
+import { QuotaHealthTracker, resolveMachineConcurrencyConfig } from './sync/machineSelection'
 import { TaskScheduler } from './sync/taskScheduler'
 import { AssistantService, ASSISTANT_DEFAULT_MODEL } from './sync/assistantService'
 import { AssistantCompaction, readCompactThreshold } from './sync/assistantCompaction'
@@ -21,9 +25,18 @@ import type { TaskFeedbackKind, TaskFeedbackMeta } from './sync/taskFeedback'
 import { TaskWorktreeService } from './sync/taskWorktree'
 import { TaskWorktreeReaper } from './sync/taskWorktreeReaper'
 import { SkillRepoService } from './skills/skillRepoService'
-import { getSettingsFile, readSettingsOrThrow } from './config/settings'
+import { getSettingsFile, readSettings, readSettingsOrThrow } from './config/settings'
 import { isSignInMutedSync } from './config/mutedSignIns'
-import { BUILD_COMMIT, type CodexCollaborationMode, type CopilotAgentMode, type PermissionMode } from '@hapi/protocol'
+import {
+    BUILD_COMMIT,
+    HUB_DOMAIN_EVENT,
+    TASK_GOAL_ELASTIC_MAX_RUNNING,
+    TASK_GOAL_MAX_RUNNING,
+    TaskSpawnConfigSchema,
+    type CodexCollaborationMode,
+    type CopilotAgentMode,
+    type PermissionMode
+} from '@hapi/protocol'
 import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
@@ -62,7 +75,7 @@ import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relay
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
 import { WeixinService } from './weixin/service'
-import { GoalLead, detectMachineGitRepo, readGoalWakeDebounceMs } from './sync/goalLead'
+import { GoalLead, computeGoalMaxRunningCards, detectMachineGitRepo, readGoalWakeDebounceMs } from './sync/goalLead'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
 import QRCode from 'qrcode'
@@ -154,6 +167,111 @@ export function logUnhandledRejection(reason: unknown): void {
     console.error('[hub] Unhandled promise rejection:', reason)
 }
 
+function wireQuotaHealthRouterSubscription(
+    router: HubEventRouter,
+    store: Store,
+    tracker: QuotaHealthTracker
+): void {
+    router.subscribe((domainEvent) => {
+        if (domainEvent.eventType !== HUB_DOMAIN_EVENT.TASK_BLOCKED) return
+        const payload = domainEvent.payloadJson as {
+            taskId?: unknown
+            quotaOrAuthUnavailable?: unknown
+            quotaOrAuthReason?: unknown
+            error?: unknown
+        } | null
+        if (!payload || payload.quotaOrAuthUnavailable !== true || typeof payload.taskId !== 'string') {
+            return
+        }
+        const task = store.tasks.getByNamespace(payload.taskId, domainEvent.namespace)
+        if (!task?.machineId) return
+        const parsedSpawn = TaskSpawnConfigSchema.safeParse(task.spawn)
+        if (!parsedSpawn.success) return
+        const reason = typeof payload.quotaOrAuthReason === 'string'
+            ? payload.quotaOrAuthReason
+            : typeof payload.error === 'string'
+                ? payload.error
+                : 'quota or auth unavailable'
+        tracker.markDegraded(task.machineId, parsedSpawn.data.flavor, { reason })
+    })
+}
+
+async function createHubTaskQueue(
+    store: Store,
+    dataDir: string,
+    syncEngine: SyncEngine,
+    getTaskOrchestrator: () => TaskOrchestrator | null,
+    quotaHealth: QuotaHealthTracker,
+    onTaskChanged: (task: StoredTask) => void
+): Promise<TaskQueueService> {
+    const initialSettings = await readSettings(getSettingsFile(dataDir))
+    const queue = new TaskQueueService({
+        store,
+        getMachinesByNamespace: (namespace) => syncEngine.getMachinesByNamespace(namespace),
+        getMachine: (machineId) => syncEngine.getMachine(machineId),
+        checkPathsExist: (machineId, paths) => syncEngine.checkPathsExist(machineId, paths),
+        launchTask: async (taskId, namespace, startOptions) => {
+            const orchestrator = getTaskOrchestrator()
+            if (!orchestrator) return { outcome: 'task-not-found' }
+            return await orchestrator.startTask(taskId, namespace, {
+                origin: startOptions?.origin,
+                prompt: startOptions?.prompt,
+                bypassQueue: true
+            })
+        },
+        onTaskChanged,
+        quotaHealth,
+        getConcurrencyConfig: () => resolveMachineConcurrencyConfig({ settings: initialSettings }),
+        stateFile: join(dataDir, 'task-queue.json')
+    })
+    await queue.start()
+    syncEngine.subscribe((event) => queue.handleSyncEvent(event))
+    return queue
+}
+
+function createHubBatchMerge(
+    store: Store,
+    review: TaskReviewService,
+    syncEngine: SyncEngine,
+    orchestrator: TaskOrchestrator,
+    onTaskChanged: (task: StoredTask) => void
+): BatchMergeService {
+    return new BatchMergeService({
+        store,
+        review,
+        isSessionActive: (sessionId) => syncEngine.getSession(sessionId)?.active === true,
+        sendMessage: async (sessionId, text, meta) => {
+            await syncEngine.sendMessage(sessionId, {
+                text,
+                sentFrom: 'automation',
+                automation: 'conflict',
+                ...(meta ? { automationMeta: meta } : {})
+            })
+        },
+        continueTask: (taskId, namespace, continueOptions) =>
+            orchestrator.continueTask(taskId, namespace, continueOptions),
+        onTaskChanged
+    })
+}
+
+function resolveElasticGoalMaxRunning(
+    taskQueue: TaskQueueService | null,
+    namespace: string,
+    cardBudget: number,
+    runningCards: number
+): number {
+    const capacity = taskQueue?.getCapacitySummary(namespace)
+    if (!capacity) return TASK_GOAL_MAX_RUNNING
+    return computeGoalMaxRunningCards({
+        totalOnlineCapacity: capacity.totalCapacity,
+        totalAvailableSlots: capacity.totalAvailableSlots,
+        goalRunningCards: runningCards,
+        cardBudget,
+        minRunning: TASK_GOAL_MAX_RUNNING,
+        maxRunning: TASK_GOAL_ELASTIC_MAX_RUNNING
+    })
+}
+
 export async function startHub(options: StartHubOptions = {}): Promise<HubInstance> {
     // Before the first line, so bug reports can carry the hub's own log.
     installConsoleCapture()
@@ -171,6 +289,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     let syncEngine: SyncEngine | null = null
     let taskOrchestrator: TaskOrchestrator | null = null
+    let taskQueue: TaskQueueService | null = null
+    let batchMerge: BatchMergeService | null = null
+    const quotaHealthTracker = new QuotaHealthTracker()
     let assistantService: AssistantService | null = null
     let taskReview: TaskReviewService | null = null
     let taskPrSync: TaskPrSync | null = null
@@ -305,6 +426,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         isTaskAutoReviewing: (taskId) => taskAutoReview?.isReviewing(taskId) === true,
         dryRunMode
     })
+    wireQuotaHealthRouterSubscription(hubEventRouter, store, quotaHealthTracker)
     syncEngine.subscribe((event) => hubEventRouter?.handleSyncEvent(event))
     // A goal's lead keeps its tools when its session is reopened.
     syncEngine.setGoalLeadPolicy(({ existingSessionId }) => {
@@ -418,9 +540,11 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             const goal = store.taskGoals.getByLeadTask(task.id)
             return goal ? store.taskGoals.leadMarker(goal.id) : null
         },
+        getTaskQueue: () => taskQueue,
         onTaskChanged: (task) => {
-            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+            sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true, (id) => taskQueue?.getQueueSummary(id) ?? null))
             hubEventRouter?.onTaskChanged(task)
+            taskQueue?.onTaskChanged(task)
             if (!dryRunMode) weixinService?.onTaskChanged(task)
         }
     })
@@ -495,11 +619,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         await taskOrchestrator?.retireSession(task)
     }
     const broadcastTaskChanged = (task: StoredTask): void => {
-        sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
+        sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true, (id) => taskQueue?.getQueueSummary(id) ?? null))
         hubEventRouter?.onTaskChanged(task)
         goalLead?.onTaskChanged(task)
+        taskQueue?.onTaskChanged(task)
         if (!dryRunMode) weixinService?.onTaskChanged(task)
     }
+    taskQueue = await createHubTaskQueue(store, config.dataDir, syncEngine, () => taskOrchestrator, quotaHealthTracker, broadcastTaskChanged)
     taskWorktreeReaper = new TaskWorktreeReaper({
         store,
         worktree: taskWorktree,
@@ -579,6 +705,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             }
             return await syncEngine.runBash(sessionId, commandOptions)
         },
+        isSessionActive: (sessionId) => syncEngine?.getSession(sessionId)?.active === true,
+        probeWorktree: (task) => taskWorktree
+            ? taskWorktree.probe(task, { keepUnmerged: true })
+            : Promise.resolve({ outcome: 'skipped', reason: 'unsupported-runner' }),
         readTokens: async () => {
             const settings = await readSettingsOrThrow(getSettingsFile(config.dataDir))
             return settings.gitHostTokens
@@ -589,6 +719,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 .catch((error) => console.warn('[skills] Auto-sync after PR merge failed:', error))
         }
     })
+
+    batchMerge = createHubBatchMerge(store, taskReview, syncEngine, orchestrator, broadcastTaskChanged)
 
     // dugong 2.0 B1 (owner namespace): claim PRs agents open themselves and
     // keep every open one current.
@@ -1146,6 +1278,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             if (!dryRunMode) weixinService?.onGoalChanged(goal)
         },
         publishTask: broadcastTaskChanged,
+        resolveMaxRunningCards: (namespace, goal, runningCards) =>
+            resolveElasticGoalMaxRunning(taskQueue, namespace, goal.cardBudget, runningCards),
+        isTaskQueued: (taskId) => taskQueue?.isQueued(taskId) === true,
         wakeDebounceMs: readGoalWakeDebounceMs()
     })
     if (!dryRunMode) goalLead.start()
@@ -1192,6 +1327,9 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     webServer = await startWebServer({
         getSyncEngine: () => syncEngine,
         getTaskOrchestrator: () => taskOrchestrator,
+        getTaskQueue: () => taskQueue,
+        getBatchMerge: () => batchMerge,
+        getQuotaHealth: () => quotaHealthTracker,
         getAssistantService: () => assistantService,
         getTaskReview: () => taskReview,
         getTaskWorktree: () => taskWorktree,
@@ -1350,6 +1488,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             taskWorktreeReaper?.stop()
             skillRepoService?.stop()
             taskPrSync?.stop()
+            taskQueue?.stop()
             taskOrchestrator?.stop()
             syncEngine?.stop()
             sseManager?.stop()

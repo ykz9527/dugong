@@ -9,8 +9,11 @@ import {
     type SpawnTaskSessionResult
 } from '../../sync/taskOrchestrator'
 import { TaskReviewService, type RunCommand } from '../../sync/taskReview'
+import { TaskQueueService } from '../../sync/taskQueue'
+import { QuotaHealthTracker } from '../../sync/quotaHealthTracker'
+import { BatchMergeService } from '../../sync/batchMerge'
 import { TaskWorktreeService } from '../../sync/taskWorktree'
-import { CREATABLE_AGENT_FLAVORS } from '@hapi/protocol'
+import { CREATABLE_AGENT_FLAVORS, type AuthUser, type Machine, type TaskPullRequest } from '@hapi/protocol'
 import type {
     RemoveWorktreeRequest,
     RemoveWorktreeResponse
@@ -1630,5 +1633,358 @@ describe('handoff one-click auto-close', () => {
         expect(convBody.autoArchived).toBe(false)
         expect(convBody.task.column).toBe('review')
         expect(convBody.task.archivedAt).toBeNull()
+    })
+})
+
+describe('queue pulse, dequeue, batch-merge, and worktree-commits routes', () => {
+    function buildScopedApp(options: {
+        namespace?: string
+        authUser?: AuthUser | null
+        taskQueue?: TaskQueueService | null
+        batchMerge?: BatchMergeService | null
+        quotaHealth?: QuotaHealthTracker | null
+        orchestratorOverride?: TaskOrchestrator | null
+        reviewOverride?: TaskReviewService | null
+        machines?: Machine[]
+    }): Hono<WebAppEnv> {
+        const instance = new Hono<WebAppEnv>()
+        const ns = options.namespace ?? 'default'
+        const machineList = options.machines ?? []
+        const engine = {
+            getMachine: (id: string) => machineList.find((m) => m.id === id),
+            getMachinesByNamespace: (targetNs: string) => machineList.filter((m) => m.namespace === targetNs),
+            getOnlineMachinesByNamespace: (targetNs: string) =>
+                machineList.filter((m) => m.namespace === targetNs && m.active),
+            checkPathsExist: async (_machineId: string, paths: string[]) =>
+                Object.fromEntries(paths.map((p) => [p, true])),
+            getSession: (id: string) =>
+                liveSessionIds.has(id) ? { id, namespace: ns, active: true } : undefined,
+            sendMessage: async (sessionId: string, body: { text: string }) => {
+                sentMessages.push({ sessionId, text: body.text })
+            }
+        } as unknown as SyncEngine
+
+        instance.use('*', async (c, next) => {
+            c.set('namespace', ns)
+            c.set('userId', 1)
+            if (options.authUser !== undefined) {
+                c.set('authUser', options.authUser)
+            }
+            await next()
+        })
+        instance.route('/api', createTasksRoutes({
+            store,
+            getSyncEngine: () => engine,
+            getTaskOrchestrator: () => options.orchestratorOverride ?? orchestrator,
+            getTaskQueue: () => options.taskQueue ?? null,
+            getBatchMerge: () => options.batchMerge ?? null,
+            getQuotaHealth: () => options.quotaHealth ?? null,
+            getTaskReview: () => options.reviewOverride ?? review,
+            getTaskWorktree: () => worktreeService
+        }))
+        return instance
+    }
+
+    function makeOnlineMachine(id: string, namespace = 'default'): Machine {
+        return {
+            id,
+            namespace,
+            seq: 1,
+            createdAt: 1,
+            updatedAt: 1,
+            active: true,
+            activeAt: 1,
+            metadata: { host: id, platform: 'linux', happyCliVersion: '1.0.0', displayName: `Node ${id}` },
+            metadataVersion: 1,
+            runnerState: { status: 'running' },
+            runnerStateVersion: 1,
+            health: null
+        }
+    }
+
+    it('queues overflow starts with 202, serves namespace/member-scoped GET /tasks/queue & /capacity, and supports POST /tasks/:id/dequeue', async () => {
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/alice'] })
+        const bob = store.workspaceUsers.create({ namespace: 'default', name: 'bob', paths: ['/workspace/bob'] })
+        const quotaHealth = new QuotaHealthTracker()
+        quotaHealth.markDegraded('m1', 'codex', { reason: 'quota exhausted' })
+
+        const machines = [makeOnlineMachine('m1', 'default'), makeOnlineMachine('m-other', 'tenant-b')]
+        let sessionSeq = 0
+        let queueRef: TaskQueueService | null = null
+        const queuedOrchestrator = new TaskOrchestrator({
+            store,
+            getSession: () => null,
+            spawnSession: async () => {
+                sessionSeq += 1
+                const sid = `q-sess-${sessionSeq}`
+                seedSession(sid)
+                return { type: 'success', sessionId: sid }
+            },
+            sendMessage: async () => {},
+            subscribe: () => () => {},
+            getTaskQueue: () => queueRef
+        })
+        const queue = new TaskQueueService({
+            store,
+            getMachinesByNamespace: (ns) => machines.filter((m) => m.namespace === ns),
+            getMachine: (id) => machines.find((m) => m.id === id),
+            launchTask: (taskId, ns, opts) => queuedOrchestrator.startTask(taskId, ns, { ...opts, bypassQueue: true }),
+            quotaHealth,
+            maxConcurrentPerMachine: 1
+        })
+        queueRef = queue
+
+        const adminApp = buildScopedApp({
+            taskQueue: queue,
+            quotaHealth,
+            orchestratorOverride: queuedOrchestrator,
+            machines
+        })
+        const aliceMemberApp = buildScopedApp({
+            taskQueue: queue,
+            quotaHealth,
+            orchestratorOverride: queuedOrchestrator,
+            machines,
+            authUser: {
+                id: 'auth-alice',
+                username: 'alice',
+                name: 'alice',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: alice.id,
+                mustChangePassword: false
+            }
+        })
+
+        // 1. First create+start occupies m1's single slot.
+        const firstRes = await adminApp.request('/api/tasks', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                prompt: 'First task',
+                workdir: '/workspace/alice/repo',
+                spawn: { flavor: 'claude' },
+                start: true
+            })
+        })
+        expect(firstRes.status).toBe(201)
+        const firstBody = await firstRes.json() as { start: { outcome: string } }
+        expect(firstBody.start.outcome).toBe('started')
+
+        // 2. Second create+start overflows into the FIFO queue cleanly (no error).
+        const secondRes = await adminApp.request('/api/tasks', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                prompt: 'Alice queued task',
+                workdir: '/workspace/alice/repo',
+                spawn: { flavor: 'claude' },
+                start: true
+            })
+        })
+        expect(secondRes.status).toBe(201)
+        const secondBody = await secondRes.json() as {
+            task: { id: string; column: string; queueSummary?: { position: number; reason: string } }
+            start: { outcome: string; position: number; reason: string }
+        }
+        expect(secondBody.start).toMatchObject({ outcome: 'queued', position: 1, reason: 'capacity_full' })
+        expect(secondBody.task.column).toBe('ready')
+        expect(secondBody.task.queueSummary).toMatchObject({ position: 1, reason: 'capacity_full' })
+
+        // 3. Bob's task started via POST /tasks/:id/start returns 202 queued.
+        const bobTask = makeTask({ title: 'Bob task', workdir: '/workspace/bob/repo', machineId: 'm1' })
+        const bobStart = await adminApp.request(`/api/tasks/${bobTask.id}/start`, { method: 'POST' })
+        expect(bobStart.status).toBe(202)
+        expect(await bobStart.json()).toMatchObject({
+            queued: true,
+            queue: { position: 2, reason: 'capacity_full' }
+        })
+
+        // 4. GET /tasks/queue & /tasks/capacity enforce namespace isolation and member scope.
+        const adminPulseRes = await adminApp.request('/api/tasks/queue')
+        expect(adminPulseRes.status).toBe(200)
+        const adminPulse = await adminPulseRes.json() as {
+            machines: Array<{ machineId: string; quotaDegradedFlavors: string[] }>
+            queued: Array<{ taskId: string }>
+            totalRunning: number
+            totalCapacity: number
+            totalQueued: number
+        }
+        expect(adminPulse.machines.map((m) => m.machineId)).toEqual(['m1'])
+        expect(adminPulse.machines[0].quotaDegradedFlavors).toEqual(['codex'])
+        expect(adminPulse.totalRunning).toBe(1)
+        expect(adminPulse.totalCapacity).toBe(1)
+        expect(adminPulse.totalQueued).toBe(2)
+
+        const aliceCapRes = await aliceMemberApp.request(`/api/tasks/capacity?workspaceUser=${bob.id}`)
+        expect(aliceCapRes.status).toBe(200)
+        const aliceCap = await aliceCapRes.json() as { queued: Array<{ taskId: string }>; totalQueued: number }
+        // Locked member sees ONLY her own queued task even if requesting Bob's workspaceUser query.
+        expect(aliceCap.totalQueued).toBe(1)
+        expect(aliceCap.queued.map((q) => q.taskId)).toEqual([secondBody.task.id])
+
+        // 5. Alice cannot dequeue Bob's task (403), can dequeue her own (200 -> backlog).
+        const forbiddenDequeue = await aliceMemberApp.request(`/api/tasks/${bobTask.id}/dequeue`, { method: 'POST' })
+        expect(forbiddenDequeue.status).toBe(403)
+
+        const okDequeue = await aliceMemberApp.request(`/api/tasks/${secondBody.task.id}/dequeue`, { method: 'POST' })
+        expect(okDequeue.status).toBe(200)
+        const dequeuedBody = await okDequeue.json() as { task: { column: string }; dequeued: boolean }
+        expect(dequeuedBody.dequeued).toBe(true)
+        expect(dequeuedBody.task.column).toBe('backlog')
+
+        // Dequeuing a non-queued task returns 409.
+        const secondDequeue = await aliceMemberApp.request(`/api/tasks/${secondBody.task.id}/dequeue`, { method: 'POST' })
+        expect(secondDequeue.status).toBe(409)
+        queue.stop()
+    })
+
+    it('enforces owner-only, workspace whitelist, and Zod validation on POST /tasks/batch-merge', async () => {
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/alice'] })
+        const bob = store.workspaceUsers.create({ namespace: 'default', name: 'bob', paths: ['/workspace/bob'] })
+        const aliceTask = makeTask({ workdir: '/workspace/alice/repo', column: 'review' })
+        const bobTask = makeTask({ workdir: '/workspace/bob/repo', column: 'review' })
+        const pullA: TaskPullRequest = {
+            url: 'https://github.com/acme/widget/pull/101',
+            number: 101,
+            state: 'open',
+            title: 'Alice PR',
+            headBranch: 'dugong-alice',
+            baseBranch: 'main',
+            isDraft: false,
+            mergeable: true,
+            checks: 'passing',
+            mergeState: 'clean',
+            headSha: 'aaaaaaa11111',
+            checkedAt: Date.now()
+        }
+        store.tasks.setPullRequest(aliceTask.id, 'default', pullA)
+        store.tasks.setPullRequest(bobTask.id, 'default', { ...pullA, number: 102, url: 'https://github.com/acme/widget/pull/102' })
+
+        const batchService = new BatchMergeService({
+            store,
+            review: {
+                refreshPullRequest: async (id) => ({ outcome: 'ok', value: store.tasks.get(id)!.pullRequest as TaskPullRequest }),
+                mergePullRequest: async (id) => {
+                    const pr = store.tasks.get(id)!.pullRequest as TaskPullRequest
+                    return { outcome: 'ok', value: { ...pr, state: 'merged', mergeCommitSha: 'e'.repeat(40) } }
+                }
+            },
+            isSessionActive: () => false,
+            sendMessage: async () => {},
+            continueTask: async () => ({ outcome: 'unavailable', message: 'offline' }),
+            sameRepoRefreshDelayMs: 0
+        })
+
+        // Non-owner namespace rejected with 403 git_host_owner_only.
+        const foreignApp = buildScopedApp({ namespace: 'tenant-x', batchMerge: batchService })
+        const foreignRes = await foreignApp.request('/api/tasks/batch-merge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskIds: [aliceTask.id] })
+        })
+        expect(foreignRes.status).toBe(403)
+        expect(await foreignRes.json()).toMatchObject({ code: 'git_host_owner_only' })
+
+        // Member attempting to include Bob's task is rejected with 403.
+        const aliceMemberApp = buildScopedApp({
+            batchMerge: batchService,
+            authUser: {
+                id: 'auth-alice',
+                username: 'alice',
+                name: 'alice',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: alice.id,
+                mustChangePassword: false
+            }
+        })
+        const crossUserRes = await aliceMemberApp.request('/api/tasks/batch-merge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskIds: [aliceTask.id, bobTask.id] })
+        })
+        expect(crossUserRes.status).toBe(403)
+
+        // Invalid empty payload returns 400.
+        const badBody = await aliceMemberApp.request('/api/tasks/batch-merge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskIds: [] })
+        })
+        expect(badBody.status).toBe(400)
+
+        // Alice merging her own allowed task succeeds.
+        const okRes = await aliceMemberApp.request('/api/tasks/batch-merge', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ taskIds: [aliceTask.id], method: 'squash' })
+        })
+        expect(okRes.status).toBe(200)
+        expect(await okRes.json()).toEqual({
+            results: [{ taskId: aliceTask.id, prNumber: 101, status: 'merged', message: 'PR #101 merged' }],
+            summary: { total: 1, merged: 1, conflictRequeued: 0, skipped: 0, failed: 0 }
+        })
+        expect(bob.id).toBeTruthy()
+    })
+
+    it('serves GET /tasks/:id/worktree-commits with namespace and workspace directory isolation', async () => {
+        const alice = store.workspaceUsers.create({ namespace: 'default', name: 'alice', paths: ['/workspace/alice'] })
+        const task = makeTask({
+            workdir: '/workspace/alice/repo',
+            isolation: 'worktree',
+            baseRef: 'main'
+        })
+        store.tasks.startRun({
+            taskId: task.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: 'sess-1',
+            branch: 'dugong-feat',
+            worktreePath: '/workspace/alice/repo-worktrees/feat'
+        })
+        liveSessionIds.add('sess-1')
+        commandImpl = async (_sid, opts) => {
+            if (opts.command.includes('status --porcelain')) {
+                return { success: true, stdout: '', exitCode: 0 }
+            }
+            if (opts.command.includes('rev-list --count')) {
+                return { success: true, stdout: '4\n', exitCode: 0 }
+            }
+            return { success: false, exitCode: 1 }
+        }
+
+        const okRes = await app.request(`/api/tasks/${task.id}/worktree-commits`)
+        expect(okRes.status).toBe(200)
+        expect(await okRes.json()).toEqual({
+            hasCommitsAhead: true,
+            aheadCount: 4,
+            branch: 'dugong-feat',
+            baseRef: 'main',
+            dirty: false
+        })
+
+        // Cross-namespace returns 404.
+        const foreignApp = buildScopedApp({ namespace: 'tenant-x' })
+        expect((await foreignApp.request(`/api/tasks/${task.id}/worktree-commits`)).status).toBe(404)
+
+        // Member outside Alice's directory returns 403.
+        const bob = store.workspaceUsers.create({ namespace: 'default', name: 'bob', paths: ['/workspace/bob'] })
+        const bobMemberApp = buildScopedApp({
+            authUser: {
+                id: 'auth-bob',
+                username: 'bob',
+                name: 'bob',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: bob.id,
+                mustChangePassword: false
+            }
+        })
+        expect((await bobMemberApp.request(`/api/tasks/${task.id}/worktree-commits`)).status).toBe(403)
+        expect(alice.id).toBeTruthy()
     })
 })
