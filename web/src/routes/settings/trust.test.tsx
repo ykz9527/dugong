@@ -155,13 +155,12 @@ describe('SettingsTrustPage', () => {
         getTrustSummary.mockResolvedValue(makeSummary())
     })
 
-    it('blocks non-pilot users without calling the trust endpoint', () => {
+    it('loads trust metrics for regular workspace users regardless of legacy pilot flag', async () => {
         mockState.activeUser = REGULAR_USER
         renderPage(<SettingsTrustPage />)
 
-        expect(screen.getByText('Pilot only')).toBeInTheDocument()
-        expect(screen.getByText('Switch to a pilot workspace user to view trust metrics.')).toBeInTheDocument()
-        expect(getTrustSummary).not.toHaveBeenCalled()
+        expect(await screen.findByTestId('trust-kpi-grid')).toBeInTheDocument()
+        expect(getTrustSummary).toHaveBeenCalledWith('u-regular', '30d')
     })
 
     it('renders KPIs, breakdown, and repo rows for pilot users and switches time windows', async () => {

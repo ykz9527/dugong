@@ -179,7 +179,6 @@ export function UsersSettingsSection() {
     const [formUsername, setFormUsername] = useState('')
     const [formName, setFormName] = useState('')
     const [formRole, setFormRole] = useState<AuthUserRole>('member')
-    const [formPilot, setFormPilot] = useState(false)
     const [formPaths, setFormPaths] = useState<string[]>([])
     const [formPasswordMode, setFormPasswordMode] = useState<'link' | 'password'>('link')
     const [formPassword, setFormPassword] = useState('')
@@ -210,7 +209,6 @@ export function UsersSettingsSection() {
             username: formUsername.trim(),
             name: formName.trim(),
             role: formRole,
-            pilot: formPilot,
             paths: formPaths,
             mustChangePassword: formPasswordMode === 'password' ? formMustChange : false,
             ...(formPasswordMode === 'password' ? { password: formPassword } : {})
@@ -278,7 +276,6 @@ export function UsersSettingsSection() {
         setFormUsername('')
         setFormName('')
         setFormRole('member')
-        setFormPilot(false)
         setFormPaths([])
         setFormPasswordMode('link')
         setFormPassword('')
@@ -292,7 +289,6 @@ export function UsersSettingsSection() {
         setFormUsername(user.username)
         setFormName(user.name)
         setFormRole(user.role)
-        setFormPilot(user.pilot)
         setFormPaths(user.paths)
         setFormError(null)
         setEditorMode('edit')
@@ -394,11 +390,6 @@ export function UsersSettingsSection() {
                                         <span className="rounded-full border border-[var(--app-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-fg)]">
                                             {user.role === 'admin' ? t('settings.users.role.admin') : t('settings.users.role.member')}
                                         </span>
-                                        {user.pilot ? (
-                                            <span className="rounded-full border border-[var(--app-border)] px-2 py-0.5 text-[11px] font-semibold text-[var(--app-hint)]">
-                                                {t('settings.users.pilotBadge')}
-                                            </span>
-                                        ) : null}
                                         {!user.activated ? (
                                             <span className="text-[12px] font-semibold text-[var(--app-hint)]">
                                                 {t('settings.users.status.unactivated')}
@@ -516,7 +507,6 @@ export function UsersSettingsSection() {
                                         username: formUsername.trim(),
                                         name: formName.trim(),
                                         role: formRole,
-                                        pilot: formPilot,
                                         paths: formPaths
                                     }
                                 })
@@ -562,14 +552,6 @@ export function UsersSettingsSection() {
                                 ))}
                             </div>
                         </div>
-
-                        <label className="flex cursor-pointer items-center justify-between gap-4 border-y border-[var(--app-border)] py-3">
-                            <span>
-                                <span className="block text-[15px] text-[var(--app-fg)]">{t('settings.users.pilotLabel')}</span>
-                                <span className="block text-[13px] text-[var(--app-hint)]">{t('settings.users.pilotHint')}</span>
-                            </span>
-                            <SwitchControl label={t('settings.users.pilotLabel')} checked={formPilot} onChange={setFormPilot} />
-                        </label>
 
                         {editorMode === 'create' ? (
                             <div className="space-y-3">

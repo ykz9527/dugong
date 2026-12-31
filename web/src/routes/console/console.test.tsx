@@ -519,7 +519,7 @@ describe('console workspace', () => {
         expect(await screen.findByRole('button', { name: 'Automation' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /Dispatch/ })).toHaveAttribute('aria-current', 'page')
         const reportsTab = await screen.findByRole('button', { name: /Reports & Deploys/ })
-        expect(within(reportsTab).getByTestId('console-reports-tab-badge')).toHaveTextContent('2')
+        expect(await within(reportsTab).findByTestId('console-reports-tab-badge')).toHaveTextContent('2')
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
         expect(screen.getByRole('button', { name: /System/ })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Feature map' })).toBeNull()
@@ -539,7 +539,7 @@ describe('console workspace', () => {
         expect(navigate).toHaveBeenCalledWith({ to: '/settings' })
     })
 
-    it('hides Automation for non-pilot and Reports for non-admin users', async () => {
+    it('shows Automation for regular members while keeping Reports and Usage admin-only and Triggers owner-only', async () => {
         setActiveWorkspaceUserId('u-pilot')
         locationState.pathname = '/console/machines'
         renderWithProviders(<ConsoleLayout />, {
@@ -548,12 +548,16 @@ describe('console workspace', () => {
         })
 
         await waitFor(() => {
-            expect(screen.queryByRole('button', { name: 'Automation' })).toBeNull()
+            expect(screen.getByRole('button', { name: 'Automation' })).toBeInTheDocument()
             expect(screen.queryByRole('button', { name: /Reports/ })).toBeNull()
         })
         expect(screen.getByRole('button', { name: 'Skills & Lessons' })).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Model quotas' })).toBeNull()
         expect(screen.queryByRole('button', { name: 'Feedback & updates' })).toBeNull()
+
+        // Non-owner namespace navigates Automation straight to Gardener (Triggers stays owner-only)
+        fireEvent.click(screen.getByRole('button', { name: 'Automation' }))
+        expect(navigate).toHaveBeenCalledWith({ to: '/console/gardener' })
     })
 
     it('renders low-disk alert, waiting queue, quick merge, and project panorama in ConsoleDispatchPage', async () => {

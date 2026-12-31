@@ -11,11 +11,11 @@ const ReadTaskMemoryRequestSchema = AssistantToolMemoryRefSchema.extend({
 })
 
 /**
- * Read-only memory lookup for pilot task sessions (`POST /cli/tasks/memories/read`).
+ * Read-only memory lookup for task sessions (`POST /cli/tasks/memories/read`).
  *
  * Scoped strictly by `sessionId -> task`: the agent can only read `repo` and
- * `task` memories belonging to its own pilot task, never personal `user`
- * memories, never other repositories, and never writes or deletes.
+ * `task` memories belonging to its own task, never personal `user` memories,
+ * never other repositories, and never writes or deletes.
  */
 export function createCliTaskMemoryRoutes(options: {
     store: Store
@@ -37,7 +37,7 @@ export function createCliTaskMemoryRoutes(options: {
             return c.json({ error: 'This session is not attached to a task' }, 404)
         }
         if (!options.pilot.includesTask(task)) {
-            return c.json({ error: 'Task memory lookup is only enabled for pilot tasks' }, 403)
+            return c.json({ error: 'Task memory lookup is disabled for this account' }, 403)
         }
 
         const delivered = listTaskDeliveredMemories(options.store, options.pilot, task)

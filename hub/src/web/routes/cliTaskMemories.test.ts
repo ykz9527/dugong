@@ -24,27 +24,27 @@ function makeApp(store: Store, pilotUsers: string[]) {
 }
 
 describe('CLI task memory read route', () => {
-    it('reads only repo and task memories for the session\'s own pilot task', async () => {
+    it('reads only repo and task memories for the session\'s own task and isolates other users\' memories', async () => {
         const store = new Store(':memory:')
-        const pilotUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/home/kzz'] })
-        store.workspaceUsers.create({ namespace: 'default', name: 'other', paths: ['/home/other'] })
+        const pilotUser = store.workspaceUsers.create({ namespace: 'default', name: 'kzz', paths: ['/workspace/kzz'] })
+        const otherUser = store.workspaceUsers.create({ namespace: 'default', name: 'other', paths: ['/workspace/other'] })
 
-        const pilotSession = store.sessions.getOrCreateSession('s-pilot', { path: '/home/kzz/dugong' }, {}, 'default')
+        const pilotSession = store.sessions.getOrCreateSession('s-pilot', { path: '/workspace/kzz/dugong' }, {}, 'default')
         const pilotTask = store.tasks.create({
             namespace: 'default',
-            title: 'Pilot card',
+            title: 'First card',
             prompt: 'Do work',
-            workdir: '/home/kzz/dugong',
+            workdir: '/workspace/kzz/dugong',
             spawn: { flavor: 'claude' }
         })
         store.tasks.startRun({ taskId: pilotTask.id, namespace: 'default', origin: 'user', sessionId: pilotSession.id, column: 'running' })
 
-        const otherSession = store.sessions.getOrCreateSession('s-other', { path: '/home/other/app' }, {}, 'default')
+        const otherSession = store.sessions.getOrCreateSession('s-other', { path: '/workspace/other/demo-app' }, {}, 'default')
         const otherTask = store.tasks.create({
             namespace: 'default',
             title: 'Other card',
             prompt: 'Do work',
-            workdir: '/home/other/app',
+            workdir: '/workspace/other/demo-app',
             spawn: { flavor: 'claude' }
         })
         store.tasks.startRun({ taskId: otherTask.id, namespace: 'default', origin: 'user', sessionId: otherSession.id, column: 'running' })
@@ -53,7 +53,7 @@ describe('CLI task memory read route', () => {
             namespace: 'default',
             workspaceUserId: pilotUser.id,
             scope: 'repo',
-            scopeRef: assistantRepoKey('/home/kzz/dugong'),
+            scopeRef: assistantRepoKey('/workspace/kzz/dugong'),
             name: 'no-rgba',
             description: 'Use tokens',
             type: 'feedback',
@@ -71,14 +71,25 @@ describe('CLI task memory read route', () => {
             body: 'Should never leak',
             author: 'human'
         })
+        store.assistant.createMemory({
+            namespace: 'default',
+            workspaceUserId: otherUser.id,
+            scope: 'repo',
+            scopeRef: assistantRepoKey('/workspace/other/demo-app'),
+            name: 'other-rule',
+            description: 'Other repo note',
+            type: 'feedback',
+            body: 'Use placeholder paths.',
+            author: 'human'
+        })
 
-        const app = makeApp(store, ['kzz'])
+        const app = makeApp(store, [])
         const headers = {
             Authorization: `Bearer ${getConfiguration().cliApiToken}`,
             'Content-Type': 'application/json'
         }
 
-        // Valid pilot lookup returns full body
+        // Valid lookup returns full body
         const okRes = await app.request('/cli/tasks/memories/read', {
             method: 'POST',
             headers,
@@ -99,12 +110,21 @@ describe('CLI task memory read route', () => {
         const userScopeBody = await userScopeRes.json() as { memories: unknown[] }
         expect(userScopeBody.memories).toEqual([])
 
-        // Non-pilot task gets 403
-        const nonPilotRes = await app.request('/cli/tasks/memories/read', {
+        // Other member's task can read its own repo memory, never another user's repo memory
+        const otherOwnRes = await app.request('/cli/tasks/memories/read', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ sessionId: otherSession.id, name: 'other-rule' })
+        })
+        expect(otherOwnRes.status).toBe(200)
+        expect(((await otherOwnRes.json()) as { memories: Array<{ name: string }> }).memories.map((m) => m.name)).toEqual(['other-rule'])
+
+        const crossRepoRes = await app.request('/cli/tasks/memories/read', {
             method: 'POST',
             headers,
             body: JSON.stringify({ sessionId: otherSession.id, name: 'no-rgba' })
         })
-        expect(nonPilotRes.status).toBe(403)
+        expect(crossRepoRes.status).toBe(200)
+        expect(((await crossRepoRes.json()) as { memories: unknown[] }).memories).toEqual([])
     })
 })

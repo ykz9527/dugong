@@ -49,14 +49,37 @@ describe('trust routes', () => {
         expect(badWindow.status).toBe(400)
     })
 
-    it('returns 404 for unknown workspace user and 403 for non-pilot user', async () => {
-        const { app, regularUser } = buildHarness()
+    it('returns 404 for unknown workspace user and serves trust summary to any active workspace user while enforcing member isolation', async () => {
+        const { app, store, pilotUser, regularUser } = buildHarness()
 
         const unknown = await app.request('/api/trust/summary?workspaceUser=no-such-user')
         expect(unknown.status).toBe(404)
 
-        const nonPilot = await app.request(`/api/trust/summary?workspaceUser=${regularUser.id}`)
-        expect(nonPilot.status).toBe(403)
+        const regularRes = await app.request(`/api/trust/summary?workspaceUser=${regularUser.id}`)
+        expect(regularRes.status).toBe(200)
+        const regularParsed = TrustSummaryResponseSchema.parse(await regularRes.json())
+        expect(regularParsed.overview.tasksTotal).toBe(0)
+
+        // Locked member can read own summary but is denied (403) when targeting another user
+        const memberApp = new Hono<WebAppEnv>()
+        memberApp.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            c.set('authUser', {
+                id: regularUser.id,
+                username: 'other',
+                name: 'other',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: regularUser.id,
+                mustChangePassword: false
+            })
+            await next()
+        })
+        memberApp.route('/api', createTrustRoutes({ store, pilot: createPilot(store.workspaceUsers, []) }))
+
+        expect((await memberApp.request(`/api/trust/summary?workspaceUser=${regularUser.id}`)).status).toBe(200)
+        expect((await memberApp.request(`/api/trust/summary?workspaceUser=${pilotUser.id}`)).status).toBe(403)
     })
 
     it('returns validated trust summary for pilot users across windows', async () => {

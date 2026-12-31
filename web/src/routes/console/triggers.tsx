@@ -86,9 +86,8 @@ export default function ConsoleTriggersPage() {
     const { tasks } = useTasks(api, { includeArchived: true })
 
     const isOwner = namespace === 'default'
-    const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
-    const canUseTriggers = isOwner && isPilot && Boolean(workspaceUserId)
+    const canUseTriggers = isOwner && Boolean(workspaceUserId)
 
     const query = useQuery({
         queryKey: queryKeys.taskTriggers(workspaceUserId ?? ''),
@@ -323,13 +322,13 @@ export default function ConsoleTriggersPage() {
         }
     }
 
-    if (!usersLoading && !canUseTriggers) {
+    if (!usersLoading && !isOwner) {
         return (
             <SettingsPageContent>
                 <SettingsSection>
                     <SettingsRow
-                        label={t('settings.trust.pilotOnly')}
-                        description={t('console.triggers.pilotOnlyHint')}
+                        label={t('console.triggers.ownerOnly')}
+                        description={t('console.triggers.ownerOnlyHint')}
                     />
                 </SettingsSection>
             </SettingsPageContent>

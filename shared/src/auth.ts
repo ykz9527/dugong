@@ -112,7 +112,7 @@ export const AdminCreateUserRequestSchema = z.object({
     name: z.string().trim().min(1).max(WORKSPACE_USER_NAME_MAX_LENGTH),
     password: AuthPasswordSchema.optional(),
     role: AuthUserRoleSchema.default('member'),
-    pilot: z.boolean().default(false),
+    pilot: z.boolean().optional(),
     paths: z.array(z.string()).max(WORKSPACE_USER_MAX_PATHS).default([]),
     mustChangePassword: z.boolean().default(true)
 })

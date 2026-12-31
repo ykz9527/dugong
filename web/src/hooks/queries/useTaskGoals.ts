@@ -4,10 +4,10 @@ import type { ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useActiveWorkspaceUser } from './useWorkspaceUsers'
 
-/** The active person's goals; empty (and no request) unless they are a pilot user. */
+/** The active person's goals; empty (and no request) until an active workspace user is selected. */
 export function useTaskGoals(api: ApiClient | null): { goals: TaskGoal[]; enabled: boolean; isLoading: boolean } {
     const { activeUser } = useActiveWorkspaceUser(api)
-    const workspaceUserId = activeUser?.pilot === true ? activeUser.id : null
+    const workspaceUserId = activeUser?.id ?? null
     const query = useQuery({
         queryKey: queryKeys.taskGoals(workspaceUserId ?? 'none'),
         queryFn: async () => {

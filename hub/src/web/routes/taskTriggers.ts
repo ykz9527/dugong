@@ -25,9 +25,9 @@ import { getAuthUser, resolveCallerWorkspaceUserId } from '../middleware/authz'
 /**
  * dugong 2.0 F10 external event trigger routes.
  *
- * Strictly scoped to the git-host owner namespace (`default`) and pilot
- * workspace users (`DUGONG_PILOT_USERS`). Every `workdir` is validated against
- * the user's configured workspace paths (`isOwnedByWorkspaceUser`).
+ * Scoped to the git-host owner namespace (`default`) so non-owner namespaces
+ * cannot borrow the hub owner's Git Host tokens. Every `workdir` is validated
+ * against the user's configured workspace paths (`isOwnedByWorkspaceUser`).
  */
 
 function sanitizeSpawn(spawn: TaskSpawnConfig | undefined): TaskSpawnConfig {
@@ -49,7 +49,7 @@ export function createTaskTriggerRoutes(options: {
     const { store, pilot, readTokens, getService, getSyncEngine } = options
     const app = new Hono<WebAppEnv>()
 
-    const requirePilotUser = (
+    const requireWorkspaceUser = (
         c: Context<WebAppEnv>,
         workspaceUserId: string | undefined
     ): { namespace: string; user: StoredWorkspaceUser } | Response => {
@@ -65,7 +65,7 @@ export function createTaskTriggerRoutes(options: {
         const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
         if (!pilot.includesUser(user)) {
-            return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         return { namespace, user }
     }
@@ -79,7 +79,7 @@ export function createTaskTriggerRoutes(options: {
     }
 
     app.get('/triggers', async (c) => {
-        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        const ctx = requireWorkspaceUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const triggers = store.taskTriggers.listForUser(ctx.namespace, ctx.user.id)
@@ -98,7 +98,7 @@ export function createTaskTriggerRoutes(options: {
     })
 
     const handleDiscoverRepos = async (c: Context<WebAppEnv>) => {
-        const ctx = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        const ctx = requireWorkspaceUser(c, c.req.query('workspaceUser')?.trim())
         if (ctx instanceof Response) return ctx
 
         const tasks = store.tasks.list(ctx.namespace, { includeArchived: true })
@@ -123,7 +123,7 @@ export function createTaskTriggerRoutes(options: {
             return c.json({ error: parsed.error.issues[0]?.message ?? 'Invalid trigger payload' }, 400)
         }
         const input = parsed.data
-        const ctx = requirePilotUser(c, input.workspaceUserId)
+        const ctx = requireWorkspaceUser(c, input.workspaceUserId)
         if (ctx instanceof Response) return ctx
 
         if (!isOwnedByWorkspaceUser([input.workdir], ctx.user.paths)) {
@@ -200,7 +200,7 @@ export function createTaskTriggerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
 
         const body = await c.req.json().catch(() => null)
@@ -253,7 +253,7 @@ export function createTaskTriggerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         store.taskTriggers.delete(trigger.id, namespace)
         return c.json({ ok: true })
@@ -270,7 +270,7 @@ export function createTaskTriggerRoutes(options: {
         if (ownerDenied) return ownerDenied
         const user = store.workspaceUsers.get(trigger.workspaceUserId, namespace)
         if (!user || !pilot.includesUser(user)) {
-            return c.json({ error: 'Triggers are only enabled for pilot users' }, 403)
+            return c.json({ error: 'Workspace user is disabled' }, 403)
         }
         const service = getService()
         if (!service) {

@@ -9,14 +9,13 @@ import {
     type TaskGoalListResponse
 } from '@hapi/protocol'
 import { Hono, type Context } from 'hono'
-import { isGitHostOwner } from '../../gitHost'
 import type { Pilot } from '../../pilot'
 import type { Store, StoredTaskGoal, StoredWorkspaceUser } from '../../store'
 import type { GoalLead, GoalResult } from '../../sync/goalLead'
 import { selectMachineForHub } from '../../sync/machineSelection'
 import type { SyncEngine } from '../../sync/syncEngine'
 import type { WebAppEnv } from '../middleware/auth'
-import { resolveCallerWorkspaceUserId } from '../middleware/authz'
+import { assertWorkdirAccess, resolveCallerWorkspaceUserId } from '../middleware/authz'
 import { requireMachine, requireSyncEngine } from './guards'
 
 export function toPublicGoal(goal: StoredTaskGoal): TaskGoal {
@@ -25,10 +24,10 @@ export function toPublicGoal(goal: StoredTaskGoal): TaskGoal {
 }
 
 /**
- * Goals (`docs/dugong-2.0/goals-design.md`): pilot users in the owner
- * namespace only. Everything here is the owner's: confirming the brief,
- * the grant, answering asks, finishing. The lead's own tools live under
- * `/cli/goal-lead`.
+ * Goals (`docs/dugong-2.0/goals-design.md`): available to all authenticated
+ * workspace users within their own workspace paths. Everything here is the
+ * owner's: confirming the brief, the grant, answering asks, finishing. The
+ * lead's own tools live under `/cli/goal-lead`.
  */
 export function createTaskGoalRoutes(options: {
     store: Store
@@ -39,15 +38,14 @@ export function createTaskGoalRoutes(options: {
     const { store, pilot, getSyncEngine, getGoalLead } = options
     const app = new Hono<WebAppEnv>()
 
-    const requirePilotUser = (c: Context<WebAppEnv>, workspaceUserId: string | undefined): StoredWorkspaceUser | Response => {
+    const requireWorkspaceUser = (c: Context<WebAppEnv>, workspaceUserId: string | undefined): StoredWorkspaceUser | Response => {
         const namespace = c.get('namespace')
-        if (!isGitHostOwner(namespace)) return c.json({ error: 'Goals are only available in the default namespace' }, 403)
         const resolvedId = resolveCallerWorkspaceUserId(c, workspaceUserId, { strict: true })
         if (resolvedId instanceof Response) return resolvedId
         if (!resolvedId) return c.json({ error: 'workspaceUser is required' }, 400)
         const user = store.workspaceUsers.get(resolvedId, namespace)
         if (!user) return c.json({ error: 'Workspace user not found' }, 404)
-        if (!pilot.includesUser(user)) return c.json({ error: 'Goals are only enabled for pilot users' }, 403)
+        if (!pilot.includesUser(user)) return c.json({ error: 'Workspace user is disabled' }, 403)
         return user
     }
 
@@ -56,7 +54,7 @@ export function createTaskGoalRoutes(options: {
         if (!lead) return c.json({ error: 'Not ready' }, 503)
         const goal = store.taskGoals.getByNamespace(c.req.param('id') ?? '', c.get('namespace'))
         if (!goal) return c.json({ error: 'Goal not found' }, 404)
-        const user = requirePilotUser(c, goal.workspaceUserId)
+        const user = requireWorkspaceUser(c, goal.workspaceUserId)
         if (user instanceof Response) return user
         return { goal, lead }
     }
@@ -71,7 +69,7 @@ export function createTaskGoalRoutes(options: {
     }
 
     app.get('/goals', (c) => {
-        const user = requirePilotUser(c, c.req.query('workspaceUser')?.trim())
+        const user = requireWorkspaceUser(c, c.req.query('workspaceUser')?.trim())
         if (user instanceof Response) return user
         const response: TaskGoalListResponse = {
             goals: store.taskGoals.list(c.get('namespace'), user.id).map(toPublicGoal)
@@ -88,8 +86,10 @@ export function createTaskGoalRoutes(options: {
     app.post('/goals', async (c) => {
         const parsed = CreateTaskGoalRequestSchema.safeParse(await c.req.json().catch(() => null))
         if (!parsed.success) return c.json({ error: 'Invalid body', issues: parsed.error.flatten() }, 400)
-        const user = requirePilotUser(c, parsed.data.workspaceUserId)
+        const user = requireWorkspaceUser(c, parsed.data.workspaceUserId)
         if (user instanceof Response) return user
+        const workdirDenied = assertWorkdirAccess(c, store, parsed.data.workdir)
+        if (workdirDenied) return workdirDenied
         const engine = requireSyncEngine(c, getSyncEngine)
         if (engine instanceof Response) return engine
         const lead = getGoalLead()

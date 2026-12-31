@@ -116,7 +116,7 @@ export function useNewTaskDialog(
         }
     }
 
-    // Goals (pilot): the lead conversation starts right away; the goal page is where it is talked to.
+    // Goals: the lead conversation starts right away; the goal page is where it is talked to.
     const handleCreateGoal = async (input: NewGoalInput, meta: NewTaskSubmitMeta) => {
         if (!api || !activeUser) return
         setGoalPending(true)
@@ -195,7 +195,7 @@ export function useNewTaskDialog(
                 startFailure={startFailure}
                 onSubmit={(input, meta) => void handleCreate(input, meta)}
                 onAdopt={(input, workdir, meta) => void handleAdopt(input, workdir, meta)}
-                onCreateGoal={activeUser?.pilot === true ? (input, meta) => void handleCreateGoal(input, meta) : undefined}
+                onCreateGoal={activeUser?.id ? (input, meta) => void handleCreateGoal(input, meta) : undefined}
                 onClose={() => {
                     setIsOpen(false)
                     if (startFailure !== null) options?.onCreated?.()

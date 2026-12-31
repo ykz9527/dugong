@@ -171,6 +171,7 @@ export class TaskAutoReviewService {
 
         const diff = await this.deps.readDiff(pull)
         if (diff.outcome !== 'ok') {
+            if (diff.outcome === 'no-token' || diff.outcome === 'owner-only') return null
             const reason = `diff of ${pull.url}: ${'message' in diff ? diff.message : diff.outcome}`
             this.log(reason)
             // A network blip or the rate limit passes; a diff GitHub will not

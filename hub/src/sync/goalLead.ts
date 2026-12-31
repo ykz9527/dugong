@@ -23,6 +23,7 @@ import {
 } from '@hapi/protocol'
 import { z } from 'zod'
 import type { CreateTaskGoalRequestSchema } from '@hapi/protocol'
+import { isGitHostOwner } from '../gitHost'
 import type { Store, StoredTask, StoredTaskGoal, StoredWorkspaceUser } from '../store'
 import { computeAutoReviewSummary } from '../handoff/taskSummaries'
 import { RpcTargetMissingError } from './rpcGateway'
@@ -460,6 +461,10 @@ export class GoalLead {
         this.schedule(goalId)
     }
 
+    private deployerFor(namespace: string): GoalDeployer | null {
+        return isGitHostOwner(namespace) ? this.deps.getDeployer() : null
+    }
+
     /** Close open deploy asks whose deploy runs are no longer `ready` (e.g. deploying/watching/terminal) or no longer exist. */
     private reconcileDeployAsks(): void {
         const { store } = this.deps
@@ -467,6 +472,7 @@ export class GoalLead {
         if (!deployer) return
         const runsById = new Map(deployer.listRuns().map((run) => [run.id, run]))
         for (const goal of store.taskGoals.listByStatus(['active', 'review', 'paused'])) {
+            if (!isGitHostOwner(goal.namespace)) continue
             const staleRunIds: string[] = []
             let resolvedOrphaned = false
             for (const ask of goal.asks) {
@@ -499,6 +505,7 @@ export class GoalLead {
         const { store } = this.deps
         this.reconcileDeployAsks()
         for (const goal of store.taskGoals.listByStatus(['active', 'review', 'paused'])) {
+            if (!isGitHostOwner(goal.namespace)) continue
             for (const taskId of goal.taskIds) {
                 const task = store.tasks.get(taskId)
                 if (task && pullFacts(task)?.state === 'merged') this.onTaskChanged(task)
@@ -506,15 +513,15 @@ export class GoalLead {
         }
     }
 
-    private deployRunFor(pull: TaskPullRequest | null): DeployRun | null {
+    private deployRunFor(namespace: string, pull: TaskPullRequest | null): DeployRun | null {
         if (!pull || pull.state !== 'merged') return null
-        const runs = this.deps.getDeployer()?.listRuns() ?? []
+        const runs = this.deployerFor(namespace)?.listRuns() ?? []
         return runs.find((run) => run.pulls.some((entry) => entry.url === pull.url)) ?? null
     }
 
     private cardFacts(task: StoredTask) {
         const pull = pullFacts(task)
-        const run = this.deployRunFor(pull)
+        const run = this.deployRunFor(task.namespace, pull)
         const session = task.currentSessionId ? this.deps.getSession(task.currentSessionId) : null
         // Only prompts the lead may approve wake it. Commands and the like are
         // the owner's: the card's own notification already reaches them, and
@@ -684,13 +691,13 @@ export class GoalLead {
         if (!task || task.namespace !== namespace || task.currentSessionId !== sessionId) return fail(403, 'Not a goal lead session')
         const goal = store.taskGoals.getByLeadTask(task.id)
         if (!goal || !store.taskGoals.leadMarkerMatches(goal.id, marker)) return fail(403, 'Not a goal lead session')
-        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return fail(403, 'Goals are only enabled for pilot users')
+        if (!this.deps.isPilotUser(goal.namespace, goal.workspaceUserId)) return fail(403, 'Workspace user is disabled')
         return ok(goal)
     }
 
     describe(goal: StoredTaskGoal) {
         const { store } = this.deps
-        const deployer = this.deps.getDeployer()
+        const deployer = this.deployerFor(goal.namespace)
         return {
             id: goal.id,
             title: goal.title,
@@ -713,7 +720,7 @@ export class GoalLead {
                 if (!task) return { taskId, gone: true }
                 const pull = pullFacts(task)
                 const session = task.currentSessionId ? this.deps.getSession(task.currentSessionId) : null
-                const run = this.deployRunFor(pull)
+                const run = this.deployRunFor(task.namespace, pull)
                 return {
                     taskId,
                     title: task.title,
@@ -867,7 +874,7 @@ export class GoalLead {
         const merged = await this.deps.mergePull(task.id, goal.namespace)
         if (!merged.ok) return fail(409, merged.error)
         let deploy: string | undefined
-        const deployer = this.deps.getDeployer()
+        const deployer = this.deployerFor(goal.namespace)
         if (deployer && merged.pull.mergeCommitSha && deployer.matchesPullUrl(merged.pull.url)) {
             const check = await deployer.startCheckForPull({
                 url: merged.pull.url,
@@ -895,7 +902,7 @@ export class GoalLead {
     async deploy(goal: StoredTaskGoal, runId: string, by: 'lead' | 'owner'): Promise<GoalResult<{ outcome: 'deploying' | 'asked' }>> {
         const { store } = this.deps
         if (goal.status === 'done' || goal.status === 'paused') return fail(409, `The goal is ${goal.status}`)
-        const deployer = this.deps.getDeployer()
+        const deployer = this.deployerFor(goal.namespace)
         if (!deployer) return fail(409, 'This hub has no deploy pipeline. Tell the owner how to ship it (goal_ask_owner).')
         const run = this.findDeployRun(deployer, runId)
         if (!run) {
@@ -1039,7 +1046,7 @@ export class GoalLead {
             store.taskGoals.resolveAsk(goal.id, ask.id)
             this.tell(goal.id, `负责人合并了：${ask.title}（${merged.value.deploy ?? ''}）`)
         } else if (action === 'approve' && ask.kind === 'deploy' && ask.runId) {
-            const deployer = this.deps.getDeployer()
+            const deployer = this.deployerFor(goal.namespace)
             if (deployer) {
                 const run = this.findDeployRun(deployer, ask.runId)
                 if (!run || shouldCloseDeployAsk(run.status)) {

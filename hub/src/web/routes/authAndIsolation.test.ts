@@ -279,6 +279,26 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
         })
         expect(kzzMemPatchRes.status).toBe(403)
 
+        // 4b. Non-pilot member can access own goals/gardener/trust/triggers, while cross-member access stays 403
+        for (const ownPath of [
+            `/api/goals?workspaceUser=${leeWs.id}`,
+            `/api/gardener?workspaceUser=${leeWs.id}`,
+            `/api/trust/summary?workspaceUser=${leeWs.id}`,
+            `/api/triggers?workspaceUser=${leeWs.id}`
+        ]) {
+            const ownRes = await app.request(ownPath, { headers: { authorization: `Bearer ${memberToken}` } })
+            expect(ownRes.status).toBe(200)
+        }
+        for (const foreignPath of [
+            `/api/goals?workspaceUser=${kzzWs.id}`,
+            `/api/gardener?workspaceUser=${kzzWs.id}`,
+            `/api/trust/summary?workspaceUser=${kzzWs.id}`,
+            `/api/triggers?workspaceUser=${kzzWs.id}`
+        ]) {
+            const foreignRes = await app.request(foreignPath, { headers: { authorization: `Bearer ${memberToken}` } })
+            expect(foreignRes.status).toBe(403)
+        }
+
         // 5. Push subscription cannot spoof kzz's workspaceUserId
         const pushRes = await app.request('/api/push/subscribe', {
             method: 'POST',

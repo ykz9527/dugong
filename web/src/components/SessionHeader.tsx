@@ -34,7 +34,6 @@ import { markSessionUnread } from '@/lib/sessionLastSeen'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTasks } from '@/hooks/queries/useTasks'
-import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -197,17 +196,13 @@ export function SessionHeader(props: {
     // fetched it, which is exactly when the count is worth showing.
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
-    const { activeUser } = useActiveWorkspaceUser(api)
     const pendingBySession = useMemo(
         () => new Map(sessions.map((item) => [item.id, item.pendingRequestsCount ?? 0])),
         [sessions]
     )
     const attentionTaskCount = useMemo(
-        () => countAttentionTasks(tasks, {
-            pilot: activeUser?.pilot === true,
-            pendingBySession
-        }),
-        [tasks, activeUser?.pilot, pendingBySession]
+        () => countAttentionTasks(tasks, { pendingBySession }),
+        [tasks, pendingBySession]
     )
     const title = useMemo(() => getSessionTitle(session), [session])
     const worktreeBranch = session.metadata?.worktree?.branch?.trim() || null

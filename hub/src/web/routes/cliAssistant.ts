@@ -67,7 +67,7 @@ export function createCliAssistantRoutes(options: {
     getTaskOrchestrator: () => TaskOrchestrator | null
     isReviewing?: (taskId: string) => boolean
     publish: (event: SyncEvent) => void
-    /** Goals are for pilot users only; absent means nobody. */
+    /** Optional active-user eligibility policy; active workspace users are allowed by default. */
     pilot?: Pilot
     getGoalLead?: () => GoalLead | null
 }): Hono<CliEnv> {
@@ -475,7 +475,7 @@ export function createCliAssistantRoutes(options: {
     const requireGoalCaller = (c: Context<CliEnv>, sessionId: string | undefined): AssistantCaller | Response => {
         const caller = resolveCaller(c, sessionId)
         if (caller instanceof Response) return caller
-        if (!pilot?.includesUser(caller.user)) return c.json({ error: 'Goals are only enabled for pilot users' }, 403)
+        if (pilot && !pilot.includesUser(caller.user)) return c.json({ error: 'Workspace user is disabled' }, 403)
         return caller
     }
 

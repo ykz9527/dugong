@@ -34,7 +34,7 @@ import type { DeployService } from '../../deploy/service'
 import { GIT_HOST_OWNER_NAMESPACE } from '../../gitHost'
 import { readHandoffAsset } from '../../handoff/evidenceAssets'
 import { buildHydratedTaskUpdatedEvent, hydrateSingleTask, hydrateTasksWithSummaries } from '../../handoff/taskSummaries'
-import type { Pilot } from '../../pilot'
+import { createPilot, type Pilot } from '../../pilot'
 import { createAndStartTask } from '../../tasks/createAndStartTask'
 import { listTaskDeliveredMemories, toPublicTaskDeliveredMemory } from '../../tasks/taskMemories'
 import type { Store, StoredTask, StoredTaskRun } from '../../store'
@@ -1029,19 +1029,19 @@ export function createTasksRoutes(options: {
         return c.json({ runs })
     })
 
-    /** dugong 2.0 C1: the automatic reviews of the card's PR, newest first. Empty outside the pilot. */
+    /** dugong 2.0 C1: the automatic reviews of the card's PR, newest first. */
     app.get('/tasks/:id/auto-reviews', (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
         return c.json({ reviews: store.taskAutoReviews.list(resolved.row.id) })
     })
 
-    /** dugong 2.0 F8: repo and task memories delivered to this pilot card's sessions. Empty outside the pilot. */
+    /** dugong 2.0 F8: repo and task memories delivered to this card's sessions. */
     app.get('/tasks/:id/memories', (c) => {
         const resolved = requireTask(c, store)
         if (resolved instanceof Response) return resolved
-        if (!pilot) return c.json({ memories: [] })
-        const memories = listTaskDeliveredMemories(store, pilot, resolved.row).map(toPublicTaskDeliveredMemory)
+        const effectivePilot = pilot ?? createPilot(store.workspaceUsers, [])
+        const memories = listTaskDeliveredMemories(store, effectivePilot, resolved.row).map(toPublicTaskDeliveredMemory)
         return c.json({ memories })
     })
 

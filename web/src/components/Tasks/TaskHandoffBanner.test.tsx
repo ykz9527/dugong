@@ -439,12 +439,12 @@ describe('TaskHandoffBanner', () => {
         await waitFor(() => expect(byGoalsList.queryByTestId('task-handoff-banner')).toBeNull())
     })
 
-    it('shows the review banner for non-pilot users (hiding pilot-only rule checkbox) and stays hidden for running cards', async () => {
-        const nonPilot = renderBanner({ pilot: false })
+    it('shows the review banner and correction rule checkbox for regular members too, and stays hidden for running cards', async () => {
+        const regular = renderBanner({ pilot: false })
         await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
         fireEvent.click(screen.getByRole('button', { name: 'Send back…' }))
-        expect(screen.queryByRole('checkbox', { name: 'Also save as rule / memory' })).toBeNull()
-        nonPilot.unmount()
+        expect(screen.getByRole('checkbox', { name: 'Also save as rule / memory' })).toBeTruthy()
+        regular.unmount()
 
         const running = renderBanner({ pilot: true, task: makeTask({ column: 'running' }) })
         await new Promise((r) => setTimeout(r, 30))

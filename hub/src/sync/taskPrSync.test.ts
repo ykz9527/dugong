@@ -95,16 +95,27 @@ const message = (sessionId: string, content: unknown) =>
     ({ type: 'message-received', sessionId, message: { id: 'm1', seq: 1, localId: null, content, createdAt: 1 } }) as unknown as SyncEvent
 
 describe('TaskPrSync', () => {
-    it('claims a PR the agent opened on a pilot card, and only there', async () => {
-        const { sync, adopted, card } = setup()
+    it('claims a PR the agent opened for any active default-namespace card, skipping non-owner namespaces', async () => {
+        const { sync, store, adopted, card } = setup()
         const mine = card('/home/kai/repo', null, 'sess-kai')
-        card('/home/ming/repo', null, 'sess-ming')
+        const other = card('/home/ming/repo', null, 'sess-ming')
+        const foreignTask = store.tasks.create({
+            namespace: 'team',
+            title: 'foreign',
+            prompt: 'p',
+            workdir: '/home/kai/repo',
+            machineId: 'm',
+            spawn: { flavor: 'claude' }
+        })
+        store.sessions.getOrCreateSession('sess-team', { path: '/home/kai/repo', host: 'box' }, null, 'team', undefined, undefined, undefined, 'sess-team')
+        store.tasks.startRun({ taskId: foreignTask.id, namespace: 'team', origin: 'user', sessionId: 'sess-team', branch: 'b', worktreePath: null })
 
         sync.handleEvent(message('sess-kai', claudeToolResult))
         sync.handleEvent(message('sess-ming', claudeToolResult))
+        sync.handleEvent(message('sess-team', claudeToolResult))
         await Bun.sleep(0)
 
-        expect(adopted).toEqual([[mine.id, PR_URL]])
+        expect(adopted).toEqual([[mine.id, PR_URL], [other.id, PR_URL]])
     })
 
     it('hands each polled card to the automatic review as it is after feedback', async () => {
@@ -117,15 +128,17 @@ describe('TaskPrSync', () => {
         expect(considered).toEqual([{ taskId: task.id, column: 'review' }])
     })
 
-    it('polls open PRs on pilot cards only', async () => {
-        const { sync, refreshed, card } = setup()
-        const open = card('/home/kai/a', { state: 'open' })
+    it('polls open PRs on active default-namespace cards only, skipping non-owner namespaces', async () => {
+        const { sync, store, refreshed, card } = setup()
+        const openA = card('/home/kai/a', { state: 'open' })
         card('/home/kai/b', { state: 'merged' })
         card('/home/kai/c', null)
-        card('/home/ming/d', { state: 'open' })
+        const openD = card('/home/ming/d', { state: 'open' })
+        const foreign = store.tasks.create({ namespace: 'team', title: 't', prompt: 'p', workdir: '/home/kai/e', machineId: 'm', spawn: { flavor: 'claude' } })
+        store.tasks.setPullRequest(foreign.id, 'team', { ...OPEN, state: 'open' })
 
         await sync.poll()
-        expect(refreshed).toEqual([open.id])
+        expect(refreshed.sort()).toEqual([openA.id, openD.id].sort())
     })
 
     it('pauses on a rate limit and resumes once it lifts', async () => {
@@ -142,24 +155,29 @@ describe('TaskPrSync', () => {
         expect(store.tasks.list('default').every((task) => (task.pullRequest as TaskPullRequest).checkedAt === 1)).toBe(true)
     })
 
-    it('does nothing when the pilot is off', async () => {
+    it('silently skips polling and claiming without spamming logs when no Git Host token is configured', async () => {
         const store = new Store(':memory:')
-        const refreshed: string[] = []
+        const logs: string[] = []
+        const task = store.tasks.create({ namespace: 'default', title: 't', prompt: 'p', workdir: '/workspace/demo-app', machineId: 'm', spawn: { flavor: 'claude' } })
+        store.sessions.getOrCreateSession('sess-no-tok', { path: '/workspace/demo-app', host: 'box' }, null, 'default', undefined, undefined, undefined, 'sess-no-tok')
+        store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: 'sess-no-tok', branch: 'b', worktreePath: null })
+        store.tasks.setPullRequest(task.id, 'default', { ...OPEN, state: 'open' })
+
         const sync = new TaskPrSync({
             store,
             pilot: createPilot(store.workspaceUsers, []),
             review: {
-                adoptPullRequest: async () => { throw new Error('no claim expected') },
-                refreshPullRequest: async (taskId) => { refreshed.push(taskId); return { outcome: 'task-not-found' } }
+                adoptPullRequest: async () => ({ outcome: 'no-token', host: 'github.com' }),
+                refreshPullRequest: async () => ({ outcome: 'no-token', host: 'github.com' })
             },
             deliver: async () => { throw new Error('no feedback expected') },
-            escalate: () => { throw new Error('no escalation expected') }
+            escalate: () => { throw new Error('no escalation expected') },
+            log: (msg) => logs.push(msg)
         })
-        sync.start()
-        sync.handleEvent(message('sess', claudeToolResult))
+        sync.handleEvent(message('sess-no-tok', claudeToolResult))
+        await Bun.sleep(0)
         await sync.poll()
-        sync.stop()
-        expect(refreshed).toEqual([])
+        expect(logs).toEqual([])
     })
 
     it('auto-closes handoff and moves ordinary cards to done (keeping conversation cards in review) when polling sees an external PR merge', async () => {

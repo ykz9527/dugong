@@ -88,10 +88,93 @@ function buildHarness(options?: {
 }
 
 describe('correction routes', () => {
-    it('rejects non-pilot workspace users on both suggest and apply', async () => {
-        const { app, regularUser, session } = buildHarness()
+    it('allows regular members on their own sessions while blocking cross-user access', async () => {
+        const { store, pilotUser, regularUser, session } = buildHarness()
+        const regularSession = store.sessions.getOrCreateSession(
+            'tag-regular-1',
+            { path: '/home/other/demo-app', machineId: 'box-1', flavor: 'codex' },
+            {},
+            'default'
+        )
+        const regularTask = store.tasks.create({
+            namespace: 'default',
+            title: 'Regular task',
+            prompt: 'Regular task',
+            workdir: '/home/other/demo-app',
+            machineId: 'box-1',
+            spawn: { flavor: 'codex' }
+        })
+        store.tasks.startRun({
+            taskId: regularTask.id,
+            namespace: 'default',
+            origin: 'user',
+            sessionId: regularSession.id,
+            column: 'review'
+        })
 
-        const suggestRes = await app.request('/api/corrections/suggest', {
+        const memberApp = new Hono<WebAppEnv>()
+        memberApp.use('*', async (c, next) => {
+            c.set('namespace', 'default')
+            c.set('authUser', {
+                id: regularUser.id,
+                username: 'other',
+                name: 'other',
+                role: 'member',
+                pilot: false,
+                namespace: 'default',
+                workspaceUserId: regularUser.id,
+                mustChangePassword: false
+            })
+            await next()
+        })
+        memberApp.route('/api', createCorrectionRoutes({
+            store,
+            pilot: createPilot(store.workspaceUsers, []),
+            getSyncEngine: () => null,
+            publish: () => {},
+            complete: null
+        }))
+
+        // Regular member succeeds on own session/task
+        const ownSuggest = await memberApp.request('/api/corrections/suggest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: regularUser.id,
+                sessionId: regularSession.id,
+                messageText: '别写死颜色'
+            })
+        })
+        expect(ownSuggest.status).toBe(200)
+
+        const ownApply = await memberApp.request('/api/corrections/apply', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: regularUser.id,
+                sessionId: regularSession.id,
+                target: 'memory',
+                title: 'Reply concise',
+                description: 'Keep replies concise',
+                content: 'Reply concisely.'
+            })
+        })
+        expect(ownApply.status).toBe(201)
+
+        // Cross-user workspaceUserId is rejected with 403
+        const crossUserRes = await memberApp.request('/api/corrections/suggest', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: pilotUser.id,
+                sessionId: regularSession.id,
+                messageText: '别写死颜色'
+            })
+        })
+        expect(crossUserRes.status).toBe(403)
+
+        // Cross-user sessionId (another user's task/workdir) is rejected with 403
+        const crossSessionRes = await memberApp.request('/api/corrections/suggest', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -100,21 +183,7 @@ describe('correction routes', () => {
                 messageText: '别写死颜色'
             })
         })
-        expect(suggestRes.status).toBe(403)
-
-        const applyRes = await app.request('/api/corrections/apply', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                workspaceUserId: regularUser.id,
-                sessionId: session.id,
-                target: 'memory',
-                title: 'Reply concise',
-                description: 'Keep replies concise',
-                content: 'Reply concisely.'
-            })
-        })
-        expect(applyRes.status).toBe(403)
+        expect(crossSessionRes.status).toBe(403)
     })
 
     it('returns model suggestion when available and falls back cleanly otherwise', async () => {

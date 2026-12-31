@@ -6,8 +6,6 @@ import { readableError } from '@/api/client'
 import { resolveNamespace } from '@/components/settings/SettingsNav'
 import {
     SettingsPageContent,
-    SettingsRow,
-    SettingsSection,
     settingsRowClass
 } from '@/components/settings/SettingsPrimitives'
 import { Button } from '@/components/ui/button'
@@ -34,10 +32,9 @@ export default function ConsoleAutomationPage() {
     const { t } = useTranslation()
     const navigate = useNavigate()
     const queryClient = useQueryClient()
-    const { activeUser, isLoading: usersLoading } = useActiveWorkspaceUser(api)
+    const { activeUser } = useActiveWorkspaceUser(api)
 
     const isOwner = namespace === 'default'
-    const isPilot = activeUser?.pilot === true
     const workspaceUserId = activeUser?.id ?? null
 
     const [feedback, setFeedback] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
@@ -49,7 +46,7 @@ export default function ConsoleAutomationPage() {
             if (!api || !workspaceUserId) throw new Error('API unavailable')
             return await api.getTaskTriggers(workspaceUserId)
         },
-        enabled: Boolean(api && isPilot && isOwner && workspaceUserId),
+        enabled: Boolean(api && isOwner && workspaceUserId),
         staleTime: 15_000,
         refetchOnWindowFocus: false,
         retry: false,
@@ -61,7 +58,7 @@ export default function ConsoleAutomationPage() {
             if (!api || !workspaceUserId) throw new Error('API unavailable')
             return await api.getGardener(workspaceUserId)
         },
-        enabled: Boolean(api && isPilot && workspaceUserId),
+        enabled: Boolean(api && workspaceUserId),
         staleTime: 15_000,
         refetchOnWindowFocus: false,
         retry: false,
@@ -139,19 +136,6 @@ export default function ConsoleAutomationPage() {
     const issueTriggerCount = triggers.filter((tr) => tr.enabled && tr.kind === 'github_issue_label').length
     const activeGardenerCount = gardenerConfigs.filter((cfg) => cfg.enabled).length
     const totalRunningCount = triggers.length + gardenerConfigs.length
-
-    if (!usersLoading && !isPilot) {
-        return (
-            <SettingsPageContent>
-                <SettingsSection>
-                    <SettingsRow
-                        label={t('settings.trust.pilotOnly')}
-                        description={t('console.automation.pilotOnlyHint')}
-                    />
-                </SettingsSection>
-            </SettingsPageContent>
-        )
-    }
 
     return (
         <SettingsPageContent>

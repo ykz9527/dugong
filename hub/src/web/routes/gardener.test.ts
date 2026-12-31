@@ -47,7 +47,8 @@ describe('gardener routes', () => {
         })
         app.route('/api', createGardenerRoutes({ store, pilot, getService: () => service }))
 
-        expect((await app.request(`/api/gardener?workspaceUser=${regularUser.id}`)).status).toBe(403)
+        // Regular workspace user is allowed by default
+        expect((await app.request(`/api/gardener?workspaceUser=${regularUser.id}`)).status).toBe(200)
 
         const outsideRes = await app.request('/api/gardener/configs', {
             method: 'POST',
@@ -117,8 +118,8 @@ describe('gardener routes', () => {
         })
         app.route('/api', createGardenerRoutes({ store, pilot, getService: () => null }))
 
-        // Non-pilot blocked
-        expect((await app.request(`/api/gardener/discover-repos?workspaceUser=${regularUser.id}`)).status).toBe(403)
+        // Regular workspace user can discover own repos without pilot flag
+        expect((await app.request(`/api/gardener/discover-repos?workspaceUser=${regularUser.id}`)).status).toBe(200)
 
         // Locked member cannot discover another pilot user's repos
         currentAuthUser = {
@@ -265,7 +266,7 @@ describe('gardener routes', () => {
         }
         expect((await app.request(`/api/gardener/reports/${report.id}/screenshots/0/0`)).status).toBe(403)
 
-        // Non-pilot member denied (403)
+        // Another non-pilot member is still denied (403) by cross-user ownership isolation
         currentAuthUser = {
             id: 'auth-guest',
             username: 'guest',

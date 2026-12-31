@@ -112,8 +112,10 @@ describe('task memory delivery (F8)', () => {
         expect(index).not.toContain('other-repo-rule')
 
         expect(listTaskDeliveredMemories(store, pilot, otherTask).map((m) => m.name)).toEqual(['other-repo-rule'])
-        expect(listTaskDeliveredMemories(store, pilot, nonPilotTask)).toEqual([])
-        expect(buildTaskMemoryIndex(store, pilot, nonPilotTask)).toBeNull()
+        // Regular member's task receives only its own owner's repo memory, never another user's memories
+        expect(listTaskDeliveredMemories(store, pilot, nonPilotTask).map((m) => m.name)).toEqual(['bob-rule'])
+        expect(buildTaskMemoryIndex(store, pilot, nonPilotTask)).toContain('- [repo] bob-rule — Bob only')
+        expect(buildTaskMemoryIndex(store, pilot, nonPilotTask)).not.toContain('no-rgba')
     })
 
     it('bounds long indices cleanly and sanitizes newlines', () => {

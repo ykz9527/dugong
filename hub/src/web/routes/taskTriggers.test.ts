@@ -74,10 +74,10 @@ function buildHarness(namespace = 'default', options: { pilotPaths?: string[]; a
 }
 
 describe('task trigger routes', () => {
-    it('blocks non-pilot users and non-default namespaces', async () => {
+    it('allows active default-namespace users and blocks non-default namespaces', async () => {
         const { app, regularUser } = buildHarness()
-        const nonPilot = await app.request(`/api/triggers?workspaceUser=${regularUser.id}`)
-        expect(nonPilot.status).toBe(403)
+        const regularRes = await app.request(`/api/triggers?workspaceUser=${regularUser.id}`)
+        expect(regularRes.status).toBe(200)
 
         const otherNs = buildHarness('team-b')
         const blockedNs = await otherNs.app.request(`/api/triggers?workspaceUser=${otherNs.pilotUser.id}`)
@@ -153,8 +153,8 @@ describe('task trigger routes', () => {
 
         const { app, pilotUser, regularUser, store } = buildHarness('default', { pilotPaths: [workspace] })
 
-        // Non-pilot blocked on discover-repos
-        expect((await app.request(`/api/task-triggers/discover-repos?workspaceUser=${regularUser.id}`)).status).toBe(403)
+        // Regular workspace user in default namespace can also discover own repos
+        expect((await app.request(`/api/task-triggers/discover-repos?workspaceUser=${regularUser.id}`)).status).toBe(200)
 
         // Discovers both repos and resolves remote URL for repoWithRemote
         const discoverRes = await app.request(`/api/task-triggers/discover-repos?workspaceUser=${pilotUser.id}`)

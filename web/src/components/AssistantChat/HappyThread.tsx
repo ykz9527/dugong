@@ -1907,7 +1907,7 @@ export function HappyThread(props: {
     const correctionFue = useFue('mark-correction')
     const [correctionRequest, setCorrectionRequest] = useState<MarkCorrectionRequest | null>(null)
     const [dismissedCorrectionHints, setDismissedCorrectionHints] = useState<Set<string>>(() => loadDismissedCorrectionHints())
-    const canMarkCorrection = activeUser?.pilot === true && props.metadata?.role !== 'assistant'
+    const canMarkCorrection = Boolean(activeUser?.id) && props.metadata?.role !== 'assistant'
     const handleMarkCorrection = useCallback((payload: { text: string; messageId?: string }) => {
         correctionFue.engage()
         setCorrectionRequest({ text: payload.text, messageId: payload.messageId })
