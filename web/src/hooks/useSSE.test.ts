@@ -764,4 +764,54 @@ describe('task-updated SSE sync and reconnect resync', () => {
         expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.usageQuotas })
         unmount()
     })
+
+    it('invalidates taskQueuePulse on non-keep-alive machine-updated events without firing on keep-alive ticks', () => {
+        vi.useFakeTimers()
+        try {
+            const queryClient = new QueryClient()
+            const machine = {
+                id: 'm1',
+                namespace: 'default',
+                seq: 1,
+                createdAt: 100,
+                updatedAt: 100,
+                active: true,
+                activeAt: 100,
+                metadata: { host: 'box-1', platform: 'linux', happyCliVersion: '0.1.0' },
+                metadataVersion: 1,
+                runnerState: null,
+                runnerStateVersion: 0
+            }
+            queryClient.setQueryData(queryKeys.machines, { machines: [machine] })
+            const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+
+            const { unmount } = renderUseSSE({ queryClient })
+            const source = FakeEventSource.instances[0]!
+            act(() => {
+                source.simulateOpen()
+                // Keep-alive-only machine update should NOT invalidate queue pulse.
+                source.simulateMessage({
+                    type: 'machine-updated',
+                    machineId: 'm1',
+                    data: { ...machine, activeAt: 200, updatedAt: 200 }
+                })
+                vi.advanceTimersByTime(50)
+            })
+            expect(invalidate).not.toHaveBeenCalledWith({ queryKey: queryKeys.taskQueuePulseAll })
+
+            act(() => {
+                // Machine going offline MUST invalidate queue pulse.
+                source.simulateMessage({
+                    type: 'machine-updated',
+                    machineId: 'm1',
+                    data: { ...machine, active: false, activeAt: 300, updatedAt: 300 }
+                })
+                vi.advanceTimersByTime(50)
+            })
+            expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.taskQueuePulseAll })
+            unmount()
+        } finally {
+            vi.useRealTimers()
+        }
+    })
 })

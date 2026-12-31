@@ -18,6 +18,7 @@ import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
+import { TaskUnprCommitsBar } from './TaskUnprCommitsBar'
 import { queryKeys } from '@/lib/query-keys'
 import { useOptionalToast } from '@/lib/toast-context'
 import { useFue } from '@/lib/use-fue'
@@ -313,7 +314,11 @@ export function TaskHandoffBanner(props: {
 
     const activeMergeNotice = postMergeNotice && postMergeNotice.taskId === task.id ? postMergeNotice : null
     const activeRejectPrompt = canSaveCorrection && postRejectPrompt && postRejectPrompt.taskId === task.id ? postRejectPrompt : null
-    const hasActivePostNotice = Boolean(activeMergeNotice || activeRejectPrompt || (canSaveCorrection && correctionRequest))
+    const hasActivePostNotice = Boolean(
+        activeMergeNotice
+        || activeRejectPrompt
+        || (canSaveCorrection && correctionRequest)
+    )
 
     const correctionDialog = canSaveCorrection && activeUser ? (
         <MarkCorrectionDialog
@@ -344,10 +349,12 @@ export function TaskHandoffBanner(props: {
         )
 
     if (task.archivedAt !== null || task.column !== 'review' || deliverableSettled) {
-        if (!hasActivePostNotice) return null
         return (
             <>
-                {activeMergeNotice ? (
+                <TaskUnprCommitsBar api={api} task={task} />
+                {hasActivePostNotice ? (
+                    <>
+                        {activeMergeNotice ? (
                     <section
                         aria-label={t('handoff.title')}
                         data-testid="task-handoff-merge-notice"
@@ -498,12 +505,15 @@ export function TaskHandoffBanner(props: {
                 ) : null}
 
                 {correctionDialog}
+                    </>
+                ) : null}
             </>
         )
     }
 
     return (
         <>
+            <TaskUnprCommitsBar api={api} task={task} />
             <TaskHandoffBannerInner
                 key={task.id}
                 api={api}

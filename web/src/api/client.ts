@@ -84,14 +84,19 @@ import type {
     AcceptTaskHandoffRequest,
     AcceptTaskHandoffResponse,
     AdoptTaskRequest,
+    BatchMergeTasksRequest,
+    BatchMergeTasksResponse,
     CreateTaskRequest,
+    DequeueTaskRequest,
     FinishTaskWorktreeRequest,
     MergeTaskPullRequest,
     MergeTaskPullRequestResponse,
     MoveTaskRequest,
     TaskDetailResponse,
     TaskListResponse,
+    TaskQueuePulseResponse,
     UpdateTaskRequest,
+    WorktreeCommitsResponse,
     CreateWorkspaceUserRequest,
     UpdateWorkspaceUserPreferencesRequest,
     UpdateWorkspaceUserRequest,
@@ -2118,6 +2123,36 @@ export class ApiClient {
             method: 'POST',
             body: JSON.stringify(options ?? {})
         })
+    }
+
+    /** Global per-machine concurrency slots and FIFO queued tasks (scoped to workspace user when set). */
+    async getTaskQueuePulse(workspaceUserId?: string | null): Promise<TaskQueuePulseResponse> {
+        const query = workspaceUserId ? `?workspaceUser=${encodeURIComponent(workspaceUserId)}` : ''
+        return await this.request(`/api/tasks/queue${query}`)
+    }
+
+    /** Remove a queued task from the concurrency queue (moving it back to backlog by default). */
+    async dequeueTask(
+        taskId: string,
+        body?: DequeueTaskRequest
+    ): Promise<{ task: Task; dequeued: boolean }> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/dequeue`, {
+            method: 'POST',
+            body: JSON.stringify(body ?? {})
+        })
+    }
+
+    /** Serially merge low-risk PRs with automatic same-repo conflict detection and agent requeue. */
+    async batchMergeTasks(body: BatchMergeTasksRequest): Promise<BatchMergeTasksResponse> {
+        return await this.request('/api/tasks/batch-merge', {
+            method: 'POST',
+            body: JSON.stringify(body)
+        })
+    }
+
+    /** Read-only check whether a worktree task without an open PR has commits ahead of its base branch. */
+    async getTaskWorktreeCommits(taskId: string): Promise<WorktreeCommitsResponse> {
+        return await this.request(`/api/tasks/${encodeURIComponent(taskId)}/worktree-commits`)
     }
 
     async suggestCorrection(payload: SuggestCorrectionRequest): Promise<SuggestCorrectionResponse> {

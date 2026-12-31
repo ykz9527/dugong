@@ -1933,11 +1933,13 @@ export const DequeueTaskRequestSchema = z.object({
     /** Move the dequeued task from `ready` back to `backlog` (defaults to true). */
     moveToBacklog: z.boolean().optional()
 })
+export type DequeueTaskRequest = z.infer<typeof DequeueTaskRequestSchema>
 
 export const BatchMergeTasksRequestSchema = z.object({
     taskIds: z.array(z.string().trim().min(1)).min(1).max(50),
     method: z.enum(['squash', 'merge', 'rebase']).optional()
 })
+export type BatchMergeTasksRequest = z.infer<typeof BatchMergeTasksRequestSchema>
 
 const BATCH_MERGE_ITEM_STATUSES = ['merged', 'conflict_requeued', 'skipped', 'failed'] as const
 

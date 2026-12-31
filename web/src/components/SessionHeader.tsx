@@ -38,9 +38,12 @@ import {
 } from '@/lib/sessionLastSeen'
 import { buildGoalViewForSession } from '@/components/Goals/goalView'
 import { TaskSwitcher, countAttentionTasks } from '@/components/Tasks/TaskSwitcher'
+import { useAssistantProposals } from '@/hooks/queries/useAssistant'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
+import { useOptionalAppContext } from '@/lib/app-context'
 
 /** Same preference order as session-list chips: display label → host → short id. */
 export function resolveSessionHeaderMachineLabel(
@@ -204,6 +207,13 @@ export function SessionHeader(props: {
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
     const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const appContext = useOptionalAppContext()
+    const { activeUser } = useActiveWorkspaceUser(api)
+    const { proposals } = useAssistantProposals(api, activeUser?.id ?? appContext?.authUser?.workspaceUserId ?? null)
+    const openProposalCount = useMemo(
+        () => proposals.filter((proposal) => proposal.status === 'open').length,
+        [proposals]
+    )
     const lastSeenVersion = useSessionLastSeenVersion()
     const pendingBySession = useMemo(
         () => new Map(sessions.map((item) => [item.id, item.pendingRequestsCount ?? 0])),
@@ -221,8 +231,8 @@ export function SessionHeader(props: {
         }))
     }, [goals, tasks, sessions, session.id, lastSeenVersion])
     const attentionTaskCount = useMemo(
-        () => countAttentionTasks(tasks, { pendingBySession, goalViews }),
-        [tasks, pendingBySession, goalViews]
+        () => countAttentionTasks(tasks, { pendingBySession, goalViews }) + openProposalCount,
+        [tasks, pendingBySession, goalViews, openProposalCount]
     )
     const title = useMemo(() => getSessionTitle(session), [session])
     const worktreeBranch = session.metadata?.worktree?.branch?.trim() || null

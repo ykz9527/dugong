@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import type { Task, TaskColumn, TaskSummary } from '@hapi/protocol'
+import type { WorktreeCommitsResponse } from '@hapi/protocol/apiTypes'
 import { readableError, type ApiClient } from '@/api/client'
 import { queryKeys } from '@/lib/query-keys'
 import { useActiveWorkspaceUserId } from '@/lib/activeWorkspaceUser'
@@ -71,4 +72,45 @@ export function useTask(api: ApiClient | null, taskId: string | null) {
         },
         enabled: Boolean(api && taskId),
     })
+}
+
+export function useTaskWorktreeCommits(
+    api: ApiClient | null,
+    taskId: string | null,
+    enabled: boolean
+): {
+    commits: WorktreeCommitsResponse | null
+    isLoading: boolean
+    refetch: () => Promise<unknown>
+} {
+    const canFetch = Boolean(
+        enabled
+        && api
+        && taskId
+        && typeof api.getTaskWorktreeCommits === 'function'
+    )
+    const query = useQuery<WorktreeCommitsResponse | null>({
+        queryKey: queryKeys.taskWorktreeCommits(taskId ?? ''),
+        queryFn: async () => {
+            if (!api || !taskId || typeof api.getTaskWorktreeCommits !== 'function') {
+                return null
+            }
+            try {
+                return await api.getTaskWorktreeCommits(taskId)
+            } catch {
+                // Silent degradation when older hubs lack the route or runner is offline.
+                return null
+            }
+        },
+        enabled: canFetch,
+        staleTime: 30_000,
+        retry: false,
+        refetchOnWindowFocus: false
+    })
+
+    return {
+        commits: query.data ?? null,
+        isLoading: query.isLoading,
+        refetch: query.refetch
+    }
 }

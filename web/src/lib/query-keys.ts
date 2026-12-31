@@ -76,6 +76,9 @@ export const queryKeys = {
     taskAutoReviews: (taskId: string) => ['tasks', 'detail', taskId, 'auto-reviews'] as const,
     taskMemories: (taskId: string) => ['tasks', 'detail', taskId, 'memories'] as const,
     taskHandoffs: (taskId: string) => ['tasks', 'detail', taskId, 'handoffs'] as const,
+    taskWorktreeCommits: (taskId: string) => ['tasks', 'detail', taskId, 'worktree-commits'] as const,
+    taskQueuePulseAll: ['tasks', 'queue'] as const,
+    taskQueuePulse: (workspaceUserId?: string | null) => ['tasks', 'queue', workspaceUserId ?? 'everyone'] as const,
     // Under the 'tasks' root on purpose: a run starting or ending moves a
     // schedule's history and cursor, and the board's task invalidation then
     // refreshes these too.

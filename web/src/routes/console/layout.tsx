@@ -8,11 +8,13 @@ import {
 import { buildGoalViewForSession, countAttentionGoals, goalTaskIds } from '@/components/Goals/goalView'
 import { resolveIsAdmin, resolveNamespace } from '@/components/settings/SettingsNav'
 import { WorkspaceUserPicker } from '@/components/WorkspaceUser/WorkspaceUserPicker'
+import { useAssistantProposals } from '@/hooks/queries/useAssistant'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSessions } from '@/hooks/queries/useSessions'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
 import { useTasks } from '@/hooks/queries/useTasks'
+import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { useAppContext } from '@/lib/app-context'
 import { useBugReporterId } from '@/lib/bugReportOpener'
 import { useConsoleChrome } from '@/lib/consoleChrome'
@@ -52,6 +54,8 @@ export default function ConsoleLayout() {
     const { tasks } = useTasks(api, { includeArchived: true })
     const { sessions } = useSessions(api)
     const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
+    const { activeUser } = useActiveWorkspaceUser(api)
+    const { proposals } = useAssistantProposals(api, activeUser?.id ?? authUser?.workspaceUserId ?? null)
     const lastSeenVersion = useSessionLastSeenVersion()
     const reporterId = useBugReporterId()
     const mainRef = useRef<HTMLElement>(null)
@@ -59,6 +63,11 @@ export default function ConsoleLayout() {
 
     const isOwner = namespace === 'default'
     const activeTab = getConsoleTab(pathname)
+
+    const openProposalCount = useMemo(
+        () => proposals.filter((proposal) => proposal.status === 'open').length,
+        [proposals]
+    )
 
     const inboxSummary = useMemo(() => {
         const pendingBySession = new Map(sessions.map((session) => [session.id, session.pendingRequestsCount ?? 0]))
@@ -73,10 +82,10 @@ export default function ConsoleLayout() {
         const standaloneTasks = heldTaskIds ? tasks.filter((task) => !heldTaskIds.has(task.id)) : tasks
         const items = buildReviewInbox(standaloneTasks, (task) => (task.currentSessionId ? pendingBySession.get(task.currentSessionId) ?? 0 : 0))
         return {
-            count: items.length + attentionGoals,
-            hasHighRisk: attentionGoals > 0 || items.some((item) => item.riskLevel === 'high'),
+            count: items.length + attentionGoals + openProposalCount,
+            hasHighRisk: attentionGoals > 0 || openProposalCount > 0 || items.some((item) => item.riskLevel === 'high'),
         }
-    }, [sessions, tasks, goals, lastSeenVersion])
+    }, [sessions, tasks, goals, lastSeenVersion, openProposalCount])
 
     const mineReports = useBugReportList(api, reporterId, 'mine')
     const isAdmin = authUser ? isHubAdmin : mineReports.data?.isAdmin === true

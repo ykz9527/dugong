@@ -1360,4 +1360,104 @@ describe('TaskHandoffBanner', () => {
         await waitFor(() => expect(screen.getByTestId('diff-breakdown')).toBeTruthy())
         expect(screen.getByTestId('diff-breakdown').textContent).toBe('Source +18/-4')
     })
+
+    it('surfaces un-PR worktree commits bar even after deliverableSettled and opens PR on click', async () => {
+        let currentTask = makeTask({
+            isolation: 'worktree',
+            column: 'review',
+            branch: 'feat/new-commits',
+            pullRequest: null,
+            autoReviewSummary: null,
+            // Deliverable was settled in an earlier round; new commits arrived afterwards.
+            handoffSummary: { version: 2, evidenceCount: 1, questionCount: 0, decision: 'accepted' }
+        })
+        const getTasks = vi.fn(async () => ({ tasks: [currentTask], counts: { review: 1 } }))
+        const getTaskWorktreeCommits = vi.fn(async () => ({
+            hasCommitsAhead: true,
+            aheadCount: 3,
+            branch: 'feat/new-commits',
+            baseRef: 'main',
+            dirty: true
+        }))
+        const openTaskPullRequest = vi.fn(async () => {
+            currentTask = { ...currentTask, pullRequest: PULL }
+            return { task: currentTask as never, pullRequest: PULL }
+        })
+
+        renderBanner({
+            task: currentTask,
+            handoffs: [{ ...HANDOFF_V2, decision: 'accepted' }],
+            reviews: [],
+            overrides: {
+                getTasks: getTasks as unknown as ApiClient['getTasks'],
+                getTaskWorktreeCommits: getTaskWorktreeCommits as unknown as ApiClient['getTaskWorktreeCommits'],
+                openTaskPullRequest: openTaskPullRequest as unknown as ApiClient['openTaskPullRequest']
+            }
+        })
+
+        const bar = await screen.findByTestId('task-handoff-unpr-commits-bar')
+        expect(bar.textContent).toContain('feat/new-commits')
+        expect(bar.textContent).toContain('3 new commit(s) in worktree not yet in a PR')
+        expect(screen.getByTestId('task-handoff-unpr-dirty-hint')).toBeTruthy()
+
+        fireEvent.click(screen.getByTestId('task-handoff-open-pr-button'))
+        await waitFor(() => expect(openTaskPullRequest).toHaveBeenCalledWith('t-1'))
+        await waitFor(() => expect(screen.getByTestId('task-handoff-open-pr-notice').textContent).toContain('Opened PR #42'))
+        // Transitions automatically into the open PR review banner once task updates.
+        await waitFor(() => expect(screen.queryByTestId('task-handoff-unpr-commits-bar')).toBeNull())
+        await waitFor(() => expect(screen.getByTestId('task-handoff-banner')).toBeTruthy())
+    })
+
+    it('shows readable error when opening PR from un-PR commits bar fails and degrades silently on worktree-commits failure', async () => {
+        const settledTask = makeTask({
+            isolation: 'worktree',
+            column: 'review',
+            branch: 'feat/err',
+            pullRequest: null,
+            autoReviewSummary: null,
+            handoffSummary: { version: 1, evidenceCount: 0, questionCount: 0, decision: 'superseded' }
+        })
+        const openTaskPullRequest = vi.fn(async () => {
+            throw new Error('Missing GitHub token for github.com')
+        })
+
+        const first = renderBanner({
+            task: settledTask,
+            handoffs: [{ ...HANDOFF_V1, decision: 'superseded' }],
+            reviews: [],
+            overrides: {
+                getTaskWorktreeCommits: vi.fn(async () => ({
+                    hasCommitsAhead: true,
+                    aheadCount: 1,
+                    branch: 'feat/err',
+                    baseRef: 'main',
+                    dirty: false
+                })) as unknown as ApiClient['getTaskWorktreeCommits'],
+                openTaskPullRequest: openTaskPullRequest as unknown as ApiClient['openTaskPullRequest']
+            }
+        })
+
+        await screen.findByTestId('task-handoff-unpr-commits-bar')
+        expect(screen.queryByTestId('task-handoff-unpr-dirty-hint')).toBeNull()
+        fireEvent.click(screen.getByTestId('task-handoff-open-pr-button'))
+        await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('Missing GitHub token'))
+        first.unmount()
+
+        // Silent degradation when worktree-commits endpoint fails (e.g. older hub / offline runner).
+        const failingProbe = vi.fn(async () => {
+            throw new Error('HTTP 404 Not Found')
+        })
+        renderBanner({
+            task: settledTask,
+            handoffs: [{ ...HANDOFF_V1, decision: 'superseded' }],
+            reviews: [],
+            overrides: {
+                getTaskWorktreeCommits: failingProbe as unknown as ApiClient['getTaskWorktreeCommits']
+            }
+        })
+
+        await waitFor(() => expect(failingProbe).toHaveBeenCalledWith('t-1'))
+        expect(screen.queryByTestId('task-handoff-unpr-commits-bar')).toBeNull()
+        expect(screen.queryByRole('alert')).toBeNull()
+    })
 })

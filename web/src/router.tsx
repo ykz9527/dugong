@@ -35,6 +35,7 @@ import { useAppGoBack } from '@/hooks/useAppGoBack'
 import { isTelegramApp } from '@/hooks/useTelegram'
 import { useSidebarResize } from '@/hooks/useSidebarResize'
 import { AssistantHeaderButton, AssistantHost, useIsSplitLayout } from '@/components/Assistant/AssistantHost'
+import { useAssistantProposals } from '@/hooks/queries/useAssistant'
 import { useBugReportList, useDeployRuns } from '@/hooks/queries/useBugReports'
 import { useMachines } from '@/hooks/queries/useMachines'
 import { useSession } from '@/hooks/queries/useSession'
@@ -244,6 +245,11 @@ function SessionsPage() {
     const { goals } = useTaskGoals(api && typeof api.getTaskGoals === 'function' ? api : null)
     const lastSeenVersion = useSessionLastSeenVersion()
     const { activeUser } = useActiveWorkspaceUser(api)
+    const { proposals: assistantProposals } = useAssistantProposals(api, activeUser?.id ?? authUser?.workspaceUserId ?? null)
+    const openProposalCount = useMemo(
+        () => assistantProposals.filter((proposal) => proposal.status === 'open').length,
+        [assistantProposals]
+    )
     const selectedGoalId = pathname.startsWith('/sessions/goals/')
         ? decodeURIComponent(pathname.slice('/sessions/goals/'.length).split('/')[0] ?? '')
         : null
@@ -278,7 +284,7 @@ function SessionsPage() {
         }))
     }, [goals, sidebarTasks, sessions, selectedGoalId, lastSeenVersion])
     const attentionGoalCount = useMemo(() => countAttentionGoals(goalViews), [goalViews])
-    const consoleAlertCount = adminConsoleAlertCount + attentionGoalCount
+    const consoleAlertCount = adminConsoleAlertCount + attentionGoalCount + openProposalCount
     const attentionCount = useMemo(
         () => countAttentionTasks(sidebarTasks, { pendingBySession, goalViews }),
         [sidebarTasks, pendingBySession, goalViews]
@@ -326,7 +332,11 @@ function SessionsPage() {
             <button
                 type="button"
                 onClick={() => {
-                    void navigate({ to: adminConsoleAlertCount > 0 ? '/console/reports' : '/console' })
+                    void navigate({
+                        to: adminConsoleAlertCount > 0 && openProposalCount === 0 && attentionGoalCount === 0
+                            ? '/console/reports'
+                            : '/console'
+                    })
                 }}
                 className="relative p-1 rounded-full text-[var(--app-hint)] transition-colors hover:text-[var(--app-fg)] hover:bg-[var(--app-subtle-bg)]"
                 title={consoleAlertCount > 0 ? t('console.titleWithAlerts', { count: consoleAlertCount }) : t('console.title')}
