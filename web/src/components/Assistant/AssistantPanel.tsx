@@ -1,6 +1,14 @@
 import { useEffect, useId, useRef, useState, type RefObject } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { ASSISTANT_AGENTS, getFlavorLabel, type AssistantAgent, type TaskSummary, type WeixinBindingSummary } from '@hapi/protocol'
+import {
+    ASSISTANT_AGENTS,
+    getFlavorLabel,
+    type AssistantAgent,
+    type AssistantChannelAllPlatform,
+    type AssistantChannelBindingSummary,
+    type TaskSummary,
+    type WeixinBindingSummary
+} from '@hapi/protocol'
 import { readableError, type ApiClient } from '@/api/client'
 import { StatusDot, taskColumnTone } from '@/components/Tasks/StatusDot'
 import { CloseIcon } from '@/components/icons'
@@ -20,6 +28,7 @@ import {
     useRejectAssistantProposal
 } from '@/hooks/queries/useAssistant'
 import { useWeixinBinding } from '@/hooks/queries/useWeixin'
+import { useAssistantChannelBindings } from '@/hooks/queries/useAssistantChannels'
 import { useTasks } from '@/hooks/queries/useTasks'
 import { useTranslation } from '@/lib/use-translation'
 import { assistantRepoKey, isAssistantMemoryInContext } from '@hapi/protocol'
@@ -157,7 +166,11 @@ function PanelHeader(props: {
     onClose: () => void
     agent?: { value: AssistantAgent; onChange: (agent: AssistantAgent) => void; pending: boolean }
     machine?: MachineChoice
-    weixin?: { binding: WeixinBindingSummary | null; onOpen: () => void }
+    weixin?: {
+        binding: WeixinBindingSummary | null
+        channelBindings?: AssistantChannelBindingSummary[]
+        onOpen: () => void
+    }
 }) {
     const { t } = useTranslation()
     const tabClass = (active: boolean) =>
@@ -166,9 +179,20 @@ function PanelHeader(props: {
         ? <span key={value} className="pw-bump text-[10px] font-semibold tabular-nums text-[var(--app-accent)]">{value}</span>
         : null
     const weixinBinding = props.weixin?.binding ?? null
-    const weixinNeedsAttention = Boolean(
-        weixinBinding && (weixinBinding.status !== 'active' || weixinBinding.windowState !== 'active')
+    const extraBindings = props.weixin?.channelBindings ?? []
+    const connectedPlatforms: AssistantChannelAllPlatform[] = [
+        ...(weixinBinding ? ['weixin' as const] : []),
+        ...extraBindings.map((b) => b.platform)
+    ]
+    const anyChannelNeedsAttention = Boolean(
+        (weixinBinding && (weixinBinding.status !== 'active' || weixinBinding.windowState !== 'active'))
+        || extraBindings.some((b) => b.status !== 'active' || b.windowState !== 'active')
     )
+    const channelLabel = connectedPlatforms.length === 0
+        ? t('channels.entry.connect')
+        : connectedPlatforms.length === 1
+            ? t(`channels.platform.${connectedPlatforms[0]}`)
+            : t('channels.entry.connectedCount', { count: connectedPlatforms.length })
     return (
         <div className="border-b border-[var(--app-rule)] px-4">
             <div className="flex items-center gap-2 pt-3">
@@ -177,21 +201,21 @@ function PanelHeader(props: {
                     <button
                         type="button"
                         onClick={() => props.weixin?.onOpen()}
-                        title={t('weixin.entry.hint')}
-                        aria-label={t('weixin.entry.hint')}
+                        title={t('channels.entry.hint')}
+                        aria-label={t('channels.entry.hint')}
                         className="pw-ghost-sweep relative inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--app-rule)] px-2.5 py-0.5 text-xs font-semibold text-[var(--app-fg)]"
                     >
                         <span
                             aria-hidden="true"
                             className={`h-1.5 w-1.5 rounded-full ${
-                                weixinNeedsAttention
+                                anyChannelNeedsAttention
                                     ? 'bg-[var(--app-accent)]'
-                                    : weixinBinding
+                                    : connectedPlatforms.length > 0
                                         ? 'bg-[var(--app-fg)]'
                                         : 'bg-[var(--p-grey-3)]'
                             }`}
                         />
-                        <span>{weixinBinding ? t('weixin.entry.connected') : t('weixin.entry.connect')}</span>
+                        <span>{channelLabel}</span>
                     </button>
                 ) : null}
                 {props.agent ? (
@@ -278,6 +302,7 @@ function PanelBody(props: {
     const [tab, setTab] = useState<PanelTab>('chat')
     const [weixinOpen, setWeixinOpen] = useState(false)
     const { binding: weixinBinding } = useWeixinBinding(props.api, props.workspaceUserId)
+    const { bindings: channelBindings } = useAssistantChannelBindings(props.api, props.workspaceUserId)
     const assistant = useAssistantSessionId(props.api, props.workspaceUserId)
     const { sessionId, agent, machineId, sessionMachineId, setSessionId, setAgent, setMachine, refresh: refreshSessionId } = assistant
     const [agentPending, setAgentPending] = useState(false)
@@ -394,6 +419,7 @@ function PanelBody(props: {
                 }}
                 weixin={{
                     binding: weixinBinding,
+                    channelBindings,
                     onOpen: () => setWeixinOpen(true)
                 }}
             />

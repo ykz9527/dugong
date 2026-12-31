@@ -1082,6 +1082,9 @@ export function useSSE(options: {
             if (event.type === 'weixin-binding-updated') {
                 void queryClient.invalidateQueries({ queryKey: queryKeys.weixinBinding(event.workspaceUserId) })
             }
+            if (event.type === 'assistant-channel-binding-updated') {
+                void queryClient.invalidateQueries({ queryKey: queryKeys.assistantChannelBindings(event.workspaceUserId) })
+            }
             if (event.type === 'usage-muted-sign-ins-updated') {
                 if (Array.isArray(event.mutedSignIns)) {
                     const nextMuted = event.mutedSignIns

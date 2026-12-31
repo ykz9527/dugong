@@ -65,6 +65,7 @@ export const queryKeys = {
     assistantQuestions: (workspaceUserId: string) => ['assistant', workspaceUserId, 'questions'] as const,
     assistantProposals: (workspaceUserId: string) => ['assistant', workspaceUserId, 'proposals'] as const,
     weixinBinding: (workspaceUserId: string) => ['weixin', workspaceUserId] as const,
+    assistantChannelBindings: (workspaceUserId: string) => ['assistant-channels', workspaceUserId] as const,
     // Board keys share the 'tasks' prefix so one SSE-driven invalidation
     // covers every filtered variant of the list.
     tasks: ['tasks'] as const,

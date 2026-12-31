@@ -781,6 +781,11 @@ export const SyncEventSchema = z.discriminatedUnion('type', [
         workspaceUserId: z.string()
     }),
     SessionEventBaseSchema.extend({
+        type: z.literal('assistant-channel-binding-updated'),
+        workspaceUserId: z.string(),
+        platform: z.enum(['feishu', 'qq', 'dingtalk']).optional()
+    }),
+    SessionEventBaseSchema.extend({
         type: z.literal('usage-muted-sign-ins-updated'),
         mutedSignIns: z.array(z.string()).optional()
     }),

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { ApiClient } from '@/api/client'
 import { CloseIcon } from '@/components/icons'
 import { useTranslation } from '@/lib/use-translation'
-import { WeixinChannelSection } from './WeixinChannelSection'
+import { AssistantChannelsHub } from './AssistantChannelsHub'
 
 export function WeixinChannelDialog(props: {
     open: boolean
@@ -54,7 +54,7 @@ export function WeixinChannelDialog(props: {
             >
                 <div className="flex items-center justify-between gap-3 border-b border-[var(--app-rule)] px-5 py-3.5">
                     <h2 id={titleId} className="text-[17px] font-medium tracking-[-0.02em] text-[var(--app-fg)]">
-                        {t('weixin.title')}
+                        {t('channels.title')}
                     </h2>
                     <button
                         type="button"
@@ -66,7 +66,7 @@ export function WeixinChannelDialog(props: {
                     </button>
                 </div>
                 <div className="app-scroll-y min-h-0 flex-1 px-5 py-5">
-                    <WeixinChannelSection
+                    <AssistantChannelsHub
                         api={props.api}
                         workspaceUserId={props.workspaceUserId}
                         workspaceUserName={props.workspaceUserName}

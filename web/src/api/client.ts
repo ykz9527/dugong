@@ -191,6 +191,12 @@ import type {
     SetAssistantMachineRequest,
     UndoAssistantMemoryRequest,
     UpdateAssistantMemoryRequest,
+    AssistantChannelBindingResponse,
+    AssistantChannelBindingsResponse,
+    AssistantChannelPlatform,
+    AssistantChannelTestMessageResponse,
+    BindAssistantChannelRequest,
+    UpdateAssistantChannelConfigRequest,
     UpdateWeixinConfigRequest,
     WeixinBindingResponse,
     WeixinLoginStartResponse,
@@ -2591,6 +2597,47 @@ export class ApiClient {
     async unbindWeixin(workspaceUserId: string): Promise<{ ok: boolean }> {
         const params = new URLSearchParams({ workspaceUser: workspaceUserId })
         return await this.request<{ ok: boolean }>(`/api/weixin/binding?${params.toString()}`, {
+            method: 'DELETE'
+        })
+    }
+
+    // --- Multi-platform personal assistant channels (Feishu / QQ / DingTalk) ---
+
+    async getAssistantChannelBindings(workspaceUserId: string): Promise<AssistantChannelBindingsResponse> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId })
+        return await this.request<AssistantChannelBindingsResponse>(`/api/assistant-channels/bindings?${params.toString()}`)
+    }
+
+    async bindAssistantChannel(payload: BindAssistantChannelRequest): Promise<AssistantChannelBindingResponse> {
+        return await this.request<AssistantChannelBindingResponse>('/api/assistant-channels/bind', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async updateAssistantChannelConfig(payload: UpdateAssistantChannelConfigRequest): Promise<AssistantChannelBindingResponse> {
+        return await this.request<AssistantChannelBindingResponse>('/api/assistant-channels/config', {
+            method: 'PATCH',
+            body: JSON.stringify(payload)
+        })
+    }
+
+    async sendAssistantChannelTestMessage(
+        workspaceUserId: string,
+        platform: AssistantChannelPlatform
+    ): Promise<AssistantChannelTestMessageResponse> {
+        return await this.request<AssistantChannelTestMessageResponse>('/api/assistant-channels/test', {
+            method: 'POST',
+            body: JSON.stringify({ workspaceUserId, platform })
+        })
+    }
+
+    async unbindAssistantChannel(
+        workspaceUserId: string,
+        platform: AssistantChannelPlatform
+    ): Promise<{ ok: boolean }> {
+        const params = new URLSearchParams({ workspaceUser: workspaceUserId, platform })
+        return await this.request<{ ok: boolean }>(`/api/assistant-channels/binding?${params.toString()}`, {
             method: 'DELETE'
         })
     }

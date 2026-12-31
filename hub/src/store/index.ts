@@ -35,6 +35,7 @@ import { TaskCorrectionStore, TASK_CORRECTION_SCHEMA_SQL } from './taskCorrectio
 import { TaskTriggerStore, TASK_TRIGGER_SCHEMA_SQL } from './taskTriggerStore'
 import { GardenerStore, GARDENER_SCHEMA_SQL } from './gardenerStore'
 import { WeixinStore, WEIXIN_ACTIVE_TURNS_SCHEMA_SQL, WEIXIN_SCHEMA_SQL } from './weixinStore'
+import { AssistantChannelStore, ASSISTANT_CHANNEL_SCHEMA_SQL } from './assistantChannelStore'
 import {
     AssistantProposalStore,
     ASSISTANT_PROPOSALS_SCHEMA_SQL
@@ -114,6 +115,15 @@ export {
     type StoredWeixinPendingAlert
 } from './weixinStore'
 export {
+    AssistantChannelBotAlreadyBoundError,
+    type DingTalkChannelCredentials,
+    type FeishuChannelCredentials,
+    type QqOfficialChannelCredentials,
+    type QqOneBotChannelCredentials,
+    type StoredAssistantChannelBinding,
+    type StoredChannelCredentials
+} from './assistantChannelStore'
+export {
     AssistantProposalStore,
     DEFAULT_PROPOSAL_REJECT_COOLDOWN_MS,
     DEFAULT_PROPOSAL_TTL_MS,
@@ -126,7 +136,7 @@ export {
     type TryConsumeWakeResult
 } from './assistantProposalStore'
 
-export const SCHEMA_VERSION: number = 58
+export const SCHEMA_VERSION: number = 59
 const REQUIRED_TABLES = [
     'sessions',
     'machines',
@@ -168,7 +178,12 @@ const REQUIRED_TABLES = [
     'weixin_alert_dedupe',
     'weixin_daily_quota',
     'weixin_pending_alerts',
-    'weixin_active_turns'
+    'weixin_active_turns',
+    'assistant_channel_bindings',
+    'assistant_channel_alert_dedupe',
+    'assistant_channel_daily_quota',
+    'assistant_channel_pending_alerts',
+    'assistant_channel_active_turns'
 ] as const
 
 /**
@@ -496,6 +511,7 @@ export class Store {
     readonly taskTriggers: TaskTriggerStore
     readonly gardener: GardenerStore
     readonly weixin: WeixinStore
+    readonly assistantChannels: AssistantChannelStore
 
     /**
      * Filesystem path of the underlying SQLite database, or ':memory:' for
@@ -568,6 +584,7 @@ export class Store {
         this.taskTriggers = new TaskTriggerStore(this.db)
         this.gardener = new GardenerStore(this.db)
         this.weixin = new WeixinStore(this.db)
+        this.assistantChannels = new AssistantChannelStore(this.db)
     }
 
     /** Raw bun:sqlite handle shared with embedded Better Auth tables. */
@@ -827,6 +844,7 @@ export class Store {
             55: () => this.migrateFromV55ToV56(),
             56: () => this.migrateFromV56ToV57(),
             57: () => this.migrateFromV57ToV58(),
+            58: () => this.migrateFromV58ToV59(),
         })
 
         if (currentVersion === 0) {
@@ -1117,6 +1135,7 @@ export class Store {
         this.db.exec(DEPLOY_RUN_SCHEMA_SQL)
         this.db.exec(DEPLOY_PENDING_PULLS_SCHEMA_SQL)
         this.db.exec(ASSISTANT_PROPOSALS_SCHEMA_SQL)
+        this.db.exec(ASSISTANT_CHANNEL_SCHEMA_SQL)
     }
 
     private migrateLegacySchemaIfNeeded(): void {
@@ -1744,6 +1763,11 @@ export class Store {
     /** v57->v58: proactive personal assistant proposals and persistent daily wake budget state. */
     private migrateFromV57ToV58(): void {
         this.db.exec(ASSISTANT_PROPOSALS_SCHEMA_SQL)
+    }
+
+    /** v58->v59: multi-platform personal assistant channel bindings (Feishu, QQ, DingTalk). */
+    private migrateFromV58ToV59(): void {
+        this.db.exec(ASSISTANT_CHANNEL_SCHEMA_SQL)
     }
 
     /** No-op when the table does not exist yet; `createSchema` builds it with

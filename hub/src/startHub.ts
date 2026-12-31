@@ -76,6 +76,7 @@ import { refreshRejectedRelayAuthKey, resolveRelayAuthKey } from './tunnel/relay
 import { waitForTunnelTlsReady } from './tunnel/tlsGate'
 import { ServerChanChannel } from './serverchan/channel'
 import { WeixinService } from './weixin/service'
+import { AssistantChannelService } from './channels/service'
 import { GoalLead, computeGoalMaxRunningCards, detectMachineGitRepo, readGoalWakeDebounceMs } from './sync/goalLead'
 import { createPilot, readPilotUsers } from './pilot'
 import { buildTaskMemoryIndex } from './tasks/taskMemories'
@@ -309,6 +310,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let proactiveAssistant: ProactiveAssistantService | null = null
     let happyBot: HappyBot | null = null
     let weixinService: WeixinService | null = null
+    let assistantChannelService: AssistantChannelService | null = null
     let webServer: BunServer<WebSocketData> | null = null
     let sseManager: SSEManager | null = null
     let visibilityTracker: VisibilityTracker | null = null
@@ -316,6 +318,12 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     let tunnelManager: TunnelManager | null = null
 
     // Load configuration (async - loads from env/file with persistence)
+    const notifyImTaskChanged = (task: StoredTask): void => {
+        if (dryRunMode) return
+        weixinService?.onTaskChanged(task)
+        assistantChannelService?.onTaskChanged(task)
+    }
+
     const relayApiDomain = process.env.DUGONG_RELAY_API || 'relay.hapi.run'
     const relayFlag = resolveRelayFlag(options.args ?? process.argv)
     const officialWebUrl = process.env.DUGONG_OFFICIAL_WEB_URL || 'https://app.hapi.run'
@@ -548,7 +556,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true, (id) => taskQueue?.getQueueSummary(id) ?? null))
             hubEventRouter?.onTaskChanged(task)
             taskQueue?.onTaskChanged(task)
-            if (!dryRunMode) weixinService?.onTaskChanged(task)
+            notifyImTaskChanged(task)
         }
     })
 
@@ -626,7 +634,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         hubEventRouter?.onTaskChanged(task)
         goalLead?.onTaskChanged(task)
         taskQueue?.onTaskChanged(task)
-        if (!dryRunMode) weixinService?.onTaskChanged(task)
+        notifyImTaskChanged(task)
     }
     taskQueue = await createHubTaskQueue(store, config.dataDir, syncEngine, () => taskOrchestrator, quotaHealthTracker, broadcastTaskChanged)
     taskWorktreeReaper = new TaskWorktreeReaper({
@@ -692,7 +700,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
             hubEventRouter?.onTaskChanged(task)
-            if (!dryRunMode) weixinService?.onTaskChanged(task)
+            notifyImTaskChanged(task)
         }
     })
     if (!dryRunMode) taskScheduler.start()
@@ -833,7 +841,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
             hubEventRouter?.onTaskChanged(task)
-            if (!dryRunMode) weixinService?.onTaskChanged(task)
+            notifyImTaskChanged(task)
         }
     })
     if (!dryRunMode) taskTriggers.start()
@@ -854,7 +862,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         onTaskChanged: (task) => {
             sseManager?.broadcast(buildHydratedTaskUpdatedEvent(store, task, (id) => taskAutoReview?.isReviewing(id) === true))
             hubEventRouter?.onTaskChanged(task)
-            if (!dryRunMode) weixinService?.onTaskChanged(task)
+            notifyImTaskChanged(task)
         },
         onReportCreated: (notice) => {
             hubEventRouter?.onGardenerNewFindings(notice)
@@ -974,18 +982,22 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
     await refreshMutedSignIns(config.dataDir)
 
-    weixinService = new WeixinService({
+    const imServiceDeps = {
         store,
         getSyncEngine: () => syncEngine,
         getAssistantService: () => assistantService,
-        getProactiveAssistant: () => proactiveAssistant,
-        publish: (event) => sseManager?.broadcast(event),
+        publish: (event: SyncEvent) => sseManager?.broadcast(event),
         visibilityTracker,
-        suppressReady: (sessionId) =>
+        suppressReady: (sessionId: string) =>
             assistantCompaction.isQuietCompactionInFlight(sessionId)
             || Boolean(proactiveAssistant?.isQuietPulseInFlight(sessionId)),
-        isSignInMuted: (signInKey) => isSignInMutedSync(config.dataDir, signInKey)
+        isSignInMuted: (signInKey: string) => isSignInMutedSync(config.dataDir, signInKey)
+    }
+    weixinService = new WeixinService({
+        ...imServiceDeps,
+        getProactiveAssistant: () => proactiveAssistant
     })
+    assistantChannelService = new AssistantChannelService(imServiceDeps)
 
     // Bug reports (design §1.4, §2, §5): forward to a center if one is
     // configured, otherwise triage here; route admin-attention states to
@@ -1271,7 +1283,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         },
         onGoalAttention: (notice) => {
             hubEventRouter?.onGoalChanged(notice.goal)
-            if (!dryRunMode) weixinService?.reportGoalAlert(notice)
+            if (!dryRunMode) {
+                weixinService?.reportGoalAlert(notice)
+                assistantChannelService?.reportGoalAlert(notice)
+            }
         },
         publishGoal: (goal) => {
             sseManager?.broadcast({
@@ -1281,7 +1296,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
                 workspaceUserId: goal.workspaceUserId
             })
             hubEventRouter?.onGoalChanged(goal)
-            if (!dryRunMode) weixinService?.onGoalChanged(goal)
+            if (!dryRunMode) {
+                weixinService?.onGoalChanged(goal)
+                assistantChannelService?.onGoalChanged(goal)
+            }
         },
         publishTask: broadcastTaskChanged,
         resolveMaxRunningCards: (namespace, goal, runningCards) =>
@@ -1351,6 +1369,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getGoalLead: () => goalLead,
         getGardenerService: () => gardenerService,
         getWeixinService: () => weixinService,
+        getAssistantChannelService: () => assistantChannelService,
         getHubEventRouter: () => hubEventRouter,
         getProactiveAssistant: () => proactiveAssistant,
         getSseManager: () => sseManager,
@@ -1419,7 +1438,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     if (happyBot && !dryRunMode) {
         await happyBot.start()
     }
-    if (!dryRunMode) weixinService.start()
+    if (!dryRunMode) {
+        weixinService.start()
+        assistantChannelService.start()
+    }
 
     console.log('')
     console.log('[Web] Hub listening on :' + config.listenPort)
@@ -1495,6 +1517,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             await tunnelManager?.stop()
             await happyBot?.stop()
             await weixinService?.stop()
+            await assistantChannelService?.stop()
             proactiveAssistant?.stop()
             agentHibernation?.stop()
             hubEventRouter?.stop()
