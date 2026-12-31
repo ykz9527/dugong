@@ -2,12 +2,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
 import { registerKillSessionHandler } from './registerKillSessionHandler'
 
-// tiann/hapi#914: the KillSession RPC is the authoritative "user-terminated"
-// signal because the hub only sends it when the operator clicks Archive in
-// the web UI. Out-of-band SIGTERM (hub-restart cascade, host-level `kill`)
-// hits the SIGTERM signal handler in runnerLifecycle, which now keeps the
-// default reason 'Hub restart' so the audit trail stays correct.
-describe('registerKillSessionHandler (tiann/hapi#914)', () => {
+// The KillSession RPC is the authoritative "user-terminated" signal when the
+// hub sends it for Archive in the web UI (or hibernation when `hibernate: true`
+// is set). Out-of-band SIGTERM (hub-restart cascade, host-level `kill`) hits
+// the SIGTERM signal handler in runnerLifecycle, which keeps the default
+// reason 'Hub restart' so the audit trail stays correct.
+describe('registerKillSessionHandler', () => {
     function makeRegistry() {
         const handlers = new Map<string, (params?: unknown) => unknown>()
         return {

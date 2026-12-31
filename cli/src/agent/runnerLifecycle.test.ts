@@ -130,13 +130,12 @@ describe('createRunnerLifecycle', () => {
     });
 });
 
-// tiann/hapi#914: the runnerLifecycle's default archiveReason is now
-// 'Hub restart' (was 'User terminated'). Out-of-band SIGTERM from the
-// hub-restart cascade keeps that default. Explicit user actions
-// (clicking Archive in the web UI, Ctrl-C in a local terminal,
-// uncaught exception) reassign the reason before archive metadata is
+// The runnerLifecycle default archiveReason is 'Hub restart'. Out-of-band
+// SIGTERM from the hub-restart cascade keeps that default. Explicit actions
+// (clicking Archive in the web UI, Ctrl-C in a local terminal, uncaught
+// exception, or hibernation) reassign the reason before exit metadata is
 // written.
-describe('createRunnerLifecycle archiveReason defaults (tiann/hapi#914)', () => {
+describe('createRunnerLifecycle archiveReason defaults', () => {
     it('uses Hub restart as the default archiveReason when no override is applied', async () => {
         const session = createMockApiSessionWithMetadataCapture()
         const lifecycle = createRunnerLifecycle({
@@ -184,10 +183,9 @@ describe('createRunnerLifecycle archiveReason defaults (tiann/hapi#914)', () => 
         })
     })
 
-    // tiann/hapi#914 review round 4: clean agent-loop completions
-    // (runClaude / runCodex / runCursor / runGemini / runKimi /
-    // runOpencode all call setSessionEndReason('completed') without
-    // touching archiveReason) must not be archived as 'Hub restart'.
+    // Clean agent-loop completions (runClaude / runCodex / runCursor /
+    // runGemini / runKimi / runOpencode all call setSessionEndReason('completed')
+    // without touching archiveReason) must not be archived as 'Hub restart'.
     // The setSessionEndReason setter flips the default when the runner
     // transitions to 'completed'.
     it('setSessionEndReason("completed") flips the default reason to "Session completed"', async () => {
