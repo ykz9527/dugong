@@ -1,8 +1,12 @@
-import type {
-    TaskPullRequestChecks,
-    TaskPullRequestFailingCheck,
-    TaskPullRequestReviewDecision,
-    TaskPullRequestState
+import {
+    computeDiffBreakdown,
+    type DiffBreakdown,
+    type DiffFileEntry,
+    type TaskPullRequest,
+    type TaskPullRequestChecks,
+    type TaskPullRequestFailingCheck,
+    type TaskPullRequestReviewDecision,
+    type TaskPullRequestState
 } from '@hapi/protocol'
 import type {
     CreatePullInput,
@@ -21,7 +25,16 @@ import type {
  */
 
 const REQUEST_TIMEOUT_MS = 15_000
+const PULL_FILES_PER_PAGE = 100
 const USER_AGENT = 'dugong-hub'
+
+export type GetPullOptions = {
+    /**
+     * Previously cached PR snapshot for budget control: skips `/pulls/{n}/files`
+     * whenever `headSha` is unchanged and `diffBreakdown` is already cached.
+     */
+    cached?: Pick<TaskPullRequest, 'headSha' | 'diffBreakdown'> | null
+}
 
 type GitHubPullResponse = {
     number: number
@@ -34,6 +47,7 @@ type GitHubPullResponse = {
     merge_commit_sha?: string | null
     mergeable?: boolean | null
     mergeable_state?: string
+    changed_files?: number
     created_at?: string
     head?: { ref?: string; sha?: string }
     base?: { ref?: string }
@@ -215,10 +229,69 @@ type PullDetails = {
     checks: TaskPullRequestChecks | null
     failingChecks: TaskPullRequestFailingCheck[] | undefined
     reviewDecision: TaskPullRequestReviewDecision | undefined
+    diffBreakdown: DiffBreakdown | undefined
+}
+
+function hasNextLink(linkHeader: string | null): boolean {
+    return Boolean(linkHeader && /<[^>]+>\s*;\s*rel\s*=\s*"?next"?/i.test(linkHeader))
 }
 
 /**
- * Checks, commit statuses and reviews for one PR.
+ * Advisory path-only diff breakdown from `/pulls/{n}/files?per_page=100`.
+ *
+ * Returns `undefined` when the file list is paginated/truncated or the call
+ * fails, so polling never blocks and never publishes partial/inaccurate totals.
+ */
+async function fetchPullDiffBreakdown(
+    target: GitHostTarget,
+    pull: GitHubPullResponse
+): Promise<DiffBreakdown | undefined> {
+    const expectedCount = typeof pull.changed_files === 'number' && Number.isFinite(pull.changed_files) && pull.changed_files >= 0
+        ? pull.changed_files
+        : null
+    if (expectedCount === 0) {
+        return computeDiffBreakdown([])
+    }
+    if (expectedCount !== null && expectedCount > PULL_FILES_PER_PAGE) {
+        return undefined
+    }
+
+    const result = await call<{ files: unknown; hasNextPage: boolean }>(
+        repoUrl(target, `/pulls/${pull.number}/files?per_page=${PULL_FILES_PER_PAGE}`),
+        { method: 'GET' },
+        target,
+        async (response) => ({
+            files: await response.json().catch(() => null),
+            hasNextPage: hasNextLink(response.headers.get('link'))
+        })
+    )
+    if (result.outcome !== 'ok' || result.value.hasNextPage) {
+        return undefined
+    }
+
+    const raw = result.value.files
+    if (!Array.isArray(raw)) return undefined
+    if (expectedCount !== null) {
+        if (raw.length < expectedCount) return undefined
+    } else if (raw.length >= PULL_FILES_PER_PAGE) {
+        return undefined
+    }
+
+    const entries: DiffFileEntry[] = []
+    for (const item of raw) {
+        if (!item || typeof item !== 'object') return undefined
+        const row = item as { filename?: unknown; additions?: unknown; deletions?: unknown }
+        if (typeof row.filename !== 'string' || row.filename.length === 0) return undefined
+        const added = typeof row.additions === 'number' && Number.isFinite(row.additions) ? row.additions : 0
+        const removed = typeof row.deletions === 'number' && Number.isFinite(row.deletions) ? row.deletions : 0
+        entries.push({ path: row.filename, added, removed })
+    }
+
+    return computeDiffBreakdown(entries)
+}
+
+/**
+ * Checks, commit statuses, reviews, and optional diff breakdown for one PR.
  *
  * Each is advisory: a repo with the Checks API disabled, or a token without
  * that scope, must not turn a healthy PR into an error, so a failed call
@@ -226,16 +299,26 @@ type PullDetails = {
  * endpoint already returns only the latest run per check, so a re-run that
  * went green does not leave the old failure behind.
  */
-async function fetchDetails(target: GitHostTarget, pull: GitHubPullResponse): Promise<PullDetails> {
+async function fetchDetails(
+    target: GitHostTarget,
+    pull: GitHubPullResponse,
+    cached?: GetPullOptions['cached']
+): Promise<PullDetails> {
     const sha = pull.head?.sha
-    const [runs, statuses, reviews] = await Promise.all([
+    const cachedDiffBreakdown = cached?.diffBreakdown && cached.headSha && sha && cached.headSha === sha
+        ? cached.diffBreakdown
+        : undefined
+    const [runs, statuses, reviews, diffBreakdown] = await Promise.all([
         sha
             ? call<{ check_runs?: GitHubCheckRun[] }>(repoUrl(target, `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`), { method: 'GET' }, target)
             : null,
         sha
             ? call<{ statuses?: GitHubCommitStatus[] }>(repoUrl(target, `/commits/${encodeURIComponent(sha)}/status?per_page=100`), { method: 'GET' }, target)
             : null,
-        call<GitHubReview[]>(repoUrl(target, `/pulls/${pull.number}/reviews?per_page=100`), { method: 'GET' }, target)
+        call<GitHubReview[]>(repoUrl(target, `/pulls/${pull.number}/reviews?per_page=100`), { method: 'GET' }, target),
+        cachedDiffBreakdown !== undefined
+            ? Promise.resolve(cachedDiffBreakdown)
+            : fetchPullDiffBreakdown(target, pull)
     ])
 
     const all: GitHubCheckRun[] | null = runs?.outcome === 'ok'
@@ -250,7 +333,8 @@ async function fetchDetails(target: GitHostTarget, pull: GitHubPullResponse): Pr
         failingChecks: all
             ? all.filter(isFailedRun).map((run) => ({ name: run.name ?? 'check', url: run.html_url ?? run.details_url ?? null }))
             : undefined,
-        reviewDecision: reviews.outcome === 'ok' && Array.isArray(reviews.value) ? rollUpReviews(reviews.value) : undefined
+        reviewDecision: reviews.outcome === 'ok' && Array.isArray(reviews.value) ? rollUpReviews(reviews.value) : undefined,
+        diffBreakdown
     }
 }
 
@@ -276,7 +360,8 @@ function toSnapshot(
         ...(pull.mergeable_state ? { mergeState: pull.mergeable_state } : {}),
         ...(details.reviewDecision ? { reviewDecision: details.reviewDecision } : {}),
         ...(details.failingChecks ? { failingChecks: details.failingChecks } : {}),
-        ...(Number.isFinite(openedAt) ? { openedAt } : {})
+        ...(Number.isFinite(openedAt) ? { openedAt } : {}),
+        ...(details.diffBreakdown ? { diffBreakdown: details.diffBreakdown } : {})
     }
 }
 
@@ -356,7 +441,8 @@ export async function findPullByHead(
 
 export async function getPull(
     target: GitHostTarget,
-    number: number
+    number: number,
+    options?: GetPullOptions
 ): Promise<GitHostResult<PullSnapshot>> {
     const result = await call<GitHubPullResponse>(
         repoUrl(target, `/pulls/${number}`),
@@ -365,7 +451,7 @@ export async function getPull(
     )
     if (result.outcome !== 'ok') return result
 
-    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value)) }
+    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value, options?.cached)) }
 }
 
 /** The PR's unified diff, as `git diff base...head` would print it. */

@@ -555,6 +555,55 @@ describe('adoptPullRequest', () => {
         await service.refreshPullRequest(task.id, 'default')
         expect(published).toHaveLength(1)
     })
+
+    it('reuses cached diffBreakdown across refreshes until headSha changes', async () => {
+        let filesCalls = 0
+        let currentSha = 'sha-v1'
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input.toString()
+            if (url.includes('/pulls/7/files')) {
+                filesCalls += 1
+                const files = currentSha === 'sha-v1'
+                    ? [{ filename: 'src/a.ts', additions: 10, deletions: 2 }]
+                    : [
+                        { filename: 'src/a.ts', additions: 10, deletions: 2 },
+                        { filename: 'src/a.test.ts', additions: 25, deletions: 0 }
+                    ]
+                return new Response(JSON.stringify(files), { status: 200, headers: { 'content-type': 'application/json' } })
+            }
+            if (url.includes('/pulls/7/reviews')) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.includes('/check-runs')) return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            if (url.includes('/status')) return new Response(JSON.stringify({ statuses: [] }), { status: 200 })
+            return new Response(JSON.stringify({
+                ...AGENT_PULL,
+                head: { ref: 'agent/own-branch', sha: currentSha },
+                changed_files: currentSha === 'sha-v1' ? 1 : 2
+            }), { status: 200 })
+        }) as typeof fetch
+
+        const task = reviewableTask()
+        const adopted = await service.adoptPullRequest(task.id, 'default', AGENT_PULL.html_url)
+        expect(adopted.outcome).toBe('ok')
+        expect(filesCalls).toBe(1)
+        if (adopted.outcome !== 'ok') return
+        expect(adopted.value.diffBreakdown?.source).toEqual({ added: 10, removed: 2, files: 1 })
+
+        // Same headSha: skips /files completely and stays quiet.
+        published.length = 0
+        const sameHead = await service.refreshPullRequest(task.id, 'default')
+        expect(sameHead.outcome).toBe('ok')
+        expect(filesCalls).toBe(1)
+        expect(published).toHaveLength(0)
+
+        // New headSha: fetches /files again and updates cached breakdown.
+        currentSha = 'sha-v2'
+        const movedHead = await service.refreshPullRequest(task.id, 'default')
+        expect(movedHead.outcome).toBe('ok')
+        expect(filesCalls).toBe(2)
+        if (movedHead.outcome !== 'ok') return
+        expect(movedHead.value.diffBreakdown?.tests).toEqual({ added: 25, removed: 0, files: 1 })
+        expect(published).toHaveLength(1)
+    })
 })
 
 describe('forgetPullRequest', () => {

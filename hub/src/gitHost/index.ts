@@ -23,6 +23,7 @@ export {
     rollUpChecks
 } from './github'
 export type {
+    GetPullOptions,
     GitHubIssueItem,
     GitHubWorkflowFailedJob,
     GitHubWorkflowRunItem,

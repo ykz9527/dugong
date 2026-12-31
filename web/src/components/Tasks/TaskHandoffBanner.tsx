@@ -12,6 +12,7 @@ import {
     type TaskSummary
 } from '@hapi/protocol'
 import { ApiError, readableError, type ApiClient } from '@/api/client'
+import { DiffBreakdownSummary } from '@/components/DiffBreakdownSummary'
 import { MarkCorrectionDialog, type MarkCorrectionRequest } from '@/components/AssistantChat/MarkCorrectionDialog'
 import { ZoomableLightbox } from '@/components/ZoomableLightbox'
 import { useTaskGoals } from '@/hooks/queries/useTaskGoals'
@@ -1058,6 +1059,9 @@ export function TaskHandoffBannerInner(props: {
                             {reviewText}
                         </span>
                     ) : null}
+                    {task.pullRequest?.diffBreakdown ? (
+                        <DiffBreakdownSummary breakdown={task.pullRequest.diffBreakdown} />
+                    ) : null}
                     <button
                         type="button"
                         onClick={() => setCollapsed(false)}
@@ -1462,6 +1466,10 @@ export function TaskHandoffBannerInner(props: {
                         <span className={majors > 0 || latestReview?.outcome === 'failed' ? 'font-semibold text-[var(--app-accent)]' : 'text-[var(--app-hint)]'}>
                             {reviewText}
                         </span>
+                    ) : null}
+
+                    {task.pullRequest?.diffBreakdown ? (
+                        <DiffBreakdownSummary breakdown={task.pullRequest.diffBreakdown} />
                     ) : null}
 
                     {latestReview && latestReview.findings.length > 0 ? (

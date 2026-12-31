@@ -42,6 +42,7 @@ function claudeToolResult(init: {
     parentUuid: string
     toolUseId: string
     content: string
+    isError?: boolean
 }): ReturnType<typeof wireMessage> {
     return wireMessage({
         id: init.messageId,
@@ -58,7 +59,7 @@ function claudeToolResult(init: {
                     message: {
                         role: 'user',
                         content: [
-                            { type: 'tool_result', tool_use_id: init.toolUseId, content: init.content, is_error: false }
+                            { type: 'tool_result', tool_use_id: init.toolUseId, content: init.content, is_error: init.isError ?? false }
                         ]
                     }
                 }
@@ -165,6 +166,79 @@ export const toolGroupCases: FixtureCase[] = [
                         }
                     }
                 }
+            })
+        ]
+    },
+    {
+        name: 'tool-group-trailing-failed-tool',
+        description: 'When a settled turn ends on an unrecovered failed tool call inside a groupable run, earlier tools stay folded into the tool-group while the trailing failed tool-call remains standalone and visible.',
+        messages: [
+            wireMessage({
+                id: 'msg-user-231',
+                seq: 1,
+                createdAt: T0,
+                content: {
+                    role: 'user',
+                    content: { type: 'text', text: 'Run the test suite and check the build.' }
+                }
+            }),
+            claudeToolUse({
+                messageId: 'msg-agent-232',
+                seq: 2,
+                createdAt: T0 + 2_000,
+                uuid: '11a0a571-4d8f-4b92-9e3a-f0b4c6d2e232',
+                parentUuid: null,
+                toolUseId: 'toolu_01FailGrpRead01',
+                name: 'Read',
+                input: { file_path: '/repo/package.json' }
+            }),
+            claudeToolResult({
+                messageId: 'msg-agent-233',
+                seq: 3,
+                createdAt: T0 + 2_500,
+                uuid: '22b1b682-5e9a-4ca3-8f4b-a1c5d7e3f233',
+                parentUuid: '11a0a571-4d8f-4b92-9e3a-f0b4c6d2e232',
+                toolUseId: 'toolu_01FailGrpRead01',
+                content: '{"name":"dugong"}'
+            }),
+            claudeToolUse({
+                messageId: 'msg-agent-234',
+                seq: 4,
+                createdAt: T0 + 3_200,
+                uuid: '33c2c793-6f0b-4db4-9a5c-b2d6e8f4a234',
+                parentUuid: '22b1b682-5e9a-4ca3-8f4b-a1c5d7e3f233',
+                toolUseId: 'toolu_01FailGrpGrep02',
+                name: 'Grep',
+                input: { pattern: 'buildVisibleChatBlocks', path: '/repo/web/src' }
+            }),
+            claudeToolResult({
+                messageId: 'msg-agent-235',
+                seq: 5,
+                createdAt: T0 + 3_800,
+                uuid: '44d3d804-7a1c-4ec5-8b6d-c3e7f9a5b235',
+                parentUuid: '33c2c793-6f0b-4db4-9a5c-b2d6e8f4a234',
+                toolUseId: 'toolu_01FailGrpGrep02',
+                content: 'web/src/chat/toolGroups.ts:371:export function buildVisibleChatBlocks('
+            }),
+            claudeToolUse({
+                messageId: 'msg-agent-236',
+                seq: 6,
+                createdAt: T0 + 4_500,
+                uuid: '55e4e915-8b2d-4fd6-9c7e-d4f8a0b6c236',
+                parentUuid: '44d3d804-7a1c-4ec5-8b6d-c3e7f9a5b235',
+                toolUseId: 'toolu_01FailGrpBash03',
+                name: 'Bash',
+                input: { command: 'bun run test' }
+            }),
+            claudeToolResult({
+                messageId: 'msg-agent-237',
+                seq: 7,
+                createdAt: T0 + 5_100,
+                uuid: '66f5f026-9c3e-4ae7-8d8f-e5a9b1c7d237',
+                parentUuid: '55e4e915-8b2d-4fd6-9c7e-d4f8a0b6c236',
+                toolUseId: 'toolu_01FailGrpBash03',
+                content: 'FAIL web/src/chat/toolGroups.test.ts: assertion failed',
+                isError: true
             })
         ]
     }

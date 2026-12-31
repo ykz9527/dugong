@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { AssistantMemoryTypeSchema } from './assistant'
+import { DiffBreakdownSchema } from './diffBreakdown'
 import { AgentFlavorSchema } from './modes'
 import {
     CodexCollaborationModeSchema,
@@ -229,7 +230,9 @@ export const TaskPullRequestSchema = z.object({
     /** Checks and commit statuses that failed on `headSha` — what CI feedback needs to name. */
     failingChecks: z.array(TaskPullRequestFailingCheckSchema).optional(),
     /** Epoch ms the PR was opened. */
-    openedAt: z.number().optional()
+    openedAt: z.number().optional(),
+    /** Pure path-based line breakdown across source, tests, and generated files. */
+    diffBreakdown: DiffBreakdownSchema.optional()
 })
 
 export type TaskPullRequest = z.infer<typeof TaskPullRequestSchema>
