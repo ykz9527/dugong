@@ -1,6 +1,13 @@
 import { killRunawayHappyProcesses } from '@/runner/doctor'
+import {
+    formatRepoDoctorReport,
+    parseRepoDoctorArgs,
+    runRepoDoctor,
+    type RepoDoctorResult
+} from '@/runner/repoDoctor'
 import { runDoctorCommand } from '@/ui/doctor'
 import { runDoctorInlineMedia } from '@/ui/doctorInlineMedia'
+import { getInvokedCwd } from '@/utils/invokedCwd'
 import type { CommandDefinition } from './types'
 
 export const doctorCommand: CommandDefinition = {
@@ -18,6 +25,16 @@ export const doctorCommand: CommandDefinition = {
         if (commandArgs[0] === 'inline-media') {
             const code = await runDoctorInlineMedia()
             process.exit(code)
+        }
+        const repoArgs = parseRepoDoctorArgs(commandArgs, getInvokedCwd())
+        if (repoArgs) {
+            if (!repoArgs.ok) {
+                console.error(repoArgs.error)
+                process.exit(1)
+            }
+            const result: RepoDoctorResult = await runRepoDoctor(repoArgs.repoPath)
+            console.log(repoArgs.json ? JSON.stringify(result, null, 2) : formatRepoDoctorReport(result))
+            process.exit(result.ok ? 0 : 1)
         }
         await runDoctorCommand()
     }
