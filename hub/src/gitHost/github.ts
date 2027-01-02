@@ -8,8 +8,18 @@ import {
     type TaskPullRequestReviewDecision,
     type TaskPullRequestState
 } from '@hapi/protocol'
+import {
+    classifyGitHubException,
+    classifyGitHubHttpError,
+    hasGraphqlRateLimitError,
+    remediationForGitHubError,
+    type GitHubClassifiedError,
+    type GitHubRateLimitBucket
+} from './githubErrors'
+import { GitHubRateLimitBreaker, type RateLimitBlockState } from './githubRateLimit'
 import type {
     CreatePullInput,
+    GitHostFailure,
     GitHostResult,
     GitHostTarget,
     PullSnapshot
@@ -28,12 +38,21 @@ const REQUEST_TIMEOUT_MS = 15_000
 const PULL_FILES_PER_PAGE = 100
 const USER_AGENT = 'dugong-hub'
 
+const rateLimitBreaker = new GitHubRateLimitBreaker()
+
+/** Reset in-memory GitHub rate-limit circuit breaker and optionally inject a clock for tests. */
+export function resetGitHubRateLimitForTests(now?: () => number): void {
+    rateLimitBreaker.reset()
+    rateLimitBreaker.setClockForTests(now ?? Date.now)
+}
+
 export type GetPullOptions = {
     /**
-     * Previously cached PR snapshot for budget control: skips `/pulls/{n}/files`
-     * whenever `headSha` is unchanged and `diffBreakdown` is already cached.
+     * Previously cached PR snapshot for budget control and transient-error preservation:
+     * skips `/pulls/{n}/files` whenever `headSha` is unchanged and `diffBreakdown` is already cached,
+     * and preserves checks/reviews on transient timeouts when `headSha` is unchanged.
      */
-    cached?: Pick<TaskPullRequest, 'headSha' | 'diffBreakdown'> | null
+    cached?: Partial<Pick<TaskPullRequest, 'headSha' | 'diffBreakdown' | 'checks' | 'failingChecks' | 'reviewDecision'>> | null
 }
 
 type GitHubPullResponse = {
@@ -86,30 +105,70 @@ function repoUrl(target: GitHostTarget, path: string): string {
     return `${target.apiBase}/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}${path}`
 }
 
-/**
- * GitHub's top-level message is often just "Validation Failed"; the reason
- * ("must be a collaborator", "A pull request already exists for …") is in
- * `errors[].message`.
- */
-function messageFrom(body: unknown, fallback: string): string {
-    if (!body || typeof body !== 'object') return fallback
-    const { message, errors } = body as { message?: unknown; errors?: unknown }
-    const details = Array.isArray(errors)
-        ? errors
-            .map((error) => (error && typeof error === 'object' ? (error as { message?: unknown }).message : null))
-            .filter((detail): detail is string => typeof detail === 'string' && detail.length > 0)
-        : []
-    const head = typeof message === 'string' && message ? message : null
-    if (details.length === 0) return head ?? fallback
-    return head ? `${head}: ${details.join('; ')}` : details.join('; ')
+function blockToFailure(block: RateLimitBlockState): Extract<GitHostFailure, { outcome: 'rate-limited' }> {
+    return {
+        outcome: 'rate-limited',
+        message: block.message,
+        retryAt: block.blockedUntilMs,
+        errorKind: block.errorKind,
+        resetAtMs: block.blockedUntilMs,
+        remediation: block.remediation
+    }
+}
+
+async function readErrorBody(response: Response): Promise<unknown> {
+    const raw = await response.text().catch(() => '')
+    if (!raw) return null
+    try {
+        return JSON.parse(raw) as unknown
+    } catch {
+        return raw
+    }
+}
+
+function classifiedToFailure(classified: GitHubClassifiedError): GitHostFailure {
+    const diagnostics = {
+        errorKind: classified.kind,
+        remediation: classified.remediation
+    }
+    switch (classified.kind) {
+        case 'rate_limit_rest':
+        case 'rate_limit_graphql': {
+            const resetAtMs = classified.resetAtMs ?? rateLimitBreaker.now() + 60_000
+            return {
+                outcome: 'rate-limited',
+                message: classified.message,
+                retryAt: resetAtMs,
+                resetAtMs,
+                ...diagnostics
+            }
+        }
+        case 'auth_unavailable':
+        case 'access_denied':
+            return { outcome: 'unauthorized', message: classified.message, ...diagnostics }
+        case 'repo_unavailable':
+            return { outcome: 'not-found', message: classified.message, ...diagnostics }
+        case 'network_timeout':
+        case 'cli_unavailable':
+            return { outcome: 'network-error', message: classified.message, ...diagnostics }
+        case 'unknown':
+            return { outcome: 'rejected', message: classified.message, ...diagnostics }
+    }
 }
 
 async function call<T>(
     url: string,
     init: RequestInit,
     target: GitHostTarget,
-    read: (response: Response) => Promise<T> = async (response) => await response.json() as T
+    read: (response: Response) => Promise<T> = async (response) => await response.json() as T,
+    bucket: GitHubRateLimitBucket = 'rest'
 ): Promise<GitHostResult<T>> {
+    const rateKey = { host: target.host, token: target.token, bucket }
+    const blocked = rateLimitBreaker.checkBlocked(rateKey)
+    if (blocked) {
+        return blockToFailure(blocked)
+    }
+
     let response: Response
     try {
         response = await fetch(url, {
@@ -118,30 +177,59 @@ async function call<T>(
             signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
         })
     } catch (error) {
-        return {
-            outcome: 'network-error',
-            message: error instanceof Error ? error.message : String(error)
+        rateLimitBreaker.releaseProbe(rateKey)
+        const classified = classifyGitHubException(error, {
+            isGraphql: bucket === 'graphql',
+            now: rateLimitBreaker.now()
+        })
+        if (classified.kind === 'rate_limit_rest' || classified.kind === 'rate_limit_graphql') {
+            const recorded = rateLimitBreaker.recordRateLimit(
+                { host: target.host, token: target.token, bucket: classified.bucket ?? bucket },
+                { resetAtMs: classified.resetAtMs, message: classified.message, remediation: classified.remediation }
+            )
+            return blockToFailure(recorded)
         }
+        return classifiedToFailure(classified)
     }
 
     if (response.ok) {
-        return { outcome: 'ok', value: await read(response) }
+        const value = await read(response)
+        if (bucket === 'graphql' && hasGraphqlRateLimitError(value)) {
+            const classified = classifyGitHubHttpError({
+                status: response.status,
+                headers: response.headers,
+                body: value,
+                isGraphql: true,
+                now: rateLimitBreaker.now()
+            })
+            const recorded = rateLimitBreaker.recordRateLimit(
+                { host: target.host, token: target.token, bucket: 'graphql' },
+                { resetAtMs: classified.resetAtMs, message: classified.message, remediation: classified.remediation }
+            )
+            return blockToFailure(recorded)
+        }
+        rateLimitBreaker.recordSuccess(rateKey)
+        return { outcome: 'ok', value }
     }
 
-    const body = await response.json().catch(() => null)
-    const rateLimited = rateLimitRetryAt(response, body)
-    if (rateLimited !== null) {
-        return { outcome: 'rate-limited', message: messageFrom(body, 'GitHub rate limit exceeded'), retryAt: rateLimited }
+    const body = await readErrorBody(response)
+    const classified = classifyGitHubHttpError({
+        status: response.status,
+        headers: response.headers,
+        body,
+        isGraphql: bucket === 'graphql',
+        now: rateLimitBreaker.now()
+    })
+    if (classified.kind === 'rate_limit_rest' || classified.kind === 'rate_limit_graphql') {
+        const recorded = rateLimitBreaker.recordRateLimit(
+            { host: target.host, token: target.token, bucket: classified.bucket ?? bucket },
+            { resetAtMs: classified.resetAtMs, message: classified.message, remediation: classified.remediation }
+        )
+        return blockToFailure(recorded)
     }
-    if (response.status === 401 || response.status === 403) {
-        return { outcome: 'unauthorized', message: messageFrom(body, 'GitHub rejected the token') }
-    }
-    if (response.status === 404) {
-        // GitHub answers 404 for a repo the token cannot see, not 403 — so
-        // "not found" here often really means "token lacks access".
-        return { outcome: 'not-found', message: messageFrom(body, 'Repository or pull request not found') }
-    }
-    return { outcome: 'rejected', message: messageFrom(body, `GitHub returned HTTP ${response.status}`) }
+
+    rateLimitBreaker.releaseProbe(rateKey, { clearExpired: classified.kind !== 'network_timeout' })
+    return classifiedToFailure(classified)
 }
 
 /**
@@ -153,14 +241,15 @@ async function call<T>(
  * "unauthorized" would give up on a token that works again in a minute.
  */
 export function rateLimitRetryAt(response: Pick<Response, 'status' | 'headers'>, body: unknown, now = Date.now()): number | null {
-    if (response.status !== 403 && response.status !== 429) return null
-    const retryAfter = Number(response.headers.get('retry-after'))
-    if (Number.isFinite(retryAfter) && retryAfter > 0) return now + retryAfter * 1000
-    if (response.headers.get('x-ratelimit-remaining') === '0') {
-        const reset = Number(response.headers.get('x-ratelimit-reset'))
-        return Number.isFinite(reset) && reset > 0 ? reset * 1000 : now + 60_000
+    const classified = classifyGitHubHttpError({
+        status: response.status,
+        headers: response.headers,
+        body,
+        now
+    })
+    if (classified.kind === 'rate_limit_rest' || classified.kind === 'rate_limit_graphql') {
+        return classified.resetAtMs ?? null
     }
-    if (response.status === 429 || /rate limit/i.test(messageFrom(body, ''))) return now + 60_000
     return null
 }
 
@@ -236,6 +325,13 @@ function hasNextLink(linkHeader: string | null): boolean {
     return Boolean(linkHeader && /<[^>]+>\s*;\s*rel\s*=\s*"?next"?/i.test(linkHeader))
 }
 
+type RateLimitedFailure = Extract<GitHostFailure, { outcome: 'rate-limited' }>
+
+type DiffBreakdownFetchResult = {
+    breakdown: DiffBreakdown | undefined
+    rateLimited?: RateLimitedFailure
+}
+
 /**
  * Advisory path-only diff breakdown from `/pulls/{n}/files?per_page=100`.
  *
@@ -245,15 +341,15 @@ function hasNextLink(linkHeader: string | null): boolean {
 async function fetchPullDiffBreakdown(
     target: GitHostTarget,
     pull: GitHubPullResponse
-): Promise<DiffBreakdown | undefined> {
+): Promise<DiffBreakdownFetchResult> {
     const expectedCount = typeof pull.changed_files === 'number' && Number.isFinite(pull.changed_files) && pull.changed_files >= 0
         ? pull.changed_files
         : null
     if (expectedCount === 0) {
-        return computeDiffBreakdown([])
+        return { breakdown: computeDiffBreakdown([]) }
     }
     if (expectedCount !== null && expectedCount > PULL_FILES_PER_PAGE) {
-        return undefined
+        return { breakdown: undefined }
     }
 
     const result = await call<{ files: unknown; hasNextPage: boolean }>(
@@ -265,50 +361,56 @@ async function fetchPullDiffBreakdown(
             hasNextPage: hasNextLink(response.headers.get('link'))
         })
     )
+    if (result.outcome === 'rate-limited') {
+        return { breakdown: undefined, rateLimited: result }
+    }
     if (result.outcome !== 'ok' || result.value.hasNextPage) {
-        return undefined
+        return { breakdown: undefined }
     }
 
     const raw = result.value.files
-    if (!Array.isArray(raw)) return undefined
+    if (!Array.isArray(raw)) return { breakdown: undefined }
     if (expectedCount !== null) {
-        if (raw.length < expectedCount) return undefined
+        if (raw.length < expectedCount) return { breakdown: undefined }
     } else if (raw.length >= PULL_FILES_PER_PAGE) {
-        return undefined
+        return { breakdown: undefined }
     }
 
     const entries: DiffFileEntry[] = []
     for (const item of raw) {
-        if (!item || typeof item !== 'object') return undefined
+        if (!item || typeof item !== 'object') return { breakdown: undefined }
         const row = item as { filename?: unknown; additions?: unknown; deletions?: unknown }
-        if (typeof row.filename !== 'string' || row.filename.length === 0) return undefined
+        if (typeof row.filename !== 'string' || row.filename.length === 0) return { breakdown: undefined }
         const added = typeof row.additions === 'number' && Number.isFinite(row.additions) ? row.additions : 0
         const removed = typeof row.deletions === 'number' && Number.isFinite(row.deletions) ? row.deletions : 0
         entries.push({ path: row.filename, added, removed })
     }
 
-    return computeDiffBreakdown(entries)
+    return { breakdown: computeDiffBreakdown(entries) }
+}
+
+type PullDetailsFetchResult = {
+    details: PullDetails
+    rateLimited?: RateLimitedFailure
 }
 
 /**
  * Checks, commit statuses, reviews, and optional diff breakdown for one PR.
  *
- * Each is advisory: a repo with the Checks API disabled, or a token without
- * that scope, must not turn a healthy PR into an error, so a failed call
- * leaves its part unknown rather than failing the snapshot. The check-runs
- * endpoint already returns only the latest run per check, so a re-run that
- * went green does not leave the old failure behind.
+ * Each is advisory for permission mismatches (e.g. a repo with Checks disabled),
+ * while rate-limit failures are surfaced so refresh callers can pause and keep the
+ * last known snapshot intact. Transient network timeouts on an unchanged head SHA
+ * preserve previously cached checks and review verdicts instead of degrading them.
  */
 async function fetchDetails(
     target: GitHostTarget,
     pull: GitHubPullResponse,
     cached?: GetPullOptions['cached']
-): Promise<PullDetails> {
+): Promise<PullDetailsFetchResult> {
     const sha = pull.head?.sha
-    const cachedDiffBreakdown = cached?.diffBreakdown && cached.headSha && sha && cached.headSha === sha
-        ? cached.diffBreakdown
-        : undefined
-    const [runs, statuses, reviews, diffBreakdown] = await Promise.all([
+    const sameHead = Boolean(cached?.headSha && sha && cached.headSha === sha)
+    const cachedDiffBreakdown = sameHead && cached?.diffBreakdown ? cached.diffBreakdown : undefined
+    const [runs, statuses, reviews, diffResult] = await Promise.all([
         sha
             ? call<{ check_runs?: GitHubCheckRun[] }>(repoUrl(target, `/commits/${encodeURIComponent(sha)}/check-runs?per_page=100`), { method: 'GET' }, target)
             : null,
@@ -317,9 +419,15 @@ async function fetchDetails(
             : null,
         call<GitHubReview[]>(repoUrl(target, `/pulls/${pull.number}/reviews?per_page=100`), { method: 'GET' }, target),
         cachedDiffBreakdown !== undefined
-            ? Promise.resolve(cachedDiffBreakdown)
+            ? Promise.resolve<DiffBreakdownFetchResult>({ breakdown: cachedDiffBreakdown })
             : fetchPullDiffBreakdown(target, pull)
     ])
+
+    const rateLimited: RateLimitedFailure | undefined =
+        (runs?.outcome === 'rate-limited' ? runs : undefined)
+        ?? (statuses?.outcome === 'rate-limited' ? statuses : undefined)
+        ?? (reviews.outcome === 'rate-limited' ? reviews : undefined)
+        ?? diffResult.rateLimited
 
     const all: GitHubCheckRun[] | null = runs?.outcome === 'ok'
         ? [
@@ -328,13 +436,24 @@ async function fetchDetails(
         ]
         : null
 
+    const preserveChecks = all === null && runs?.outcome === 'network-error' && sameHead && cached?.checks !== undefined
+    const checks = all ? rollUpChecks(all) : (preserveChecks ? cached.checks ?? null : null)
+    const failingChecks = all
+        ? all.filter(isFailedRun).map((run) => ({ name: run.name ?? 'check', url: run.html_url ?? run.details_url ?? null }))
+        : (preserveChecks ? cached.failingChecks : undefined)
+
+    const reviewDecision = reviews.outcome === 'ok' && Array.isArray(reviews.value)
+        ? rollUpReviews(reviews.value)
+        : (reviews.outcome === 'network-error' && sameHead ? cached?.reviewDecision : undefined)
+
     return {
-        checks: all ? rollUpChecks(all) : null,
-        failingChecks: all
-            ? all.filter(isFailedRun).map((run) => ({ name: run.name ?? 'check', url: run.html_url ?? run.details_url ?? null }))
-            : undefined,
-        reviewDecision: reviews.outcome === 'ok' && Array.isArray(reviews.value) ? rollUpReviews(reviews.value) : undefined,
-        diffBreakdown
+        details: {
+            checks,
+            failingChecks,
+            reviewDecision,
+            diffBreakdown: diffResult.breakdown
+        },
+        ...(rateLimited ? { rateLimited } : {})
     }
 }
 
@@ -408,7 +527,8 @@ export async function createPull(
     }
     if (result.outcome !== 'ok') return result
 
-    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value), input) }
+    const fetched = await fetchDetails(target, result.value)
+    return { outcome: 'ok', value: toSnapshot(result.value, fetched.details, input) }
 }
 
 /**
@@ -436,7 +556,8 @@ export async function findPullByHead(
         return { outcome: 'not-found', message: `No pull request found for ${branch}` }
     }
 
-    return { outcome: 'ok', value: toSnapshot(pull, await fetchDetails(target, pull)) }
+    const fetched = await fetchDetails(target, pull)
+    return { outcome: 'ok', value: toSnapshot(pull, fetched.details) }
 }
 
 export async function getPull(
@@ -451,7 +572,11 @@ export async function getPull(
     )
     if (result.outcome !== 'ok') return result
 
-    return { outcome: 'ok', value: toSnapshot(result.value, await fetchDetails(target, result.value, options?.cached)) }
+    const fetched = await fetchDetails(target, result.value, options?.cached)
+    if (options?.cached && fetched.rateLimited) {
+        return fetched.rateLimited
+    }
+    return { outcome: 'ok', value: toSnapshot(result.value, fetched.details) }
 }
 
 /** The PR's unified diff, as `git diff base...head` would print it. */
@@ -500,7 +625,9 @@ export async function mergePull(
     if (result.outcome === 'not-found') {
         return {
             outcome: 'not-found',
-            message: `GitHub returned 404 for ${target.owner}/${target.repo}#${number} — check that the Hub GitHub token has write/merge permission on this repository`
+            message: `GitHub returned 404 for ${target.owner}/${target.repo}#${number} — check that the Hub GitHub token has write/merge permission on this repository`,
+            errorKind: result.errorKind ?? 'repo_unavailable',
+            remediation: result.remediation ?? remediationForGitHubError('repo_unavailable')
         }
     }
     if (result.outcome !== 'ok') return result

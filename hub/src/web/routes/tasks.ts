@@ -226,7 +226,16 @@ function checkMachineAccess(
  * resume the session, fix a rejected push — so they get distinct codes rather
  * than one generic 500.
  */
+function failureDiagnosticFields(failure: TaskReviewFailure): Record<string, unknown> {
+    const out: Record<string, unknown> = {}
+    if ('errorKind' in failure && failure.errorKind) out.errorKind = failure.errorKind
+    if ('resetAtMs' in failure && failure.resetAtMs !== undefined) out.resetAtMs = failure.resetAtMs
+    if ('remediation' in failure && failure.remediation) out.remediation = failure.remediation
+    return out
+}
+
 function reviewFailureResponse(c: Context<WebAppEnv>, failure: TaskReviewFailure): Response {
+    const diagnostics = failureDiagnosticFields(failure)
     switch (failure.outcome) {
         case 'task-not-found':
             return c.json({ error: 'Task not found' }, 404)
@@ -251,9 +260,9 @@ function reviewFailureResponse(c: Context<WebAppEnv>, failure: TaskReviewFailure
                 host: failure.host
             }, 400)
         case 'unauthorized':
-            return c.json({ error: failure.message, code: 'git_host_unauthorized' }, 403)
+            return c.json({ error: failure.message, code: 'git_host_unauthorized', ...diagnostics }, 403)
         case 'not-found':
-            return c.json({ error: failure.message, code: 'git_host_not_found' }, 404)
+            return c.json({ error: failure.message, code: 'git_host_not_found', ...diagnostics }, 404)
         case 'already-exists':
             return c.json({ error: failure.message, code: 'pull_request_exists', url: failure.url }, 409)
         case 'owner-only':
@@ -262,10 +271,10 @@ function reviewFailureResponse(c: Context<WebAppEnv>, failure: TaskReviewFailure
                 code: 'git_host_owner_only'
             }, 403)
         case 'rate-limited':
-            return c.json({ error: failure.message, code: 'git_host_rate_limited', retryAt: failure.retryAt }, 429)
+            return c.json({ error: failure.message, code: 'git_host_rate_limited', retryAt: failure.retryAt, ...diagnostics }, 429)
         case 'rejected':
         case 'network-error':
-            return c.json({ error: failure.message, code: 'git_host_error' }, 502)
+            return c.json({ error: failure.message, code: 'git_host_error', ...diagnostics }, 502)
     }
 }
 
