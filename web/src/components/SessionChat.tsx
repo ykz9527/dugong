@@ -1342,9 +1342,16 @@ function SessionChatInner(props: SessionChatProps) {
             hasMoreMessages: props.hasMoreMessages,
             previousGroups: visibleGroupsRef.current,
             codexExplorationCollapsed,
-            isSessionThinking: props.session.thinking
+            isSessionThinking: props.session.thinking,
+            hideSilentProactiveTurns: props.session.metadata?.role === 'assistant'
         }),
-        [reconciled.blocks, props.hasMoreMessages, codexExplorationCollapsed, props.session.thinking]
+        [
+            reconciled.blocks,
+            props.hasMoreMessages,
+            codexExplorationCollapsed,
+            props.session.thinking,
+            props.session.metadata?.role
+        ]
     )
 
     // Fork-current must compare against assistant-ui message ids (`kind:id`),

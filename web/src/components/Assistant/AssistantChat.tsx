@@ -578,8 +578,12 @@ function LoadedThread(props: {
     const reconciled = useMemo(() => reconcileChatBlocks(reduced.blocks, blocksByIdRef.current), [reduced.blocks])
     blocksByIdRef.current = reconciled.byId
     const blocks = useMemo(
-        () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: props.hasMore }),
-        [reconciled.blocks, props.hasMore]
+        () => buildVisibleChatBlocks(reconciled.blocks, {
+            hasMoreMessages: props.hasMore,
+            isSessionThinking: session.thinking,
+            hideSilentProactiveTurns: true
+        }),
+        [reconciled.blocks, props.hasMore, session.thinking]
     )
     const unseenCount = useUnseenBlockCount(props.viewMode, blocks)
 
