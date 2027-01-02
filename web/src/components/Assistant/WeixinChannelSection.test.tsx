@@ -1,9 +1,17 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { UpdateWeixinConfigRequest, WeixinBindingSummary, WeixinLoginStatusResponse } from '@hapi/protocol'
+import type {
+    AssistantChannelBindingSummary,
+    BindAssistantChannelRequest,
+    UpdateAssistantChannelConfigRequest,
+    UpdateWeixinConfigRequest,
+    WeixinBindingSummary,
+    WeixinLoginStatusResponse
+} from '@hapi/protocol'
 import type { ApiClient } from '@/api/client'
 import { I18nProvider } from '@/lib/i18n-context'
+import { AssistantChannelsHub } from './AssistantChannelsHub'
 import { WeixinChannelSection } from './WeixinChannelSection'
 
 const qrToDataUrlMock = vi.hoisted(() => vi.fn(async (url: string) => `data:image/png;base64,qr:${url}`))
@@ -199,5 +207,147 @@ describe('WeixinChannelSection', () => {
 
         fireEvent.keyDown(input, { key: 'Enter', isComposing: false, keyCode: 13 })
         await waitFor(() => expect(api.submitWeixinVerifyCode).toHaveBeenCalledWith('u-1', 'qr-verify-1', '123456'))
+    })
+})
+
+describe('AssistantChannelsHub (Feishu, QQ, DingTalk)', () => {
+    function makeChannelBinding(overrides: Partial<AssistantChannelBindingSummary> = {}): AssistantChannelBindingSummary {
+        return {
+            id: 'ch-feishu-1',
+            namespace: 'default',
+            workspaceUserId: 'u-1',
+            platform: 'feishu',
+            status: 'active',
+            botIdMasked: '***demo',
+            userIdMasked: '***9999',
+            botName: 'FeishuHelper',
+            windowState: 'active',
+            meta: { domain: 'feishu' },
+            lastInboundAt: 1_700_000_000_000,
+            lastOutboundAt: 1_700_000_000_000,
+            proactiveTodayCount: 1,
+            pendingOfflineAlertsCount: 0,
+            lastError: null,
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000,
+            config: makeBinding().config,
+            ...overrides,
+        }
+    }
+
+    function renderHub(initialBindings: AssistantChannelBindingSummary[] = []) {
+        let bindings = [...initialBindings]
+        const bindAssistantChannel = vi.fn(async (payload: BindAssistantChannelRequest) => {
+            const created = makeChannelBinding({
+                id: `ch-${payload.platform}`,
+                platform: payload.platform,
+                botName: payload.platform === 'qq' ? 'QqHelper' : 'FeishuHelper',
+                meta: payload.platform === 'qq'
+                    ? (payload.mode === 'onebot'
+                        ? { mode: 'onebot', wsUrlMasked: 'ws://127.0.0.1:3001' }
+                        : { mode: 'official', sandbox: Boolean(payload.sandbox) })
+                    : payload.platform === 'feishu'
+                        ? { domain: payload.domain ?? 'feishu' }
+                        : {},
+                windowState: payload.targetUserId ? 'active' : 'unactivated',
+                userIdMasked: payload.targetUserId ? '***1234' : '',
+            })
+            bindings = [...bindings.filter((b) => b.platform !== payload.platform), created]
+            return { binding: created }
+        })
+        const sendAssistantChannelTestMessage = vi.fn(async () => ({ ok: true, messageId: 'm-1' }))
+        const unbindAssistantChannel = vi.fn(async (_uid: string, platform: string) => {
+            bindings = bindings.filter((b) => b.platform !== platform)
+            return { ok: true }
+        })
+        const updateAssistantChannelConfig = vi.fn(async (req: UpdateAssistantChannelConfigRequest) => {
+            const { workspaceUserId: _u, platform, ...patch } = req
+            const existing = bindings.find((b) => b.platform === platform)
+            const updated = existing ? { ...existing, config: { ...existing.config, ...patch } } : null
+            if (updated) {
+                bindings = bindings.map((b) => (b.platform === platform ? updated : b))
+            }
+            return { binding: updated }
+        })
+
+        const api = {
+            ...makeApi(null),
+            getAssistantChannelBindings: vi.fn(async () => ({ bindings })),
+            bindAssistantChannel,
+            updateAssistantChannelConfig,
+            sendAssistantChannelTestMessage,
+            unbindAssistantChannel,
+        } as unknown as ApiClient
+
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        render(
+            <QueryClientProvider client={queryClient}>
+                <I18nProvider>
+                    <AssistantChannelsHub
+                        api={api}
+                        workspaceUserId="u-1"
+                        workspaceUserName="Alice"
+                    />
+                </I18nProvider>
+            </QueryClientProvider>
+        )
+
+        return {
+            api,
+            bindAssistantChannel,
+            updateAssistantChannelConfig,
+            sendAssistantChannelTestMessage,
+            unbindAssistantChannel,
+        }
+    }
+
+    it('switches to Feishu, submits credentials, sends a test message, and unbinds', async () => {
+        const { bindAssistantChannel, sendAssistantChannelTestMessage, unbindAssistantChannel } = renderHub()
+
+        fireEvent.click(screen.getByRole('tab', { name: 'Feishu' }))
+
+        fireEvent.change(await screen.findByLabelText('App ID'), { target: { value: 'cli_demo_1' } })
+        fireEvent.change(screen.getByLabelText('App Secret'), { target: { value: 'secret_demo_1' } })
+        fireEvent.change(screen.getByLabelText('Open ID (optional)'), { target: { value: 'ou_demo_9999' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Verify & connect' }))
+
+        await waitFor(() => expect(bindAssistantChannel).toHaveBeenCalledWith({
+            workspaceUserId: 'u-1',
+            platform: 'feishu',
+            appId: 'cli_demo_1',
+            appSecret: 'secret_demo_1',
+            domain: 'feishu',
+            targetUserId: 'ou_demo_9999',
+        }))
+
+        const testBtn = await screen.findByRole('button', { name: 'Send test message' })
+        fireEvent.click(testBtn)
+        await waitFor(() => expect(sendAssistantChannelTestMessage).toHaveBeenCalledWith('u-1', 'feishu'))
+        expect(await screen.findByText('Test message delivered.')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'Unbind' }))
+        await waitFor(() => expect(unbindAssistantChannel).toHaveBeenCalledWith('u-1', 'feishu'))
+    })
+
+    it('supports switching QQ between Official Bot and OneBot v11 modes and binding OneBot', async () => {
+        const { bindAssistantChannel } = renderHub()
+
+        fireEvent.click(screen.getByRole('tab', { name: 'QQ' }))
+        expect(await screen.findByLabelText('App ID')).toBeInTheDocument()
+
+        fireEvent.click(screen.getByRole('button', { name: 'OneBot v11' }))
+        fireEvent.change(await screen.findByLabelText('WebSocket URL'), { target: { value: 'ws://127.0.0.1:3001' } })
+        fireEvent.change(screen.getByLabelText('Access Token (optional)'), { target: { value: 'my-tok' } })
+        fireEvent.change(screen.getByLabelText('QQ Number (optional)'), { target: { value: '12345678' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Verify & connect' }))
+
+        await waitFor(() => expect(bindAssistantChannel).toHaveBeenCalledWith({
+            workspaceUserId: 'u-1',
+            platform: 'qq',
+            mode: 'onebot',
+            wsUrl: 'ws://127.0.0.1:3001',
+            accessToken: 'my-tok',
+            targetUserId: '12345678',
+        }))
     })
 })

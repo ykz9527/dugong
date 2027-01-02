@@ -1,7 +1,7 @@
 import { useAppContext } from '@/lib/app-context'
 import { useActiveWorkspaceUser } from '@/hooks/queries/useWorkspaceUsers'
 import { SettingsPageContent, SettingsRow, SettingsSection } from '@/components/settings/SettingsPrimitives'
-import { WeixinChannelSection } from '@/components/Assistant/WeixinChannelSection'
+import { AssistantChannelsHub } from '@/components/Assistant/AssistantChannelsHub'
 import { useTranslation } from '@/lib/use-translation'
 
 export function WeixinSettingsSection() {
@@ -11,21 +11,24 @@ export function WeixinSettingsSection() {
 
     if (!api || !activeUser) {
         return (
-            <SettingsSection title={t('weixin.title')}>
+            <SettingsSection title={t('channels.title')}>
                 <SettingsRow
                     label={t('weixin.pickUser.title')}
-                    description={t('weixin.pickUser.body')}
+                    description={t('channels.pickUser.body')}
                 />
             </SettingsSection>
         )
     }
 
     return (
-        <WeixinChannelSection
-            api={api}
-            workspaceUserId={activeUser.id}
-            workspaceUserName={activeUser.name}
-        />
+        <div className="space-y-4">
+            <div className="pw-eyebrow text-[var(--app-hint)]">{t('channels.title')}</div>
+            <AssistantChannelsHub
+                api={api}
+                workspaceUserId={activeUser.id}
+                workspaceUserName={activeUser.name}
+            />
+        </div>
     )
 }
 

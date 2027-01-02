@@ -80,7 +80,9 @@ import { createGardenerRoutes } from './routes/gardener'
 import { createGitHostRoutes } from './routes/gitHost'
 import { createWeixinRoutes } from './routes/weixin'
 import { createCliWeixinRoutes } from './routes/cliWeixin'
+import { createAssistantChannelRoutes } from './routes/assistantChannels'
 import type { WeixinService } from '../weixin/service'
+import type { AssistantChannelService } from '../channels/service'
 import type { SSEManager } from '../sse/sseManager'
 import type { VisibilityTracker } from '../visibility/visibilityTracker'
 import type { Server as BunServer, ServerWebSocket } from 'bun'
@@ -332,6 +334,7 @@ export function createWebApp(options: {
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
+    getAssistantChannelService?: () => AssistantChannelService | null
     getHubEventRouter?: () => HubEventRouter | null
     getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
@@ -406,6 +409,7 @@ export function createWebApp(options: {
     const publishAndNotify = (event: Parameters<SSEManager['broadcast']>[0]) => {
         options.getSseManager()?.broadcast(event)
         options.getWeixinService?.()?.handleSyncEvent(event)
+        options.getAssistantChannelService?.()?.handleSyncEvent(event)
         if (event.type === 'task-updated') {
             const router = options.getHubEventRouter?.()
             const queue = options.getTaskQueue?.()
@@ -503,7 +507,10 @@ export function createWebApp(options: {
             onSessionsRevoked: (userId) => {
                 options.getSseManager()?.disconnectUser(userId)
             },
-            onUserDeleted: (namespace, userId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, userId)
+            onUserDeleted: async (namespace, userId) => {
+                await options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, userId)
+                await options.getAssistantChannelService?.()?.onWorkspaceUserDeleted(namespace, userId)
+            }
         }))
     }
     app.route('/api', createEventsRoutes(options.getSseManager, options.getSyncEngine, options.getVisibilityTracker))
@@ -527,12 +534,21 @@ export function createWebApp(options: {
     app.route('/api', createUsageRoutes(
         options.store,
         options.getSyncEngine,
-        (accountKey, title, detail, signInKey) => options.getWeixinService?.()?.reportQuotaAlert('default', accountKey, title, detail, signInKey),
+        (accountKey, title, detail, signInKey) => {
+            options.getWeixinService?.()?.reportQuotaAlert('default', accountKey, title, detail, signInKey)
+            options.getAssistantChannelService?.()?.reportQuotaAlert('default', accountKey, title, detail, signInKey)
+        },
         {
             dataDir: configuration.dataDir,
             publish: (event) => options.getSseManager()?.broadcast(event),
-            onAccountRecovered: (signInKey) => options.getWeixinService?.()?.onQuotaAccountRecovered('default', signInKey),
-            onSignInsMuted: (keys) => options.getWeixinService?.()?.onSignInsMuted('default', keys),
+            onAccountRecovered: (signInKey) => {
+                options.getWeixinService?.()?.onQuotaAccountRecovered('default', signInKey)
+                options.getAssistantChannelService?.()?.onQuotaAccountRecovered('default', signInKey)
+            },
+            onSignInsMuted: (keys) => {
+                options.getWeixinService?.()?.onSignInsMuted('default', keys)
+                options.getAssistantChannelService?.()?.onSignInsMuted('default', keys)
+            },
             onQuotasPolled: (machineId, accounts) => options.getQuotaHealth?.()?.recordUsageQuotas(machineId, accounts)
         }
     ))
@@ -592,7 +608,10 @@ export function createWebApp(options: {
     app.route('/api', createWorkspaceUserRoutes(
         options.store,
         activePilot,
-        (namespace, workspaceUserId) => options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId),
+        async (namespace, workspaceUserId) => {
+            await options.getWeixinService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId)
+            await options.getAssistantChannelService?.()?.onWorkspaceUserDeleted(namespace, workspaceUserId)
+        },
         options.dugongAuth,
         options.getSyncEngine,
         (event) => options.getSseManager()?.broadcast(event)
@@ -628,6 +647,10 @@ export function createWebApp(options: {
     app.route('/api', createWeixinRoutes({
         store: options.store,
         getWeixinService: options.getWeixinService ?? (() => null)
+    }))
+    app.route('/api', createAssistantChannelRoutes({
+        store: options.store,
+        getAssistantChannelService: options.getAssistantChannelService ?? (() => null)
     }))
     app.route('/api', createCorrectionRoutes({
         store: options.store,
@@ -810,6 +833,7 @@ export async function startWebServer(options: {
     getGoalLead?: () => GoalLead | null
     getGardenerService?: () => GardenerService | null
     getWeixinService?: () => WeixinService | null
+    getAssistantChannelService?: () => AssistantChannelService | null
     getHubEventRouter?: () => HubEventRouter | null
     getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
@@ -845,6 +869,7 @@ export async function startWebServer(options: {
         getGoalLead: options.getGoalLead,
         getGardenerService: options.getGardenerService,
         getWeixinService: options.getWeixinService,
+        getAssistantChannelService: options.getAssistantChannelService,
         getHubEventRouter: options.getHubEventRouter,
         getProactiveAssistant: options.getProactiveAssistant,
         getSseManager: options.getSseManager,

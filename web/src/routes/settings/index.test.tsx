@@ -316,7 +316,7 @@ describe('consolidated 4-category settings', () => {
         expect(screen.getByText('Chat & Voice')).toBeInTheDocument()
         expect(screen.getByText('Connections & System')).toBeInTheDocument()
         expect(screen.getByText('About')).toBeInTheDocument()
-        expect(screen.getByText('WeChat, users, Git hosts & storage')).toBeInTheDocument()
+        expect(screen.getByText('IM channels, users, Git hosts & storage')).toBeInTheDocument()
         expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
 
         fireEvent.click(screen.getByRole('button', { name: /General & Appearance/ }))
@@ -333,8 +333,8 @@ describe('consolidated 4-category settings', () => {
         renderPage(<SettingsNav mobile />)
         expect(screen.getByText('Connections')).toBeInTheDocument()
         expect(screen.queryByText('Connections & System')).not.toBeInTheDocument()
-        expect(screen.getByText('WeChat assistant & notifications')).toBeInTheDocument()
-        expect(screen.queryByText('WeChat, users, Git hosts & storage')).not.toBeInTheDocument()
+        expect(screen.getByText('WeChat, Feishu, QQ & DingTalk assistant')).toBeInTheDocument()
+        expect(screen.queryByText('IM channels, users, Git hosts & storage')).not.toBeInTheDocument()
     })
 
     it('merges General and Appearance with everyday controls top-level and engineering fine-tuning collapsed under Advanced options', async () => {
@@ -432,7 +432,7 @@ describe('consolidated 4-category settings', () => {
 
         renderPage(<SettingsConnectionsPage />)
 
-        expect(screen.getByText('Weixin channel')).toBeInTheDocument()
+        expect(screen.getByText('Assistant IM channels')).toBeInTheDocument()
         expect(screen.queryByText('System administration')).not.toBeInTheDocument()
         expect(screen.queryByText('Configured hosts')).not.toBeInTheDocument()
         expect(screen.queryByText('Storage')).not.toBeInTheDocument()
@@ -445,7 +445,7 @@ describe('consolidated 4-category settings', () => {
         context.isAdmin = true
         renderPage(<SettingsConnectionsPage />)
 
-        expect(screen.getByText('Weixin channel')).toBeInTheDocument()
+        expect(screen.getByText('Assistant IM channels')).toBeInTheDocument()
         expect(screen.getByText('System administration')).toBeInTheDocument()
         expect(screen.getByText('Configured hosts')).toBeInTheDocument()
         expect(screen.getByText('Storage')).toBeInTheDocument()
