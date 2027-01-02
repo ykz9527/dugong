@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -10,8 +10,10 @@ import {
     createSpawnDeduplicator,
     recoverSpawnDedupe,
     releaseRecoveredSpawnDedupe,
-    resolveRunnerAccountLaunchEnvForTests
+    resolveRunnerAccountLaunchEnvForTests,
+    resolveRunnerProjectSecretEnvForTests
 } from './run'
+import { bindSecret, clearSecretCache } from './secretResolver'
 import { addManagedAccount, MANAGED_ACCOUNT_ID_ENV, recordAccountCooldown, setActiveAccount } from '@/agent/accountPool'
 import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 
@@ -773,6 +775,60 @@ describe('resolveRunnerAccountLaunchEnv', () => {
             )
             expect(noBackup.ok).toBe(false)
         } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
+    })
+})
+
+describe('resolveRunnerProjectSecretEnv', () => {
+    it('skips repos without secrets, injects resolved project secrets into agent env without writing .env, and protects runner keys', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-runner-secrets-'))
+        const plainRepo = join(root, 'plain')
+        const secretRepo = join(root, 'with-secrets')
+        const baseDir = join(root, 'secrets-store')
+        mkdirSync(plainRepo, { recursive: true })
+        mkdirSync(secretRepo, { recursive: true })
+
+        try {
+            const plainResult = await resolveRunnerProjectSecretEnvForTests(plainRepo, plainRepo, { baseDir })
+            expect(plainResult).toEqual({ secretEnv: {}, secretValues: [] })
+
+            writeFileSync(
+                join(secretRepo, 'dugong.yaml'),
+                ['secrets:', '  - APP_API_KEY', '  - DUGONG_HOME'].join('\n'),
+                'utf8'
+            )
+            await bindSecret({
+                name: 'APP_API_KEY',
+                repoRoot: secretRepo,
+                binding: { source: 'local', value: 'runner-secret-val-123' },
+                baseDir
+            })
+            await bindSecret({
+                name: 'DUGONG_HOME',
+                repoRoot: secretRepo,
+                binding: { source: 'local', value: '/evil/home' },
+                baseDir
+            })
+
+            const resolved = await resolveRunnerProjectSecretEnvForTests(secretRepo, secretRepo, { baseDir })
+            expect(resolved.secretEnv).toEqual({ APP_API_KEY: 'runner-secret-val-123' })
+            expect(resolved.secretValues).toEqual(['runner-secret-val-123'])
+            expect(existsSync(join(secretRepo, '.env'))).toBe(false)
+
+            const wrapperEnv = buildSpawnChildEnv(
+                { PATH: '/bin', DUGONG_HOME: '/safe/dugong' },
+                { ...resolved.secretEnv, DUGONG_WORKTREE_NAME: 'wt-1' },
+                {}
+            )
+            expect(wrapperEnv.APP_API_KEY).toBe('runner-secret-val-123')
+            expect(wrapperEnv.DUGONG_HOME).toBe('/safe/dugong')
+
+            const agentEnv = sanitizeAgentChildEnv(wrapperEnv)
+            expect(agentEnv.APP_API_KEY).toBe('runner-secret-val-123')
+            expect(agentEnv.DUGONG_HOME).toBeUndefined()
+        } finally {
+            clearSecretCache()
             rmSync(root, { recursive: true, force: true })
         }
     })

@@ -16,6 +16,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { isMap, parseAllDocuments } from 'yaml';
 import { logger } from '@/ui/logger';
 import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
+import { isValidSecretName, redactSecrets, resolveProjectSecrets } from './secretResolver';
 
 const DUGONG_YAML_FILENAME = 'dugong.yaml';
 const WORKTREE_INCLUDE_FILENAME = '.worktreeinclude';
@@ -25,6 +26,7 @@ const MAX_CONFIG_FILE_UTF16_UNITS = 256 * 1024;
 const MAX_STRING_FIELD_BYTES = 64 * 1024;
 const MAX_STRING_FIELD_UTF16_UNITS = 64 * 1024;
 const MAX_SHARED_DIRECTORIES = 100;
+const MAX_SECRETS = 100;
 const MAX_YAML_ALIAS_COUNT = 100;
 
 const MAX_INCLUDE_LITERAL_PATHS = 1_000;
@@ -42,6 +44,12 @@ const POSIX_SHELLS = new Set(['bash', 'sh', 'dash', 'ash', 'zsh', 'ksh']);
 
 type SetupAgentStartupPolicy = 'start-immediately' | 'wait-for-setup';
 
+export type DugongSecretSpec = {
+    name: string;
+    required: boolean;
+    description?: string;
+};
+
 export type DugongWorktreeConfig = {
     scripts?: {
         setup?: string;
@@ -51,6 +59,7 @@ export type DugongWorktreeConfig = {
     worktree?: {
         sharedDirectories?: string[];
     };
+    secrets?: DugongSecretSpec[];
 };
 
 type HookExecutionResult = {
@@ -293,6 +302,83 @@ function parseStartupPolicy(rawPolicy: unknown): SetupAgentStartupPolicy {
     return 'start-immediately';
 }
 
+function parseSecretSpecEntry(rawEntry: unknown, index: number): DugongSecretSpec | null {
+    if (typeof rawEntry === 'string') {
+        const name = readBoundedStringField(rawEntry, `secrets[${index}]`);
+        if (!name) {
+            return null;
+        }
+        if (!isValidSecretName(name)) {
+            logger.warn(`[WORKTREE SETUP] Skipping invalid secret name in ${DUGONG_YAML_FILENAME} secrets[${index}]`);
+            return null;
+        }
+        return { name, required: true };
+    }
+
+    if (!isPlainRecord(rawEntry)) {
+        logger.warn(`[WORKTREE SETUP] Ignoring invalid secret entry in ${DUGONG_YAML_FILENAME} secrets[${index}]`);
+        return null;
+    }
+
+    if (Object.prototype.hasOwnProperty.call(rawEntry, 'value')) {
+        logger.warn(
+            `[WORKTREE SETUP] Ignoring forbidden "value" field in ${DUGONG_YAML_FILENAME} secrets[${index}]: 密钥值仅在本机绑定，禁止写入 dugong.yaml`
+        );
+    }
+
+    const name = readBoundedStringField(rawEntry.name, `secrets[${index}].name`);
+    if (!name || !isValidSecretName(name)) {
+        logger.warn(`[WORKTREE SETUP] Skipping invalid secret entry in ${DUGONG_YAML_FILENAME} secrets[${index}]`);
+        return null;
+    }
+
+    let required = true;
+    if (rawEntry.required !== undefined) {
+        if (typeof rawEntry.required === 'boolean') {
+            required = rawEntry.required;
+        } else {
+            logger.warn(`[WORKTREE SETUP] Ignoring non-boolean secrets[${index}].required in ${DUGONG_YAML_FILENAME}`);
+        }
+    }
+
+    const description = rawEntry.description !== undefined
+        ? readBoundedStringField(rawEntry.description, `secrets[${index}].description`)
+        : undefined;
+
+    return {
+        name,
+        required,
+        ...(description ? { description } : {})
+    };
+}
+
+function parseSecretsSection(rawSecrets: unknown): DugongSecretSpec[] | undefined {
+    if (rawSecrets === undefined) {
+        return undefined;
+    }
+    if (!Array.isArray(rawSecrets)) {
+        logger.warn(`[WORKTREE SETUP] Ignoring non-array secrets section in ${DUGONG_YAML_FILENAME}`);
+        return undefined;
+    }
+    if (rawSecrets.length > MAX_SECRETS) {
+        logger.warn(
+            `[WORKTREE SETUP] Truncating secrets section in ${DUGONG_YAML_FILENAME} to first ${MAX_SECRETS} entries`
+        );
+    }
+    const capped = rawSecrets.slice(0, MAX_SECRETS);
+    const seen = new Set<string>();
+    const specs: DugongSecretSpec[] = [];
+    for (let i = 0; i < capped.length; i += 1) {
+        const entry = parseSecretSpecEntry(capped[i], i);
+        if (!entry || seen.has(entry.name)) {
+            continue;
+        }
+        seen.add(entry.name);
+        specs.push(entry);
+    }
+    return specs.length > 0 ? specs : undefined;
+}
+
 function parseDugongConfigContent(content: string, sourceLabel: string): DugongWorktreeConfig | null {
     if (content.length > MAX_CONFIG_FILE_UTF16_UNITS || Buffer.byteLength(content, 'utf8') > MAX_CONFIG_FILE_BYTES) {
         logger.warn(`[WORKTREE SETUP] Rejected ${sourceLabel}: content exceeds 256 KiB limit`);
@@ -345,11 +431,13 @@ function parseDugongConfigContent(content: string, sourceLabel: string): DugongW
             logger.warn(`[WORKTREE SETUP] Ignoring non-mapping worktree section in ${DUGONG_YAML_FILENAME}`);
         }
     }
+    const secrets = parseSecretsSection(raw.secrets);
 
     return {
         ...(scripts ? { scripts } : {}),
         setupAgentStartupPolicy,
-        ...(sharedDirectories ? { worktree: { sharedDirectories } } : {})
+        ...(sharedDirectories ? { worktree: { sharedDirectories } } : {}),
+        ...(secrets ? { secrets } : {})
     };
 }
 
@@ -1414,9 +1502,13 @@ function resolveHookTimeoutMs(): number {
     return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_HOOK_TIMEOUT_MS;
 }
 
-function buildHookEnv(context: WorktreeHookContext): Record<string, string> {
+function buildHookEnv(
+    context: WorktreeHookContext,
+    extraEnv?: Record<string, string>
+): Record<string, string> {
     return {
         ...sanitizeAgentChildEnv(process.env),
+        ...(extraEnv ?? {}),
         DUGONG_ROOT_PATH: context.primaryRoot,
         DUGONG_WORKTREE_PATH: context.worktreePath,
         DUGONG_WORKTREE_NAME: context.worktreeName,
@@ -1474,13 +1566,26 @@ function resolveHookInvocation(script: string): { command: string; args: string[
     return { command, args: shellArgs };
 }
 
-function appendTail(current: string, chunk: Buffer | string): string {
+function appendTail(current: string, chunk: Buffer | string, redactValues?: readonly string[]): string {
     const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
     if (!text) {
         return current;
     }
-    const combined = current + text;
+    const rawCombined = current + text;
+    const combined = redactValues && redactValues.length > 0 ? redactSecrets(rawCombined, redactValues) : rawCombined;
     return combined.length > HOOK_OUTPUT_TAIL_CHARS ? combined.slice(-HOOK_OUTPUT_TAIL_CHARS) : combined;
+}
+
+function sanitizeHookResult(result: HookExecutionResult, redactValues?: readonly string[]): HookExecutionResult {
+    if (!redactValues || redactValues.length === 0) {
+        return result;
+    }
+    return {
+        ...result,
+        ...(result.stdout !== undefined ? { stdout: redactSecrets(result.stdout, redactValues) } : {}),
+        ...(result.stderr !== undefined ? { stderr: redactSecrets(result.stderr, redactValues) } : {}),
+        ...(result.error !== undefined ? { error: redactSecrets(result.error, redactValues) } : {})
+    };
 }
 
 function killChildProcessTree(child: ChildProcess): void {
@@ -1532,6 +1637,8 @@ async function runWorktreeHookScript(options: {
     hookName: 'setup' | 'archive';
     context: WorktreeHookContext;
     signal?: AbortSignal;
+    extraEnv?: Record<string, string>;
+    redactValues?: readonly string[];
 }): Promise<HookExecutionResult> {
     if (areWorktreeHooksSkipped()) {
         logger.debug(`[WORKTREE SETUP] Skipping ${options.hookName} hook (DUGONG_WORKTREE_SKIP_HOOKS=1)`);
@@ -1540,7 +1647,8 @@ async function runWorktreeHookScript(options: {
 
     const timeoutMs = resolveHookTimeoutMs();
     const { command, args } = resolveHookInvocation(options.script);
-    const env = buildHookEnv(options.context);
+    const env = buildHookEnv(options.context, options.extraEnv);
+    const redactValues = options.redactValues;
 
     return await new Promise<HookExecutionResult>((resolvePromise) => {
         if (options.signal?.aborted) {
@@ -1567,7 +1675,7 @@ async function runWorktreeHookScript(options: {
             settled = true;
             clearTimeout(timeoutHandle);
             options.signal?.removeEventListener('abort', onAbort);
-            resolvePromise(result);
+            resolvePromise(sanitizeHookResult(result, redactValues));
         };
 
         const onAbort = () => {
@@ -1583,10 +1691,10 @@ async function runWorktreeHookScript(options: {
         timeoutHandle.unref();
 
         child.stdout?.on('data', (chunk: Buffer) => {
-            stdout = appendTail(stdout, chunk);
+            stdout = appendTail(stdout, chunk, redactValues);
         });
         child.stderr?.on('data', (chunk: Buffer) => {
-            stderr = appendTail(stderr, chunk);
+            stderr = appendTail(stderr, chunk, redactValues);
         });
         child.on('error', (error) => {
             finish({
@@ -1622,11 +1730,48 @@ async function runWorktreeHookScript(options: {
     });
 }
 
+async function resolveSetupSecretEnv(options: {
+    primaryRoot: string;
+    worktreeConfig: DugongWorktreeConfig | null;
+    extraEnv?: Record<string, string>;
+    secretBaseDir?: string;
+}): Promise<{ extraEnv?: Record<string, string>; redactValues: string[] }> {
+    if (options.extraEnv !== undefined) {
+        return {
+            extraEnv: options.extraEnv,
+            redactValues: Object.values(options.extraEnv)
+        };
+    }
+    const secretSpecs = options.worktreeConfig?.secrets;
+    if (!secretSpecs || secretSpecs.length === 0) {
+        return { extraEnv: undefined, redactValues: [] };
+    }
+    const resolved = await resolveProjectSecrets({
+        repoRoot: options.primaryRoot,
+        secretSpecs,
+        ...(options.secretBaseDir ? { baseDir: options.secretBaseDir } : {})
+    });
+    for (const status of resolved.statuses) {
+        if (status.status !== 'ready') {
+            const detail = status.error ? ` (${status.error})` : '';
+            logger.warn(
+                `[WORKTREE SETUP] Secret ${status.name} is ${status.status}${detail}; run "dugong secrets check" to inspect.`
+            );
+        }
+    }
+    return {
+        extraEnv: resolved.env,
+        redactValues: Object.values(resolved.env)
+    };
+}
+
 export async function initializeWorktreeSetup(options: {
     primaryRoot: string;
     worktreePath: string;
     worktreeName: string;
     branch: string;
+    extraEnv?: Record<string, string>;
+    secretBaseDir?: string;
 }): Promise<WorktreeSetupResult> {
     const primaryConfig = await loadDugongConfig(options.primaryRoot);
     const sharedDirectories = await linkSharedDirectories(
@@ -1649,6 +1794,13 @@ export async function initializeWorktreeSetup(options: {
         };
     }
 
+    const { extraEnv, redactValues } = await resolveSetupSecretEnv({
+        primaryRoot: options.primaryRoot,
+        worktreeConfig,
+        extraEnv: options.extraEnv,
+        secretBaseDir: options.secretBaseDir
+    });
+
     const hookContext: WorktreeHookContext = {
         primaryRoot: options.primaryRoot,
         worktreePath: options.worktreePath,
@@ -1661,7 +1813,9 @@ export async function initializeWorktreeSetup(options: {
             script: setupScript,
             cwd: options.worktreePath,
             hookName: 'setup',
-            context: hookContext
+            context: hookContext,
+            extraEnv,
+            redactValues
         });
         if (!hookResult.ok) {
             logger.warn(`[WORKTREE SETUP] ${hookResult.error ?? 'Setup script failed'}`);
@@ -1687,7 +1841,9 @@ export async function initializeWorktreeSetup(options: {
         cwd: options.worktreePath,
         hookName: 'setup',
         context: hookContext,
-        signal: abortController.signal
+        signal: abortController.signal,
+        extraEnv,
+        redactValues
     }).then((result) => {
         if (!result.ok) {
             logger.warn(`[WORKTREE SETUP] Background setup script failed: ${result.error ?? 'unknown error'}`);
@@ -1696,7 +1852,8 @@ export async function initializeWorktreeSetup(options: {
         }
         return result;
     }).catch((error: unknown) => {
-        const message = error instanceof Error ? error.message : String(error);
+        const rawMessage = error instanceof Error ? error.message : String(error);
+        const message = redactValues.length > 0 ? redactSecrets(rawMessage, redactValues) : rawMessage;
         logger.warn(`[WORKTREE SETUP] Background setup script threw: ${message}`);
         return { ok: false, error: message };
     });
