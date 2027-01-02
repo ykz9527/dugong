@@ -113,6 +113,7 @@ ${chalk.bold('dugong')} - Claude Code On the Go
 ${chalk.bold('Usage:')}
   dugong [options]          Start Claude, controllable from the web (direct-connect)
   dugong auth               Manage authentication
+  dugong accounts           Manage isolated Codex/Claude accounts
   dugong codex              Start Codex mode
   dugong cursor             Start Cursor Agent mode
   dugong opencode           Start OpenCode ACP mode

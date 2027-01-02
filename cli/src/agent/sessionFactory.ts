@@ -15,6 +15,7 @@ import { getProcessStartMarker } from '@/utils/process'
 import { readWorktreeEnv } from '@/utils/worktreeEnv'
 import { CURRENT_MACHINE_CAPABILITIES } from '@hapi/protocol/runnerCapabilities'
 import { exportHapiSessionEnv } from '@/agent/hapiSessionEnv'
+import { MANAGED_ACCOUNT_ID_ENV } from '@/agent/accountPool'
 import packageJson from '../../package.json'
 
 export { DUGONG_SESSION_ID_ENV, exportHapiSessionEnv, exportHapiHubAuthEnv } from '@/agent/hapiSessionEnv'
@@ -89,6 +90,7 @@ export function buildSessionMetadata(options: {
     const happyLibDir = runtimePath()
     const worktreeInfo = readWorktreeEnv()
     const now = options.now ?? Date.now()
+    const managedAccountId = process.env[MANAGED_ACCOUNT_ID_ENV]?.trim() || undefined
 
     return {
         path: options.workingDirectory,
@@ -116,6 +118,7 @@ export function buildSessionMetadata(options: {
             terminal: true
         },
         worktree: worktreeInfo ?? undefined,
+        ...(managedAccountId ? { managedAccountId } : {}),
         ...options.metadataOverrides
     }
 }

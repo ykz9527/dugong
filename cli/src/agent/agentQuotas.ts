@@ -28,6 +28,11 @@ import { killProcessByChildProcess } from '@/utils/process'
 import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 import { getAgentAvailability } from './agentAvailability'
 import { getAgentLaunchCommand } from './agentLaunchCommand'
+import {
+    MANAGED_ACCOUNT_ID_ENV,
+    recordAccountCooldown,
+    SYSTEM_DEFAULT_ACCOUNT_ID
+} from './accountPool'
 
 const CACHE_TTL_MS = 60_000
 const DEFAULT_PROVIDER_PROBE_TIMEOUT_MS = 5_000
@@ -405,11 +410,47 @@ function getLatestLiveQuotaUpdateAt(env: NodeJS.ProcessEnv = process.env): numbe
     return latest
 }
 
+function normalizeCodexRateLimitsPayload(record: RecordValue): AccountRateLimitsReadResponse {
+    const rateLimits = asRecord(record.rateLimits ?? record.rate_limits) as CodexRateLimitEntry | null
+    const rateLimitsByLimitId = asRecord(
+        record.rateLimitsByLimitId ?? record.rate_limits_by_limit_id
+    ) as Record<string, CodexRateLimitEntry> | null
+    if (rateLimits || rateLimitsByLimitId) {
+        return { rateLimits, rateLimitsByLimitId }
+    }
+    if (asRecord(record.primary) || asRecord(record.secondary)) {
+        return { rateLimits: record as CodexRateLimitEntry }
+    }
+    return {}
+}
+
+function recordExhaustedCodexCooldown(record: RecordValue, env: NodeJS.ProcessEnv, now: number): void {
+    const normalized = normalizeCodexRateLimitsPayload(record)
+    if (normalized.rateLimits?.credits?.unlimited === true) return
+    const buckets = extractCodexQuotaBuckets(normalized)
+    let latestResetAtMs: number | null = null
+    let reason: string | null = null
+    for (const bucket of buckets) {
+        if (bucket.usedPercent >= 100 && typeof bucket.resetsAt === 'number' && bucket.resetsAt > now) {
+            if (latestResetAtMs === null || bucket.resetsAt > latestResetAtMs) {
+                latestResetAtMs = bucket.resetsAt
+                reason = bucket.window ?? bucket.id
+            }
+        }
+    }
+    if (latestResetAtMs === null) return
+    const accountRef = asNonEmptyString(env[MANAGED_ACCOUNT_ID_ENV])
+        ?? asNonEmptyString(env.CODEX_HOME)
+        ?? SYSTEM_DEFAULT_ACCOUNT_ID
+    recordAccountCooldown('codex', accountRef, latestResetAtMs, reason, { env, nowMs: now })
+}
+
 export function recordCodexRateLimitsUpdate(params: unknown, env: NodeJS.ProcessEnv = process.env): void {
     const record = asRecord(params)
     if (!record) return
     const now = Date.now()
     cachedResponse = null
+    recordExhaustedCodexCooldown(record, env, now)
     const dirPath = resolveLiveQuotaStateDir(env)
     if (dirPath) {
         writeAtomicJsonFile(join(dirPath, 'codex.json'), { updatedAt: now })
@@ -446,6 +487,20 @@ export function recordClaudeRateLimitEvent(
     if (effectiveUtilization === null) return
 
     const rateLimitType = asNonEmptyString(record.rateLimitType) ?? 'default'
+    const now = Date.now()
+    const directResetsAt = normalizeResetTimestampMs(record.resetsAt)
+    const isRejectedOrExhausted = status === 'rejected'
+        || (
+            status !== 'allowed'
+            && status !== 'allowed_warning'
+            && (effectiveUtilization <= 1 ? effectiveUtilization >= 1 : effectiveUtilization >= 100)
+        )
+    if (isRejectedOrExhausted && directResetsAt !== null && directResetsAt > now) {
+        const accountRef = asNonEmptyString(env[MANAGED_ACCOUNT_ID_ENV])
+            ?? asNonEmptyString(env.CLAUDE_CONFIG_DIR)
+            ?? SYSTEM_DEFAULT_ACCOUNT_ID
+        recordAccountCooldown('claude', accountRef, directResetsAt, rateLimitType, { env, nowMs: now })
+    }
     const explicitAccount = accountIdentity
         ?? asNonEmptyString(record.accountEmail)
         ?? asNonEmptyString(record.email)
@@ -458,7 +513,7 @@ export function recordClaudeRateLimitEvent(
 
     const existingInMemory = liveClaudeBuckets.get(compKey)
     const existingPersisted = readPersistedLiveQuotaState(env).claudeBuckets?.[compKey]
-    const resetsAt = normalizeResetTimestampMs(record.resetsAt)
+    const resetsAt = directResetsAt
         ?? existingInMemory?.resetsAt
         ?? existingPersisted?.resetsAt
         ?? null

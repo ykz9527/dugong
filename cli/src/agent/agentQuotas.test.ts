@@ -1,9 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import * as agentAvailability from './agentAvailability'
+import { addManagedAccount, listProviderAccounts, MANAGED_ACCOUNT_ID_ENV } from './accountPool'
 import { CodexAppServerClient } from '@/codex/codexAppServerClient'
 import {
     _resetAgentQuotasCacheForTests,
@@ -1026,6 +1027,79 @@ describe('agentQuotas parsers and probes', () => {
             expect(codex?.note).toBe('Codex quota probe timed out')
         } finally {
             vi.useRealTimers()
+        }
+    })
+
+    it('records accountPool cooldowns for confirmed Codex exhausted buckets and Claude rejected events', () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-quota-cooldown-'))
+        const dugongHome = join(root, 'dugong-home')
+        const baseDir = join(dugongHome, 'accounts')
+        const hostHomeDir = join(root, 'host-home')
+        mkdirSync(hostHomeDir, { recursive: true })
+        try {
+            const codexAcct = addManagedAccount({
+                provider: 'codex',
+                label: 'Codex Pool 1',
+                id: 'codex-1',
+                baseDir,
+                hostHomeDir
+            })
+            const claudeAcct = addManagedAccount({
+                provider: 'claude',
+                label: 'Claude Pool 1',
+                id: 'claude-1',
+                baseDir,
+                hostHomeDir
+            })
+
+            const futureSec = Math.floor((Date.now() + 600_000) / 1000)
+            const futureMs = futureSec * 1000
+
+            // Non-exhausted Codex update must not trigger cooldown.
+            recordCodexRateLimitsUpdate(
+                {
+                    rateLimits: {
+                        primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: futureSec }
+                    }
+                },
+                { DUGONG_HOME: dugongHome, CODEX_HOME: codexAcct.account.homeDir }
+            )
+            expect(
+                listProviderAccounts({ provider: 'codex', baseDir, hostHomeDir }).providers[0]?.accounts.find((a) => a.id === 'codex-1')?.cooldownUntilMs
+            ).toBeNull()
+
+            // Confirmed exhausted Codex bucket attributes cooldown by CODEX_HOME.
+            recordCodexRateLimitsUpdate(
+                {
+                    rateLimits: {
+                        primary: { usedPercent: 100, windowDurationMins: 300, resetsAt: futureSec }
+                    }
+                },
+                { DUGONG_HOME: dugongHome, CODEX_HOME: codexAcct.account.homeDir }
+            )
+            expect(
+                listProviderAccounts({ provider: 'codex', baseDir, hostHomeDir }).providers[0]?.accounts.find((a) => a.id === 'codex-1')?.cooldownUntilMs
+            ).toBe(futureMs)
+
+            // Warning-only Claude event must not trigger cooldown.
+            recordClaudeRateLimitEvent(
+                { status: 'allowed_warning', utilization: 0.9, resetsAt: futureSec, rateLimitType: 'five_hour' },
+                { DUGONG_HOME: dugongHome, [MANAGED_ACCOUNT_ID_ENV]: claudeAcct.account.id }
+            )
+            expect(
+                listProviderAccounts({ provider: 'claude', baseDir, hostHomeDir }).providers[0]?.accounts.find((a) => a.id === 'claude-1')?.cooldownUntilMs
+            ).toBeNull()
+
+            // Rejected Claude event records cooldown via DUGONG_MANAGED_ACCOUNT_ID.
+            recordClaudeRateLimitEvent(
+                { status: 'rejected', resetsAt: futureSec, rateLimitType: 'five_hour' },
+                { DUGONG_HOME: dugongHome, [MANAGED_ACCOUNT_ID_ENV]: claudeAcct.account.id }
+            )
+            expect(
+                listProviderAccounts({ provider: 'claude', baseDir, hostHomeDir }).providers[0]?.accounts.find((a) => a.id === 'claude-1')?.cooldownUntilMs
+            ).toBe(futureMs)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
         }
     })
 })

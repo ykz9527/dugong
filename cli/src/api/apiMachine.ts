@@ -10,12 +10,14 @@ import { logger } from '@/ui/logger'
 import { configuration } from '@/configuration'
 import type { ClientToServerEvents, ServerToClientEvents, Update, UpdateMachineBody } from '@hapi/protocol'
 import {
+    AccountHotSwapProbeRequestSchema,
     ArchiveCodexSessionRpcRequestSchema,
     ListAgySessionsRpcRequestSchema,
     ListClaudeSessionsRpcRequestSchema,
     ListCodexSessionsRpcRequestSchema,
     ListPiSessionsRpcRequestSchema,
     RemoveWorktreeRequestSchema,
+    type AccountHotSwapProbeResponse,
     type AgentQuotasRequest,
     type AgentQuotasResponse,
     type ArchiveCodexSessionRpcResponse,
@@ -69,6 +71,11 @@ import { OneShotPromptRequestSchema, SideQuestionMachineRequestSchema, type Curs
 import { answerSideQuestionRpc } from '@/claude/sideQuestion'
 import { answerOneShotRpc } from '@/claude/oneShot'
 import { getAgentQuotasResponse } from '@/agent/agentQuotas'
+import {
+    recordAccountCooldown,
+    selectHealthyAccountForLaunch,
+    SYSTEM_DEFAULT_ACCOUNT_ID
+} from '@/agent/accountPool'
 
 type MachineRpcHandlers = {
     spawnSession: (options: SpawnSessionOptions) => Promise<SpawnSessionResult>
@@ -134,6 +141,55 @@ function formatWorkspaceRoots(paths?: string[]): string {
     return paths?.length ? paths.join(', ') : '(none)'
 }
 
+function handleAccountHotSwapProbe(params: unknown): AccountHotSwapProbeResponse {
+    const parsed = AccountHotSwapProbeRequestSchema.safeParse(params)
+    if (!parsed.success) {
+        return {
+            canHotSwap: false,
+            targetAccountId: null,
+            autoHotSwap: false,
+            allCoolingDown: false,
+            earliestResetAtMs: null
+        }
+    }
+    const { provider, currentAccountId, excludeAccountIds, resetsAtMs, reason } = parsed.data
+    const currentId = currentAccountId?.trim() || SYSTEM_DEFAULT_ACCOUNT_ID
+    if (typeof resetsAtMs === 'number' && Number.isFinite(resetsAtMs)) {
+        recordAccountCooldown(provider, currentId, resetsAtMs, reason)
+    }
+    const excludeSet = new Set<string>([currentId, ...(excludeAccountIds ?? [])])
+    const selection = selectHealthyAccountForLaunch({
+        provider,
+        excludeAccountIds: [...excludeSet],
+        requireHotSwap: true
+    })
+    const targetAccountId = selection.accountId && !excludeSet.has(selection.accountId)
+        ? selection.accountId
+        : null
+    return {
+        canHotSwap: targetAccountId !== null,
+        targetAccountId,
+        autoHotSwap: selection.autoHotSwap,
+        allCoolingDown: selection.allCoolingDown,
+        earliestResetAtMs: selection.earliestResetAtMs
+    }
+}
+
+function extractSpawnAccountParams(params: Record<string, unknown> | null | undefined): Pick<
+    SpawnSessionOptions,
+    'accountId' | 'excludeAccountId' | 'hotSwapAccount'
+> {
+    if (!params) return {}
+    const accountId = typeof params.accountId === 'string' && params.accountId.trim().length > 0
+        ? params.accountId.trim()
+        : undefined
+    const excludeAccountId = typeof params.excludeAccountId === 'string' && params.excludeAccountId.trim().length > 0
+        ? params.excludeAccountId.trim()
+        : undefined
+    const hotSwapAccount = params.hotSwapAccount === true ? true : undefined
+    return { accountId, excludeAccountId, hotSwapAccount }
+}
+
 export class ApiMachineClient {
     private socket!: Socket<ServerToClientEvents, ClientToServerEvents>
     private keepAliveInterval: NodeJS.Timeout | null = null
@@ -162,6 +218,11 @@ export class ApiMachineClient {
         this.rpcHandlerManager.registerHandler<AgentQuotasRequest, AgentQuotasResponse>(
             RPC_METHODS.AgentQuotas,
             async (params) => await getAgentQuotasResponse({ refresh: params?.refresh === true })
+        )
+
+        this.rpcHandlerManager.registerHandler<unknown, AccountHotSwapProbeResponse>(
+            RPC_METHODS.AccountHotSwapProbe,
+            async (params) => handleAccountHotSwapProbe(params)
         )
 
         this.rpcHandlerManager.registerHandler<PathExistsRequest, PathExistsResponse>(RPC_METHODS.PathExists, async (params) => {
@@ -671,7 +732,8 @@ export class ApiMachineClient {
                 sandbox: sandbox === 'bugfix' ? 'bugfix' : undefined,
                 pilotHandoff: pilotHandoff === true ? true : undefined,
                 taskMemoryIndex: typeof taskMemoryIndex === 'string' ? taskMemoryIndex : undefined,
-                goalLead: typeof goalLead === 'string' && goalLead.length > 0 ? goalLead : undefined
+                goalLead: typeof goalLead === 'string' && goalLead.length > 0 ? goalLead : undefined,
+                ...extractSpawnAccountParams(params)
             })
 
             switch (result.type) {

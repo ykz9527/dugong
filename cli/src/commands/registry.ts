@@ -1,4 +1,5 @@
 import chalk from 'chalk'
+import { accountsCommand } from './accounts'
 import { agyCommand } from './agy'
 import { authCommand } from './auth'
 import { claudeCommand } from './claude'
@@ -43,6 +44,7 @@ const removedGeminiCommand: CommandDefinition = {
 }
 
 const COMMANDS: CommandDefinition[] = [
+    accountsCommand,
     agyCommand,
     authCommand,
     connectCommand,

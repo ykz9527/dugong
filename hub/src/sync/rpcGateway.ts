@@ -1,6 +1,7 @@
 import type { AgentFlavor, CodexCollaborationMode, CopilotAgentMode, PermissionMode } from '@hapi/protocol/types'
 import { RPC_METHODS, type KillSessionRequest } from '@hapi/protocol/rpcMethods'
 import {
+    AccountHotSwapProbeResponseSchema,
     AgentQuotasResponseSchema,
     ArchiveCodexSessionRpcResponseSchema,
     CursorChatStoreStatusSchema,
@@ -9,6 +10,8 @@ import {
     ListCodexSessionsRpcResponseSchema,
     ListPiSessionsRpcResponseSchema,
     RemoveWorktreeResponseSchema,
+    type AccountHotSwapProbeRequest,
+    type AccountHotSwapProbeResponse,
     type SideQuestionFailureCode,
     type SideQuestionMachineRequest,
     type OneShotPromptRequest,
@@ -86,6 +89,20 @@ export type SpawnExtra = {
     taskMemoryIndex?: string
     /** Goal lead: the goal this session leads. */
     goalLead?: string
+    /** Preferred isolated account id (or 'system-default') for Codex/Claude spawns. */
+    accountId?: string
+    /** Account id to exclude during launch / hot-swap selection. */
+    excludeAccountId?: string
+    /** Require a healthy alternate account for quota hot-swap. */
+    hotSwapAccount?: boolean
+}
+
+function buildAccountSpawnFields(extra?: SpawnExtra): Record<string, unknown> {
+    const fields: Record<string, unknown> = {}
+    if (extra?.accountId) fields.accountId = extra.accountId
+    if (extra?.excludeAccountId) fields.excludeAccountId = extra.excludeAccountId
+    if (extra?.hotSwapAccount === true) fields.hotSwapAccount = true
+    return fields
 }
 
 /**
@@ -347,7 +364,8 @@ export class RpcGateway {
                     ...(sandbox ? { sandbox } : {}),
                     ...(pilotHandoff ? { pilotHandoff: true } : {}),
                     ...(taskMemoryIndex ? { taskMemoryIndex } : {}),
-                    ...(goalLead ? { goalLead } : {})
+                    ...(goalLead ? { goalLead } : {}),
+                    ...buildAccountSpawnFields(extra)
                 }
             )
             if (result && typeof result === 'object') {
@@ -403,6 +421,14 @@ export class RpcGateway {
         const params = options?.refresh ? { refresh: true } : {}
         const result = await this.machineRpc(machineId, RPC_METHODS.AgentQuotas, params, AGENT_QUOTAS_RPC_TIMEOUT_MS)
         return AgentQuotasResponseSchema.parse(result)
+    }
+
+    async probeAccountHotSwap(
+        machineId: string,
+        request: AccountHotSwapProbeRequest
+    ): Promise<AccountHotSwapProbeResponse> {
+        const result = await this.machineRpc(machineId, RPC_METHODS.AccountHotSwapProbe, request, 10_000)
+        return AccountHotSwapProbeResponseSchema.parse(result)
     }
 
     async checkPathsExist(machineId: string, paths: string[]): Promise<Record<string, boolean>> {
