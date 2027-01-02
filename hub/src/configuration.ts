@@ -175,9 +175,7 @@ class Configuration {
     /** Create configuration asynchronously */
     static async create(): Promise<Configuration> {
         // 1. Determine data directory (env only - not persisted)
-        const dataDir = process.env.DUGONG_HOME
-            ? process.env.DUGONG_HOME.replace(/^~/, homedir())
-            : join(homedir(), '.dugong')
+        const dataDir = resolveDataDirFromEnv()
 
         // Ensure data directory exists before loading settings
         if (!existsSync(dataDir)) {
@@ -185,9 +183,7 @@ class Configuration {
         }
 
         // 2. Determine DB path (env only - not persisted)
-        const dbPath = process.env.DB_PATH
-            ? process.env.DB_PATH.replace(/^~/, homedir())
-            : resolveDefaultDatabasePath(dataDir)
+        const dbPath = resolveExplicitDbPathFromEnv() ?? resolveDefaultDatabasePath(dataDir)
 
         // 3. Load hub settings (with persistence)
         const settingsResult = await loadServerSettings(dataDir)
@@ -228,8 +224,20 @@ class Configuration {
 let _configuration: Configuration | null = null
 let _configurationEnvKey: string | null = null
 
+function resolveDataDirFromEnv(): string {
+    return process.env.DUGONG_HOME
+        ? process.env.DUGONG_HOME.replace(/^~/, homedir())
+        : join(homedir(), '.dugong')
+}
+
+function resolveExplicitDbPathFromEnv(): string | null {
+    return process.env.DB_PATH
+        ? process.env.DB_PATH.replace(/^~/, homedir())
+        : null
+}
+
 function currentConfigurationEnvKey(): string {
-    return `${process.env.DUGONG_HOME ?? ''}\0${process.env.DB_PATH ?? ''}`
+    return `${resolveDataDirFromEnv()}\0${resolveExplicitDbPathFromEnv() ?? ''}`
 }
 
 /**
