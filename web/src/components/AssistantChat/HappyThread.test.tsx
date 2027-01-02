@@ -339,6 +339,18 @@ describe('scroll anchor helpers', () => {
         })
     })
 
+    it('treats high-DPI subpixel residuals at the bottom as near bottom', () => {
+        expect(getScrollIntent({
+            scrollTop: 700.4,
+            previousScrollTop: 700.4,
+            scrollHeight: 1232,
+            clientHeight: 530
+        })).toMatchObject({
+            isNearBottom: true,
+            isScrollingUp: false
+        })
+    })
+
     it('cancels initial scroll settling when the user scrolls up away from the bottom', () => {
         const intent = getScrollIntent({
             scrollTop: 520,

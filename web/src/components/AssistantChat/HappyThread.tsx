@@ -143,12 +143,15 @@ export function prependMissingUserSnapshot(
 
 const MESSAGE_ANCHOR_SELECTOR = '.happy-thread-messages > [id]'
 // Resume tail-following only once the user has actually reached the bottom.
-// A wider proximity threshold makes a downward-reading user enter tail mode
-// early; the next content/layout update then snaps the viewport to the end.
-const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1
+// Allow a small subpixel tolerance (125%/150% browser zoom can leave 1.x-2.x px
+// residuals) without making a downward-reading user enter tail mode early.
+const AUTO_SCROLL_RESUME_THRESHOLD_PX = 4
 const MANUAL_SCROLL_EPSILON_PX = 1
+const SCROLL_TO_BOTTOM_BUTTON_THRESHOLD_PX = 120
 const INITIAL_SCROLL_SETTLE_MS = 1800
 const INITIAL_SCROLL_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900, 1400, 1800] as const
+const TAIL_SYNC_SETTLE_MS = 900
+const TAIL_SYNC_SETTLE_DELAYS_MS = [0, 16, 50, 120, 250, 500, 900] as const
 const HISTORY_PRELOAD_MARGIN_PX = 200
 // Bounded backoff for the same logical history load. A failed page leaves the
 // viewport geometry unchanged, so no new scroll/resize signal is guaranteed.
@@ -217,6 +220,41 @@ export function shouldCancelInitialScrollSettling(
     return hasExplicitUpwardIntent
         && intent.isScrollingUp
         && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX
+}
+
+function shouldPinCoverageLoadToBottom(params: {
+    source: HistoryLoadSource | null
+    atBottom: boolean
+    autoScrollEnabled: boolean
+}): boolean {
+    return params.source === 'coverage'
+        && params.atBottom
+        && params.autoScrollEnabled
+}
+
+function shouldPreserveTailOnNonUpwardScroll(params: {
+    atBottom: boolean
+    autoScrollEnabled: boolean
+    scrollTop: number
+    previousScrollTop: number
+    hasActiveUpwardInput: boolean
+}): boolean {
+    return params.atBottom
+        && params.autoScrollEnabled
+        && params.scrollTop >= params.previousScrollTop
+        && !params.hasActiveUpwardInput
+}
+
+function shouldShowScrollToBottomButton(params: {
+    atBottom: boolean
+    distanceFromBottom: number
+    thresholdPx?: number
+}): boolean {
+    if (params.atBottom) {
+        return false
+    }
+    const thresholdPx = params.thresholdPx ?? SCROLL_TO_BOTTOM_BUTTON_THRESHOLD_PX
+    return params.distanceFromBottom >= thresholdPx
 }
 
 export function captureScrollAnchor(viewport: HTMLElement): ScrollAnchor | null {
@@ -402,18 +440,52 @@ export function getHistoryCoverageRetryDelay(deadline: number, now: number): num
     return Math.max(0, deadline - now) + 16
 }
 
-function NewMessagesIndicator(props: { count: number; onClick: () => void }) {
+function NewMessagesIndicator(props: {
+    count: number
+    showJumpToBottom: boolean
+    onClick: () => void
+}) {
     const { t } = useTranslation()
-    if (props.count === 0) {
+    if (props.count > 0) {
+        return (
+            <button
+                type="button"
+                onClick={props.onClick}
+                className="pw-sweep pw-bump absolute bottom-20 left-1/2 z-10 h-8 -translate-x-1/2 rounded-full bg-[var(--app-button)] px-3.5 text-[13px] font-semibold text-[var(--app-button-text)]"
+            >
+                {t('misc.newMessage', { n: props.count, s: props.count === 1 ? '' : 's' })} &#8595;
+            </button>
+        )
+    }
+
+    if (!props.showJumpToBottom) {
         return null
     }
 
+    const label = t('misc.scrollToBottom')
     return (
         <button
+            type="button"
             onClick={props.onClick}
-            className="pw-sweep pw-bump absolute bottom-20 left-1/2 z-10 h-8 -translate-x-1/2 rounded-full bg-[var(--app-button)] px-3.5 text-[13px] font-semibold text-[var(--app-button-text)]"
+            aria-label={label}
+            title={label}
+            className="pw-ghost-sweep absolute bottom-4 right-4 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-[var(--app-rule)] bg-[var(--app-bg)] text-[var(--app-fg)]"
         >
-            {t('misc.newMessage', { n: props.count })} &#8595;
+            <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+            >
+                <path d="M12 5v14" />
+                <path d="m19 12-7 7-7-7" />
+            </svg>
         </button>
     )
 }
@@ -609,6 +681,222 @@ export function ConversationOutlinePanel(props: {
     )
 }
 
+function useThreadBottomSettling(params: {
+    sessionId: string
+    isSyncingTail: boolean
+    rawMessagesCount: number
+    messagesVersion: number
+    initialScrollSessionRef: { current: string | null }
+    initialScrollDeadlineRef: { current: number }
+    initialScrollTimersRef: { current: number[] }
+    wasSyncingTailRef: { current: boolean }
+    autoScrollEnabledRef: { current: boolean }
+    atBottomRef: { current: boolean }
+    tailScrollInProgressRef: { current: boolean }
+    pendingScrollRef: { current: PendingScrollRestore | null }
+    onViewModeChangeRef: { current: (mode: 'tail' | 'history') => void }
+    scrollToBottomInstant: () => void
+    clearInitialScrollTimers: () => void
+    updateShowScrollToBottom: (next: boolean) => void
+}) {
+    const {
+        sessionId,
+        isSyncingTail,
+        rawMessagesCount,
+        messagesVersion,
+        initialScrollSessionRef,
+        initialScrollDeadlineRef,
+        initialScrollTimersRef,
+        wasSyncingTailRef,
+        autoScrollEnabledRef,
+        atBottomRef,
+        tailScrollInProgressRef,
+        pendingScrollRef,
+        onViewModeChangeRef,
+        scrollToBottomInstant,
+        clearInitialScrollTimers,
+        updateShowScrollToBottom
+    } = params
+
+    const armBottomScrollSettling = useCallback((
+        targetSessionId: string,
+        durationMs: number,
+        delaysMs: readonly number[]
+    ) => {
+        tailScrollInProgressRef.current = false
+        scrollToBottomInstant()
+        const now = Date.now()
+        const nextDeadline = Math.max(initialScrollDeadlineRef.current, now + durationMs)
+        initialScrollDeadlineRef.current = nextDeadline
+        const remainingToDeadline = nextDeadline - now
+        const scheduledDelays = remainingToDeadline > durationMs
+            ? [...delaysMs, remainingToDeadline]
+            : delaysMs
+        clearInitialScrollTimers()
+        initialScrollTimersRef.current = scheduledDelays.map((delay) => window.setTimeout(() => {
+            if (
+                initialScrollSessionRef.current !== targetSessionId
+                || !autoScrollEnabledRef.current
+                || !atBottomRef.current
+                || pendingScrollRef.current
+            ) {
+                return
+            }
+            scrollToBottomInstant()
+        }, delay))
+    }, [
+        atBottomRef,
+        autoScrollEnabledRef,
+        clearInitialScrollTimers,
+        initialScrollDeadlineRef,
+        initialScrollSessionRef,
+        initialScrollTimersRef,
+        pendingScrollRef,
+        scrollToBottomInstant,
+        tailScrollInProgressRef
+    ])
+
+    useLayoutEffect(() => {
+        if (isSyncingTail) {
+            wasSyncingTailRef.current = true
+            return
+        }
+        const finishedTailSync = wasSyncingTailRef.current
+        wasSyncingTailRef.current = false
+
+        if (rawMessagesCount === 0 || pendingScrollRef.current) {
+            return
+        }
+
+        if (initialScrollSessionRef.current !== sessionId) {
+            initialScrollSessionRef.current = sessionId
+            autoScrollEnabledRef.current = true
+            atBottomRef.current = true
+            updateShowScrollToBottom(false)
+            onViewModeChangeRef.current('tail')
+            armBottomScrollSettling(sessionId, INITIAL_SCROLL_SETTLE_MS, INITIAL_SCROLL_SETTLE_DELAYS_MS)
+            return
+        }
+
+        if (finishedTailSync && atBottomRef.current && autoScrollEnabledRef.current) {
+            updateShowScrollToBottom(false)
+            armBottomScrollSettling(sessionId, TAIL_SYNC_SETTLE_MS, TAIL_SYNC_SETTLE_DELAYS_MS)
+        }
+    }, [
+        sessionId,
+        isSyncingTail,
+        rawMessagesCount,
+        messagesVersion,
+        armBottomScrollSettling,
+        atBottomRef,
+        autoScrollEnabledRef,
+        initialScrollSessionRef,
+        onViewModeChangeRef,
+        pendingScrollRef,
+        updateShowScrollToBottom,
+        wasSyncingTailRef
+    ])
+}
+
+function useThreadViewportResizeObserver(params: {
+    contentRef: { current: HTMLDivElement | null }
+    viewportRef: { current: HTMLDivElement | null }
+    autoScrollEnabledRef: { current: boolean }
+    atBottomRef: { current: boolean }
+    tailScrollInProgressRef: { current: boolean }
+    pendingScrollRef: { current: PendingScrollRestore | null }
+    requestOlderRef: { current: (source: HistoryLoadSource) => Promise<OlderHistoryLoadResult> }
+    scrollToBottomInstant: () => void
+    updateShowScrollToBottom: (next: boolean) => void
+    isInitialScrollSettling: () => boolean
+    needsViewportCoverage: () => boolean
+    scheduleCoverageAfterSettling: () => void
+}) {
+    const {
+        contentRef,
+        viewportRef,
+        autoScrollEnabledRef,
+        atBottomRef,
+        tailScrollInProgressRef,
+        pendingScrollRef,
+        requestOlderRef,
+        scrollToBottomInstant,
+        updateShowScrollToBottom,
+        isInitialScrollSettling,
+        needsViewportCoverage,
+        scheduleCoverageAfterSettling
+    } = params
+
+    useEffect(() => {
+        const content = contentRef.current
+        const viewport = viewportRef.current
+        if ((!content && !viewport) || typeof ResizeObserver === 'undefined') {
+            return
+        }
+
+        const observer = new ResizeObserver(() => {
+            const currentViewport = viewportRef.current
+            if (currentViewport && currentViewport.clientHeight === 0) {
+                return
+            }
+            // Message DOM can grow after messagesVersion commits (assistant-ui
+            // updates its external runtime in an effect, then markdown/tool
+            // content may resize), and the viewport itself can shrink when
+            // headers/banners appear or the composer grows. Keep following
+            // while the user is at bottom.
+            if (
+                autoScrollEnabledRef.current
+                && atBottomRef.current
+                && (!pendingScrollRef.current || pendingScrollRef.current.pinToBottom)
+            ) {
+                scrollToBottomInstant()
+            } else if (currentViewport && !atBottomRef.current && !tailScrollInProgressRef.current) {
+                const distanceFromBottom = currentViewport.scrollHeight
+                    - currentViewport.scrollTop
+                    - currentViewport.clientHeight
+                updateShowScrollToBottom(shouldShowScrollToBottomButton({
+                    atBottom: false,
+                    distanceFromBottom
+                }))
+            }
+            // Late content growth or viewport resize can leave the viewport
+            // near the top without a scroll event. Submit demand through the
+            // same controller; an in-flight load, backoff, or paused run
+            // remains exclusive.
+            if (!pendingScrollRef.current && needsViewportCoverage()) {
+                const deferForSettling = currentViewport
+                    ? shouldDeferCoverageForSettling({
+                        isSettling: isInitialScrollSettling(),
+                        scrollHeight: currentViewport.scrollHeight,
+                        clientHeight: currentViewport.clientHeight
+                    })
+                    : isInitialScrollSettling()
+                if (deferForSettling) {
+                    scheduleCoverageAfterSettling()
+                } else {
+                    void requestOlderRef.current('coverage')
+                }
+            }
+        })
+        if (content) observer.observe(content)
+        if (viewport) observer.observe(viewport)
+        return () => observer.disconnect()
+    }, [
+        atBottomRef,
+        autoScrollEnabledRef,
+        contentRef,
+        isInitialScrollSettling,
+        needsViewportCoverage,
+        pendingScrollRef,
+        requestOlderRef,
+        scheduleCoverageAfterSettling,
+        scrollToBottomInstant,
+        tailScrollInProgressRef,
+        updateShowScrollToBottom,
+        viewportRef
+    ])
+}
+
 export function HappyThread(props: {
     api: ApiClient
     session: Session
@@ -709,6 +997,8 @@ export function HappyThread(props: {
     const contentRef = useRef<HTMLDivElement | null>(null)
     const [pullToLoadState, setPullToLoadState] = useState<PullToLoadState>('idle')
     const pullToLoadStateRef = useRef<PullToLoadState>('idle')
+    const [showScrollToBottom, setShowScrollToBottom] = useState(false)
+    const showScrollToBottomRef = useRef(false)
     const shareTurnIdRef = useRef(0)
     const topSentinelRef = useRef<HTMLDivElement | null>(null)
     const pendingScrollRef = useRef<PendingScrollRestore | null>(null)
@@ -766,9 +1056,25 @@ export function HappyThread(props: {
     const initialScrollSessionRef = useRef<string | null>(null)
     const initialScrollDeadlineRef = useRef(0)
     const initialScrollTimersRef = useRef<number[]>([])
+    const wasSyncingTailRef = useRef(false)
 
     // Smart scroll state: enabled only while the user is intentionally at the bottom.
     const autoScrollEnabledRef = useRef(true)
+    const updateShowScrollToBottom = useCallback((next: boolean) => {
+        if (showScrollToBottomRef.current === next) {
+            return
+        }
+        showScrollToBottomRef.current = next
+        setShowScrollToBottom(next)
+    }, [])
+
+    const scrollToBottomInstant = useCallback(() => {
+        const viewport = viewportRef.current
+        if (viewport) {
+            viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
+            lastScrollTopRef.current = viewport.scrollTop
+        }
+    }, [])
     useEffect(() => {
         onViewModeChangeRef.current = props.onViewModeChange
     }, [props.onViewModeChange])
@@ -862,7 +1168,8 @@ export function HappyThread(props: {
             autoScrollEnabledRef.current = enabled
         }
 
-        const setAtBottomMode = (atBottom: boolean) => {
+        const setAtBottomMode = (atBottom: boolean, distanceFromBottom = 0) => {
+            updateShowScrollToBottom(shouldShowScrollToBottomButton({ atBottom, distanceFromBottom }))
             if (atBottom === atBottomRef.current) {
                 return
             }
@@ -931,11 +1238,12 @@ export function HappyThread(props: {
         }
 
         const handleScroll = () => {
+            const previousScrollTop = lastScrollTopRef.current
             const intent = getScrollIntent({
                 scrollTop: viewport.scrollTop,
                 scrollHeight: viewport.scrollHeight,
                 clientHeight: viewport.clientHeight,
-                previousScrollTop: lastScrollTopRef.current
+                previousScrollTop
             })
             lastScrollTopRef.current = viewport.scrollTop
 
@@ -969,7 +1277,7 @@ export function HappyThread(props: {
                     initialScrollDeadlineRef.current = 0
                     clearInitialScrollTimers()
                     setAutoScrollMode(false)
-                    setAtBottomMode(false)
+                    setAtBottomMode(false, intent.distanceFromBottom)
                     if (explicitUpwardIntent) {
                         void requestOlderRef.current('user')
                     }
@@ -984,10 +1292,10 @@ export function HappyThread(props: {
                 void requestOlderRef.current(explicitUpwardIntent ? 'user' : 'coverage')
             }
 
-            if (intent.isScrollingUp && intent.distanceFromBottom > MANUAL_SCROLL_EPSILON_PX) {
+            if (intent.isScrollingUp && !intent.isNearBottom) {
                 tailScrollInProgressRef.current = false
                 setAutoScrollMode(false)
-                setAtBottomMode(false)
+                setAtBottomMode(false, intent.distanceFromBottom)
                 return
             }
 
@@ -1015,11 +1323,30 @@ export function HappyThread(props: {
             // must not be mistaken for ordinary history browsing. Keep tail
             // mode armed until the animation arrives or the user reverses it.
             if (tailScrollInProgressRef.current) {
+                updateShowScrollToBottom(false)
+                return
+            }
+
+            // Already pinned to the bottom in tail mode, and scrollTop did not
+            // move upward: distanceFromBottom grew from async content growth,
+            // viewport shrinking, or a queued programmatic scroll racing layout.
+            // Stay in tail mode and re-pin rather than kicking into history.
+            if (shouldPreserveTailOnNonUpwardScroll({
+                atBottom: atBottomRef.current,
+                autoScrollEnabled: autoScrollEnabledRef.current,
+                scrollTop: viewport.scrollTop,
+                previousScrollTop,
+                hasActiveUpwardInput: wheelIntentUntil >= Date.now() || keyboardResumeUntil >= Date.now()
+            })) {
+                if (!pendingScrollRef.current || pendingScrollRef.current.pinToBottom) {
+                    scrollToBottomInstant()
+                }
+                updateShowScrollToBottom(false)
                 return
             }
 
             setAutoScrollMode(false)
-            setAtBottomMode(false)
+            setAtBottomMode(false, intent.distanceFromBottom)
         }
 
         // Gesture fallback: at scrollTop=0 no further scroll events fire. Give
@@ -1238,15 +1565,7 @@ export function HappyThread(props: {
             window.removeEventListener('pointercancel', handlePointerCancel)
             window.removeEventListener('blur', clearPointerIntent)
         }
-    }, []) // Stable: no dependencies, reads from refs
-
-    const scrollToBottomInstant = useCallback(() => {
-        const viewport = viewportRef.current
-        if (viewport) {
-            viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'instant' })
-            lastScrollTopRef.current = viewport.scrollTop
-        }
-    }, [])
+    }, [scrollToBottomInstant, updateShowScrollToBottom]) // Stable: callbacks have empty deps, reads from refs
 
     const handleNestedScrollFollowChange = useCallback((followLatest: boolean) => {
         if (!followLatest) {
@@ -1259,11 +1578,13 @@ export function HappyThread(props: {
     const scrollToBottom = useCallback(() => {
         const viewport = viewportRef.current
         if (viewport) {
-            tailScrollInProgressRef.current = true
             viewport.scrollTo({ top: viewport.scrollHeight, behavior: 'smooth' })
             lastScrollTopRef.current = viewport.scrollTop
+            const remaining = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            tailScrollInProgressRef.current = remaining > AUTO_SCROLL_RESUME_THRESHOLD_PX
         }
         autoScrollEnabledRef.current = true
+        updateShowScrollToBottom(false)
         if (!atBottomRef.current) {
             atBottomRef.current = true
             if (historyLoaderRef.current.phase === 'idle') {
@@ -1275,7 +1596,7 @@ export function HappyThread(props: {
             }
             onViewModeChangeRef.current('tail')
         }
-    }, [])
+    }, [updateShowScrollToBottom])
 
     // Reset state when session changes
     useLayoutEffect(() => {
@@ -1283,6 +1604,7 @@ export function HappyThread(props: {
         tailScrollInProgressRef.current = false
         lastScrollTopRef.current = viewportRef.current?.scrollTop ?? 0
         atBottomRef.current = true
+        updateShowScrollToBottom(false)
         onViewModeChangeRef.current('tail')
         forceScrollTokenRef.current = props.forceScrollToken
         pendingScrollRef.current = null
@@ -1298,54 +1620,38 @@ export function HappyThread(props: {
         }
         initialScrollSessionRef.current = null
         initialScrollDeadlineRef.current = 0
+        wasSyncingTailRef.current = false
         clearInitialScrollTimers()
         clearCoverageCheckTimer()
         clearFailureRetryTimer()
         settlePendingLoad('transient-stop')
     }, [
         props.sessionId,
+        updateShowScrollToBottom,
         clearInitialScrollTimers,
         clearCoverageCheckTimer,
         clearFailureRetryTimer,
         settlePendingLoad
     ])
 
-    useLayoutEffect(() => {
-        if (
-            initialScrollSessionRef.current === props.sessionId
-            || props.isSyncingTail
-            || props.rawMessagesCount === 0
-            || pendingScrollRef.current
-        ) {
-            return
-        }
-
-        initialScrollSessionRef.current = props.sessionId
-        autoScrollEnabledRef.current = true
-        atBottomRef.current = true
-        onViewModeChangeRef.current('tail')
-        scrollToBottomInstant()
-
-        initialScrollDeadlineRef.current = Date.now() + INITIAL_SCROLL_SETTLE_MS
-        clearInitialScrollTimers()
-        initialScrollTimersRef.current = INITIAL_SCROLL_SETTLE_DELAYS_MS.map((delay) => window.setTimeout(() => {
-            if (
-                initialScrollSessionRef.current !== props.sessionId
-                || !autoScrollEnabledRef.current
-                || pendingScrollRef.current
-            ) {
-                return
-            }
-            scrollToBottomInstant()
-        }, delay))
-    }, [
-        props.sessionId,
-        props.isSyncingTail,
-        props.rawMessagesCount,
-        props.messagesVersion,
+    useThreadBottomSettling({
+        sessionId: props.sessionId,
+        isSyncingTail: props.isSyncingTail,
+        rawMessagesCount: props.rawMessagesCount,
+        messagesVersion: props.messagesVersion,
+        initialScrollSessionRef,
+        initialScrollDeadlineRef,
+        initialScrollTimersRef,
+        wasSyncingTailRef,
+        autoScrollEnabledRef,
+        atBottomRef,
+        tailScrollInProgressRef,
+        pendingScrollRef,
+        onViewModeChangeRef,
         scrollToBottomInstant,
-        clearInitialScrollTimers
-    ])
+        clearInitialScrollTimers,
+        updateShowScrollToBottom
+    })
 
     useEffect(() => {
         return () => {
@@ -1457,10 +1763,11 @@ export function HappyThread(props: {
             return
         }
 
-        const underfilledAtBottom = state.source === 'coverage'
-            && atBottomRef.current
-            && autoScrollEnabledRef.current
-            && isViewportUnderfilled(viewport)
+        const pinCoverageToBottom = shouldPinCoverageLoadToBottom({
+            source: state.source,
+            atBottom: atBottomRef.current,
+            autoScrollEnabled: autoScrollEnabledRef.current
+        })
 
         clearFailureRetryTimer()
         pendingScrollRef.current = {
@@ -1469,9 +1776,9 @@ export function HappyThread(props: {
             scrollTop: viewport.scrollTop,
             scrollHeight: viewport.scrollHeight,
             targetHistoryVersion: null,
-            pinToBottom: underfilledAtBottom
+            pinToBottom: pinCoverageToBottom
         }
-        if (!underfilledAtBottom) {
+        if (!pinCoverageToBottom) {
             autoScrollEnabledRef.current = false
             // Explicit upward paging ('user' wheel/key/pull or 'consumer'
             // outline/tool-group) can fire with no native scroll event when the
@@ -1721,50 +2028,20 @@ export function HappyThread(props: {
         clearCoverageCheckTimer
     ])
 
-    useEffect(() => {
-        const content = contentRef.current
-        if (!content || typeof ResizeObserver === 'undefined') {
-            return
-        }
-
-        const observer = new ResizeObserver(() => {
-            // Message DOM can grow after messagesVersion commits (assistant-ui
-            // updates its external runtime in an effect, then markdown/tool
-            // content may resize). Keep following while the user is at bottom.
-            if (
-                autoScrollEnabledRef.current
-                && atBottomRef.current
-                && !pendingScrollRef.current
-            ) {
-                scrollToBottomInstant()
-            }
-            // Late content growth can leave the viewport near the top without
-            // a scroll event. Submit demand through the same controller; an
-            // in-flight load, backoff, or paused run remains exclusive.
-            if (!pendingScrollRef.current && needsViewportCoverage()) {
-                const viewport = viewportRef.current
-                const deferForSettling = viewport
-                    ? shouldDeferCoverageForSettling({
-                        isSettling: isInitialScrollSettling(),
-                        scrollHeight: viewport.scrollHeight,
-                        clientHeight: viewport.clientHeight
-                    })
-                    : isInitialScrollSettling()
-                if (deferForSettling) {
-                    scheduleCoverageAfterSettling()
-                } else {
-                    void requestOlderRef.current('coverage')
-                }
-            }
-        })
-        observer.observe(content)
-        return () => observer.disconnect()
-    }, [
+    useThreadViewportResizeObserver({
+        contentRef,
+        viewportRef,
+        autoScrollEnabledRef,
+        atBottomRef,
+        tailScrollInProgressRef,
+        pendingScrollRef,
+        requestOlderRef,
         scrollToBottomInstant,
+        updateShowScrollToBottom,
         isInitialScrollSettling,
         needsViewportCoverage,
         scheduleCoverageAfterSettling
-    ])
+    })
 
     useLayoutEffect(() => {
         const pending = pendingScrollRef.current
@@ -1777,6 +2054,9 @@ export function HappyThread(props: {
                 pending.targetHistoryVersion === null
                 || appliedHistoryVersion < pending.targetHistoryVersion
             ) {
+                if (pending.pinToBottom && atBottomRef.current && autoScrollEnabledRef.current) {
+                    scrollToBottomInstant()
+                }
                 return
             }
             if (pending.pinToBottom && atBottomRef.current && autoScrollEnabledRef.current) {
@@ -1827,11 +2107,18 @@ export function HappyThread(props: {
         }
         if (atBottomRef.current && autoScrollEnabledRef.current) {
             scrollToBottomInstant()
+        } else if (!atBottomRef.current && !tailScrollInProgressRef.current) {
+            const distanceFromBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight
+            updateShowScrollToBottom(shouldShowScrollToBottomButton({
+                atBottom: false,
+                distanceFromBottom
+            }))
         }
     }, [
         appliedMessagesVersion,
         appliedHistoryVersion,
         scrollToBottomInstant,
+        updateShowScrollToBottom,
         settlePendingLoad,
         clearFailureRetryTimer
     ])
@@ -2138,7 +2425,11 @@ export function HappyThread(props: {
                         </div>
                     </div>
                 </ThreadPrimitive.Viewport>
-                <NewMessagesIndicator count={props.unseenCount} onClick={scrollToBottom} />
+                <NewMessagesIndicator
+                    count={props.unseenCount}
+                    showJumpToBottom={showScrollToBottom}
+                    onClick={scrollToBottom}
+                />
                 {props.outlineOpen ? (
                     <>
                         <button

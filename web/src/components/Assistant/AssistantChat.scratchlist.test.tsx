@@ -11,8 +11,21 @@ vi.mock('@tanstack/react-router', () => ({
     useNavigate: () => vi.fn()
 }))
 
+const capturedThreadProps: Array<{
+    forceScrollToken: number
+    unseenCount: number
+    onViewModeChange: (mode: 'tail' | 'history') => void
+}> = []
+
 vi.mock('@/components/AssistantChat/HappyThread', () => ({
-    HappyThread: () => <div data-testid="mock-happy-thread" />
+    HappyThread: (props: {
+        forceScrollToken: number
+        unseenCount: number
+        onViewModeChange: (mode: 'tail' | 'history') => void
+    }) => {
+        capturedThreadProps.push(props)
+        return <div data-testid="mock-happy-thread" />
+    }
 }))
 
 function makeAssistantSession(id = 's-assistant') {
@@ -103,6 +116,7 @@ function renderAssistantPanel(api: ApiClient, options: { fullScreen?: boolean } 
 }
 
 beforeEach(() => {
+    capturedThreadProps.length = 0
     setActiveWorkspaceUserId('user-kai')
     vi.stubGlobal('EventSource', class { close() {} addEventListener() {} })
     window.localStorage.setItem('hapi.fue.v1.scratchlist', 'acknowledged')
@@ -148,6 +162,29 @@ describe('AssistantChat scratchlist', () => {
             )
         })
         expect(sendAssistantMessage).not.toHaveBeenCalled()
+        expect(capturedThreadProps.at(-1)?.forceScrollToken).toBe(0)
+    })
+
+    it('increments forceScrollToken when a regular assistant chat message is accepted', async () => {
+        const sendAssistantMessage = vi.fn(async () => ({ sessionId: 's-assistant' }))
+        const api = makeApi({ sendAssistantMessage })
+        renderAssistantPanel(api)
+
+        const composer = await screen.findByRole('textbox')
+        expect(capturedThreadProps.at(-1)?.forceScrollToken).toBe(0)
+
+        composer.textContent = 'Check the latest PR status'
+        fireEvent.input(composer)
+        fireEvent.keyDown(composer, { key: 'Enter', code: 'Enter' })
+
+        await waitFor(() => {
+            expect(sendAssistantMessage).toHaveBeenCalledWith(
+                expect.objectContaining({ text: 'Check the latest PR status' })
+            )
+        })
+        await waitFor(() => {
+            expect(capturedThreadProps.at(-1)?.forceScrollToken).toBe(1)
+        })
     })
 
     it('scopes Ctrl+Shift+S inside the assistant panel (including fullScreen dialog) without leaking to window', async () => {
