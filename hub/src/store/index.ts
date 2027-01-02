@@ -4,6 +4,7 @@ import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 import { MachineStore } from './machineStore'
+import { trackSyncOperation } from '../diagnostics/syncCallTracker'
 import { MessageStore } from './messageStore'
 import { addMessage } from './messages'
 import type { StoredMessage } from './types'
@@ -587,22 +588,24 @@ export class Store {
         invokedAt: number,
         namespace: string
     ): number {
-        return this.db.transaction(() => {
-            const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
-            if (changes > 0) {
-                this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
-            }
+        return trackSyncOperation('sqlite.store', 'recordMessagesConsumed', () =>
+            this.db.transaction(() => {
+                const changes = this.messages.markMessagesInvoked(sessionId, localIds, invokedAt)
+                if (changes > 0) {
+                    this.sessions.touchSessionUpdatedAt(sessionId, invokedAt, namespace)
+                }
 
-            const session = this.sessions.getSessionByNamespace(sessionId, namespace)
-            if (!session) {
-                throw new Error('session not found after messages-consumed transition')
-            }
-            if (changes > 0 && session.updatedAt < invokedAt) {
-                throw new Error('session activity was not persisted after messages-consumed transition')
-            }
+                const session = this.sessions.getSessionByNamespace(sessionId, namespace)
+                if (!session) {
+                    throw new Error('session not found after messages-consumed transition')
+                }
+                if (changes > 0 && session.updatedAt < invokedAt) {
+                    throw new Error('session activity was not persisted after messages-consumed transition')
+                }
 
-            return session.updatedAt
-        })()
+                return session.updatedAt
+            })()
+        )
     }
 
     /** Persist a steer delivery state before/after the native request. */
@@ -653,33 +656,35 @@ export class Store {
         localId?: string,
         scheduledAt?: number | null
     ): { sessionId: string; message: StoredMessage; inserted: boolean } {
-        return this.db.transaction(() => {
-            const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
-            if (!row) throw new Error('Message source session not found')
-            let targetSessionId = sessionId
-            if (row?.metadata) {
-                const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
-                targetSessionId = metadata.supersededBySessionId
-                    ?? (metadata.opencodeClearOperation?.state !== 'aborted'
-                        ? metadata.opencodeClearOperation?.replacementSessionId
-                        : undefined)
-                    ?? sessionId
-            }
-            if (targetSessionId !== sessionId) {
-                const target = this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?')
-                    .get(targetSessionId, row.namespace)
-                if (!target) throw new Error('OpenCode clear redirect target is unavailable in the source namespace')
-            }
-            const alreadyExists = localId
-                ? Boolean(this.db.prepare('SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')
-                    .get(targetSessionId, localId))
-                : false
-            return {
-                sessionId: targetSessionId,
-                message: addMessage(this.db, targetSessionId, content, localId, scheduledAt),
-                inserted: !alreadyExists
-            }
-        })()
+        return trackSyncOperation('sqlite.store', 'addMessageForCurrentSession', () =>
+            this.db.transaction(() => {
+                const row = this.db.prepare('SELECT namespace, metadata FROM sessions WHERE id = ?').get(sessionId) as { namespace: string; metadata: string | null } | undefined
+                if (!row) throw new Error('Message source session not found')
+                let targetSessionId = sessionId
+                if (row?.metadata) {
+                    const metadata = JSON.parse(row.metadata) as { opencodeClearOperation?: { replacementSessionId?: string; state?: string }, supersededBySessionId?: string }
+                    targetSessionId = metadata.supersededBySessionId
+                        ?? (metadata.opencodeClearOperation?.state !== 'aborted'
+                            ? metadata.opencodeClearOperation?.replacementSessionId
+                            : undefined)
+                        ?? sessionId
+                }
+                if (targetSessionId !== sessionId) {
+                    const target = this.db.prepare('SELECT 1 FROM sessions WHERE id = ? AND namespace = ?')
+                        .get(targetSessionId, row.namespace)
+                    if (!target) throw new Error('OpenCode clear redirect target is unavailable in the source namespace')
+                }
+                const alreadyExists = localId
+                    ? Boolean(this.db.prepare('SELECT 1 FROM messages WHERE session_id = ? AND local_id = ? LIMIT 1')
+                        .get(targetSessionId, localId))
+                    : false
+                return {
+                    sessionId: targetSessionId,
+                    message: addMessage(this.db, targetSessionId, content, localId, scheduledAt),
+                    inserted: !alreadyExists
+                }
+            })()
+        )
     }
 
     /** Durable delivery gate for a preallocated replacement owned by an unfinished clear. */

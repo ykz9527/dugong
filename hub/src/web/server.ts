@@ -1,6 +1,6 @@
 import { createCliBugfixRoutes } from './routes/cliBugfix'
 import type { BugFixService } from '../bugReports/fixer'
-import { Hono, type Context } from 'hono'
+import { Hono, type Context, type MiddlewareHandler } from 'hono'
 import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
@@ -41,6 +41,13 @@ import { createMessagesRoutes } from './routes/messages'
 import { createPermissionsRoutes } from './routes/permissions'
 import { createMachinesRoutes } from './routes/machines'
 import { createStorageRoutes } from './routes/storage'
+import { createDiagnosticsRoutes } from './routes/diagnostics'
+import type { EventLoopProbe } from '../diagnostics/eventLoopProbe'
+import {
+    enterSyncOperation,
+    exitSyncOperation,
+    isSyncOperationTrackingEnabled
+} from '../diagnostics/syncCallTracker'
 import { createUsageRoutes } from './routes/usage'
 import { createInsightsRoutes } from './routes/insights'
 import { createGithubStarsRoutes } from './routes/githubStars'
@@ -308,6 +315,31 @@ function missingAsset(c: Context): Response {
     return c.text('Not found', 404, { 'Cache-Control': 'no-store' })
 }
 
+function createHttpSyncAttributionMiddleware(): MiddlewareHandler<WebAppEnv> {
+    return (c, next) => {
+        if (!isSyncOperationTrackingEnabled()) {
+            return next()
+        }
+        const label = `${c.req.method} ${c.req.path}`
+        const startedAt = enterSyncOperation('http.api', label)
+        try {
+            return next()
+        } finally {
+            exitSyncOperation(startedAt, 'http.api', label)
+        }
+    }
+}
+
+function buildHealthEventLoopFields(
+    getEventLoopProbe?: () => EventLoopProbe | null
+): { eventLoopLagP99Ms?: number | null } {
+    const probe = getEventLoopProbe?.()
+    if (!probe) {
+        return {}
+    }
+    return { eventLoopLagP99Ms: probe.getHealthLagP99Ms() }
+}
+
 /** Exported for tests. */
 /** Bug report wiring that lives outside the web layer (push, forwarding). */
 export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'onFiled' | 'onUpdated' | 'onChanged' | 'onDeployChanged' | 'retriage' | 'forwardReply' | 'relayToFix' | 'getDeployer' | 'retireTaskSession' | 'onTaskChanged'> & {
@@ -336,6 +368,7 @@ export function createWebApp(options: {
     getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
+    getEventLoopProbe?: () => EventLoopProbe | null
     jwtSecret: Uint8Array
     dugongAuth?: DugongAuth
     store: Store
@@ -376,6 +409,7 @@ export function createWebApp(options: {
         protocolVersion: PROTOCOL_VERSION,
         // What a deploy compares against: the commit this binary was built from.
         commit: BUILD_COMMIT,
+        ...buildHealthEventLoopFields(options.getEventLoopProbe),
         capabilities: {
             workGraph: true,
             titleSuggestion: readTitleProviderConfig() !== null
@@ -497,6 +531,8 @@ export function createWebApp(options: {
         relayToFix: options.bugReports?.relayToFix
     }))
     app.use('/api/*', createAuthMiddleware(options.jwtSecret, options.dugongAuth, options.store))
+    app.use('/api/*', createHttpSyncAttributionMiddleware())
+    app.route('/api', createDiagnosticsRoutes(options.getEventLoopProbe))
     app.route('/api', createAuthSessionRoutes(options.dugongAuth))
     if (options.dugongAuth) {
         app.route('/api', createAdminUserRoutes(options.dugongAuth, {
@@ -814,6 +850,7 @@ export async function startWebServer(options: {
     getProactiveAssistant?: () => ProactiveAssistantService | null
     getSseManager: () => SSEManager | null
     getVisibilityTracker: () => VisibilityTracker | null
+    getEventLoopProbe?: () => EventLoopProbe | null
     jwtSecret: Uint8Array
     dugongAuth?: DugongAuth
     store: Store
@@ -849,6 +886,7 @@ export async function startWebServer(options: {
         getProactiveAssistant: options.getProactiveAssistant,
         getSseManager: options.getSseManager,
         getVisibilityTracker: options.getVisibilityTracker,
+        getEventLoopProbe: options.getEventLoopProbe,
         jwtSecret: options.jwtSecret,
         dugongAuth: options.dugongAuth,
         store: options.store,
