@@ -1,4 +1,5 @@
 import type { Database } from 'bun:sqlite'
+import { trackSyncOperation } from '../diagnostics/syncCallTracker'
 
 import type { StoredMessage } from './types'
 import {
@@ -61,7 +62,9 @@ export class MessageStore {
     }
 
     addMessage(sessionId: string, content: unknown, localId?: string, scheduledAt?: number | null, createdAt?: number): StoredMessage {
-        return addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        return trackSyncOperation('sqlite.messages', 'addMessage', () =>
+            addMessage(this.db, sessionId, content, localId, scheduledAt, createdAt)
+        )
     }
 
     deleteLiveReasoningSnapshots(sessionId: string, streamId: string, keepMessageId?: string): number {
@@ -88,7 +91,9 @@ export class MessageStore {
     }
 
     getAllMessages(sessionId: string): StoredMessage[] {
-        return getAllMessages(this.db, sessionId)
+        return trackSyncOperation('sqlite.messages', 'getAllMessages', () =>
+            getAllMessages(this.db, sessionId)
+        )
     }
 
     getMessagesAfterSeq(sessionId: string, afterSeq: number): StoredMessage[] {
@@ -100,7 +105,9 @@ export class MessageStore {
     }
 
     getMessages(sessionId: string, limit: number = 200): StoredMessage[] {
-        return getMessages(this.db, sessionId, limit)
+        return trackSyncOperation('sqlite.messages', 'getMessages', () =>
+            getMessages(this.db, sessionId, limit)
+        )
     }
 
     getFirstMessages(sessionId: string, limit: number = 50): StoredMessage[] {
@@ -237,7 +244,9 @@ export class MessageStore {
     }
 
     mergeSessionMessages(fromSessionId: string, toSessionId: string): { moved: number; oldMaxSeq: number; newMaxSeq: number } {
-        return mergeSessionMessages(this.db, fromSessionId, toSessionId)
+        return trackSyncOperation('sqlite.messages', 'mergeSessionMessages', () =>
+            mergeSessionMessages(this.db, fromSessionId, toSessionId)
+        )
     }
 
     truncateMessagesFromLocalId(

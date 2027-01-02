@@ -42,6 +42,7 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { createEventLoopProbe, type EventLoopProbe } from './diagnostics/eventLoopProbe'
 import { installConsoleCapture } from './bugReports/logRing'
 import { DugongAuth } from './auth'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
@@ -1335,6 +1336,10 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         dryRunMode
     })
 
+    // Start runtime event-loop delay probe (low-overhead in-memory monitoring; opt-in NDJSON file).
+    const eventLoopProbe: EventLoopProbe = createEventLoopProbe({ dataDir: config.dataDir })
+    eventLoopProbe.start()
+
     // Start HTTP service first (before tunnel, so tunnel has something to forward to)
     webServer = await startWebServer({
         getSyncEngine: () => syncEngine,
@@ -1355,6 +1360,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         getProactiveAssistant: () => proactiveAssistant,
         getSseManager: () => sseManager,
         getVisibilityTracker: () => visibilityTracker,
+        getEventLoopProbe: () => eventLoopProbe,
         jwtSecret,
         dugongAuth,
         store,
@@ -1515,6 +1521,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
             syncEngine?.stop()
             sseManager?.stop()
             webServer?.stop()
+            await eventLoopProbe.stop()
         }
     }
 }
