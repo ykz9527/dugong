@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 
 import { APNS_PRODUCTION_HOST, APNS_SANDBOX_HOST } from './apnsClient'
@@ -45,7 +45,7 @@ export type IosPushSettings = {
     apnsEnv: string | null
 }
 
-export function resolveIosPushConfig(settings: IosPushSettings): IosPushConfig {
+export async function resolveIosPushConfig(settings: IosPushSettings): Promise<IosPushConfig> {
     const rawMode = settings.iosPushMode?.trim().toLowerCase() || 'relay'
     const mode = rawMode === 'apns' || rawMode === 'relay' || rawMode === 'off'
         ? rawMode
@@ -85,7 +85,7 @@ export function resolveIosPushConfig(settings: IosPushSettings): IosPushConfig {
 
     let keyP8: string
     try {
-        keyP8 = readFileSync(keyP8Path, 'utf8')
+        keyP8 = await fsp.readFile(keyP8Path, 'utf8')
     } catch (e) {
         const reason = `cannot read apnsKeyP8Path (${keyP8Path}): ${e instanceof Error ? e.message : e}`
         console.warn(`[IosPush] ${reason}; iOS push disabled`)

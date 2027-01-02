@@ -50,14 +50,14 @@ async function signToken(jwtSecret: Uint8Array, namespace: string): Promise<stri
         .sign(jwtSecret)
 }
 
-function createTestWebApp(options: {
+async function createTestWebApp(options: {
     store: Store
     jwtSecret: Uint8Array
     getEventLoopProbe?: () => ReturnType<typeof createEventLoopProbe> | null
 }) {
     const visibility = new VisibilityTracker()
     const sseManager = new SSEManager(0, visibility)
-    const app = createWebApp({
+    const app = await createWebApp({
         getSyncEngine: () => null,
         getTaskOrchestrator: () => null,
         getTaskReview: () => null,
@@ -115,7 +115,7 @@ describe('GET /api/diagnostics/event-loop & /health summary', () => {
         wallMs += 720
         timerState.callback?.()
 
-        const { app, sseManager } = createTestWebApp({
+        const { app, sseManager } = await createTestWebApp({
             store,
             jwtSecret,
             getEventLoopProbe: () => probe
@@ -178,7 +178,7 @@ describe('GET /api/diagnostics/event-loop & /health summary', () => {
     it('returns disabled snapshot when no probe is attached and preserves /health contract', async () => {
         const store = new Store(':memory:')
         const jwtSecret = randomBytes(32)
-        const { app, sseManager } = createTestWebApp({ store, jwtSecret })
+        const { app, sseManager } = await createTestWebApp({ store, jwtSecret })
 
         try {
             const ownerToken = await signToken(jwtSecret, 'default')
@@ -207,7 +207,7 @@ describe('GET /api/diagnostics/event-loop & /health summary', () => {
         const jwtSecret = randomBytes(32)
         const tracker = getDefaultSyncCallTracker()
         const wasEnabled = isSyncOperationTrackingEnabled()
-        const { app, sseManager } = createTestWebApp({ store, jwtSecret })
+        const { app, sseManager } = await createTestWebApp({ store, jwtSecret })
 
         try {
             tracker.setEnabled(true)
@@ -236,7 +236,7 @@ describe('GET /api/diagnostics/event-loop & /health summary', () => {
         const jwtSecret = randomBytes(32)
         const tracker = getDefaultSyncCallTracker()
         const wasEnabled = isSyncOperationTrackingEnabled()
-        const { app, sseManager } = createTestWebApp({ store, jwtSecret })
+        const { app, sseManager } = await createTestWebApp({ store, jwtSecret })
         app.get('/api/test-async-delay', async (c) => {
             await new Promise((resolve) => setTimeout(resolve, 40))
             return c.json({ ok: true })

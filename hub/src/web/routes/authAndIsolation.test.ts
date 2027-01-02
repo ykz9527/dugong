@@ -50,7 +50,7 @@ async function setupHarness() {
     const visibility = new VisibilityTracker()
     const sseManager = new SSEManager(0, visibility)
 
-    const app = createWebApp({
+    const app = await createWebApp({
         getSyncEngine: () => null,
         getTaskOrchestrator: () => null,
         getTaskReview: () => null,
@@ -467,7 +467,7 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
         } as unknown as import('../../sync/syncEngine').SyncEngine
 
-        const appWithMachines = createWebApp({
+        const appWithMachines = await createWebApp({
             getSyncEngine: () => fakeEngine,
             getTaskOrchestrator: () => null,
             getTaskReview: () => null,
@@ -527,7 +527,7 @@ describe('Auth routes, admin RBAC, and strict member isolation', () => {
             listMachineDirectory: async (_id: string, path: string) => ({ success: true, path, entries: [] })
         } as unknown as import('../../sync/syncEngine').SyncEngine
 
-        const appFencedOnly = createWebApp({
+        const appFencedOnly = await createWebApp({
             getSyncEngine: () => fencedOnlyEngine,
             getTaskOrchestrator: () => null,
             getTaskReview: () => null,

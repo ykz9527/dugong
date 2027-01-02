@@ -125,7 +125,7 @@ async function setupHarness() {
     const sseManager = new SSEManager(0, visibility)
     const pilot = createPilot(store.workspaceUsers, ['kzz'], (userId) => dugongAuth.isPilotUser(userId))
 
-    const app = createWebApp({
+    const app = await createWebApp({
         getSyncEngine: () => fakeEngine,
         getTaskOrchestrator: () => null,
         getTaskReview: () => null,

@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import * as jose from 'jose'
 
 export type ServiceAccount = {
@@ -12,8 +12,8 @@ export const FCM_REQUEST_TIMEOUT_MS = 10_000
 
 let cachedToken: { accessToken: string; expiresAtMs: number } | null = null
 
-export function loadServiceAccount(path: string): ServiceAccount {
-    const raw = readFileSync(path, 'utf8')
+export async function loadServiceAccount(path: string): Promise<ServiceAccount> {
+    const raw = await fsp.readFile(path, 'utf8')
     const parsed = JSON.parse(raw) as ServiceAccount
     if (!parsed.client_email || !parsed.private_key) {
         throw new Error('FCM service account JSON missing client_email or private_key')

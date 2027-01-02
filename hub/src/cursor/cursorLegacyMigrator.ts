@@ -43,14 +43,14 @@
 
 import { join, dirname } from 'node:path'
 import { homedir, hostname, tmpdir } from 'node:os'
-import { mkdtempSync, copyFileSync, writeFileSync, existsSync, mkdirSync, rmSync, rmdirSync, statSync, readdirSync, readFileSync, chmodSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { Database } from 'bun:sqlite'
 
 import type { CursorMigrateOutcome, CursorMigrateRefusalReason } from '@hapi/protocol/apiTypes'
 import type { Metadata } from '@hapi/protocol/schemas'
 import type { Session } from '@hapi/protocol/types'
-import { AcpVerifyProbe, tryAcquireAcpActiveLock, type AcpActiveLockHandle } from './acpVerifyProbe'
+import { AcpVerifyProbe } from './acpVerifyProbe'
 
 /* ---------- types ---------- */
 
@@ -105,7 +105,7 @@ export interface CursorLegacyMigratorDeps {
      * Operator CLI/REST callers can inject `tryAcquireAcpActiveLock(home)`
      * if they want the conservative pre-isolation behavior back.
      */
-    acquireAcpActiveLock?: () => { release(): void } | null
+    acquireAcpActiveLock?: () => Promise<{ release(): Promise<void> | void } | null> | { release(): Promise<void> | void } | null
     /**
      * Run `PRAGMA wal_checkpoint(TRUNCATE)` on the legacy store.db.
      * Default: bun:sqlite checkpoint that refuses on busy=1 or partial
@@ -115,7 +115,7 @@ export interface CursorLegacyMigratorDeps {
      */
     checkpointLegacyStore?: (storeDbPath: string) => void
     /** Remove the legacy store.db. Override in tests to exercise cleanup failure paths. */
-    removeSourceFile?: (storeDbPath: string) => void
+    removeSourceFile?: (storeDbPath: string) => Promise<void> | void
     /** Where to allocate the verify staging temp dir. Default: os.tmpdir(). */
     tmpDir?: () => string
     /** Time source for telemetry. Default: Date.now. */
@@ -141,7 +141,7 @@ export interface CursorLegacyMigratorDeps {
      * operator's active Cursor ACP session. Codex review #34 P1.
      * Default: read the lock dir under $DUGONG_HOME (or tmpdir/hapi).
      */
-    isAgentAcpTransportActive?: () => { active: boolean; holderPid: number | null }
+    isAgentAcpTransportActive?: () => Promise<{ active: boolean; holderPid: number | null }> | { active: boolean; holderPid: number | null }
     /**
      * Re-read the latest session state from the hub cache, used to detect
      * a resume that happened between preflight and the destructive steps.
@@ -231,7 +231,144 @@ const DEFAULT_VERIFY_PROMPT = 'Reply with exactly: ack'
 const DEFAULT_VERIFY_TIMEOUT_MS = 120_000
 const DEFAULT_LOCK_RELEASE_TIMEOUT_MS = 5_000
 const DEFAULT_REPLAY_DRAIN_MS = 3_000
+const CURSOR_FS_CONCURRENCY = 8
 const AUTH_FILES = ['cli-config.json', 'agent-cli-state.json', 'acp-config.json']
+
+type FileFp = { exists: true; mtimeMs: number; size: number } | { exists: false }
+type StoreFingerprint = { main: FileFp; wal: FileFp; shm: FileFp }
+
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
+
+async function statFileFingerprint(filePath: string): Promise<FileFp> {
+    try {
+        const st = await fsp.stat(filePath)
+        return { exists: true, mtimeMs: st.mtimeMs, size: st.size }
+    } catch {
+        return { exists: false }
+    }
+}
+
+async function captureStoreFingerprint(storeDbPath: string): Promise<StoreFingerprint> {
+    const [main, wal, shm] = await Promise.all([
+        statFileFingerprint(storeDbPath),
+        statFileFingerprint(`${storeDbPath}-wal`),
+        statFileFingerprint(`${storeDbPath}-shm`)
+    ])
+    return { main, wal, shm }
+}
+
+function fpEqual(a: FileFp, b: FileFp): boolean {
+    if (a.exists !== b.exists) return false
+    if (!a.exists) return true
+    return (b as { exists: true; mtimeMs: number; size: number }).mtimeMs === a.mtimeMs
+        && (b as { exists: true; mtimeMs: number; size: number }).size === a.size
+}
+
+function isStoreFingerprintEqual(a: StoreFingerprint, b: StoreFingerprint): boolean {
+    return fpEqual(a.main, b.main) && fpEqual(a.wal, b.wal) && fpEqual(a.shm, b.shm)
+}
+
+async function resolveLegacyStoreFromCandidates(
+    cursorSessionId: string,
+    home: string,
+    canonicalWorkspacePath: string,
+    candidates: readonly LegacyStoreCandidate[]
+): Promise<LegacyStoreCandidate | null> {
+    if (canonicalWorkspacePath.length > 0) {
+        const canonicalHash = workspaceHashFromPath(canonicalWorkspacePath)
+        const matched = candidates.find((c) => c.workspaceHash === canonicalHash)
+        if (matched) return matched
+        if (candidates.length === 0) {
+            const canonicalCandidate = join(home, '.cursor', 'chats', canonicalHash, cursorSessionId, 'store.db')
+            try {
+                const st = await fsp.stat(canonicalCandidate)
+                if (st.isFile()) {
+                    return {
+                        workspaceHash: canonicalHash,
+                        storeDbPath: canonicalCandidate,
+                        sizeBytes: st.size,
+                        mtimeMs: st.mtimeMs
+                    }
+                }
+            } catch {
+                // canonical drawer absent or unreadable
+            }
+        }
+    }
+    if (candidates.length === 0) return null
+    if (candidates.length === 1) return candidates[0]
+    throw new AmbiguousLegacyStoreError(cursorSessionId, candidates)
+}
+
+async function placeAcpSessionFiles(
+    acpSessionDir: string,
+    legacyStoreDbPath: string,
+    cwd: string,
+    title?: string
+): Promise<'ok' | 'exists'> {
+    await fsp.mkdir(dirname(acpSessionDir), { recursive: true })
+    let acpDirCreated = false
+    try {
+        try {
+            // Codex #34 P2 (round 13): explicit 0o700 mode so the
+            // session dir is private regardless of umask.
+            await fsp.mkdir(acpSessionDir, { recursive: false, mode: 0o700 })
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException | null)?.code
+            const msg = err instanceof Error ? err.message : String(err)
+            if (code === 'EEXIST' || /EEXIST/.test(msg)) {
+                return 'exists'
+            }
+            throw err
+        }
+        acpDirCreated = true
+        const targetStorePath = join(acpSessionDir, 'store.db')
+        await fsp.copyFile(legacyStoreDbPath, targetStorePath)
+        // Force 0o600 on the transplanted store so transcript contents are owner-only readable.
+        try { await fsp.chmod(targetStorePath, 0o600) } catch {}
+        const sidecar: Record<string, unknown> = {
+            schemaVersion: 1,
+            cwd
+        }
+        if (title) sidecar.title = title
+        await fsp.writeFile(join(acpSessionDir, 'meta.json'), JSON.stringify(sidecar), { mode: 0o600 })
+        return 'ok'
+    } catch (err) {
+        if (acpDirCreated) {
+            // Only rollback the dir we own (acpDirCreated implies the exclusive mkdir succeeded).
+            await tryRm(acpSessionDir)
+        }
+        throw err
+    }
+}
 
 function noopLogger() {
     return { debug() {}, info() {}, warn() {}, error() {} }
@@ -280,24 +417,20 @@ const CURSOR_SESSION_ID_RE = /^[A-Za-z0-9_.-]+$/
  *
  * tiann/hapi#872.
  */
-export function findLegacyChatStore(
+export async function findLegacyChatStore(
     cursorSessionId: string,
     home: string,
     sessionWorkspacePath?: string
-): LegacyStoreLocation | null {
+): Promise<LegacyStoreLocation | null> {
     // tiann/hapi#872 cold review (#34-N): findLegacyChatStore is exported
     // public API and used as a free function in unit tests + the migrator
     // class. Validate the id at the boundary so an out-of-band caller
     // cannot pass `..` or `/` and have the inner `join(chatsRoot, wsh, id,
-    // 'store.db')` resolve to an arbitrary on-disk path. The probe is
-    // read-only (`statSync`) so blast radius is small, but the same
-    // CURSOR_SESSION_ID_RE preflightSession applies to in-class callers
-    // is cheap to also enforce here.
+    // 'store.db')` resolve to an arbitrary on-disk path.
     if (!CURSOR_SESSION_ID_RE.test(cursorSessionId) || cursorSessionId === '.' || cursorSessionId === '..') {
         return null
     }
     const chatsRoot = join(home, '.cursor', 'chats')
-    if (!existsSync(chatsRoot)) return null
 
     // Step 1: canonical-path fast path. Skip readdir entirely if we hit.
     // Do NOT trim: Cursor hashes the raw workspace path bytes.
@@ -310,7 +443,7 @@ export function findLegacyChatStore(
         const canonicalHash = workspaceHashFromPath(canonicalPath)
         const canonicalCandidate = join(chatsRoot, canonicalHash, cursorSessionId, 'store.db')
         try {
-            const st = statSync(canonicalCandidate)
+            const st = await fsp.stat(canonicalCandidate)
             if (st.isFile()) {
                 return { workspaceHash: canonicalHash, storeDbPath: canonicalCandidate }
             }
@@ -320,7 +453,7 @@ export function findLegacyChatStore(
     }
 
     // Step 2: scan every <wsh>/<cursorSessionId>/store.db.
-    const candidates = listLegacyChatStoreCandidates(cursorSessionId, home)
+    const candidates = await listLegacyChatStoreCandidates(cursorSessionId, home)
     if (candidates.length === 0) return null
     if (candidates.length === 1) {
         const only = candidates[0]
@@ -335,7 +468,7 @@ export function findLegacyChatStore(
  * the migrator for the `migrator:transplanted` diagnostic log so operators
  * can see "1 of N candidates picked" after the fact. tiann/hapi#872.
  */
-export function listLegacyChatStoreCandidates(cursorSessionId: string, home: string): LegacyStoreCandidate[] {
+export async function listLegacyChatStoreCandidates(cursorSessionId: string, home: string): Promise<LegacyStoreCandidate[]> {
     // Guard: same boundary check as findLegacyChatStore.  A future direct
     // caller that skips findLegacyChatStore must not be able to stat paths
     // outside the intended <wsh>/<cursorSessionId>/store.db shape by passing
@@ -344,31 +477,30 @@ export function listLegacyChatStoreCandidates(cursorSessionId: string, home: str
         return []
     }
     const chatsRoot = join(home, '.cursor', 'chats')
-    if (!existsSync(chatsRoot)) return []
     let entries: string[]
     try {
-        entries = readdirSync(chatsRoot)
+        entries = await fsp.readdir(chatsRoot)
     } catch {
         return []
     }
-    const candidates: LegacyStoreCandidate[] = []
-    for (const wsh of entries) {
+    const probed = await mapWithConcurrency(entries, CURSOR_FS_CONCURRENCY, async (wsh): Promise<LegacyStoreCandidate | null> => {
         const candidate = join(chatsRoot, wsh, cursorSessionId, 'store.db')
         try {
-            const st = statSync(candidate)
+            const st = await fsp.stat(candidate)
             if (st.isFile()) {
-                candidates.push({
+                return {
                     workspaceHash: wsh,
                     storeDbPath: candidate,
                     sizeBytes: st.size,
                     mtimeMs: st.mtimeMs
-                })
+                }
             }
         } catch {
             // not in this wsh; keep scanning
         }
-    }
-    return candidates
+        return null
+    })
+    return probed.filter((item): item is LegacyStoreCandidate => item !== null)
 }
 
 /**
@@ -510,7 +642,7 @@ export class CursorLegacyMigrator {
             // behavior can inject `() => tryAcquireAcpActiveLock(home)`.
             acquireAcpActiveLock: deps.acquireAcpActiveLock ?? (() => ({ release() {} })),
             checkpointLegacyStore: deps.checkpointLegacyStore ?? defaultCheckpointLegacyStore,
-            removeSourceFile: deps.removeSourceFile ?? ((storeDbPath) => rmSync(storeDbPath, { force: true })),
+            removeSourceFile: deps.removeSourceFile ?? ((storeDbPath) => fsp.rm(storeDbPath, { force: true })),
             tmpDir: deps.tmpDir ?? (() => tmpdir()),
             now: deps.now ?? (() => Date.now()),
             awaitLockRelease: deps.awaitLockRelease ?? defaultAwaitLockRelease,
@@ -566,20 +698,20 @@ export class CursorLegacyMigrator {
         // #34 P2 v7: acquire the global agent-acp-active lock NOW and
         // hold it across the entire mutation window. The verify probe
         // is told skipLockAcquire=true so it inherits our hold.
-        let acpLock: { release(): void } | null = null
+        let acpLock: { release(): Promise<void> | void } | null = null
         try {
-            acpLock = this.deps.acquireAcpActiveLock()
+            acpLock = await this.deps.acquireAcpActiveLock()
         } catch (err) {
             return refusal(session.id, 'internal_error', `agent-acp-active lock acquisition failed: ${err instanceof Error ? err.message : String(err)}`, start, this.deps.now)
         }
         if (acpLock === null) {
-            const holder = this.deps.isAgentAcpTransportActive()
+            const holder = await this.deps.isAgentAcpTransportActive()
             return refusal(session.id, 'acp_transport_active', `another agent acp transport is registered active (holder pid=${holder.holderPid ?? '?'}); refusing to verify-migrate to avoid SIGTERMing the live ACP session — close active Cursor ACP sessions and retry`, start, this.deps.now)
         }
         try {
             return await this.migrateOneWithLock(session, opts, start, metadata, cursorSessionId, cwd, log)
         } finally {
-            acpLock.release()
+            await acpLock.release()
         }
     }
 
@@ -623,10 +755,10 @@ export class CursorLegacyMigrator {
         // number of drawers that existed at decision time, undermining
         // the diagnose-from-journalctl-alone goal). tiann/hapi#873 cold
         // review Minor #1.
-        const candidatesAtDiscovery = listLegacyChatStoreCandidates(cursorSessionId, home)
-        let legacy: LegacyStoreLocation | null
+        const candidatesAtDiscovery = await listLegacyChatStoreCandidates(cursorSessionId, home)
+        let legacy: LegacyStoreCandidate | null
         try {
-            legacy = findLegacyChatStore(cursorSessionId, home, canonicalWorkspacePath)
+            legacy = await resolveLegacyStoreFromCandidates(cursorSessionId, home, canonicalWorkspacePath, candidatesAtDiscovery)
         } catch (err) {
             if (err instanceof AmbiguousLegacyStoreError) {
                 const summary = err.candidates
@@ -678,9 +810,7 @@ export class CursorLegacyMigrator {
         // candidate-count snapshot above (`candidatesAtDiscovery`) is the
         // matching pre-rm capture for the "N candidates discovered"
         // diagnostic. tiann/hapi#873 cold review.
-        const sourceBytesAtDiscovery = (() => {
-            try { return statSync(legacy.storeDbPath).size } catch { return -1 }
-        })()
+        const sourceBytesAtDiscovery = legacy.sizeBytes
         const sourceBlobCountAtDiscovery = countLegacyStoreBlobs(legacy.storeDbPath) ?? -1
 
         // Size sanity check: even when discovery is unambiguous, the
@@ -707,7 +837,7 @@ export class CursorLegacyMigrator {
         // moved BEFORE archive to avoid killing a session whose target
         // collision would refuse anyway.
         const acpSessionDir = join(home, '.cursor', 'acp-sessions', cursorSessionId)
-        if (existsSync(acpSessionDir)) {
+        if (await pathExists(acpSessionDir)) {
             return refusal(session.id, 'target_already_exists', `~/.cursor/acp-sessions/${cursorSessionId}/ already exists; refusing to overwrite`, start, this.deps.now)
         }
 
@@ -788,7 +918,7 @@ export class CursorLegacyMigrator {
         // match pass and the cleanup delete the legacy WAL with those
         // frames lost. Refuse rather than baseline-poisoned migrate.
         try {
-            const walSt = statSync(`${legacy.storeDbPath}-wal`)
+            const walSt = await fsp.stat(`${legacy.storeDbPath}-wal`)
             if (walSt.size > 0) {
                 return refusal(session.id, 'legacy_store_modified_during_migrate', `store.db-wal grew to ${walSt.size} bytes between checkpoint and fingerprint capture; a writer resumed during the migration window — refusing baseline-poisoned transplant`, start, this.deps.now)
             }
@@ -808,27 +938,7 @@ export class CursorLegacyMigrator {
         // fingerprint the WAL sidecar too — appearance, size change, or
         // mtime change all indicate post-checkpoint writes that our cp
         // missed.
-        type FileFp = { exists: true; mtimeMs: number; size: number } | { exists: false }
-        const fpOf = (p: string): FileFp => {
-            try {
-                const st = statSync(p)
-                return { exists: true, mtimeMs: st.mtimeMs, size: st.size }
-            } catch {
-                return { exists: false }
-            }
-        }
-        const fpEqual = (a: FileFp, b: FileFp): boolean => {
-            if (a.exists !== b.exists) return false
-            if (!a.exists) return true
-            // b.exists is also true at this point.
-            return (b as { exists: true; mtimeMs: number; size: number }).mtimeMs === a.mtimeMs
-                && (b as { exists: true; mtimeMs: number; size: number }).size === a.size
-        }
-        const preFingerprint = {
-            main: fpOf(legacy.storeDbPath),
-            wal: fpOf(`${legacy.storeDbPath}-wal`),
-            shm: fpOf(`${legacy.storeDbPath}-shm`)
-        }
+        const preFingerprint = await captureStoreFingerprint(legacy.storeDbPath)
         if (!preFingerprint.main.exists) {
             log.warn('[migrator] could not stat legacy store post-checkpoint; skipping pre/post fingerprint check', { sessionId: session.id })
         }
@@ -858,50 +968,18 @@ export class CursorLegacyMigrator {
 
         // Place the real ACP-sessions entry. cp, not mv - reversible. Atomic
         // dir-create (no `recursive: true`) so two concurrent migrate calls
-        // for the same session cannot both pass the existsSync check and
-        // mkdir, with one then clobbering the other's store. The parent
-        // ~/.cursor/acp-sessions exists by precondition (cursor-agent
-        // creates it on first run; we create it here if absent).
+        // for the same session cannot both pass the existence check and
+        // mkdir, with one then clobbering the other's store.
         // Codex review #34 P2: atomic target creation.
-        mkdirSync(join(home, '.cursor', 'acp-sessions'), { recursive: true })
-        let acpDirCreated = false
+        const sidecarTitle = metaInfo.name && metaInfo.name.trim().length > 0
+            ? metaInfo.name.trim()
+            : undefined
         try {
-            try {
-                // Codex #34 P2 (round 13): explicit 0o700 mode so the
-                // session dir is private regardless of umask. On a multi-
-                // user host with a default 022 umask and a non-private
-                // ~/.cursor, mkdir without an explicit mode produced 0755
-                // — every local user could traverse and read transcripts.
-                mkdirSync(acpSessionDir, { recursive: false, mode: 0o700 })
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err)
-                if (/EEXIST/.test(msg)) {
-                    return refusal(session.id, 'target_already_exists', `~/.cursor/acp-sessions/${cursorSessionId}/ already exists (race with concurrent migrate); refusing to overwrite`, start, this.deps.now)
-                }
-                throw err
+            const placed = await placeAcpSessionFiles(acpSessionDir, legacy.storeDbPath, cwd, sidecarTitle)
+            if (placed === 'exists') {
+                return refusal(session.id, 'target_already_exists', `~/.cursor/acp-sessions/${cursorSessionId}/ already exists (race with concurrent migrate); refusing to overwrite`, start, this.deps.now)
             }
-            acpDirCreated = true
-            copyFileSync(legacy.storeDbPath, join(acpSessionDir, 'store.db'))
-            // Codex #34 P2 (round 13): copyFileSync inherits the source
-            // file's mode bits, which historically might be 0o644. Force
-            // 0o600 on the transplanted store so transcript contents are
-            // owner-only readable.
-            try { chmodSync(join(acpSessionDir, 'store.db'), 0o600) } catch {}
-            const sidecarTitle = metaInfo.name && metaInfo.name.trim().length > 0
-                ? metaInfo.name.trim()
-                : undefined
-            const sidecar: Record<string, unknown> = {
-                schemaVersion: 1,
-                cwd
-            }
-            if (sidecarTitle) sidecar.title = sidecarTitle
-            writeFileSync(join(acpSessionDir, 'meta.json'), JSON.stringify(sidecar), { mode: 0o600 })
         } catch (err) {
-            if (acpDirCreated) {
-                // Only rollback the dir we own (acpDirCreated implies the
-                // exclusive mkdir succeeded above).
-                tryRm(acpSessionDir)
-            }
             return refusal(session.id, 'internal_error', `failed to place ACP session: ${err instanceof Error ? err.message : String(err)}`, start, this.deps.now)
         }
 
@@ -926,7 +1004,7 @@ export class CursorLegacyMigrator {
         // real safety net against an in-flight runner.
         const latest = this.deps.getCurrentSession(session.id, session.namespace)
         if (latest && latest.active === true) {
-            tryRm(acpSessionDir)
+            await tryRm(acpSessionDir)
             return refusal(session.id, 'session_resumed_during_migrate', `session became active during migration (active=true lifecycleState=${latest.lifecycleState ?? 'n/a'}); rolled back ACP placement`, start, this.deps.now)
         }
         if (latest && !wasActive && latest.lifecycleState === 'running') {
@@ -935,13 +1013,13 @@ export class CursorLegacyMigrator {
             // it back to running between preflight and now (rare but
             // possible if the session was preflight-archived and then
             // a peer un-archived it via the lifecycle API).
-            tryRm(acpSessionDir)
+            await tryRm(acpSessionDir)
             return refusal(session.id, 'session_resumed_during_migrate', `session lifecycle became running during migration (lifecycleState=running, active=false, wasActive=false); rolled back ACP placement`, start, this.deps.now)
         }
         if (latest && latest.cursorSessionProtocol === 'acp') {
             // Someone else migrated this session concurrently. Roll back
             // our placement; the other migration's target is canonical.
-            tryRm(acpSessionDir)
+            await tryRm(acpSessionDir)
             return refusal(session.id, 'already_acp', 'session protocol flipped to acp by a concurrent migration; rolled back', start, this.deps.now)
         }
 
@@ -953,18 +1031,9 @@ export class CursorLegacyMigrator {
         // flip in that case so we don't transplant a stale snapshot.
         // Codex review #34 P1 v3+v4 (now covers WAL/SHM sidecars).
         if (preFingerprint.main.exists) {
-            const postFingerprint = {
-                main: fpOf(legacy.storeDbPath),
-                wal: fpOf(`${legacy.storeDbPath}-wal`),
-                shm: fpOf(`${legacy.storeDbPath}-shm`)
-            }
-            const changed = (
-                !fpEqual(preFingerprint.main, postFingerprint.main)
-                || !fpEqual(preFingerprint.wal, postFingerprint.wal)
-                || !fpEqual(preFingerprint.shm, postFingerprint.shm)
-            )
-            if (changed) {
-                tryRm(acpSessionDir)
+            const postFingerprint = await captureStoreFingerprint(legacy.storeDbPath)
+            if (!isStoreFingerprintEqual(preFingerprint, postFingerprint)) {
+                await tryRm(acpSessionDir)
                 const fmt = (label: string, pre: FileFp, post: FileFp) => `${label}: pre=${JSON.stringify(pre)} post=${JSON.stringify(post)}`
                 return refusal(session.id, 'legacy_store_modified_during_migrate', `legacy store changed during migration window — ${fmt('store.db', preFingerprint.main, postFingerprint.main)}, ${fmt('store.db-wal', preFingerprint.wal, postFingerprint.wal)}, ${fmt('store.db-shm', preFingerprint.shm, postFingerprint.shm)}; rolled back ACP placement`, start, this.deps.now)
             }
@@ -974,12 +1043,12 @@ export class CursorLegacyMigrator {
         // migrator must not import the hub Store directly (keeps the module
         // pure for unit testing).
         if (!this.deps.updateSessionAfterMigrate) {
-            tryRm(acpSessionDir)
+            await tryRm(acpSessionDir)
             return refusal(session.id, 'internal_error', 'updateSessionAfterMigrate dependency not configured', start, this.deps.now)
         }
         const updateResult = this.deps.updateSessionAfterMigrate(session.id, session.namespace, lastUsedModel)
         if (!updateResult.ok) {
-            tryRm(acpSessionDir)
+            await tryRm(acpSessionDir)
             // Distinguish the atomic active-check failure from the
             // metadata-version mismatch case so operators know which
             // recovery path applies. Codex review #34 P1 v2.
@@ -1085,13 +1154,13 @@ export class CursorLegacyMigrator {
         cwd: string,
         opts: { runPrompt: boolean; sourceHome: string }
     ): Promise<{ kind: 'ok'; replayNotifications: number } | { kind: 'load_failed'; message: string } | { kind: 'prompt_failed'; message: string } | { kind: 'transport_lock_held'; message: string }> {
-        const tmpRoot = mkdtempSync(join(this.deps.tmpDir(), 'hapi-acp-verify-'))
+        const tmpRoot = await fsp.mkdtemp(join(this.deps.tmpDir(), 'hapi-acp-verify-'))
         const fakeHome = tmpRoot
         const fakeAcpSessionDir = join(fakeHome, '.cursor', 'acp-sessions', cursorSessionId)
         try {
-            mkdirSync(fakeAcpSessionDir, { recursive: true })
-            copyFileSync(legacyStoreDbPath, join(fakeAcpSessionDir, 'store.db'))
-            writeFileSync(join(fakeAcpSessionDir, 'meta.json'), JSON.stringify({ schemaVersion: 1, cwd }))
+            await fsp.mkdir(fakeAcpSessionDir, { recursive: true })
+            await fsp.copyFile(legacyStoreDbPath, join(fakeAcpSessionDir, 'store.db'))
+            await fsp.writeFile(join(fakeAcpSessionDir, 'meta.json'), JSON.stringify({ schemaVersion: 1, cwd }))
 
             // Copy auth files from the operator's real ~/.cursor into the temp $HOME.
             // Auth tokens are read by `agent acp` at startup; missing files just
@@ -1100,12 +1169,13 @@ export class CursorLegacyMigrator {
             // if not authed.
             const realCursor = join(opts.sourceHome, '.cursor')
             const fakeCursor = join(fakeHome, '.cursor')
-            for (const f of AUTH_FILES) {
-                const src = join(realCursor, f)
-                if (existsSync(src)) {
-                    try { copyFileSync(src, join(fakeCursor, f)) } catch {}
+            await mapWithConcurrency(AUTH_FILES, CURSOR_FS_CONCURRENCY, async (f) => {
+                try {
+                    await fsp.copyFile(join(realCursor, f), join(fakeCursor, f))
+                } catch {
+                    // Missing or unreadable auth file: degrade gracefully.
                 }
-            }
+            })
 
             // Isolate the verify spawn from the operator's real ~/.cursor
             // tree AND from the host's DUGONG_HOME lock space. On POSIX, HOME
@@ -1149,7 +1219,7 @@ export class CursorLegacyMigrator {
             const verifyDeadline = verifyStart + this.opts.verifyTimeoutMs
             try {
                 try {
-                    probe.start()
+                    await probe.start()
                 } catch (err) {
                     const msg = err instanceof Error ? err.message : String(err)
                     if (/agent-acp-active lock is held/.test(msg)) {
@@ -1188,7 +1258,7 @@ export class CursorLegacyMigrator {
                 await probe.stop()
             }
         } finally {
-            tryRm(tmpRoot)
+            await tryRm(tmpRoot)
         }
     }
 }
@@ -1197,9 +1267,9 @@ function remainingTime(deadline: number, now: () => number): number {
     return Math.max(1_000, deadline - now())
 }
 
-function tryRm(path: string): void {
+async function tryRm(targetPath: string): Promise<void> {
     try {
-        rmSync(path, { recursive: true, force: true })
+        await fsp.rm(targetPath, { recursive: true, force: true })
     } catch {
         // best-effort; caller logs
     }
@@ -1225,7 +1295,7 @@ async function removeLegacySource(
     storeDbPath: string,
     sessionId: string,
     log: NonNullable<CursorLegacyMigratorDeps['logger']>,
-    removeSourceFile: (storeDbPath: string) => void
+    removeSourceFile: (storeDbPath: string) => Promise<void> | void
 ): Promise<boolean> {
     const delays = process.platform === 'win32'
         ? WINDOWS_SOURCE_CLEANUP_RETRY_DELAYS_MS
@@ -1238,15 +1308,15 @@ async function removeLegacySource(
         collectWindowsSqliteGarbage()
 
         try {
-            removeSourceFile(storeDbPath)
+            await removeSourceFile(storeDbPath)
             // Also drop SQLite sidecars if present (WAL + SHM).
-            tryRm(`${storeDbPath}-wal`)
-            tryRm(`${storeDbPath}-shm`)
+            await tryRm(`${storeDbPath}-wal`)
+            await tryRm(`${storeDbPath}-shm`)
             // ONLY rmdir the parent if empty. We never recursively delete
             // unknown files - a future cursor-agent version that drops
             // additional artifacts in the chat dir would otherwise see
             // them silently destroyed.
-            try { rmdirSync(dirname(storeDbPath)) } catch {}
+            try { await fsp.rmdir(dirname(storeDbPath)) } catch {}
             log.info('[migrator] removed legacy source', { sessionId, path: storeDbPath, attempts: attempt + 1 })
             return true
         } catch (error) {
@@ -1312,16 +1382,16 @@ async function defaultAwaitLockRelease(storePath: string, timeoutMs: number, min
     while (Date.now() - start < timeoutMs) {
         const elapsed = Date.now() - start
         const dwellSatisfied = elapsed >= effectiveDwell
-        if (dwellSatisfied && !sqliteLockHeldByOtherProcess(storePath) && fileSizeStable()) {
+        if (dwellSatisfied && !sqliteLockHeldByOtherProcess(storePath) && await fileSizeStable()) {
             return true
         }
         await sleep(250)
     }
     return false
 
-    function fileSizeStable(): boolean {
+    async function fileSizeStable(): Promise<boolean> {
         try {
-            const st = statSync(storePath)
+            const st = await fsp.stat(storePath)
             const size = st.size
             if (size === lastFileSize) {
                 stableCount += 1
@@ -1345,7 +1415,7 @@ async function defaultAwaitLockRelease(storePath: string, timeoutMs: number, min
  * (intentionally duplicated — the hub does not depend on the CLI module).
  * Codex review #34 P1.
  */
-function defaultIsAgentAcpTransportActive(): { active: boolean; holderPid: number | null } {
+async function defaultIsAgentAcpTransportActive(): Promise<{ active: boolean; holderPid: number | null }> {
     const home = process.env.DUGONG_HOME?.trim() || join(tmpdir(), 'hapi')
     const lockDir = join(home, 'locks', 'agent-acp-active')
     const pidPath = join(lockDir, 'pid')
@@ -1356,22 +1426,18 @@ function defaultIsAgentAcpTransportActive(): { active: boolean; holderPid: numbe
     // would then archive a legacy session before verifyInTempHome() races
     // the same lock and refuses anyway. Treat lock-dir-exists-but-no-pid
     // as ACTIVE so we refuse early, before any side effect.
-    const dirExists = existsSync(lockDir)
+    const dirExists = await pathExists(lockDir)
     if (!dirExists) return { active: false, holderPid: null }
-    if (!existsSync(pidPath)) {
-        // Lock dir exists, no pid file yet — caller is mid-startup.
+    let raw: string
+    try {
+        raw = (await fsp.readFile(pidPath, 'utf8')).trim()
+    } catch {
+        // Lock dir exists, no pid file yet (mid-startup) or unreadable — be conservative and treat as active.
         return { active: true, holderPid: null }
     }
-    let pid: number
-    try {
-        const raw = readFileSync(pidPath, 'utf8').trim()
-        pid = Number(raw)
-        if (!Number.isInteger(pid) || pid <= 0) {
-            // Malformed pid file — treat as mid-startup, not stale.
-            return { active: true, holderPid: null }
-        }
-    } catch {
-        // Read error — be conservative and treat as active.
+    const pid = Number(raw)
+    if (!Number.isInteger(pid) || pid <= 0) {
+        // Malformed pid file — treat as mid-startup, not stale.
         return { active: true, holderPid: null }
     }
     try {
@@ -1382,7 +1448,7 @@ function defaultIsAgentAcpTransportActive(): { active: boolean; holderPid: numbe
         // EPERM means the process exists but we can't signal it.
         if (code === 'EPERM') return { active: true, holderPid: pid }
         // Pid file present but pid is dead — genuinely stale, treat as
-        // inactive. The probe-side acquireLock will rmSync the stale
+        // inactive. The probe-side acquireLock will remove the stale
         // lock dir on its own first attempt.
         return { active: false, holderPid: null }
     }

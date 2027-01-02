@@ -84,7 +84,7 @@ describeIntegration('CursorLegacyMigrator INTEGRATION (real agent acp)', () => {
         const sourceDir = join(fakeHome, '.cursor', 'chats', wsh, cursorSessionId)
         mkdirSync(sourceDir, { recursive: true })
         const sourceStore = join(sourceDir, 'store.db')
-        buildSyntheticLegacyStore({ path: sourceStore, name: 'integration synthetic', lastUsedModel: 'composer-2.5' })
+        await buildSyntheticLegacyStore({ path: sourceStore, name: 'integration synthetic', lastUsedModel: 'composer-2.5' })
 
         const updateCalls: Array<{ sessionId: string; namespace: string; lastUsedModel: string | null }> = []
         const migrator = new CursorLegacyMigrator(
@@ -225,7 +225,7 @@ describeIntegration('CursorLegacyMigrator INTEGRATION (real agent acp)', () => {
         const wsh = 'wsh-collide'
         const sourceDir = join(fakeHome, '.cursor', 'chats', wsh, cursorSessionId)
         mkdirSync(sourceDir, { recursive: true })
-        buildSyntheticLegacyStore({ path: join(sourceDir, 'store.db') })
+        await buildSyntheticLegacyStore({ path: join(sourceDir, 'store.db') })
         // Pre-existing ACP target.
         mkdirSync(join(fakeHome, '.cursor', 'acp-sessions', cursorSessionId), { recursive: true })
         writeFileSync(join(fakeHome, '.cursor', 'acp-sessions', cursorSessionId, 'meta.json'), '{}')

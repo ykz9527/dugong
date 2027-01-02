@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { z } from 'zod'
 
@@ -66,17 +66,17 @@ export function deployConfigPath(env: NodeJS.ProcessEnv = process.env): string |
     return env.DUGONG_DEPLOY_CONFIG?.trim() || null
 }
 
-export function loadDeployConfig(path: string): DeployConfig {
-    const raw = JSON.parse(readFileSync(path, 'utf8')) as unknown
+export async function loadDeployConfig(path: string): Promise<DeployConfig> {
+    const raw = JSON.parse(await fsp.readFile(path, 'utf8')) as unknown
     return DeployConfigSchema.parse(raw)
 }
 
 /** Null (with a warning) when unset or unreadable: deploys stay off. */
-export function readDeployConfig(env: NodeJS.ProcessEnv = process.env): { path: string; config: DeployConfig } | null {
+export async function readDeployConfig(env: NodeJS.ProcessEnv = process.env): Promise<{ path: string; config: DeployConfig } | null> {
     const path = deployConfigPath(env)
     if (!path) return null
     try {
-        return { path, config: loadDeployConfig(path) }
+        return { path, config: await loadDeployConfig(path) }
     } catch (error) {
         console.warn(`[deploy] ${path} is not a usable deploy config; deploys are off:`, error instanceof Error ? error.message : error)
         return null

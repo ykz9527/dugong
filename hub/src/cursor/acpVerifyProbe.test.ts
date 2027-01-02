@@ -11,6 +11,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync, existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 
 import { AcpVerifyProbe, tryAcquireAcpActiveLock } from './acpVerifyProbe'
 
@@ -35,13 +36,13 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
         // Spawn would normally fail RPC, but the start path itself should
         // succeed up through agent spawn — what we care about here is the
         // lock side-effect.
-        probe.start()
+        await probe.start()
         expect(existsSync(join(lockDir(hapiHome), 'pid'))).toBe(true)
         await probe.stop()
         expect(existsSync(lockDir(hapiHome))).toBe(false)
     })
 
-    it('throws when the lock is held by another live process (atomic refusal)', () => {
+    it('throws when the lock is held by another live process (atomic refusal)', async () => {
         // Pre-create the lock dir with a pid that IS alive (our own pid).
         mkdirSync(lockDir(hapiHome), { recursive: true })
         writeFileSync(join(lockDir(hapiHome), 'pid'), String(process.pid))
@@ -50,7 +51,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
             agentBinary: '/usr/bin/env',
             hapiHome
         })
-        expect(() => probe.start()).toThrow(/agent-acp-active lock is held/)
+        await expect(probe.start()).rejects.toThrow(/agent-acp-active lock is held/)
         // Pre-existing lock dir must NOT be removed by the failed acquire.
         expect(existsSync(lockDir(hapiHome))).toBe(true)
     })
@@ -64,14 +65,14 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
             agentBinary: '/usr/bin/env',
             hapiHome
         })
-        probe.start()
+        await probe.start()
         // We acquired by clearing the stale dir and re-creating it.
         expect(existsSync(join(lockDir(hapiHome), 'pid'))).toBe(true)
         await probe.stop()
         expect(existsSync(lockDir(hapiHome))).toBe(false)
     })
 
-    it('refuses on a pidless lock dir (mid-startup race, Codex #34 P2 v3)', () => {
+    it('refuses on a pidless lock dir (mid-startup race, Codex #34 P2 v3)', async () => {
         // Pre-create an EMPTY lock dir without a pid file — this is what
         // the CLI guard's registerActiveAcpTransport looks like in the
         // tiny window between mkdir and writeFileSync. Treating it as
@@ -83,7 +84,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
             agentBinary: '/usr/bin/env',
             hapiHome
         })
-        expect(() => probe.start()).toThrow(/agent-acp-active lock is held/)
+        await expect(probe.start()).rejects.toThrow(/agent-acp-active lock is held/)
         // The pidless lock dir must still be intact.
         expect(existsSync(lockDir(hapiHome))).toBe(true)
     })
@@ -93,7 +94,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
             agentBinary: '/usr/bin/env',
             hapiHome
         })
-        probe.start()
+        await probe.start()
         // Simulate another process clobbering the pid file before our stop().
         writeFileSync(join(lockDir(hapiHome), 'pid'), String(process.pid + 1))
         await probe.stop()
@@ -103,7 +104,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
 
     it('skipLockAcquire makes start() bypass internal acquire and stop() bypass release (Codex #34 P2 v7)', async () => {
         // Caller (migrator) holds the lock externally.
-        const externalHandle = tryAcquireAcpActiveLock(hapiHome)
+        const externalHandle = await tryAcquireAcpActiveLock(hapiHome)
         expect(externalHandle).not.toBeNull()
         if (!externalHandle) return
 
@@ -113,13 +114,13 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
             skipLockAcquire: true
         })
         // start() must NOT throw 'lock is held' — it skipped its internal acquire.
-        probe.start()
+        await probe.start()
         // Lock still held by the external handle.
         expect(existsSync(join(lockDir(hapiHome), 'pid'))).toBe(true)
         await probe.stop()
         // Lock is still held — probe.stop() did NOT release it.
         expect(existsSync(join(lockDir(hapiHome), 'pid'))).toBe(true)
-        externalHandle.release()
+        await externalHandle.release()
         expect(existsSync(lockDir(hapiHome))).toBe(false)
     })
 
@@ -151,7 +152,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
                 agentLookupHome: stubHome,
                 env: { HOME: fakeOverrideHome, PATH: '/usr/bin:/bin' }
             })
-            probe.start()
+            await probe.start()
             const exited = await new Promise<{ code: number | null }>((resolve) => {
                 const interval = setInterval(() => {
                     if (probe['proc'] && probe['proc'].exitCode !== null) {
@@ -175,7 +176,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
                 hapiHome,
                 env: { HOME: fakeOverrideHome, PATH: '/usr/bin:/bin' }
             })
-            probe.start()
+            await probe.start()
             const exited = await new Promise<{ code: number | null }>((resolve) => {
                 const interval = setInterval(() => {
                     if (probe['proc'] && probe['proc'].exitCode !== null) {
@@ -217,7 +218,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
                 agentLookupHome: fallbackHome,
                 env: { PATH: priorityBin } // explicit PATH wins; fallback bins appended
             })
-            probe.start()
+            await probe.start()
             const exited = await new Promise<{ code: number | null }>((resolve) => {
                 const interval = setInterval(() => {
                     if (probe['proc'] && probe['proc'].exitCode !== null) {
@@ -257,7 +258,7 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
                 agentLookupHome: stubHome,
                 env: { PATH: '/usr/bin' }
             })
-            probe.start()
+            await probe.start()
             await new Promise<void>((resolve) => {
                 const interval = setInterval(() => {
                     if (probe['proc'] && probe['proc'].exitCode !== null) {
@@ -288,10 +289,15 @@ describe('AcpVerifyProbe — agent-acp-active lock acquisition (Codex #34 P2 v2)
 
 describe('tryAcquireAcpActiveLock (Codex #34 P2 v7)', () => {
     let hapiHome: string
+    let activeIo: IoCounter | null = null
     beforeEach(() => {
         hapiHome = mkdtempSync(join(tmpdir(), 'hapi-acp-lock-helper-test-'))
     })
     afterEach(() => {
+        if (activeIo) {
+            activeIo.restore()
+            activeIo = null
+        }
         try { rmSync(hapiHome, { recursive: true, force: true }) } catch {}
     })
 
@@ -299,60 +305,97 @@ describe('tryAcquireAcpActiveLock (Codex #34 P2 v7)', () => {
         return join(home, 'locks', 'agent-acp-active')
     }
 
-    it('returns a handle on a clean home; release() removes the lock dir', () => {
-        const h = tryAcquireAcpActiveLock(hapiHome)
+    it('returns a handle on a clean home; release() removes the lock dir', async () => {
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).not.toBeNull()
         if (!h) return
         expect(existsSync(join(lockDir(hapiHome), 'pid'))).toBe(true)
-        h.release()
+        await h.release()
         expect(existsSync(lockDir(hapiHome))).toBe(false)
     })
 
-    it('returns null when another live process holds the lock', () => {
+    it('returns null when another live process holds the lock', async () => {
         // Pre-place an active lock (our pid is alive).
         mkdirSync(lockDir(hapiHome), { recursive: true })
         writeFileSync(join(lockDir(hapiHome), 'pid'), String(process.pid))
-        const h = tryAcquireAcpActiveLock(hapiHome)
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).toBeNull()
         // Existing lock dir not clobbered.
         expect(existsSync(lockDir(hapiHome))).toBe(true)
     })
 
-    it('returns null on a pidless lock dir (mid-startup race)', () => {
+    it('returns null on a pidless lock dir (mid-startup race)', async () => {
         mkdirSync(lockDir(hapiHome), { recursive: true })
-        const h = tryAcquireAcpActiveLock(hapiHome)
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).toBeNull()
         expect(existsSync(lockDir(hapiHome))).toBe(true)
     })
 
-    it('clears a stale lock (dead pid) and acquires on retry', () => {
+    it('clears a stale lock (dead pid) and acquires on retry', async () => {
         mkdirSync(lockDir(hapiHome), { recursive: true })
         writeFileSync(join(lockDir(hapiHome), 'pid'), '999999')
-        const h = tryAcquireAcpActiveLock(hapiHome)
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).not.toBeNull()
         if (!h) return
-        h.release()
+        await h.release()
     })
 
-    it('release() is idempotent', () => {
-        const h = tryAcquireAcpActiveLock(hapiHome)
+    it('release() is idempotent', async () => {
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).not.toBeNull()
         if (!h) return
-        h.release()
-        h.release() // second call should not throw
+        await h.release()
+        await h.release() // second call should not throw
         expect(existsSync(lockDir(hapiHome))).toBe(false)
     })
 
-    it('release() removes the lock dir even when the pid file is missing (Codex #34 P2 v7)', () => {
+    it('release() removes the lock dir even when the pid file is missing (Codex #34 P2 v7)', async () => {
         // Simulate the rare case where mkdir succeeded but writeFileSync(pid)
         // failed. The handle still owns the dir; release must clean it up.
-        const h = tryAcquireAcpActiveLock(hapiHome)
+        const h = await tryAcquireAcpActiveLock(hapiHome)
         expect(h).not.toBeNull()
         if (!h) return
         // Remove the pid file underneath us.
         rmSync(join(lockDir(hapiHome), 'pid'))
-        h.release()
+        await h.release()
         // Lock dir gone — we own it, we remove it even when pidless.
         expect(existsSync(lockDir(hapiHome))).toBe(false)
+    })
+
+    it('acquires and releases asynchronously with constant per-cycle I/O at N and 10N scale without blocking the event loop', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            () => mkdtempSync(join(tmpdir(), 'dugong-acp-lock-scale-')),
+            async (homeDir, size) => {
+                let loopTurns = 0
+                let finished = false
+                const tick = () => {
+                    if (finished) return
+                    loopTurns += 1
+                    setImmediate(tick)
+                }
+                setImmediate(tick)
+                try {
+                    for (let i = 0; i < size; i += 1) {
+                        const handle = await tryAcquireAcpActiveLock(homeDir)
+                        expect(handle).not.toBeNull()
+                        if (!handle) return
+                        await handle.release()
+                    }
+                } finally {
+                    finished = true
+                }
+                expect(loopTurns).toBeGreaterThan(0)
+            },
+            {
+                n: 3,
+                // Per cycle: mkdir(parent) + mkdir(lockDir) + writeFile(pid) + readFile(pid) + rm(lockDir) = 5 fs ops.
+                ceiling: (size) => ({ fs: 5 * size, rpc: 0, sql: 0 }),
+                io: activeIo,
+                cleanup: (homeDir) => {
+                    try { rmSync(homeDir, { recursive: true, force: true }) } catch {}
+                }
+            }
+        )
     })
 })

@@ -48,7 +48,8 @@ beforeAll(async () => {
 
 describe('embedded web asset serving', () => {
     it('gzips a hashed script and lets browsers keep it', async () => {
-        const response = await makeApp().request('/assets/app-abc123.js', { headers: { 'Accept-Encoding': 'gzip, br' } })
+        const app = await makeApp()
+        const response = await app.request('/assets/app-abc123.js', { headers: { 'Accept-Encoding': 'gzip, br' } })
 
         expect(response.headers.get('Content-Encoding')).toBe('gzip')
         expect(response.headers.get('Cache-Control')).toContain('immutable')
@@ -59,14 +60,15 @@ describe('embedded web asset serving', () => {
     })
 
     it('serves the plain file to a client that refuses gzip', async () => {
-        const response = await makeApp().request('/assets/app-abc123.js', { headers: { 'Accept-Encoding': 'gzip;q=0' } })
+        const app = await makeApp()
+        const response = await app.request('/assets/app-abc123.js', { headers: { 'Accept-Encoding': 'gzip;q=0' } })
 
         expect(response.headers.get('Content-Encoding')).toBeNull()
         expect(await response.text()).toBe(script)
     })
 
     it('does not gzip images, and makes index.html revalidate', async () => {
-        const app = makeApp()
+        const app = await makeApp()
         const image = await app.request('/assets/icon-abc123.png', { headers: { 'Accept-Encoding': 'gzip' } })
         const index = await app.request('/some/route', { headers: { 'Accept-Encoding': 'gzip' } })
 
@@ -76,14 +78,15 @@ describe('embedded web asset serving', () => {
     })
 
     it('answers 404 for a hashed file this build does not have', async () => {
-        const response = await makeApp().request('/assets/SessionChat-old123.js')
+        const app = await makeApp()
+        const response = await app.request('/assets/SessionChat-old123.js')
 
         expect(response.status).toBe(404)
         expect(response.headers.get('Cache-Control')).toBe('no-store')
     })
 
     it('sends the brotli copy to a client that takes br, gzip to one that refuses it', async () => {
-        const app = makeApp()
+        const app = await makeApp()
         const br = await app.request('/assets/chat-abc123.js', { headers: { 'Accept-Encoding': 'gzip, deflate, br, zstd' } })
         const refused = await app.request('/assets/chat-abc123.js', { headers: { 'Accept-Encoding': 'gzip, br;q=0' } })
 

@@ -30,6 +30,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 import type { Metadata } from '@hapi/protocol/schemas'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import type { Session } from '@hapi/protocol/types'
 import type { AcpRpcResponse } from './acpVerifyProbe'
 import {
@@ -121,7 +122,7 @@ interface Harness {
     chatsDir: string
     acpSessionsDir: string
     /** Build a fake legacy session on disk; returns the on-disk path of store.db */
-    placeLegacyStore: (cursorSessionId: string, opts?: { workspaceHash?: string; lastUsedModel?: string; name?: string }) => string
+    placeLegacyStore: (cursorSessionId: string, opts?: { workspaceHash?: string; lastUsedModel?: string; name?: string }) => Promise<string>
     /** Make an in-memory Session row in the cursor flavor */
     makeSession: (overrides?: Partial<Session>) => Session
     updateCalls: Array<{ sessionId: string; namespace: string; lastUsedModel: string | null }>
@@ -150,12 +151,12 @@ function makeHarness(): Harness {
         archiveCalls,
         probes,
         nextProbe: null,
-        placeLegacyStore(cursorSessionId, opts = {}) {
+        async placeLegacyStore(cursorSessionId, opts = {}) {
             const wsh = opts.workspaceHash ?? `wsh-${Math.random().toString(36).slice(2, 10)}`
             const dir = join(chatsDir, wsh, cursorSessionId)
             mkdirSync(dir, { recursive: true })
             const storePath = join(dir, 'store.db')
-            buildSyntheticLegacyStore({
+            await buildSyntheticLegacyStore({
                 path: storePath,
                 name: opts.name,
                 lastUsedModel: opts.lastUsedModel
@@ -254,29 +255,29 @@ describe('findLegacyChatStore', () => {
     beforeEach(() => { h = makeHarness() })
     afterEach(() => cleanupHarness(h))
 
-    it('finds the store.db under ~/.cursor/chats/<wsh>/<uuid>/', () => {
-        const storePath = h.placeLegacyStore('my-uuid', { workspaceHash: 'wsh-1' })
-        const found = findLegacyChatStore('my-uuid', h.home)
+    it('finds the store.db under ~/.cursor/chats/<wsh>/<uuid>/', async () => {
+        const storePath = await h.placeLegacyStore('my-uuid', { workspaceHash: 'wsh-1' })
+        const found = await findLegacyChatStore('my-uuid', h.home)
         expect(found).not.toBeNull()
         expect(found?.storeDbPath).toBe(storePath)
         expect(found?.workspaceHash).toBe('wsh-1')
     })
 
-    it('returns null when the chat does not exist on disk', () => {
-        const found = findLegacyChatStore('non-existent-uuid', h.home)
+    it('returns null when the chat does not exist on disk', async () => {
+        const found = await findLegacyChatStore('non-existent-uuid', h.home)
         expect(found).toBeNull()
     })
 
-    it('returns null when ~/.cursor/chats itself does not exist', () => {
+    it('returns null when ~/.cursor/chats itself does not exist', async () => {
         rmSync(join(h.home, '.cursor'), { recursive: true, force: true })
-        const found = findLegacyChatStore('whatever', h.home)
+        const found = await findLegacyChatStore('whatever', h.home)
         expect(found).toBeNull()
     })
 
-    it('scans multiple workspace-hash dirs to find the matching uuid', () => {
-        h.placeLegacyStore('uuid-a', { workspaceHash: 'wsh-a' })
-        h.placeLegacyStore('uuid-b', { workspaceHash: 'wsh-b' })
-        const found = findLegacyChatStore('uuid-b', h.home)
+    it('scans multiple workspace-hash dirs to find the matching uuid', async () => {
+        await h.placeLegacyStore('uuid-a', { workspaceHash: 'wsh-a' })
+        await h.placeLegacyStore('uuid-b', { workspaceHash: 'wsh-b' })
+        const found = await findLegacyChatStore('uuid-b', h.home)
         expect(found?.workspaceHash).toBe('wsh-b')
     })
 
@@ -284,35 +285,35 @@ describe('findLegacyChatStore', () => {
     // against the #844 regression where the same cursorSessionId in 2+
     // workspace-hash drawers silently picked the first readdir match.
 
-    it('regression guard: single drawer still resolves with no canonical-path hint', () => {
-        h.placeLegacyStore('reg-uuid', { workspaceHash: 'wsh-only' })
-        const found = findLegacyChatStore('reg-uuid', h.home)
+    it('regression guard: single drawer still resolves with no canonical-path hint', async () => {
+        await h.placeLegacyStore('reg-uuid', { workspaceHash: 'wsh-only' })
+        const found = await findLegacyChatStore('reg-uuid', h.home)
         expect(found?.workspaceHash).toBe('wsh-only')
     })
 
-    it('canonical workspace path wins over any readdir-order match (tiann/hapi#872)', () => {
+    it('canonical workspace path wins over any readdir-order match (tiann/hapi#872)', async () => {
         const canonical = '/coding/hapi'
         const canonicalHash = workspaceHashFromPath(canonical)
         // Plant the SAME cursorSessionId under three workspace-hash drawers.
         // The canonical hash for `canonical` is one of them; the other two
         // are stale siblings.
-        h.placeLegacyStore('same-uuid', { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
-        h.placeLegacyStore('same-uuid', { workspaceHash: canonicalHash })
-        h.placeLegacyStore('same-uuid', { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
-        const found = findLegacyChatStore('same-uuid', h.home, canonical)
+        await h.placeLegacyStore('same-uuid', { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
+        await h.placeLegacyStore('same-uuid', { workspaceHash: canonicalHash })
+        await h.placeLegacyStore('same-uuid', { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
+        const found = await findLegacyChatStore('same-uuid', h.home, canonical)
         expect(found).not.toBeNull()
         expect(found?.workspaceHash).toBe(canonicalHash)
     })
 
-    it('throws AmbiguousLegacyStoreError when 3+ drawers exist and no canonical match (tiann/hapi#872)', () => {
-        h.placeLegacyStore('amb-uuid', { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
-        h.placeLegacyStore('amb-uuid', { workspaceHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
-        h.placeLegacyStore('amb-uuid', { workspaceHash: 'cccccccccccccccccccccccccccccccc' })
+    it('throws AmbiguousLegacyStoreError when 3+ drawers exist and no canonical match (tiann/hapi#872)', async () => {
+        await h.placeLegacyStore('amb-uuid', { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
+        await h.placeLegacyStore('amb-uuid', { workspaceHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
+        await h.placeLegacyStore('amb-uuid', { workspaceHash: 'cccccccccccccccccccccccccccccccc' })
         // Pass a canonical workspace path that does NOT correspond to any
         // of the planted drawers — falls through to readdir scan.
         let caught: unknown
         try {
-            findLegacyChatStore('amb-uuid', h.home, '/some/unrelated/cwd')
+            await findLegacyChatStore('amb-uuid', h.home, '/some/unrelated/cwd')
         } catch (e) {
             caught = e
         }
@@ -333,12 +334,12 @@ describe('findLegacyChatStore', () => {
         }
     })
 
-    it('throws AmbiguousLegacyStoreError when 2+ drawers exist and no canonical path is supplied (tiann/hapi#872)', () => {
-        h.placeLegacyStore('amb-noarg', { workspaceHash: 'wsh-1-noarg' })
-        h.placeLegacyStore('amb-noarg', { workspaceHash: 'wsh-2-noarg' })
+    it('throws AmbiguousLegacyStoreError when 2+ drawers exist and no canonical path is supplied (tiann/hapi#872)', async () => {
+        await h.placeLegacyStore('amb-noarg', { workspaceHash: 'wsh-1-noarg' })
+        await h.placeLegacyStore('amb-noarg', { workspaceHash: 'wsh-2-noarg' })
         let caught: unknown
         try {
-            findLegacyChatStore('amb-noarg', h.home)
+            await findLegacyChatStore('amb-noarg', h.home)
         } catch (e) {
             caught = e
         }
@@ -346,21 +347,20 @@ describe('findLegacyChatStore', () => {
         expect((caught as AmbiguousLegacyStoreError).candidates).toHaveLength(2)
     })
 
-    it('canonical-path hint resolves cleanly even when ambiguity exists', () => {
+    it('canonical-path hint resolves cleanly even when ambiguity exists', async () => {
         const canonical = '/workspace/canon'
         const canonicalHash = workspaceHashFromPath(canonical)
-        h.placeLegacyStore('amb-resolved', { workspaceHash: 'wsh-stale-1' })
-        h.placeLegacyStore('amb-resolved', { workspaceHash: canonicalHash })
-        h.placeLegacyStore('amb-resolved', { workspaceHash: 'wsh-stale-2' })
-        expect(() => findLegacyChatStore('amb-resolved', h.home, canonical)).not.toThrow()
-        const found = findLegacyChatStore('amb-resolved', h.home, canonical)
+        await h.placeLegacyStore('amb-resolved', { workspaceHash: 'wsh-stale-1' })
+        await h.placeLegacyStore('amb-resolved', { workspaceHash: canonicalHash })
+        await h.placeLegacyStore('amb-resolved', { workspaceHash: 'wsh-stale-2' })
+        const found = await findLegacyChatStore('amb-resolved', h.home, canonical)
         expect(found?.workspaceHash).toBe(canonicalHash)
     })
 
-    it('listLegacyChatStoreCandidates enumerates every drawer (used by transplant diagnostic log)', () => {
-        h.placeLegacyStore('list-uuid', { workspaceHash: 'wsh-1' })
-        h.placeLegacyStore('list-uuid', { workspaceHash: 'wsh-2' })
-        const candidates = listLegacyChatStoreCandidates('list-uuid', h.home)
+    it('listLegacyChatStoreCandidates enumerates every drawer (used by transplant diagnostic log)', async () => {
+        await h.placeLegacyStore('list-uuid', { workspaceHash: 'wsh-1' })
+        await h.placeLegacyStore('list-uuid', { workspaceHash: 'wsh-2' })
+        const candidates = await listLegacyChatStoreCandidates('list-uuid', h.home)
         expect(candidates.map((c) => c.workspaceHash).sort()).toEqual(['wsh-1', 'wsh-2'])
         for (const c of candidates) {
             expect(c.sizeBytes).toBeGreaterThan(0)
@@ -393,13 +393,13 @@ describe('findLegacyChatStore', () => {
         expect(noSlash).not.toBe(withSlash)
     })
 
-    it('rejects path-traversal cursorSessionId inputs at the function boundary (tiann/hapi#872 cold review)', () => {
+    it('rejects path-traversal cursorSessionId inputs at the function boundary (tiann/hapi#872 cold review)', async () => {
         // External callers may bypass preflightSession; the function must
-        // not statSync arbitrary paths when fed a malformed id. All of the
+        // not stat arbitrary paths when fed a malformed id. All of the
         // following must return null (and never throw / never probe).
         for (const id of ['..', '.', '../etc', '/etc/passwd', 'a/b', 'a/../b']) {
-            expect(findLegacyChatStore(id, h.home, '/coding/hapi')).toBeNull()
-            expect(findLegacyChatStore(id, h.home)).toBeNull()
+            expect(await findLegacyChatStore(id, h.home, '/coding/hapi')).toBeNull()
+            expect(await findLegacyChatStore(id, h.home)).toBeNull()
         }
     })
 })
@@ -409,18 +409,18 @@ describe('readLegacyMetaLastUsedModel', () => {
     beforeEach(() => { h = makeHarness() })
     afterEach(() => cleanupHarness(h))
 
-    it('reads hex-encoded JSON meta record (legacy encoding)', () => {
+    it('reads hex-encoded JSON meta record (legacy encoding)', async () => {
         const p = join(h.tmp, 'legacy.db')
-        buildSyntheticLegacyStore({ path: p, lastUsedModel: 'composer-2.5', name: 'chat 1', metaEncoding: 'hex' })
+        await buildSyntheticLegacyStore({ path: p, lastUsedModel: 'composer-2.5', name: 'chat 1', metaEncoding: 'hex' })
         const out = readLegacyMetaLastUsedModel(p)
         expect(out).not.toBeNull()
         expect(out?.lastUsedModel).toBe('composer-2.5')
         expect(out?.name).toBe('chat 1')
     })
 
-    it('reads raw JSON meta record (newer encoding)', () => {
+    it('reads raw JSON meta record (newer encoding)', async () => {
         const p = join(h.tmp, 'newer.db')
-        buildSyntheticLegacyStore({ path: p, lastUsedModel: 'gpt-5.3-codex', metaEncoding: 'json' })
+        await buildSyntheticLegacyStore({ path: p, lastUsedModel: 'gpt-5.3-codex', metaEncoding: 'json' })
         const out = readLegacyMetaLastUsedModel(p)
         expect(out?.lastUsedModel).toBe('gpt-5.3-codex')
     })
@@ -513,7 +513,7 @@ describe('CursorLegacyMigrator.migrateOne — refusals', () => {
 
     it('refuses when another agent acp transport is live (Codex #34 P1 / P2 v7)', async () => {
         const cursorSessionId = 'acp-active-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -534,7 +534,7 @@ describe('CursorLegacyMigrator.migrateOne — refusals', () => {
 
     it('refuses when ~/.cursor/acp-sessions/<uuid>/ already exists (collision)', async () => {
         const cursorSessionId = 'collision-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         mkdirSync(join(h.acpSessionsDir, cursorSessionId), { recursive: true })
         writeFileSync(join(h.acpSessionsDir, cursorSessionId, 'meta.json'), '{}')
         const session = h.makeSession({
@@ -553,7 +553,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('cp + verify + flip + rm in order; populates outcome', async () => {
         const cursorSessionId = 'happy-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId, { lastUsedModel: 'composer-2.5' })
+        const sourceStore = await h.placeLegacyStore(cursorSessionId, { lastUsedModel: 'composer-2.5' })
         const probe = makeMockProbe()
         const session = h.makeSession({
             id: 'happy-sess',
@@ -601,7 +601,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
         // migration path on a busy machine would always refuse with
         // acp_transport_active, defeating its own purpose.
         const cursorSessionId = 'isolated-home-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/iso', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -662,7 +662,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
             const userChatsDir = join(userHome, '.cursor', 'chats', 'wsh-svc', cursorSessionId)
             mkdirSync(userChatsDir, { recursive: true })
             const sourceStore = join(userChatsDir, 'store.db')
-            buildSyntheticLegacyStore({ path: sourceStore })
+            await buildSyntheticLegacyStore({ path: sourceStore })
             const userAcpDir = join(userHome, '.cursor', 'acp-sessions')
             mkdirSync(userAcpDir, { recursive: true })
             const session = h.makeSession({
@@ -708,7 +708,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
         // in a later CLI rev). For those, the migrator falls back to
         // this.deps.homeDir() for both the store lookup AND agentLookupHome.
         const cursorSessionId = 'no-metadata-home-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/legacy', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -739,7 +739,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('--keep-source preserves the legacy source after success', async () => {
         const cursorSessionId = 'keep-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -752,7 +752,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('skipVerify skips ONLY the session/prompt step (load is still verified)', async () => {
         const cursorSessionId = 'skipverify-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const probe = makeMockProbe()
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -768,7 +768,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('skipVerify still refuses on session/load failure', async () => {
         const cursorSessionId = 'skipverify-loadfail-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const probe = makeMockProbe({ loadResponse: err('corrupted store') })
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -783,7 +783,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('lastUsedModel = null when the legacy meta record does not carry one', async () => {
         const cursorSessionId = 'no-model-uuid'
-        h.placeLegacyStore(cursorSessionId) // no lastUsedModel
+        await h.placeLegacyStore(cursorSessionId) // no lastUsedModel
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -796,7 +796,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('runs Windows-style source cleanup GC and retries sharing failures without rolling back ACP', async () => {
         const cursorSessionId = 'windows-cleanup-retry-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         let removeCalls = 0
         const gcSpy = spyOn(Bun, 'gc')
         const restorePlatform = stubPlatform('win32')
@@ -833,7 +833,7 @@ describe('CursorLegacyMigrator.migrateOne — happy path', () => {
 
     it('keeps the ACP target when source cleanup ultimately fails', async () => {
         const cursorSessionId = 'cleanup-failure-target-intact-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         let removeCalls = 0
         const gcSpy = spyOn(Bun, 'gc')
         const restorePlatform = stubPlatform('win32')
@@ -878,9 +878,9 @@ describe('CursorLegacyMigrator.migrateOne — ambiguous source store (tiann/hapi
         const canonicalHash = workspaceHashFromPath(canonicalCwd)
         // Plant the REAL store under the canonical drawer; siblings have
         // smaller decoy stores.
-        const realStore = h.placeLegacyStore(cursorSessionId, { workspaceHash: canonicalHash, name: 'real chat' })
-        h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
-        h.placeLegacyStore(cursorSessionId, { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
+        const realStore = await h.placeLegacyStore(cursorSessionId, { workspaceHash: canonicalHash, name: 'real chat' })
+        await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
+        await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
         const session = h.makeSession({
             metadata: { path: canonicalCwd, host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -895,9 +895,9 @@ describe('CursorLegacyMigrator.migrateOne — ambiguous source store (tiann/hapi
 
     it('refuses ambiguous_legacy_store when 3 drawers exist and no canonical path matches', async () => {
         const cursorSessionId = 'ambig-uuid'
-        const storeA = h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
-        const storeB = h.placeLegacyStore(cursorSessionId, { workspaceHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
-        const storeC = h.placeLegacyStore(cursorSessionId, { workspaceHash: 'cccccccccccccccccccccccccccccccc' })
+        const storeA = await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
+        const storeB = await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' })
+        const storeC = await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'cccccccccccccccccccccccccccccccc' })
         const session = h.makeSession({
             // canonical path does NOT hash to any of the planted drawers
             metadata: { path: '/workspace/unrelated', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -921,9 +921,9 @@ describe('CursorLegacyMigrator.migrateOne — ambiguous source store (tiann/hapi
         const cursorSessionId = 'ambig-resolved-uuid'
         const canonicalCwd = '/workspace/resolved'
         const canonicalHash = workspaceHashFromPath(canonicalCwd)
-        const realStore = h.placeLegacyStore(cursorSessionId, { workspaceHash: canonicalHash })
-        h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
-        h.placeLegacyStore(cursorSessionId, { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
+        const realStore = await h.placeLegacyStore(cursorSessionId, { workspaceHash: canonicalHash })
+        await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' })
+        await h.placeLegacyStore(cursorSessionId, { workspaceHash: 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz' })
         const session = h.makeSession({
             metadata: { path: canonicalCwd, host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -942,7 +942,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
     it('refuses with size_mismatch when HAPI has > 100 messages and candidate has <messageCount/4 blobs', async () => {
         const cursorSessionId = 'sm-tiny-uuid'
         // Synthetic store has a tiny number of blobs (single seed row).
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -960,7 +960,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
 
     it('proceeds when candidate blob count meets the messageCount/4 floor', async () => {
         const cursorSessionId = 'sm-big-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         // Pad the source store's blobs table to clear the floor. The
         // synthetic store ships `blobs(id TEXT PRIMARY KEY, data BLOB)`
         // with zero rows; insert enough decoy rows to satisfy the
@@ -993,7 +993,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
 
     it('skips the sanity check when HAPI message count is 0 (brand new session)', async () => {
         const cursorSessionId = 'sm-zero-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1005,7 +1005,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
 
     it('skips the sanity check when the getHapiMessageCount dep is not wired', async () => {
         const cursorSessionId = 'sm-nodep-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1016,7 +1016,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
 
     it('skips the sanity check when getHapiMessageCount throws (fail-open)', async () => {
         const cursorSessionId = 'sm-throws-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1028,7 +1028,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
 
     it('skips the sanity check when message count is exactly 100 (boundary; floor only kicks in above 100)', async () => {
         const cursorSessionId = 'sm-boundary-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1046,7 +1046,7 @@ describe('CursorLegacyMigrator.migrateOne — size sanity (tiann/hapi#872)', () 
         // caught by CI rather than a production session refusal.
         // tiann/hapi#873 cold review Nit.
         const cursorSessionId = 'sm-boundary-engaged-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1064,8 +1064,8 @@ describe('countLegacyStoreBlobs (tiann/hapi#872)', () => {
     beforeEach(() => { h = makeHarness() })
     afterEach(() => cleanupHarness(h))
 
-    it('returns the blob row count for a real synthetic store', () => {
-        const p = h.placeLegacyStore('blob-count-uuid')
+    it('returns the blob row count for a real synthetic store', async () => {
+        const p = await h.placeLegacyStore('blob-count-uuid')
         const n = countLegacyStoreBlobs(p)
         expect(typeof n).toBe('number')
         expect((n ?? -1) >= 0).toBe(true)
@@ -1084,7 +1084,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back the ACP placement when session/load fails', async () => {
         const cursorSessionId = 'load-fail-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const probe = makeMockProbe({ loadResponse: err('Session not found') })
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -1106,7 +1106,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back when session/prompt fails', async () => {
         const cursorSessionId = 'prompt-fail-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const probe = makeMockProbe({ promptResponse: err('agent acp died') })
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -1121,7 +1121,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back when the session is resumed mid-migration (Codex #34 P1)', async () => {
         const cursorSessionId = 'resumed-mid-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1143,7 +1143,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
         // 'archived' may still be in-flight. The recheck must trust the
         // active flag, not lifecycleState.
         const cursorSessionId = 'stale-lifecycle-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             // Live runner at preflight (active=true), gets archived by us.
             active: true,
@@ -1165,7 +1165,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
         // If we did NOT archive and lifecycleState becomes running,
         // someone else lifted the session back — that's a real race.
         const cursorSessionId = 'external-resume-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             // Session NOT active/running at preflight — passes precheck.
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
@@ -1180,7 +1180,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back when the legacy store.db is touched during the migration window (Codex #34 P1 v3)', async () => {
         const cursorSessionId = 'fingerprint-divergence-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1220,7 +1220,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
         // would be poisoned (we copy main-file-only). The migrator must
         // refuse rather than accept the post-resume state.
         const cursorSessionId = 'wal-grew-post-checkpoint-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1243,7 +1243,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back when a WAL sidecar appears during the migration window (Codex #34 P1 v4)', async () => {
         const cursorSessionId = 'wal-divergence-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1278,7 +1278,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
         // returns session_active — simulating the resume landing AFTER the
         // recheck but inside the atomic flip.
         const cursorSessionId = 'flip-time-active-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1295,7 +1295,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back when a concurrent migration already flipped protocol to acp (Codex #34 P1)', async () => {
         const cursorSessionId = 'concurrent-flip-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1311,7 +1311,7 @@ describe('CursorLegacyMigrator.migrateOne — rollback paths', () => {
 
     it('rolls back ACP placement when hapi.db metadata write fails', async () => {
         const cursorSessionId = 'meta-fail-uuid'
-        const sourceStore = h.placeLegacyStore(cursorSessionId)
+        const sourceStore = await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1336,7 +1336,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('archives a running session first, then proceeds', async () => {
         const cursorSessionId = 'force-archive-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             // active=true triggers the archive RPC. Codex review #34
             // P2 v6: the lifecycleState alone is no longer enough.
@@ -1350,7 +1350,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('does NOT call archiveSession on stale lifecycleState=running rows with no live runner (Codex #34 P2 v6)', async () => {
         const cursorSessionId = 'stale-running-no-archive-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             // lifecycle says running but cache.active is false — the
             // cleanup metadata write that flips 'running' → 'archived'
@@ -1369,7 +1369,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('does not archive when cross_host_session refusal would fire (Codex #34 P2 v2)', async () => {
         const cursorSessionId = 'cross-host-no-archive-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const archiveCalls: string[] = []
         const session = h.makeSession({
             // active=true so wasActive would normally trigger archive
@@ -1388,7 +1388,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('reserves and releases the ACP lock around the mutation window (Codex #34 P2 v7)', async () => {
         const cursorSessionId = 'acp-lock-lifecycle-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         let releaseCount = 0
         let acquireCount = 0
         const session = h.makeSession({
@@ -1410,7 +1410,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('releases the ACP lock even when migration refuses inside the locked window (Codex #34 P2 v7)', async () => {
         const cursorSessionId = 'acp-lock-on-refusal-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         // Pre-create the ACP target dir so target_already_exists fires
         // INSIDE migrateOneWithLock (lock has been acquired by then).
         const { mkdirSync } = require('node:fs')
@@ -1430,7 +1430,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('does not archive when acp_transport_active refusal would fire (Codex #34 P2 v2 / P2 v7)', async () => {
         const cursorSessionId = 'acp-active-no-archive-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const archiveCalls: string[] = []
         const session = h.makeSession({
             // active=true so wasActive would normally trigger archive
@@ -1454,7 +1454,7 @@ describe('CursorLegacyMigrator.migrateOne — force-archive-then-migrate', () =>
 
     it('surfaces archive failures as archive_failed', async () => {
         const cursorSessionId = 'archive-throws-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             // Live runner — wasActive=true triggers the archive RPC,
             // which throws and we surface archive_failed. Codex #34 P2 v6.
@@ -1479,7 +1479,7 @@ describe('CursorLegacyMigrator.migrateOne — telemetry', () => {
 
     it('records a non-zero durationMs in every outcome', async () => {
         const cursorSessionId = 'duration-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         let t = 1_000_000
         const migrator = new CursorLegacyMigrator({}, {
             homeDir: () => h.home,
@@ -1504,7 +1504,7 @@ describe('CursorLegacyMigrator.migrateOne — telemetry', () => {
 
     it('synthesized meta.json title comes from legacy meta name when present', async () => {
         const cursorSessionId = 'title-uuid'
-        h.placeLegacyStore(cursorSessionId, { name: 'My Test Chat' })
+        await h.placeLegacyStore(cursorSessionId, { name: 'My Test Chat' })
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1524,7 +1524,7 @@ describe('CursorLegacyMigrator.migrateOne — telemetry', () => {
             const cursorSessionId = 'owner-home-uuid'
             const ownerChatsDir = join(ownerHome, '.cursor', 'chats', 'wsh-owner', cursorSessionId)
             mkdirSync(ownerChatsDir, { recursive: true })
-            require('./fixtures/buildSyntheticLegacyStore').buildSyntheticLegacyStore({
+            await buildSyntheticLegacyStore({
                 path: join(ownerChatsDir, 'store.db')
             })
             // Hub HOME (h.home) has NO matching chat — only metadata.homeDir does.
@@ -1547,7 +1547,7 @@ describe('CursorLegacyMigrator.migrateOne — telemetry', () => {
 
     it('cp leaves the placed store.db non-empty (sanity)', async () => {
         const cursorSessionId = 'sanity-uuid'
-        h.placeLegacyStore(cursorSessionId)
+        await h.placeLegacyStore(cursorSessionId)
         const session = h.makeSession({
             metadata: { path: '/workspace/x', host: 'h', flavor: 'cursor', cursorSessionId }
         })
@@ -1556,5 +1556,116 @@ describe('CursorLegacyMigrator.migrateOne — telemetry', () => {
         const acpStorePath = join(h.acpSessionsDir, cursorSessionId, 'store.db')
         const st = statSync(acpStorePath)
         expect(st.size).toBeGreaterThan(0)
+    })
+})
+
+describe('CursorLegacyMigrator — deterministic I/O scale contracts', () => {
+    let activeIo: IoCounter | null = null
+    afterEach(() => {
+        if (activeIo) {
+            activeIo.restore()
+            activeIo = null
+        }
+    })
+
+    it('findLegacyChatStore resolves canonical drawer in O(1) and listLegacyChatStoreCandidates scales linearly without blocking the event loop', async () => {
+        activeIo = countIo()
+        const canonicalPath = '/workspace/dugong-canonical'
+        const canonicalHash = workspaceHashFromPath(canonicalPath)
+        const targetId = 'scale-cursor-session'
+
+        await expectIoAtScale(
+            async (size) => {
+                const h = makeHarness()
+                await h.placeLegacyStore(targetId, { workspaceHash: canonicalHash })
+                for (let i = 1; i < size; i += 1) {
+                    const decoyHash = `drawer-${String(i).padStart(4, '0')}`
+                    mkdirSync(join(h.chatsDir, decoyHash), { recursive: true })
+                }
+                return h
+            },
+            async (h) => {
+                let loopTurns = 0
+                let finished = false
+                const tick = () => {
+                    if (finished) return
+                    loopTurns += 1
+                    setImmediate(tick)
+                }
+                setImmediate(tick)
+                try {
+                    const fast = await findLegacyChatStore(targetId, h.home, canonicalPath)
+                    expect(fast?.workspaceHash).toBe(canonicalHash)
+                    const all = await listLegacyChatStoreCandidates(targetId, h.home)
+                    expect(all).toHaveLength(1)
+                    expect(all[0].workspaceHash).toBe(canonicalHash)
+                } finally {
+                    finished = true
+                }
+                expect(loopTurns).toBeGreaterThan(0)
+            },
+            {
+                n: 5,
+                // 1 stat for canonical fast-path + 1 readdir + size stats in listLegacyChatStoreCandidates = 2 + size.
+                ceiling: (size) => ({ fs: 2 + size, rpc: 0, sql: 0 }),
+                io: activeIo,
+                cleanup: (h) => cleanupHarness(h)
+            }
+        )
+    })
+
+    it('migrateOne performs a single linear discovery pass and constant transplant I/O at N and 10N drawers without blocking the event loop', async () => {
+        activeIo = countIo()
+        const canonicalPath = '/workspace/dugong-migrate-scale'
+        const canonicalHash = workspaceHashFromPath(canonicalPath)
+        const targetId = 'migrate-scale-session'
+
+        await expectIoAtScale(
+            async (size) => {
+                const h = makeHarness()
+                const sourceStore = await h.placeLegacyStore(targetId, {
+                    workspaceHash: canonicalHash,
+                    lastUsedModel: 'composer-2.5',
+                    name: 'dugong scale chat'
+                })
+                for (let i = 1; i < size; i += 1) {
+                    const decoyHash = `decoy-${String(i).padStart(4, '0')}`
+                    mkdirSync(join(h.chatsDir, decoyHash), { recursive: true })
+                }
+                return { h, sourceStore }
+            },
+            async ({ h, sourceStore }) => {
+                let loopTurns = 0
+                let finished = false
+                const tick = () => {
+                    if (finished) return
+                    loopTurns += 1
+                    setImmediate(tick)
+                }
+                setImmediate(tick)
+                try {
+                    const session = h.makeSession({
+                        metadata: { path: canonicalPath, host: 'h', flavor: 'cursor', cursorSessionId: targetId }
+                    })
+                    const out = await makeMigrator(h, makeMockProbe()).migrateOne(session, {})
+                    expect(out.ok).toBe(true)
+                    if (!out.ok) return
+                    expect(out.sourceRemoved).toBe(true)
+                } finally {
+                    finished = true
+                }
+                expect(loopTurns).toBeGreaterThan(0)
+                expect(sourceStore.length).toBeGreaterThan(0)
+            },
+            {
+                n: 4,
+                // Single-pass discovery (1 readdir + size stats) + target access (1) + WAL check (1)
+                // + pre/post fingerprints (6) + verify staging/auth/cleanup (7) + ACP placement (4)
+                // + legacy source cleanup (3) = 23 + size.
+                ceiling: (size) => ({ fs: 23 + size, rpc: 0, sql: 0 }),
+                io: activeIo,
+                cleanup: ({ h }) => cleanupHarness(h)
+            }
+        )
     })
 })

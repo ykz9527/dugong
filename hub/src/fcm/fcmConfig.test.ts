@@ -30,35 +30,35 @@ const VALID_ACCOUNT = {
 }
 
 describe('resolveFcmConfig', () => {
-    it('returns null when no path is configured', () => {
-        expect(resolveFcmConfig({ fcmServiceAccountPath: null })).toBeNull()
-        expect(resolveFcmConfig({ fcmServiceAccountPath: '   ' })).toBeNull()
+    it('returns null when no path is configured', async () => {
+        expect(await resolveFcmConfig({ fcmServiceAccountPath: null })).toBeNull()
+        expect(await resolveFcmConfig({ fcmServiceAccountPath: '   ' })).toBeNull()
     })
 
-    it('returns null when the configured file does not exist', () => {
-        expect(resolveFcmConfig({ fcmServiceAccountPath: '/nonexistent/sa.json' })).toBeNull()
+    it('returns null when the configured file does not exist', async () => {
+        expect(await resolveFcmConfig({ fcmServiceAccountPath: '/nonexistent/sa.json' })).toBeNull()
     })
 
-    it('loads the service account and takes the project id from the JSON', () => {
+    it('loads the service account and takes the project id from the JSON', async () => {
         const path = makeServiceAccountFile(VALID_ACCOUNT)
-        const config = resolveFcmConfig({ fcmServiceAccountPath: path })
+        const config = await resolveFcmConfig({ fcmServiceAccountPath: path })
         expect(config).not.toBeNull()
         expect(config?.projectId).toBe('proj-1')
         expect(config?.serviceAccountPath).toBe(path)
         expect(config?.serviceAccount.client_email).toBe(VALID_ACCOUNT.client_email)
     })
 
-    it('returns null when the JSON has no project_id', () => {
+    it('returns null when the JSON has no project_id', async () => {
         const path = makeServiceAccountFile({
             client_email: VALID_ACCOUNT.client_email,
             private_key: VALID_ACCOUNT.private_key
         })
-        expect(resolveFcmConfig({ fcmServiceAccountPath: path })).toBeNull()
+        expect(await resolveFcmConfig({ fcmServiceAccountPath: path })).toBeNull()
     })
 
-    it('expands ~ in the configured path', () => {
+    it('expands ~ in the configured path', async () => {
         const path = makeServiceAccountFile(VALID_ACCOUNT, homedir())
-        const config = resolveFcmConfig({
+        const config = await resolveFcmConfig({
             fcmServiceAccountPath: `~/${relative(homedir(), path)}`
         })
         expect(config?.projectId).toBe('proj-1')

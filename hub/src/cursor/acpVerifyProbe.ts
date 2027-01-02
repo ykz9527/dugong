@@ -12,10 +12,13 @@
  * machinery.
  */
 
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
+import fsp from 'node:fs/promises'
 import { join, delimiter as pathDelimiter } from 'node:path'
 import { tmpdir } from 'node:os'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
 
 export interface AcpProbeOptions {
     /** Path to the `agent` binary. Default 'agent'. */
@@ -66,7 +69,61 @@ export interface AcpActiveLockHandle {
     /** Absolute path to the lock directory we own. */
     lockDir: string
     /** Release the lock. Idempotent. */
-    release(): void
+    release(): Promise<void>
+}
+
+function isAlreadyExistsError(err: unknown): boolean {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code === 'EEXIST') return true
+    const msg = err instanceof Error ? err.message : String(err)
+    return /EEXIST/.test(msg)
+}
+
+async function acquireAcpLockInternal(
+    lockDir: string,
+    pidFile: string
+): Promise<{ ok: true; handle: AcpActiveLockHandle } | { ok: false; holder: LockHolderProbe }> {
+    const parentDir = join(lockDir, '..')
+    try {
+        await fsp.mkdir(parentDir, { recursive: true })
+    } catch (err) {
+        if (!isAlreadyExistsError(err)) {
+            const msg = err instanceof Error ? err.message : String(err)
+            throw new Error(`agent-acp-active lock parent could not be created (path=${parentDir}): ${msg}`)
+        }
+    }
+
+    const tryClaim = async (): Promise<boolean> => {
+        try {
+            await fsp.mkdir(lockDir, { recursive: false })
+            try {
+                await fsp.writeFile(pidFile, String(process.pid))
+            } catch {
+                // pid write best-effort; release will still rmdir.
+            }
+            return true
+        } catch (err) {
+            if (!isAlreadyExistsError(err)) {
+                const msg = err instanceof Error ? err.message : String(err)
+                throw new Error(`agent-acp-active lock could not be claimed (path=${lockDir}): ${msg}`)
+            }
+            return false
+        }
+    }
+
+    if (await tryClaim()) {
+        return { ok: true, handle: makeLockHandle(lockDir, pidFile) }
+    }
+    // Lock held — decide if stale and retry once.
+    const probe = await inspectLockHolder(pidFile)
+    if (probe.kind === 'dead') {
+        try { await fsp.rm(lockDir, { recursive: true, force: true }) } catch {}
+        if (await tryClaim()) {
+            return { ok: true, handle: makeLockHandle(lockDir, pidFile) }
+        }
+        return { ok: false, holder: await inspectLockHolder(pidFile) }
+    }
+    return { ok: false, holder: probe }
 }
 
 /**
@@ -80,49 +137,11 @@ export interface AcpActiveLockHandle {
  * reserve the lock BEFORE archive — closing the gap where another
  * agent acp could start between preflight and verifyInTempHome.
  */
-export function tryAcquireAcpActiveLock(hapiHome: string): AcpActiveLockHandle | null {
+export async function tryAcquireAcpActiveLock(hapiHome: string): Promise<AcpActiveLockHandle | null> {
     const lockDir = join(hapiHome, 'locks', 'agent-acp-active')
     const pidFile = join(lockDir, 'pid')
-    const parentDir = join(lockDir, '..')
-    try {
-        mkdirSync(parentDir, { recursive: true })
-    } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        if (!/EEXIST/.test(msg)) {
-            throw new Error(`agent-acp-active lock parent could not be created (path=${parentDir}): ${msg}`)
-        }
-    }
-
-    const tryAcquire = (): boolean => {
-        try {
-            mkdirSync(lockDir, { recursive: false })
-            try {
-                writeFileSync(pidFile, String(process.pid))
-            } catch {
-                // pid write best-effort; release will still rmdir.
-            }
-            return true
-        } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err)
-            if (!/EEXIST/.test(msg)) {
-                throw new Error(`agent-acp-active lock could not be claimed (path=${lockDir}): ${msg}`)
-            }
-            return false
-        }
-    }
-
-    if (tryAcquire()) {
-        return makeLockHandle(lockDir, pidFile)
-    }
-    // Lock held — decide if stale and retry once.
-    const probe = inspectLockHolder(pidFile)
-    if (probe.kind === 'dead') {
-        try { rmSync(lockDir, { recursive: true, force: true }) } catch {}
-        if (tryAcquire()) {
-            return makeLockHandle(lockDir, pidFile)
-        }
-    }
-    return null
+    const result = await acquireAcpLockInternal(lockDir, pidFile)
+    return result.ok ? result.handle : null
 }
 
 type LockHolderProbe =
@@ -130,11 +149,10 @@ type LockHolderProbe =
     | { kind: 'dead' }
     | { kind: 'starting' }
 
-function inspectLockHolder(pidFile: string): LockHolderProbe {
-    if (!existsSync(pidFile)) return { kind: 'starting' }
+async function inspectLockHolder(pidFile: string): Promise<LockHolderProbe> {
     let raw: string
     try {
-        raw = readFileSync(pidFile, 'utf8').trim()
+        raw = (await fsp.readFile(pidFile, 'utf8')).trim()
     } catch {
         return { kind: 'starting' }
     }
@@ -155,26 +173,24 @@ function makeLockHandle(lockDir: string, pidFile: string): AcpActiveLockHandle {
     let released = false
     return {
         lockDir,
-        release() {
+        async release(): Promise<void> {
             if (released) return
             released = true
             try {
                 let shouldRemove = true
-                if (existsSync(pidFile)) {
-                    try {
-                        const raw = readFileSync(pidFile, 'utf8').trim()
-                        if (raw.length > 0 && raw !== String(process.pid)) {
-                            const otherPid = Number(raw)
-                            if (Number.isInteger(otherPid) && otherPid > 0) {
-                                shouldRemove = false
-                            }
+                try {
+                    const raw = (await fsp.readFile(pidFile, 'utf8')).trim()
+                    if (raw.length > 0 && raw !== String(process.pid)) {
+                        const otherPid = Number(raw)
+                        if (Number.isInteger(otherPid) && otherPid > 0) {
+                            shouldRemove = false
                         }
-                    } catch {
-                        // read error — we own the dir, remove it.
                     }
+                } catch {
+                    // ENOENT or read error — we own the dir, remove it.
                 }
                 if (shouldRemove) {
-                    rmSync(lockDir, { recursive: true, force: true })
+                    await fsp.rm(lockDir, { recursive: true, force: true })
                 }
             } catch {
                 // best-effort
@@ -214,7 +230,7 @@ export class AcpVerifyProbe {
     private stderr = ''
     private readonly defaultTimeoutMs: number
     private readonly stderrLimit = 4096
-    private lockHeld = false
+    private lockHandle: AcpActiveLockHandle | null = null
     private readonly lockDir: string
     private readonly lockPidFile: string
 
@@ -225,7 +241,7 @@ export class AcpVerifyProbe {
         this.lockPidFile = join(this.lockDir, 'pid')
     }
 
-    start(): void {
+    async start(): Promise<void> {
         if (this.proc) return
         // Codex review #34 P2: register the agent-acp-active lock BEFORE
         // spawn so concurrent migrations / model-list requests see the
@@ -241,7 +257,7 @@ export class AcpVerifyProbe {
         // EEXIST against the caller's own lock. The caller is then
         // responsible for releasing.
         if (!this.options.skipLockAcquire) {
-            this.acquireLock()
+            await this.acquireLock()
         }
 
         // Codex review #34 P2: match cursorAcpRemoteLauncher's spawn shape
@@ -287,12 +303,20 @@ export class AcpVerifyProbe {
         const existingPath = baseEnv.PATH ?? ''
         const augmentedPath = [existingPath, ...cursorBins].filter(Boolean).join(pathDelimiter)
         const spawnEnv = { ...baseEnv, PATH: augmentedPath }
-        const proc = spawn(this.options.agentBinary ?? 'agent', ['acp'], {
-            stdio: ['pipe', 'pipe', 'pipe'],
-            env: spawnEnv,
-            shell: isWin,
-            windowsHide: isWin
-        })
+        let proc: ChildProcessWithoutNullStreams
+        try {
+            proc = spawn(this.options.agentBinary ?? 'agent', ['acp'], {
+                stdio: ['pipe', 'pipe', 'pipe'],
+                env: spawnEnv,
+                shell: isWin,
+                windowsHide: isWin
+            })
+        } catch (err) {
+            if (!this.options.skipLockAcquire) {
+                await this.releaseLock()
+            }
+            throw err
+        }
         this.proc = proc
 
         proc.stdout.on('data', (chunk: Buffer) => this.handleStdout(chunk.toString('utf8')))
@@ -323,8 +347,7 @@ export class AcpVerifyProbe {
             // process group via SIGTERM as long as the child didn't fork.
             if (process.platform === 'win32' && proc.pid !== undefined) {
                 try {
-                    // eslint-disable-next-line @typescript-eslint/no-require-imports
-                    require('node:child_process').execSync(`taskkill /F /T /PID ${proc.pid}`, { stdio: 'ignore', windowsHide: true })
+                    await execFileAsync('taskkill', ['/F', '/T', '/PID', String(proc.pid)], { windowsHide: true })
                 } catch {
                     // best-effort — fall through to SIGTERM as a backup
                     try { proc.kill('SIGTERM') } catch {}
@@ -349,9 +372,11 @@ export class AcpVerifyProbe {
             if (!alreadyDone) {
                 await new Promise<void>((resolve) => {
                     let resolved = false
+                    let timer: ReturnType<typeof setTimeout> | null = null
                     const done = () => {
                         if (resolved) return
                         resolved = true
+                        if (timer) clearTimeout(timer)
                         resolve()
                     }
                     proc.once('exit', done)
@@ -360,7 +385,7 @@ export class AcpVerifyProbe {
                     // migrator's finally{} block forever. After this
                     // ceiling we fall through to releaseLock and accept
                     // the (now extremely rare) overlap window.
-                    setTimeout(done, 5000)
+                    timer = setTimeout(done, 5000)
                 })
             }
             // Drain any remaining pending requests with a kill error so the caller
@@ -375,145 +400,24 @@ export class AcpVerifyProbe {
         // caller owns the lock for a longer scope than this probe
         // instance — don't release theirs.
         if (!this.options.skipLockAcquire) {
-            this.releaseLock()
+            await this.releaseLock()
         }
     }
 
-    private acquireLock(): void {
-        // Ensure the parent dir exists (idempotent), then atomically claim
-        // the lock dir itself via mkdirSync(recursive:false). The atomic
-        // mkdir fails EEXIST if another lock-holder is already in place
-        // — that is the only race-safe primitive here. mkdirSync + write
-        // is NOT atomic and would let two concurrent migrations both
-        // think they own the lock. Codex review #34 P2 v2.
-        const parentDir = join(this.lockDir, '..')
-        try {
-            mkdirSync(parentDir, { recursive: true })
-        } catch (err) {
-            // Codex review #34 P2 v7: previously silently swallowed. If
-            // we can't even create the parent dir (root-owned DUGONG_HOME,
-            // read-only fs), we cannot claim a lock. Fail loud so start()
-            // refuses rather than running unguarded.
-            const msg = err instanceof Error ? err.message : String(err)
-            if (!/EEXIST/.test(msg)) {
-                throw new Error(`agent-acp-active lock parent could not be created (path=${parentDir}): ${msg}`)
-            }
+    private async acquireLock(): Promise<void> {
+        const result = await acquireAcpLockInternal(this.lockDir, this.lockPidFile)
+        if (!result.ok) {
+            const holderDesc = result.holder.kind === 'live' ? `pid=${result.holder.pid}` : result.holder.kind
+            throw new Error(`agent-acp-active lock is held (path=${this.lockDir}, holder=${holderDesc}); refusing to spawn a second agent acp`)
         }
-
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-            try {
-                mkdirSync(this.lockDir, { recursive: false })
-                // Won the race — write our pid IMMEDIATELY (no async work
-                // between the mkdir and the write) so other callers see a
-                // pidful lock as soon as possible. The CLI guard's
-                // clearStaleAcpLockIfNeeded ALSO no longer removes
-                // pid-less dirs (Codex review #34 P3 v6), but tightening
-                // the window here belt-and-suspenders the protection.
-                try {
-                    writeFileSync(this.lockPidFile, String(process.pid))
-                } catch {
-                    // best-effort: pid file is diagnostic, not the
-                    // primary lock primitive (the dir is). releaseLock
-                    // will still rmdir on our pid-less lock because
-                    // lockHeld=true means we own the mkdir. Codex
-                    // review #34 P2 v7.
-                }
-                this.lockHeld = true
-                return
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err)
-                if (!/EEXIST/.test(msg)) {
-                    // Codex review #34 P2 v7: a non-EEXIST mkdir failure
-                    // (permission denied, read-only fs, disk full) means
-                    // we cannot acquire the lock. Previously we silently
-                    // returned with lockHeld=false and start() would
-                    // spawn agent acp UNGUARDED. Throw instead so
-                    // verifyInTempHome surfaces the refusal cleanly.
-                    throw new Error(`agent-acp-active lock could not be claimed (path=${this.lockDir}): ${msg}`)
-                }
-                // Lock dir exists. Decide whether the holder is stale.
-                // Codex review #34 P2 v3: a CLI agent guard that just
-                // mkdir'd the lock but has NOT yet written the pid file
-                // would otherwise look "stale" to us and we would delete
-                // their freshly-created live lock. Treat a missing-pid
-                // lock as ACTIVE (probably mid-startup) on the first
-                // attempt; only consider it stale if a pid file IS
-                // present AND the recorded pid is dead.
-                const probe = this.probeLockHolder()
-                if (attempt === 0 && probe.kind === 'dead') {
-                    try { rmSync(this.lockDir, { recursive: true, force: true }) } catch {}
-                    continue
-                }
-                // Either live, or mid-startup (no pid yet), or we already
-                // retried once. Refuse.
-                throw new Error(`agent-acp-active lock is held (path=${this.lockDir}, holder=${probe.kind === 'live' ? `pid=${probe.pid}` : probe.kind}); refusing to spawn a second agent acp`)
-            }
-        }
+        this.lockHandle = result.handle
     }
 
-    /** Inspect the current holder of an existing lock dir. */
-    private probeLockHolder(): { kind: 'live'; pid: number } | { kind: 'dead' } | { kind: 'starting' } {
-        try {
-            if (!existsSync(this.lockPidFile)) {
-                // Lock dir exists but pid file not yet written — caller
-                // is in the middle of registerActiveAcpTransport(). Treat
-                // as live to avoid racing them.
-                return { kind: 'starting' }
-            }
-            const raw = readFileSync(this.lockPidFile, 'utf8').trim()
-            const pid = Number(raw)
-            if (!Number.isInteger(pid) || pid <= 0) {
-                // Malformed pid file — treat as starting (caller may be
-                // mid-write) rather than dead.
-                return { kind: 'starting' }
-            }
-            try {
-                process.kill(pid, 0)
-                return { kind: 'live', pid }
-            } catch (err) {
-                const code = (err as NodeJS.ErrnoException).code
-                if (code === 'EPERM') return { kind: 'live', pid }
-                return { kind: 'dead' }
-            }
-        } catch {
-            return { kind: 'starting' }
-        }
-    }
-
-    private releaseLock(): void {
-        if (!this.lockHeld) return
-        this.lockHeld = false
-        // We own the mkdir (lockHeld was set true by the EEXIST-free
-        // mkdirSync above). Remove the lock dir in two cases:
-        //   (a) pid file is OUR pid (normal happy path), OR
-        //   (b) pid file is missing/unparseable — Codex review #34 P2 v7:
-        //       we own the dir, our pid-write failed (disk full etc.).
-        //       The CLI guard now treats pid-less dirs as "starting"
-        //       (active), so leaving this here would wedge the lock
-        //       forever. We OWN it; we must clean it up.
-        // Skip removal only when the pid file has a DIFFERENT, valid pid
-        // — that would mean another holder somehow took over (shouldn't
-        // happen but defensive).
-        try {
-            let shouldRemove = true
-            if (existsSync(this.lockPidFile)) {
-                try {
-                    const raw = readFileSync(this.lockPidFile, 'utf8').trim()
-                    if (raw.length > 0 && raw !== String(process.pid)) {
-                        const otherPid = Number(raw)
-                        if (Number.isInteger(otherPid) && otherPid > 0) {
-                            shouldRemove = false
-                        }
-                    }
-                } catch {
-                    // read error — we own the dir, remove it.
-                }
-            }
-            if (shouldRemove) {
-                rmSync(this.lockDir, { recursive: true, force: true })
-            }
-        } catch {
-            // best-effort
+    private async releaseLock(): Promise<void> {
+        const handle = this.lockHandle
+        this.lockHandle = null
+        if (handle) {
+            await handle.release()
         }
     }
 
