@@ -5,10 +5,10 @@ import { dirname, resolve } from 'node:path'
  * dugong 2.0 F15: disk quota guard for new worktrees.
  *
  * Refuses to create a new git worktree when free disk space on the target
- * filesystem drops below `DUGONG_MIN_FREE_DISK_GB` (default 10 GiB; set to 0
+ * filesystem drops below `DUGONG_MIN_FREE_DISK_GB` (default 5 GiB; set to 0
  * to disable).
  */
-export const DEFAULT_MIN_FREE_DISK_GB = 10
+export const DEFAULT_MIN_FREE_DISK_GB = 5
 const BYTES_PER_GIB = 1024 * 1024 * 1024
 
 export type DiskSpaceSnapshot = {

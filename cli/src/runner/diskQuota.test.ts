@@ -9,28 +9,29 @@ import {
 const GIB = 1024 * 1024 * 1024
 
 describe('diskQuota (F15)', () => {
-    it('parses DUGONG_MIN_FREE_DISK_GB with a 10 GiB default and allows 0 to disable', () => {
-        expect(readMinFreeDiskBytes({})).toBe(DEFAULT_MIN_FREE_DISK_GB * GIB)
+    it('parses DUGONG_MIN_FREE_DISK_GB with a 5 GiB default and allows 0 to disable', () => {
+        expect(DEFAULT_MIN_FREE_DISK_GB).toBe(5)
+        expect(readMinFreeDiskBytes({})).toBe(5 * GIB)
         expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: '25' })).toBe(25 * GIB)
         expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: '0' })).toBe(0)
-        expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: '-5' })).toBe(DEFAULT_MIN_FREE_DISK_GB * GIB)
-        expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: 'abc' })).toBe(DEFAULT_MIN_FREE_DISK_GB * GIB)
+        expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: '-5' })).toBe(5 * GIB)
+        expect(readMinFreeDiskBytes({ DUGONG_MIN_FREE_DISK_GB: 'abc' })).toBe(5 * GIB)
     })
 
     it('blocks worktree creation when free bytes drop below the floor and allows when above or disabled', () => {
         const low = checkWorktreeDiskQuota('/repo', {
-            minFreeBytes: 10 * GIB,
+            env: {},
             measure: () => ({ path: '/home', freeBytes: 4.5 * GIB, totalBytes: 500 * GIB })
         })
         expect(low.ok).toBe(false)
         if (!low.ok) {
             expect(low.error).toContain('4.5 GB available')
-            expect(low.error).toContain('10.0 GB required')
+            expect(low.error).toContain('5.0 GB required')
         }
 
         const enough = checkWorktreeDiskQuota('/repo', {
-            minFreeBytes: 10 * GIB,
-            measure: () => ({ path: '/home', freeBytes: 24 * GIB, totalBytes: 500 * GIB })
+            env: {},
+            measure: () => ({ path: '/home', freeBytes: 6 * GIB, totalBytes: 500 * GIB })
         })
         expect(enough.ok).toBe(true)
 
