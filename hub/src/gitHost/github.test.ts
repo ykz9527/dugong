@@ -8,6 +8,7 @@ import {
     listWorkflowRunFailedJobs,
     mergePull,
     rateLimitRetryAt,
+    resetGitHubRateLimitForTests,
     rollUpChecks,
     rollUpReviews
 } from './github'
@@ -26,6 +27,7 @@ const originalFetch = globalThis.fetch
 
 afterEach(() => {
     globalThis.fetch = originalFetch
+    resetGitHubRateLimitForTests()
 })
 
 type Route = { status: number; body: unknown; headers?: Record<string, string> }
@@ -145,7 +147,12 @@ describe('createPull', () => {
         const result = await createPull(TARGET, {
             title: 't', body: 'b', headBranch: 'b', baseBranch: 'main', draft: false
         })
-        expect(result).toEqual({ outcome: 'rejected', message: 'Validation Failed: must be a collaborator' })
+        expect(result).toMatchObject({
+            outcome: 'rejected',
+            message: 'Validation Failed: must be a collaborator',
+            errorKind: 'unknown'
+        })
+        if (result.outcome !== 'ok') expect(result.remediation).toBeTruthy()
     })
 
     it('classifies an expired token', async () => {
@@ -153,7 +160,12 @@ describe('createPull', () => {
         const result = await createPull(TARGET, {
             title: 't', body: 'b', headBranch: 'b', baseBranch: 'main', draft: false
         })
-        expect(result).toEqual({ outcome: 'unauthorized', message: 'Bad credentials' })
+        expect(result).toMatchObject({
+            outcome: 'unauthorized',
+            message: 'Bad credentials',
+            errorKind: 'auth_unavailable'
+        })
+        if (result.outcome !== 'ok') expect(result.remediation).toContain('gh auth status')
     })
 
     it('reports a network failure without throwing', async () => {
@@ -161,7 +173,12 @@ describe('createPull', () => {
         const result = await createPull(TARGET, {
             title: 't', body: 'b', headBranch: 'b', baseBranch: 'main', draft: false
         })
-        expect(result).toEqual({ outcome: 'network-error', message: 'ECONNREFUSED' })
+        expect(result).toMatchObject({
+            outcome: 'network-error',
+            message: 'ECONNREFUSED',
+            errorKind: 'network_timeout'
+        })
+        if (result.outcome !== 'ok') expect(result.remediation).toContain('githubstatus.com')
     })
 })
 
@@ -385,22 +402,138 @@ describe('rate limits', () => {
         expect(rateLimitRetryAt(response(401, {}), {}, 0)).toBeNull()
     })
 
-    it('reports rate-limited instead of unauthorized', async () => {
+    it('reports rate-limited instead of unauthorized and clamps reset time', async () => {
+        const fakeNow = 1_700_000_000_000
+        resetGitHubRateLimitForTests(() => fakeNow)
         globalThis.fetch = (async () => new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
             status: 403,
             headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '2000000000' }
         })) as unknown as typeof fetch
         const result = await getPull(TARGET, 42)
-        expect(result).toEqual({ outcome: 'rate-limited', message: 'API rate limit exceeded', retryAt: 2_000_000_000_000 })
+        expect(result).toMatchObject({
+            outcome: 'rate-limited',
+            message: 'API rate limit exceeded',
+            retryAt: fakeNow + 3_600_000,
+            resetAtMs: fakeNow + 3_600_000,
+            errorKind: 'rate_limit_rest'
+        })
+        if (result.outcome === 'rate-limited') {
+            expect(result.remediation).toContain(new Date(fakeNow + 3_600_000).toISOString())
+        }
+    })
+
+    it('short-circuits subsequent REST calls with 0 fetches while blocked and recovers after reset', async () => {
+        let fakeNow = 1_700_000_000_000
+        resetGitHubRateLimitForTests(() => fakeNow)
+
+        let fetchCount = 0
+        let shouldLimit = true
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            fetchCount += 1
+            const url = typeof input === 'string' ? input : input.toString()
+            if (shouldLimit) {
+                return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+                    status: 403,
+                    headers: {
+                        'x-ratelimit-remaining': '0',
+                        'x-ratelimit-reset': String(Math.floor(fakeNow / 1000) + 120)
+                    }
+                })
+            }
+            if (url.includes('/reviews')) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.includes('/check-runs')) return new Response(JSON.stringify({ check_runs: [] }), { status: 200 })
+            if (url.includes('/status')) return new Response(JSON.stringify({ statuses: [] }), { status: 200 })
+            if (url.includes('/files')) return new Response(JSON.stringify([]), { status: 200 })
+            return new Response(JSON.stringify(OPEN_PULL), { status: 200 })
+        }) as typeof fetch
+
+        const first = await getPull(TARGET, 42)
+        expect(first.outcome).toBe('rate-limited')
+        expect(fetchCount).toBe(1)
+
+        // Within block window: 0 additional fetches across different endpoints on the same bucket.
+        fakeNow += 30_000
+        const second = await getPull(TARGET, 42)
+        const third = await listLabeledIssues(TARGET, 'dugong')
+        expect(second).toMatchObject({
+            outcome: 'rate-limited',
+            errorKind: 'rate_limit_rest',
+            resetAtMs: 1_700_000_120_000
+        })
+        expect(third).toMatchObject({
+            outcome: 'rate-limited',
+            errorKind: 'rate_limit_rest',
+            resetAtMs: 1_700_000_120_000
+        })
+        expect(fetchCount).toBe(1)
+
+        // Advance to resetAtMs -> half-open probe fires, succeeds, and clears breaker state.
+        fakeNow = 1_700_000_120_000
+        shouldLimit = false
+        const recovered = await getPull(TARGET, 42)
+        expect(recovered.outcome).toBe('ok')
+        expect(fetchCount).toBeGreaterThan(1)
+    })
+
+    it('surfaces rate limit and preserves cached checks/reviews on transient detail timeouts in getPull', async () => {
+        const fakeNow = 1_700_000_000_000
+        resetGitHubRateLimitForTests(() => fakeNow)
+        const cachedSnapshot = {
+            headSha: 'abc123',
+            checks: 'passing' as const,
+            failingChecks: [],
+            reviewDecision: 'approved' as const,
+            diffBreakdown: {
+                total: { added: 5, removed: 1, files: 1 },
+                source: { added: 5, removed: 1, files: 1 },
+                tests: { added: 0, removed: 0, files: 0 },
+                generated: { added: 0, removed: 0, files: 0 }
+            }
+        }
+
+        // Secondary check-runs 503 on unchanged headSha preserves cached checks & reviews.
+        stubFetch([
+            ['/pulls/42/reviews', { status: 503, body: { message: 'Service Unavailable' } }],
+            ['/pulls/42', { status: 200, body: OPEN_PULL }],
+            ['/check-runs', { status: 503, body: { message: 'Service Unavailable' } }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+        const preserved = await getPull(TARGET, 42, { cached: cachedSnapshot })
+        expect(preserved.outcome).toBe('ok')
+        if (preserved.outcome === 'ok') {
+            expect(preserved.value.checks).toBe('passing')
+            expect(preserved.value.reviewDecision).toBe('approved')
+            expect(preserved.value.diffBreakdown).toEqual(cachedSnapshot.diffBreakdown)
+        }
+
+        // Secondary check-runs rate-limit propagates rate-limited instead of degrading cached checks.
+        stubFetch([
+            ['/pulls/42/reviews', { status: 200, body: [] }],
+            ['/pulls/42', { status: 200, body: OPEN_PULL }],
+            ['/check-runs', {
+                status: 403,
+                body: { message: 'API rate limit exceeded' },
+                headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(Math.floor(fakeNow / 1000) + 90) }
+            }],
+            ['/status', { status: 200, body: { statuses: [] } }]
+        ])
+        const limited = await getPull(TARGET, 42, { cached: cachedSnapshot })
+        expect(limited).toMatchObject({
+            outcome: 'rate-limited',
+            errorKind: 'rate_limit_rest',
+            resetAtMs: fakeNow + 90_000
+        })
     })
 
     it('explains possible token permission mismatch when mergePull receives 404', async () => {
         stubFetch([['/pulls/66/merge', { status: 404, body: { message: 'Not Found' } }]])
         const result = await mergePull(TARGET, 66, { method: 'squash', sha: 'abc123' })
-        expect(result).toEqual({
+        expect(result).toMatchObject({
             outcome: 'not-found',
-            message: 'GitHub returned 404 for acme/widget#66 — check that the Hub GitHub token has write/merge permission on this repository'
+            message: 'GitHub returned 404 for acme/widget#66 — check that the Hub GitHub token has write/merge permission on this repository',
+            errorKind: 'repo_unavailable'
         })
+        if (result.outcome !== 'ok') expect(result.remediation).toContain('git remote -v')
     })
 })
 

@@ -1,5 +1,10 @@
 import { unwrapRoleWrappedRecordEnvelope, type TaskPullRequest } from '@hapi/protocol'
-import { GIT_HOST_OWNER_NAMESPACE, isGitHostOwner } from '../gitHost'
+import {
+    GIT_HOST_OWNER_NAMESPACE,
+    isGitHostOwner,
+    remediationForGitHubError,
+    type GitHubErrorKind
+} from '../gitHost'
 import type { Pilot } from '../pilot'
 import type { Store, StoredTask } from '../store'
 import type { SyncEvent } from './syncEngine'
@@ -16,7 +21,7 @@ import {
     type TaskFeedbackMeta
 } from './taskFeedback'
 import type { TaskAutoReviewService } from './taskAutoReview'
-import { readStoredPull, type TaskReviewService } from './taskReview'
+import { readStoredPull, type TaskReviewFailure, type TaskReviewService } from './taskReview'
 
 /**
  * dugong 2.0 step B1: a card notices its own PR and keeps it current
@@ -44,7 +49,51 @@ import { readStoredPull, type TaskReviewService } from './taskReview'
  */
 
 const POLL_INTERVAL_MS = 30_000
+const NETWORK_TIMEOUT_BACKOFF_MS = 30_000
+const ERROR_LOG_THROTTLE_MS = 60_000
 const MAX_DEPTH = 12
+
+type TaskPrSyncDiagnostic = {
+    taskId: string
+    context: 'poll' | 'claim'
+    outcome: TaskReviewFailure['outcome']
+    errorKind: GitHubErrorKind
+    message: string
+    remediation: string
+    resetAtMs: number | null
+    occurredAt: number
+}
+
+function resolveFailureErrorKind(failure: TaskReviewFailure): GitHubErrorKind {
+    if ('errorKind' in failure && failure.errorKind) return failure.errorKind
+    switch (failure.outcome) {
+        case 'rate-limited':
+            return 'rate_limit_rest'
+        case 'network-error':
+            return 'network_timeout'
+        case 'unauthorized':
+            return 'auth_unavailable'
+        case 'not-found':
+            return 'repo_unavailable'
+        default:
+            return 'unknown'
+    }
+}
+
+function resolveFailureMessage(failure: TaskReviewFailure): string {
+    if ('message' in failure && failure.message) return failure.message
+    if ('host' in failure && failure.host) return `${failure.outcome} (${failure.host})`
+    return failure.outcome
+}
+
+function resolveFailureRemediation(
+    failure: TaskReviewFailure,
+    errorKind: GitHubErrorKind,
+    resetAtMs: number | null
+): string {
+    if ('remediation' in failure && failure.remediation) return failure.remediation
+    return remediationForGitHubError(errorKind, resetAtMs ?? undefined)
+}
 
 /** A PR link alone on its line — what `gh pr create` prints. Prose that merely mentions a PR rarely looks like this. */
 const PULL_URL_LINE = /^[ \t]*(https:\/\/[^\s/]+\/[^\s/]+\/[^\s/]+\/pull\/\d+)\/?[ \t]*$/gm
@@ -100,12 +149,19 @@ export class TaskPrSync {
     private timer: ReturnType<typeof setInterval> | null = null
     private polling = false
     private pausedUntil = 0
+    private lastDiagnostic: TaskPrSyncDiagnostic | null = null
+    private readonly lastErrorLogAt = new Map<string, number>()
     /** A claim and a poll can land on the same card at once; only one may talk to its agent. */
     private readonly feedbackInFlight = new Set<string>()
     private readonly undeliveredLogged = new Set<string>()
 
     constructor(deps: TaskPrSyncDeps) {
         this.deps = deps
+    }
+
+    /** Most recent PR sync diagnostic (rate limit, network timeout, auth/access error), or null when healthy. */
+    getLastDiagnostic(): TaskPrSyncDiagnostic | null {
+        return this.lastDiagnostic ? { ...this.lastDiagnostic } : null
     }
 
     start(): void {
@@ -150,18 +206,30 @@ export class TaskPrSync {
             )
             for (const task of tasks) {
                 const result = await this.deps.review.refreshPullRequest(task.id, task.namespace)
+                const currentTime = now()
                 if (result.outcome === 'rate-limited') {
-                    this.pausedUntil = result.retryAt
-                    this.log(`rate limited until ${new Date(result.retryAt).toISOString()}`)
+                    const resetAtMs = result.resetAtMs ?? result.retryAt
+                    this.pausedUntil = Math.max(this.pausedUntil, resetAtMs)
+                    this.recordSyncFailure('poll', task.id, result, currentTime, resetAtMs)
                     return
                 }
                 if (result.outcome === 'no-token' || result.outcome === 'unsupported-host' || result.outcome === 'owner-only') {
                     continue
                 }
                 if (result.outcome !== 'ok') {
-                    this.log(`refresh ${task.id}: ${result.outcome}`)
+                    const isTransientNetwork = result.outcome === 'network-error'
+                        || ('errorKind' in result && result.errorKind === 'network_timeout')
+                    const backoffUntil = isTransientNetwork
+                        ? Math.max(this.pausedUntil, result.resetAtMs ?? (currentTime + NETWORK_TIMEOUT_BACKOFF_MS))
+                        : null
+                    if (backoffUntil !== null) {
+                        this.pausedUntil = backoffUntil
+                    }
+                    this.recordSyncFailure('poll', task.id, result, currentTime, backoffUntil)
+                    if (isTransientNetwork) return
                     continue
                 }
+                this.clearDiagnosticOnSuccess(task.id)
                 await this.afterRead(task, result.value)
             }
         } finally {
@@ -171,10 +239,12 @@ export class TaskPrSync {
 
     private async claim(taskId: string, namespace: string, urls: string[]): Promise<void> {
         if (!isGitHostOwner(namespace)) return
+        const now = this.deps.now ?? Date.now
         // `gh pr create` prints exactly one; if several show up, the last is the newest.
-        for (const url of urls.reverse()) {
+        for (const url of [...urls].reverse()) {
             const result = await this.deps.review.adoptPullRequest(taskId, namespace, url)
             if (result.outcome === 'ok') {
+                this.clearDiagnosticOnSuccess(taskId)
                 const task = this.deps.store.tasks.getByNamespace(taskId, namespace)
                 if (task) await this.afterRead(task, result.value)
                 return
@@ -182,8 +252,92 @@ export class TaskPrSync {
             if (result.outcome === 'no-token' || result.outcome === 'unsupported-host' || result.outcome === 'owner-only') {
                 continue
             }
-            this.log(`claim ${url} for ${taskId}: ${'message' in result ? result.message : result.outcome}`)
+            const currentTime = now()
+            if (result.outcome === 'rate-limited') {
+                const resetAtMs = result.resetAtMs ?? result.retryAt
+                this.pausedUntil = Math.max(this.pausedUntil, resetAtMs)
+                this.recordSyncFailure('claim', taskId, result, currentTime, resetAtMs, url)
+                return
+            }
+            const isTransientNetwork = result.outcome === 'network-error'
+                || ('errorKind' in result && result.errorKind === 'network_timeout')
+            this.recordSyncFailure('claim', taskId, result, currentTime, null, url)
+            if (isTransientNetwork) return
         }
+    }
+
+    private clearDiagnosticOnSuccess(taskId: string): void {
+        if (!this.lastDiagnostic) return
+        const kind = this.lastDiagnostic.errorKind
+        if (
+            kind === 'rate_limit_rest'
+            || kind === 'rate_limit_graphql'
+            || kind === 'network_timeout'
+            || this.lastDiagnostic.taskId === taskId
+        ) {
+            this.lastDiagnostic = null
+        }
+    }
+
+    private recordSyncFailure(
+        context: 'poll' | 'claim',
+        taskId: string,
+        failure: TaskReviewFailure,
+        nowMs: number,
+        resetAtMs: number | null,
+        targetUrl?: string
+    ): void {
+        const errorKind = resolveFailureErrorKind(failure)
+        const message = resolveFailureMessage(failure)
+        const remediation = resolveFailureRemediation(failure, errorKind, resetAtMs)
+
+        this.lastDiagnostic = {
+            taskId,
+            context,
+            outcome: failure.outcome,
+            errorKind,
+            message,
+            remediation,
+            resetAtMs,
+            occurredAt: nowMs
+        }
+
+        const throttleKey = errorKind === 'rate_limit_rest' || errorKind === 'rate_limit_graphql'
+            ? `${errorKind}:${resetAtMs ?? 0}`
+            : errorKind === 'network_timeout'
+                ? `${context}:${errorKind}`
+                : `${context}:${errorKind}:${taskId}`
+        const lastLogged = this.lastErrorLogAt.get(throttleKey)
+        if (lastLogged !== undefined && nowMs - lastLogged < ERROR_LOG_THROTTLE_MS) {
+            return
+        }
+        this.lastErrorLogAt.set(throttleKey, nowMs)
+        if (this.lastErrorLogAt.size > 128) {
+            for (const [key, loggedAt] of this.lastErrorLogAt.entries()) {
+                if (nowMs - loggedAt >= ERROR_LOG_THROTTLE_MS) {
+                    this.lastErrorLogAt.delete(key)
+                }
+            }
+        }
+
+        if (errorKind === 'rate_limit_rest' || errorKind === 'rate_limit_graphql') {
+            const untilIso = resetAtMs !== null ? new Date(resetAtMs).toISOString() : 'unknown'
+            this.log(
+                `rate limited (${errorKind}) until ${untilIso} (resetAtMs=${resetAtMs ?? 'unknown'}); preserving cached PR snapshot. ${remediation}`
+            )
+            return
+        }
+        if (errorKind === 'network_timeout') {
+            const backoffNote = resetAtMs !== null
+                ? ` until ${new Date(resetAtMs).toISOString()} (resetAtMs=${resetAtMs})`
+                : ''
+            this.log(
+                `transient ${errorKind} during ${context} ${taskId}${backoffNote}; preserving cached PR snapshot (${message}). ${remediation}`
+            )
+            return
+        }
+        const subject = targetUrl ? `claim ${targetUrl} for ${taskId}` : `refresh ${taskId}`
+        this.log(`${subject}: ${failure.outcome} (${errorKind}: ${message}). ${remediation}`)
     }
 
     private async afterRead(task: StoredTask, pull: TaskPullRequest): Promise<void> {

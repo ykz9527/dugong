@@ -2,6 +2,7 @@ import { parseGitRemote } from './parseRemote'
 import type { GitHostResult, GitHostTarget } from './types'
 
 export { parseGitRemote } from './parseRemote'
+export { remediationForGitHubError, type GitHubErrorKind } from './githubErrors'
 export type {
     CreatePullInput,
     GitHostFailure,

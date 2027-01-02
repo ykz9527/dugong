@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'bun:test'
+import { afterEach, describe, expect, it } from 'bun:test'
 import type { TaskPullRequest } from '@hapi/protocol'
+import { resetGitHubRateLimitForTests } from '../gitHost/github'
 import { createPilot } from '../pilot'
 import { Store } from '../store'
 import type { SyncEvent } from './syncEngine'
@@ -7,6 +8,10 @@ import { shouldRecordSessionActivity } from './sessionActivity'
 import { isQueuedAutomationFeedbackStale } from './taskFeedback'
 import { TaskPrSync, extractPullRequestUrls } from './taskPrSync'
 import { TaskReviewService, type TaskReviewResult } from './taskReview'
+
+afterEach(() => {
+    resetGitHubRateLimitForTests()
+})
 
 const PR_URL = 'https://github.com/acme/widget/pull/7'
 
@@ -411,5 +416,296 @@ describe('feedback to the agent (B2)', () => {
         await Promise.resolve()
         expect(cancelled.map((item) => item.messageId)).toContain(mergedCi.id)
         expect(store.messages.getImmediateQueuedLocalMessages('sess-stale').map((m) => m.id)).toEqual([humanQueued.id])
+    })
+})
+
+describe('TaskPrSync rate-limit and transient timeout resilience (W5)', () => {
+    const RICH_SNAPSHOT: TaskPullRequest = {
+        url: 'https://github.com/acme/widget/pull/31',
+        number: 31,
+        state: 'open',
+        title: 'Keep last known PR status intact',
+        headBranch: 'feat/resilience',
+        baseBranch: 'main',
+        isDraft: false,
+        mergeable: true,
+        mergeState: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+        failingChecks: [],
+        headSha: 'abc123def',
+        diffBreakdown: {
+            total: { added: 42, removed: 7, files: 2 },
+            source: { added: 20, removed: 3, files: 1 },
+            tests: { added: 22, removed: 4, files: 1 },
+            generated: { added: 0, removed: 0, files: 0 }
+        },
+        checkedAt: 1_700_000_000_000
+    }
+
+    it('preserves full PR snapshots, short-circuits remote fetches within rate-limit window, logs throttled diagnostics, and recovers after reset', async () => {
+        const originalFetch = globalThis.fetch
+        const store = new Store(':memory:')
+        let fakeNow = 1_700_000_000_000
+        resetGitHubRateLimitForTests(() => fakeNow)
+
+        const logs: string[] = []
+        const review = new TaskReviewService({
+            store,
+            runCommand: async () => ({ success: true, stdout: '', exitCode: 0 }),
+            readTokens: async () => ({ 'github.com': 'tok-w5' })
+        })
+        const sync = new TaskPrSync({
+            store,
+            pilot: createPilot(store.workspaceUsers, []),
+            review,
+            deliver: async () => false,
+            escalate: () => {},
+            now: () => fakeNow,
+            log: (msg) => logs.push(msg)
+        })
+
+        const taskA = store.tasks.create({
+            namespace: 'default',
+            title: 'Card A',
+            prompt: 'p',
+            workdir: '/workspace/repo-a',
+            machineId: 'm1',
+            column: 'review',
+            spawn: { flavor: 'codex' }
+        })
+        const taskB = store.tasks.create({
+            namespace: 'default',
+            title: 'Card B',
+            prompt: 'p',
+            workdir: '/workspace/repo-b',
+            machineId: 'm1',
+            column: 'review',
+            spawn: { flavor: 'codex' }
+        })
+        const snapB: TaskPullRequest = {
+            ...RICH_SNAPSHOT,
+            url: 'https://github.com/acme/widget/pull/32',
+            number: 32,
+            title: 'Second card snapshot'
+        }
+        store.tasks.setPullRequest(taskA.id, 'default', RICH_SNAPSHOT)
+        store.tasks.setPullRequest(taskB.id, 'default', snapB)
+
+        const resetAtMs = fakeNow + 120_000
+        let fetchCalls = 0
+        let rateLimited = true
+        globalThis.fetch = (async (input: string | URL | Request) => {
+            fetchCalls += 1
+            const url = typeof input === 'string' ? input : input.toString()
+            if (rateLimited) {
+                return new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+                    status: 403,
+                    headers: {
+                        'x-ratelimit-remaining': '0',
+                        'x-ratelimit-reset': String(Math.floor(resetAtMs / 1000))
+                    }
+                })
+            }
+            if (url.includes('/reviews')) return new Response(JSON.stringify([]), { status: 200 })
+            if (url.includes('/check-runs')) return new Response(JSON.stringify({ check_runs: [{ status: 'completed', conclusion: 'success' }] }), { status: 200 })
+            if (url.includes('/status')) return new Response(JSON.stringify({ statuses: [] }), { status: 200 })
+            const match = url.match(/\/pulls\/(\d+)$/)
+            const num = match ? Number(match[1]) : 31
+            return new Response(JSON.stringify({
+                number: num,
+                html_url: `https://github.com/acme/widget/pull/${num}`,
+                title: num === 31 ? 'Updated after recovery' : 'Second card snapshot',
+                state: 'open',
+                draft: false,
+                mergeable: true,
+                mergeable_state: 'clean',
+                head: { ref: 'feat/resilience', sha: 'abc123def' },
+                base: { ref: 'main' }
+            }), { status: 200 })
+        }) as typeof fetch
+
+        try {
+            // Multiple polls during the rate-limit window trigger only 1 fetch total.
+            await sync.poll()
+            fakeNow += 30_000
+            await sync.poll()
+            fakeNow += 30_000
+            await sync.poll()
+
+            expect(fetchCalls).toBe(1)
+            expect(store.tasks.get(taskA.id)?.pullRequest).toEqual(RICH_SNAPSHOT)
+            expect(store.tasks.get(taskB.id)?.pullRequest).toEqual(snapB)
+
+            expect(logs).toHaveLength(1)
+            expect(logs[0]).toContain('rate_limit_rest')
+            expect(logs[0]).toContain(`resetAtMs=${resetAtMs}`)
+            expect(logs[0]).toContain('gh api rate_limit')
+
+            expect(sync.getLastDiagnostic()).toMatchObject({
+                errorKind: 'rate_limit_rest',
+                resetAtMs
+            })
+
+            // Advance past resetAtMs -> circuit recovers, updates snapshots, and clears diagnostic.
+            fakeNow = resetAtMs
+            rateLimited = false
+            await sync.poll()
+
+            expect((store.tasks.get(taskA.id)?.pullRequest as TaskPullRequest).title).toBe('Updated after recovery')
+            expect((store.tasks.get(taskA.id)?.pullRequest as TaskPullRequest).diffBreakdown).toEqual(RICH_SNAPSHOT.diffBreakdown)
+            expect(sync.getLastDiagnostic()).toBeNull()
+        } finally {
+            globalThis.fetch = originalFetch
+            store.close()
+        }
+    })
+
+    it('preserves PR snapshots and backs off without storming on rate_limit_graphql and transient network_timeout', async () => {
+        const store = new Store(':memory:')
+        let fakeNow = 1_700_000_000_000
+        const logs: string[] = []
+        const refreshCalls: string[] = []
+        let failureResult: TaskReviewResult<TaskPullRequest> = {
+            outcome: 'rate-limited',
+            message: 'API rate limit already exceeded for user ID 9',
+            retryAt: fakeNow + 90_000,
+            resetAtMs: fakeNow + 90_000,
+            errorKind: 'rate_limit_graphql',
+            remediation: `等待 GraphQL 配额重置后重试，可运行 gh api rate_limit --jq '.resources.graphql'`
+        }
+
+        const sync = new TaskPrSync({
+            store,
+            pilot: createPilot(store.workspaceUsers, []),
+            review: {
+                adoptPullRequest: async () => failureResult,
+                refreshPullRequest: async (taskId) => {
+                    refreshCalls.push(taskId)
+                    return failureResult
+                }
+            },
+            deliver: async () => false,
+            escalate: () => {},
+            now: () => fakeNow,
+            log: (msg) => logs.push(msg)
+        })
+
+        const task1 = store.tasks.create({
+            namespace: 'default', title: 'T1', prompt: 'p', workdir: '/workspace/t1', machineId: 'm1', spawn: { flavor: 'codex' }
+        })
+        const task2 = store.tasks.create({
+            namespace: 'default', title: 'T2', prompt: 'p', workdir: '/workspace/t2', machineId: 'm1', spawn: { flavor: 'codex' }
+        })
+        store.tasks.setPullRequest(task1.id, 'default', RICH_SNAPSHOT)
+        store.tasks.setPullRequest(task2.id, 'default', { ...RICH_SNAPSHOT, url: 'https://github.com/acme/widget/pull/33', number: 33 })
+
+        // GraphQL rate limit pauses polling immediately and preserves snapshots.
+        await sync.poll()
+        await sync.poll()
+        expect(refreshCalls).toHaveLength(1)
+        expect(store.tasks.get(task1.id)?.pullRequest).toEqual(RICH_SNAPSHOT)
+        expect(logs).toHaveLength(1)
+        expect(logs[0]).toContain('rate_limit_graphql')
+        expect(logs[0]).toContain(`resetAtMs=${fakeNow + 90_000}`)
+
+        // Advance past GraphQL pause; now simulate transient network_timeout.
+        fakeNow += 90_000
+        failureResult = {
+            outcome: 'network-error',
+            message: 'connect ETIMEDOUT',
+            errorKind: 'network_timeout',
+            remediation: '检查网络连通性、代理/VPN 与 https://www.githubstatus.com/ 后重试'
+        }
+        await sync.poll()
+        // Immediate second poll within timeout backoff window does not storm GitHub.
+        await sync.poll()
+        expect(refreshCalls).toHaveLength(2)
+        expect(store.tasks.get(task1.id)?.pullRequest).toEqual(RICH_SNAPSHOT)
+        expect(store.tasks.get(task2.id)?.pullRequest).toMatchObject({
+            checks: 'passing',
+            mergeState: 'clean',
+            diffBreakdown: RICH_SNAPSHOT.diffBreakdown
+        })
+        expect(logs).toHaveLength(2)
+        expect(logs[1]).toContain('network_timeout')
+        expect(logs[1]).toContain('githubstatus.com')
+        expect(sync.getLastDiagnostic()).toMatchObject({
+            errorKind: 'network_timeout',
+            resetAtMs: fakeNow + 30_000
+        })
+
+        store.close()
+    })
+
+    it('stops claiming remaining PR URLs on rate limit and pauses subsequent polls', async () => {
+        const store = new Store(':memory:')
+        let fakeNow = 1_700_000_000_000
+        const adoptedUrls: string[] = []
+        const refreshedTasks: string[] = []
+        const logs: string[] = []
+        const resetAtMs = fakeNow + 120_000
+
+        const task = store.tasks.create({
+            namespace: 'default',
+            title: 'Claim card',
+            prompt: 'p',
+            workdir: '/workspace/claim-repo',
+            machineId: 'm1',
+            spawn: { flavor: 'codex' }
+        })
+        store.sessions.getOrCreateSession('sess-claim', { path: '/workspace/claim-repo', host: 'box' }, null, 'default', undefined, undefined, undefined, 'sess-claim')
+        store.tasks.startRun({ taskId: task.id, namespace: 'default', origin: 'user', sessionId: 'sess-claim', branch: 'feat/claim', worktreePath: null })
+        store.tasks.setPullRequest(task.id, 'default', RICH_SNAPSHOT)
+
+        const sync = new TaskPrSync({
+            store,
+            pilot: createPilot(store.workspaceUsers, []),
+            review: {
+                adoptPullRequest: async (_taskId, _ns, url) => {
+                    adoptedUrls.push(url)
+                    return {
+                        outcome: 'rate-limited',
+                        message: 'API rate limit exceeded',
+                        retryAt: resetAtMs,
+                        resetAtMs,
+                        errorKind: 'rate_limit_rest'
+                    }
+                },
+                refreshPullRequest: async (taskId) => {
+                    refreshedTasks.push(taskId)
+                    return { outcome: 'ok', value: RICH_SNAPSHOT }
+                }
+            },
+            deliver: async () => false,
+            escalate: () => {},
+            now: () => fakeNow,
+            log: (msg) => logs.push(msg)
+        })
+
+        const twoPrUrls = agent({
+            type: 'codex',
+            data: {
+                type: 'tool-call-result',
+                output: 'https://github.com/acme/widget/pull/41\nhttps://github.com/acme/widget/pull/42\n'
+            }
+        })
+        sync.handleEvent(message('sess-claim', twoPrUrls))
+        await Bun.sleep(0)
+
+        // Stopped after the first rate-limited URL without hammering the second URL or subsequent polls.
+        expect(adoptedUrls).toEqual(['https://github.com/acme/widget/pull/42'])
+        await sync.poll()
+        expect(refreshedTasks).toEqual([])
+        expect(store.tasks.get(task.id)?.pullRequest).toEqual(RICH_SNAPSHOT)
+        expect(logs).toHaveLength(1)
+        expect(logs[0]).toContain(`resetAtMs=${resetAtMs}`)
+
+        // Once the rate limit lifts, polling resumes normally.
+        fakeNow = resetAtMs
+        await sync.poll()
+        expect(refreshedTasks).toEqual([task.id])
+
+        store.close()
     })
 })
