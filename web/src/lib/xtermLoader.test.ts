@@ -36,8 +36,7 @@ describe('xtermLoader', () => {
             return {}
         })
 
-        const { loadXterm, resetXtermLoaderForTests } = await import('./xtermLoader')
-        resetXtermLoaderForTests()
+        const { loadXterm } = await import('./xtermLoader')
 
         const firstPromise = loadXterm()
         const secondPromise = loadXterm()
@@ -78,8 +77,7 @@ describe('xtermLoader', () => {
         vi.doMock('@xterm/addon-web-links', () => ({ WebLinksAddon: FakeWebLinksAddon }))
         vi.doMock('@xterm/xterm/css/xterm.css', () => ({}))
 
-        const { loadXterm, resetXtermLoaderForTests } = await import('./xtermLoader')
-        resetXtermLoaderForTests()
+        const { loadXterm } = await import('./xtermLoader')
 
         const failedPromise = loadXterm()
         await expect(failedPromise).rejects.toThrow()

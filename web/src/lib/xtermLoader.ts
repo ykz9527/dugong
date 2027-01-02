@@ -30,7 +30,3 @@ export function loadXterm(): Promise<XtermModules> {
     }
     return pendingXtermPromise
 }
-
-export function resetXtermLoaderForTests(): void {
-    pendingXtermPromise = null
-}
