@@ -7,6 +7,15 @@ import { promisify } from 'node:util';
 import type { RemoveWorktreeRequest, RemoveWorktreeResponse } from '@hapi/protocol/apiTypes';
 import { waitForGitIndexLock, waitForGitIndexLockForPaths } from '@/utils/gitIndexLock';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
+import {
+  type DugongWorktreeConfig,
+  filterManagedSharedSymlinkPaths,
+  initializeWorktreeSetup,
+  loadDugongConfig,
+  runWorktreeArchiveHook,
+  unlinkSharedDirectorySymlinks,
+  type WorktreeSetupResult
+} from './worktreeSetup';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +28,7 @@ export type WorktreeInfo = {
 };
 
 type WorktreeResult =
-  | { ok: true; info: WorktreeInfo }
+  | { ok: true; info: WorktreeInfo; setup?: WorktreeSetupResult }
   | { ok: false; error: string };
 
 export type RemoveWorktreeResult =
@@ -254,6 +263,20 @@ export async function createWorktree(options: {
         addArgs.push(baseRef);
       }
       await runGit(addArgs, repoRoot);
+      const setup = await initializeWorktreeSetup({
+        primaryRoot: repoRoot,
+        worktreePath,
+        worktreeName: name,
+        branch
+      });
+      if (setup.setupPolicy === 'wait-for-setup' && setup.setupOutcome === 'failed') {
+        await removeWorktree({ repoRoot, worktreePath, force: true, skipArchiveHook: true });
+        await deleteMergedBranch({ repoRoot, branch });
+        return {
+          ok: false,
+          error: setup.setupError ?? 'Worktree setup script failed.'
+        };
+      }
       return {
         ok: true,
         info: {
@@ -262,7 +285,8 @@ export async function createWorktree(options: {
           branch,
           name,
           createdAt: Date.now()
-        }
+        },
+        setup
       };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -282,12 +306,30 @@ export async function createWorktree(options: {
 export async function removeWorktree(options: {
   repoRoot: string;
   worktreePath: string;
+  force?: boolean;
+  branch?: string;
+  skipArchiveHook?: boolean;
 }): Promise<RemoveWorktreeResult> {
   try {
     const lockCheck = await waitForGitIndexLockForPaths([options.worktreePath, options.repoRoot]);
     if (!lockCheck.ok) {
       return { ok: false, error: lockCheck.message };
     }
+    const primaryConfig: DugongWorktreeConfig | null = await loadDugongConfig(options.repoRoot);
+    if (options.force !== true && options.skipArchiveHook !== true && primaryConfig?.scripts?.archive) {
+      const resolvedBranch = options.branch ?? (await readWorktreeHead(options.worktreePath).catch(() => null))?.branch ?? '';
+      const archiveResult = await runWorktreeArchiveHook({
+        primaryRoot: options.repoRoot,
+        worktreePath: options.worktreePath,
+        worktreeName: basename(options.worktreePath),
+        branch: resolvedBranch,
+        primaryConfig
+      });
+      if (!archiveResult.ok) {
+        return { ok: false, error: archiveResult.error ?? 'Worktree archive script failed.' };
+      }
+    }
+    await unlinkSharedDirectorySymlinks(options.repoRoot, options.worktreePath, primaryConfig);
     await runGit(['worktree', 'remove', '--force', options.worktreePath], options.repoRoot);
     return { ok: true };
   } catch (error) {
@@ -303,10 +345,11 @@ type HiddenIndexEntry = {
   filePath: string;
 };
 
-function parsePorcelainStatus(stdout: string): { count: number; paths: Set<string> } {
+function parsePorcelainStatus(stdout: string): { count: number; paths: Set<string>; untrackedPaths: string[] } {
   const paths = new Set<string>();
+  const untrackedPaths: string[] = [];
   if (stdout.length === 0) {
-    return { count: 0, paths };
+    return { count: 0, paths, untrackedPaths };
   }
   if (!stdout.endsWith('\0')) {
     throw new Error('Incomplete git status output.');
@@ -322,7 +365,11 @@ function parsePorcelainStatus(stdout: string): { count: number; paths: Set<strin
     }
     const x = entry[0];
     const y = entry[1];
-    paths.add(entry.slice(3));
+    const entryPath = entry.slice(3);
+    paths.add(entryPath);
+    if (x === '?' && y === '?') {
+      untrackedPaths.push(entryPath);
+    }
     count += 1;
     if (x === 'R' || x === 'C' || y === 'R' || y === 'C') {
       if (index + 1 >= tokens.length) {
@@ -333,7 +380,7 @@ function parsePorcelainStatus(stdout: string): { count: number; paths: Set<strin
       index += 1;
     }
   }
-  return { count, paths };
+  return { count, paths, untrackedPaths };
 }
 
 async function computeRawGitBlobHash(
@@ -493,6 +540,39 @@ export async function findHiddenModifiedTrackedFiles(worktreePath: string): Prom
   return modified;
 }
 
+async function countManagedSharedUntrackedSymlinks(
+  worktreePath: string,
+  untrackedPaths: readonly string[]
+): Promise<number> {
+  if (untrackedPaths.length === 0) {
+    return 0;
+  }
+  const candidates: string[] = [];
+  for (const relPath of untrackedPaths) {
+    if (relPath.endsWith('/')) {
+      candidates.push(relPath);
+      continue;
+    }
+    try {
+      const info = await lstat(join(worktreePath, relPath));
+      if (info.isSymbolicLink()) {
+        candidates.push(relPath);
+      }
+    } catch {
+      // Ignore vanished path.
+    }
+  }
+  if (candidates.length === 0) {
+    return 0;
+  }
+  const repoRoot = await resolveWorktreeRepoRoot(worktreePath).catch(() => null);
+  if (!repoRoot) {
+    return 0;
+  }
+  const managed = await filterManagedSharedSymlinkPaths(repoRoot, worktreePath, candidates);
+  return managed.size;
+}
+
 /**
  * Uncommitted work in a worktree, combining `git status --porcelain` entries
  * with tracked files modified behind `skip-worktree` or `assume-unchanged`.
@@ -504,7 +584,8 @@ export async function findHiddenModifiedTrackedFiles(worktreePath: string): Prom
  */
 export async function worktreeDirtyFileCount(worktreePath: string): Promise<number> {
   const result = await runGitReadOnly(['status', '--porcelain', '-z', '--untracked-files=normal'], worktreePath);
-  const { count, paths } = parsePorcelainStatus(result.stdout);
+  const { count, paths, untrackedPaths } = parsePorcelainStatus(result.stdout);
+  const managedSharedSymlinks = await countManagedSharedUntrackedSymlinks(worktreePath, untrackedPaths);
   const hiddenModified = await findHiddenModifiedTrackedFiles(worktreePath);
   let extraHidden = 0;
   for (const filePath of hiddenModified) {
@@ -512,7 +593,7 @@ export async function worktreeDirtyFileCount(worktreePath: string): Promise<numb
       extraHidden += 1;
     }
   }
-  return count + extraHidden;
+  return Math.max(0, count - managedSharedSymlinks) + extraHidden;
 }
 
 /**
@@ -657,7 +738,12 @@ export async function teardownWorktree(request: RemoveWorktreeRequest): Promise<
     worktreeHead = await readWorktreeHead(worktreePath).catch(() => null);
   }
 
-  const removal = await removeWorktree({ repoRoot, worktreePath });
+  const removal = await removeWorktree({
+    repoRoot,
+    worktreePath,
+    force: request.force === true,
+    branch: worktreeHead?.branch ?? request.branch
+  });
   if (!removal.ok) {
     return { outcome: 'error', message: removal.error };
   }
