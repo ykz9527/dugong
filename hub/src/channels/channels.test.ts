@@ -485,6 +485,7 @@ describe('Platform adapters (Feishu, QQ official, QQ OneBot, DingTalk)', () => {
         const sockets: FakeWebSocket[] = []
         const webhookCalls: unknown[] = []
         const batchCalls: unknown[] = []
+        let webhookErrcode = 0
 
         const adapter = new DingTalkChannelAdapter({
             fetchFn: async (input, init) => {
@@ -498,7 +499,9 @@ describe('Platform adapters (Feishu, QQ official, QQ OneBot, DingTalk)', () => {
                 }
                 if (url.startsWith('https://oapi.dingtalk.com/robot/sendBySession')) {
                     webhookCalls.push(body)
-                    return jsonResp({ errcode: 0 })
+                    return jsonResp(webhookErrcode === 0
+                        ? { errcode: 0 }
+                        : { errcode: webhookErrcode, errmsg: 'session expired' })
                 }
                 if (url.includes('/robot/oToMessages/batchSend')) {
                     batchCalls.push(body)
@@ -593,6 +596,15 @@ describe('Platform adapters (Feishu, QQ official, QQ OneBot, DingTalk)', () => {
         const proactive = await adapter.sendText(binding, '异常提醒')
         expect(proactive.messageId).toBe('pqk-1')
         expect(batchCalls).toHaveLength(1)
+
+        // HTTP 200 with non-zero errcode on sessionWebhook must fall back to oToMessages/batchSend.
+        webhookErrcode = 310000
+        const fallback = await adapter.sendText(binding, '回退测试', {
+            sessionWebhook: 'https://oapi.dingtalk.com/robot/sendBySession?session=abc',
+            sessionWebhookExpiredAt: Date.now() + 60_000
+        })
+        expect(fallback.messageId).toBe('pqk-1')
+        expect(batchCalls).toHaveLength(2)
     })
 })
 

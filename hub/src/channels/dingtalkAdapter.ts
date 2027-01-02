@@ -91,18 +91,33 @@ export class DingTalkChannelAdapter implements ChannelAdapter {
             && isAllowedDingTalkWebhook(replyContext.sessionWebhook)
             && (!replyContext.sessionWebhookExpiredAt || replyContext.sessionWebhookExpiredAt > this.now() + 5_000)
         ) {
-            const res = await this.fetchWithTimeout(replyContext.sessionWebhook, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    msgtype: 'text',
-                    text: { content: text }
+            try {
+                const res = await this.fetchWithTimeout(replyContext.sessionWebhook, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        msgtype: 'text',
+                        text: { content: text }
+                    })
                 })
-            })
-            if (res.ok) {
-                return {}
+                if (res.ok) {
+                    const raw = await res.text()
+                    if (!raw.trim()) {
+                        return {}
+                    }
+                    try {
+                        const parsed = JSON.parse(raw) as { errcode?: unknown }
+                        if (parsed.errcode === undefined || parsed.errcode === 0) {
+                            return {}
+                        }
+                    } catch {
+                        // Treat unparseable response as failure and fall back to oToMessages API.
+                    }
+                }
+            } catch {
+                // Fall through to oToMessages API if webhook request fails or times out.
             }
-            // Fall through to oToMessages API if webhook expired or failed.
+            // Fall through to oToMessages API if webhook expired, errored, or returned non-zero errcode.
         }
 
         const staffId = binding.targetUserId.trim()
