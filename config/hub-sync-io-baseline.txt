@@ -11,14 +11,9 @@
 27 hub/src/cursor/cursorLegacyMigrator.ts
 2 hub/src/cursor/fixtures/buildSyntheticLegacyStore.ts
 1 hub/src/deploy/config.ts
-27 hub/src/deploy/run.ts
 1 hub/src/fcm/fcmAuth.ts
 1 hub/src/fcm/fcmConfig.ts
-13 hub/src/gardener/guiRegression.ts
-11 hub/src/gardener/scanner.ts
-4 hub/src/gardener/testHygiene.ts
 1 hub/src/push-ios/iosPushConfig.ts
 6 hub/src/store/index.ts
-16 hub/src/sync/taskAutoReviewRules.ts
 1 hub/src/tunnel/tunnelManager.ts
 3 hub/src/web/server.ts

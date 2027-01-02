@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
@@ -36,6 +37,37 @@ const DAY_MS = 86_400_000
 const STALE_DAYS = 7
 const MEMORY_PROMOTION_THRESHOLD = 3
 const AST_GREP_TIMEOUT_MS = 45_000
+const SCAN_FS_CONCURRENCY = 8
+
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
 
 const GUIDE_CANDIDATES = [
     'README.md',
@@ -63,11 +95,11 @@ export type AstGrepRunner = (input: {
     cwd: string
 }) => Promise<{ ok: true; matches: AstGrepMatch[] } | { ok: false; skipped?: boolean; message: string }>
 
-function resolveDefaultAstGrepBin(): string {
+async function resolveDefaultAstGrepBin(): Promise<string> {
     const fromEnv = process.env.DUGONG_AST_GREP_BIN?.trim()
     if (fromEnv) return fromEnv
     const localBin = join(homedir(), '.local', 'bin', 'ast-grep')
-    if (existsSync(localBin)) return localBin
+    if (await pathExists(localBin)) return localBin
     return 'ast-grep'
 }
 
@@ -162,51 +194,84 @@ function parseFeatureComponents(markdown: string): string[] {
     return components
 }
 
-function scanDocsHygiene(workdir: string): { summary: GardenerCheckSummary; findings: RawGardenerFinding[] } {
+async function scanDocsHygiene(workdir: string): Promise<{ summary: GardenerCheckSummary; findings: RawGardenerFinding[] }> {
     const root = resolve(workdir)
-    const brokenLinks: string[] = []
-    const missingComponents: string[] = []
+    const linkChecks: Array<{ label: string; resolved: string }> = []
+    const componentChecks: Array<{ label: string; resolved: string }> = []
     let checkedFiles = 0
 
-    for (const relDoc of GUIDE_CANDIDATES) {
+    const guideDocs = await mapWithConcurrency(GUIDE_CANDIDATES, SCAN_FS_CONCURRENCY, async (relDoc) => {
         const absDoc = join(root, relDoc)
-        if (!existsSync(absDoc)) continue
-        checkedFiles += 1
         try {
-            const text = readFileSync(absDoc, 'utf8')
-            for (const target of extractRelativeMarkdownLinks(text)) {
-                const resolved = resolve(dirname(absDoc), target)
-                if (resolved !== root && !resolved.startsWith(`${root}/`)) continue
-                if (!existsSync(resolved)) {
-                    brokenLinks.push(`${relDoc} -> ${target}`)
-                }
-            }
-        } catch {
-            // Skip unreadable doc file.
+            const text = await fsp.readFile(absDoc, 'utf8')
+            return { relDoc, absDoc, checked: true, text }
+        } catch (error) {
+            const code = (error as NodeJS.ErrnoException | undefined)?.code
+            return { relDoc, absDoc, checked: code !== 'ENOENT' && code !== 'ENOTDIR', text: null as string | null }
+        }
+    })
+    for (const doc of guideDocs) {
+        if (!doc.checked) continue
+        checkedFiles += 1
+        if (doc.text === null) continue
+        for (const target of extractRelativeMarkdownLinks(doc.text)) {
+            const resolved = resolve(dirname(doc.absDoc), target)
+            if (resolved !== root && !resolved.startsWith(`${root}/`)) continue
+            linkChecks.push({ label: `${doc.relDoc} -> ${target}`, resolved })
         }
     }
 
     const featureDir = join(root, 'docs', 'verify', 'references', 'features')
-    if (existsSync(featureDir)) {
-        try {
-            const entries = readdirSync(featureDir).filter((name) => name.endsWith('.md')).sort()
-            for (const file of entries) {
-                const absFile = join(featureDir, file)
-                if (!statSync(absFile).isFile()) continue
-                checkedFiles += 1
-                const text = readFileSync(absFile, 'utf8')
-                for (const comp of parseFeatureComponents(text)) {
-                    const resolved = resolve(root, comp)
-                    if (resolved !== root && !resolved.startsWith(`${root}/`)) continue
-                    if (!existsSync(resolved)) {
-                        missingComponents.push(`${file} -> ${comp}`)
-                    }
-                }
+    let featureEntries: Dirent[] = []
+    try {
+        featureEntries = (await fsp.readdir(featureDir, { withFileTypes: true }))
+            .filter((entry) => entry.name.endsWith('.md'))
+            .sort((a, b) => a.name.localeCompare(b.name))
+    } catch {
+        // Feature directory absent or unreadable.
+    }
+
+    const featureDocs = await mapWithConcurrency(featureEntries, SCAN_FS_CONCURRENCY, async (entry) => {
+        const absFile = join(featureDir, entry.name)
+        if (!entry.isFile()) {
+            try {
+                if (!(await fsp.stat(absFile)).isFile()) return { name: entry.name, checked: false, text: null as string | null }
+            } catch {
+                return { name: entry.name, checked: false, text: null as string | null }
             }
+        }
+        try {
+            const text = await fsp.readFile(absFile, 'utf8')
+            return { name: entry.name, checked: true, text }
         } catch {
-            // Skip unreadable dir.
+            return { name: entry.name, checked: true, text: null as string | null }
+        }
+    })
+    for (const doc of featureDocs) {
+        if (!doc.checked) continue
+        checkedFiles += 1
+        if (doc.text === null) continue
+        for (const comp of parseFeatureComponents(doc.text)) {
+            const resolved = resolve(root, comp)
+            if (resolved !== root && !resolved.startsWith(`${root}/`)) continue
+            componentChecks.push({ label: `${doc.name} -> ${comp}`, resolved })
         }
     }
+
+    const uniqueTargets = Array.from(
+        new Set([
+            ...linkChecks.map((item) => item.resolved),
+            ...componentChecks.map((item) => item.resolved)
+        ])
+    )
+    const existsFlags = await mapWithConcurrency(uniqueTargets, SCAN_FS_CONCURRENCY, (target) => pathExists(target))
+    const targetExists = new Map<string, boolean>()
+    for (let i = 0; i < uniqueTargets.length; i += 1) {
+        targetExists.set(uniqueTargets[i], existsFlags[i])
+    }
+
+    const brokenLinks = linkChecks.filter((item) => !targetExists.get(item.resolved)).map((item) => item.label)
+    const missingComponents = componentChecks.filter((item) => !targetExists.get(item.resolved)).map((item) => item.label)
 
     if (checkedFiles === 0) {
         return {
@@ -275,15 +340,15 @@ export async function scanRepositoryHygiene(input: {
 
     // 1. Deterministic ast-grep rules
     const sgConfigPath = join(input.workdir, 'sgconfig.yml')
-    if (!existsSync(input.workdir)) {
+    if (!(await pathExists(input.workdir))) {
         throw new Error(`Repository directory does not exist: ${input.workdir}`)
     }
-    if (!existsSync(sgConfigPath)) {
+    if (!(await pathExists(sgConfigPath))) {
         checks.push({ check: 'ast_grep', status: 'skipped', count: 0, detail: 'No sgconfig.yml in repo' })
     } else {
         const runner = input.runAstGrep ?? defaultRunAstGrep
         const sgRes = await runner({
-            binary: input.astGrepBin ?? resolveDefaultAstGrepBin(),
+            binary: input.astGrepBin ?? (await resolveDefaultAstGrepBin()),
             configPath: sgConfigPath,
             cwd: input.workdir
         })
@@ -333,7 +398,7 @@ export async function scanRepositoryHygiene(input: {
     }
 
     // 2. Repo docs & feature-map drift
-    const docsResult = scanDocsHygiene(input.workdir)
+    const docsResult = await scanDocsHygiene(input.workdir)
     checks.push(docsResult.summary)
     findings.push(...docsResult.findings)
 
@@ -466,7 +531,7 @@ export async function scanRepositoryHygiene(input: {
     }
 
     // 7. Zero-token test hygiene (dead test-only exports, fragmented/bloated suites, smell hotspots)
-    const testHygieneResult = (input.runTestHygiene ?? scanTestHygiene)(input.workdir)
+    const testHygieneResult = await (input.runTestHygiene ?? scanTestHygiene)(input.workdir)
     checks.push(testHygieneResult.summary)
     findings.push(...testHygieneResult.findings)
 

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve, sep } from 'node:path'
 import {
     normalizeWorkspacePath,
@@ -32,6 +33,28 @@ const MIN_GUI_QA_TIMEOUT_MS = 1_000
 const MAX_OUTPUT_TAIL_CHARS = 8_192
 const MAX_FINDING_KEY_LEN = 160
 const MAX_ERROR_DETAIL_LEN = 320
+const GUI_FS_CONCURRENCY = 8
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
 
 export const ALLOWED_SCREENSHOT_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
 
@@ -257,36 +280,39 @@ export function resolveGuiQaTimeoutMs(env: NodeJS.ProcessEnv = process.env): num
     return parsed
 }
 
-export function isValidQaSuiteDir(dir: string): boolean {
+export async function isValidQaSuiteDir(dir: string): Promise<boolean> {
     try {
         const abs = resolve(dir)
-        return statSync(join(abs, 'tests', 'run.mjs')).isFile()
-            && statSync(join(abs, 'targets')).isDirectory()
+        const [runnerStat, targetsStat] = await Promise.all([
+            fsp.stat(join(abs, 'tests', 'run.mjs')),
+            fsp.stat(join(abs, 'targets'))
+        ])
+        return runnerStat.isFile() && targetsStat.isDirectory()
     } catch {
         return false
     }
 }
 
-export function resolveGuiQaDir(
+export async function resolveGuiQaDir(
     workdir: string,
     env: NodeJS.ProcessEnv = process.env,
     explicitQaDir?: string | null
-): string | null {
+): Promise<string | null> {
     if (explicitQaDir !== undefined) {
         if (!explicitQaDir || !explicitQaDir.trim()) return null
         const resolved = resolve(explicitQaDir.trim())
-        return isValidQaSuiteDir(resolved) ? resolved : null
+        return (await isValidQaSuiteDir(resolved)) ? resolved : null
     }
 
     const fromEnv = env.DUGONG_GUI_QA_DIR?.trim()
     if (fromEnv) {
         const resolved = resolve(fromEnv)
-        return isValidQaSuiteDir(resolved) ? resolved : null
+        return (await isValidQaSuiteDir(resolved)) ? resolved : null
     }
 
     const normalizedWorkdir = resolve(workdir)
     const sibling = join(dirname(normalizedWorkdir), 'cokep-qa')
-    return isValidQaSuiteDir(sibling) ? sibling : null
+    return (await isValidQaSuiteDir(sibling)) ? sibling : null
 }
 
 function cleanMaintainerValue(raw: string | null | undefined): string | null {
@@ -368,54 +394,54 @@ export function parseTargetMarkdown(
     }
 }
 
-export function discoverGuiQaTargets(qaDir: string): GuiQaTargetInfo[] {
+export async function discoverGuiQaTargets(qaDir: string): Promise<GuiQaTargetInfo[]> {
     const targetsRoot = join(resolve(qaDir), 'targets')
-    let entries: string[]
+    let entries: Dirent[]
     try {
-        entries = readdirSync(targetsRoot).sort()
+        entries = await fsp.readdir(targetsRoot, { withFileTypes: true })
     } catch {
         return []
     }
 
-    const targets: GuiQaTargetInfo[] = []
-    for (const entry of entries) {
-        if (!entry || entry.startsWith('.')) continue
-        const targetDir = join(targetsRoot, entry)
+    const candidates = entries
+        .filter((entry) => entry.name && !entry.name.startsWith('.'))
+        .sort((a, b) => a.name.localeCompare(b.name))
+
+    const resolved = await mapWithConcurrency(candidates, GUI_FS_CONCURRENCY, async (entry) => {
+        const targetDir = join(targetsRoot, entry.name)
         const configPath = join(targetDir, 'tests', 'target.config.ts')
         try {
-            if (!statSync(targetDir).isDirectory()) continue
-            if (!statSync(configPath).isFile()) continue
+            if (!entry.isDirectory() && !(await fsp.stat(targetDir)).isDirectory()) return null
+            if (!(await fsp.stat(configPath)).isFile()) return null
         } catch {
-            continue
+            return null
         }
 
         const targetMdPath = join(targetDir, 'target.md')
         let parsed = {
-            name: entry,
+            name: entry.name,
             repoSlug: null as string | null,
             repoName: null as string | null,
             maintainer: null as string | null
         }
-        if (existsSync(targetMdPath)) {
-            try {
-                parsed = parseTargetMarkdown(readFileSync(targetMdPath, 'utf8'), entry)
-            } catch {
-                // Keep defaults when target.md cannot be read.
-            }
+        try {
+            parsed = parseTargetMarkdown(await fsp.readFile(targetMdPath, 'utf8'), entry.name)
+        } catch {
+            // Keep defaults when target.md does not exist or cannot be read.
         }
 
-        targets.push({
-            id: entry,
+        return {
+            id: entry.name,
             name: parsed.name,
             repoSlug: parsed.repoSlug,
             repoName: parsed.repoName,
             maintainer: parsed.maintainer,
             targetDir,
             configPath
-        })
-    }
+        }
+    })
 
-    return targets
+    return resolved.filter((item): item is GuiQaTargetInfo => item !== null)
 }
 
 export function parseTargetMapEnv(raw: string | undefined): Map<string, string> {
@@ -558,15 +584,23 @@ export function sanitizeGuiRegressionEnv(
     return clean
 }
 
-export function isPathStrictlyInsideDir(candidatePath: string, allowedRootDir: string): string | null {
+async function resolvePathStrictlyInsideRealRoot(candidatePath: string, realRoot: string): Promise<string | null> {
     try {
-        const realRoot = realpathSync(allowedRootDir)
-        const realCandidate = realpathSync(candidatePath)
+        const realCandidate = await fsp.realpath(candidatePath)
         const prefix = realRoot.endsWith(sep) ? realRoot : `${realRoot}${sep}`
         if (!realCandidate.startsWith(prefix)) {
             return null
         }
         return realCandidate
+    } catch {
+        return null
+    }
+}
+
+export async function isPathStrictlyInsideDir(candidatePath: string, allowedRootDir: string): Promise<string | null> {
+    try {
+        const realRoot = await fsp.realpath(allowedRootDir)
+        return await resolvePathStrictlyInsideRealRoot(candidatePath, realRoot)
     } catch {
         return null
     }
@@ -630,10 +664,11 @@ function isImageAttachment(attachment: PlaywrightAttachment): boolean {
     return false
 }
 
-function extractSafeScreenshots(
+async function extractSafeScreenshots(
     results: readonly PlaywrightTestResult[],
-    reportRoot: string
-): GardenerFindingScreenshot[] {
+    realReportRoot: string | null
+): Promise<GardenerFindingScreenshot[]> {
+    if (!realReportRoot) return []
     const screenshots: GardenerFindingScreenshot[] = []
     const seen = new Set<string>()
 
@@ -643,10 +678,10 @@ function extractSafeScreenshots(
         for (const attachment of result.attachments ?? []) {
             if (!attachment || typeof attachment.path !== 'string' || !attachment.path.trim()) continue
             if (!isImageAttachment(attachment)) continue
-            const safeRealPath = isPathStrictlyInsideDir(attachment.path, reportRoot)
+            const safeRealPath = await resolvePathStrictlyInsideRealRoot(attachment.path, realReportRoot)
             if (!safeRealPath || seen.has(safeRealPath)) continue
             try {
-                if (!statSync(safeRealPath).isFile()) continue
+                if (!(await fsp.stat(safeRealPath)).isFile()) continue
             } catch {
                 continue
             }
@@ -692,14 +727,22 @@ export type ParsedPlaywrightResults = {
     topLevelErrors: string[]
 }
 
-export function parsePlaywrightResultsJson(
+type PendingFailedCase = {
+    key: string
+    title: string
+    detail: string
+    samples: string[]
+    screenshotResults: readonly PlaywrightTestResult[]
+}
+
+export async function parsePlaywrightResultsJson(
     raw: unknown,
     options: {
         targetId: string
         qaDir: string
         reportRoot: string
     }
-): ParsedPlaywrightResults {
+): Promise<ParsedPlaywrightResults> {
     const report = (raw && typeof raw === 'object' ? raw : {}) as PlaywrightJsonReport
     const topLevelErrors: string[] = []
     for (const err of report.errors ?? []) {
@@ -714,7 +757,7 @@ export function parsePlaywrightResultsJson(
     let flakyCount = 0
     let skippedCount = 0
 
-    const byKey = new Map<string, RawGardenerFinding>()
+    const pendingCases: PendingFailedCase[] = []
     const reproCommand = buildGuiRegressionReproCommand(options.qaDir, options.reportRoot, options.targetId)
 
     const walkSuites = (
@@ -780,35 +823,13 @@ export function parsePlaywrightResultsJson(
                     }
                     samples.push(`repro: ${reproCommand}`)
 
-                    const screenshots = extractSafeScreenshots(
-                        failedResults.length > 0 ? failedResults : results,
-                        options.reportRoot
-                    )
-
-                    const existing = byKey.get(key)
-                    if (existing) {
-                        existing.count += 1
-                        const existingPaths = new Set((existing.screenshots ?? []).map((s) => s.path))
-                        const mergedShots = [...(existing.screenshots ?? [])]
-                        for (const shot of screenshots) {
-                            if (!existingPaths.has(shot.path)) {
-                                existingPaths.add(shot.path)
-                                mergedShots.push(shot)
-                            }
-                        }
-                        existing.screenshots = mergedShots
-                    } else {
-                        byKey.set(key, {
-                            key,
-                            check: 'gui_regression',
-                            severity: 'error',
-                            title: `${specFile}: ${caseTitle}`,
-                            detail,
-                            count: 1,
-                            samples,
-                            screenshots
-                        })
-                    }
+                    pendingCases.push({
+                        key,
+                        title: `${specFile}: ${caseTitle}`,
+                        detail,
+                        samples,
+                        screenshotResults: failedResults.length > 0 ? failedResults : results
+                    })
                 }
             }
 
@@ -817,6 +838,45 @@ export function parsePlaywrightResultsJson(
     }
 
     walkSuites(report.suites, '', [])
+
+    const realReportRoot = pendingCases.length > 0
+        ? await fsp.realpath(options.reportRoot).catch(() => null)
+        : null
+    const resolvedScreenshots = await mapWithConcurrency(
+        pendingCases,
+        GUI_FS_CONCURRENCY,
+        (entry) => extractSafeScreenshots(entry.screenshotResults, realReportRoot)
+    )
+
+    const byKey = new Map<string, RawGardenerFinding>()
+    for (let idx = 0; idx < pendingCases.length; idx += 1) {
+        const entry = pendingCases[idx]
+        const screenshots = resolvedScreenshots[idx]
+        const existing = byKey.get(entry.key)
+        if (existing) {
+            existing.count += 1
+            const existingPaths = new Set((existing.screenshots ?? []).map((s) => s.path))
+            const mergedShots = [...(existing.screenshots ?? [])]
+            for (const shot of screenshots) {
+                if (!existingPaths.has(shot.path)) {
+                    existingPaths.add(shot.path)
+                    mergedShots.push(shot)
+                }
+            }
+            existing.screenshots = mergedShots
+        } else {
+            byKey.set(entry.key, {
+                key: entry.key,
+                check: 'gui_regression',
+                severity: 'error',
+                title: entry.title,
+                detail: entry.detail,
+                count: 1,
+                samples: entry.samples,
+                screenshots
+            })
+        }
+    }
 
     return {
         findings: Array.from(byKey.values()),
@@ -855,7 +915,7 @@ export async function defaultGuiRegressionRunner(
     request: GuiRegressionExecutionRequest
 ): Promise<GuiRegressionExecutionResult> {
     assertSafeQaPort(request.env.QA_PORT)
-    mkdirSync(request.reportRoot, { recursive: true })
+    await fsp.mkdir(request.reportRoot, { recursive: true })
 
     let proc: ReturnType<typeof Bun.spawn>
     try {
@@ -926,6 +986,20 @@ function summarizeProcessFailure(exec: GuiRegressionExecutionResult, fallback: s
     return fallback
 }
 
+async function readResultsJsonIfPresent(
+    resultsJsonPath: string
+): Promise<{ present: false } | { present: true; text: string } | { present: true; error: string }> {
+    try {
+        return { present: true, text: await fsp.readFile(resultsJsonPath, 'utf8') }
+    } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code
+        if (code === 'ENOENT' || code === 'ENOTDIR') {
+            return { present: false }
+        }
+        return { present: true, error: error instanceof Error ? error.message : String(error) }
+    }
+}
+
 export async function runGuiRegressionCheck(input: GuiRegressionCheckInput): Promise<GuiRegressionCheckOutcome> {
     const env = input.env ?? process.env
     if (input.dryRunMode) {
@@ -944,7 +1018,7 @@ export async function runGuiRegressionCheck(input: GuiRegressionCheckInput): Pro
         }
     }
 
-    const qaDir = resolveGuiQaDir(input.workdir, env, input.qaDir)
+    const qaDir = await resolveGuiQaDir(input.workdir, env, input.qaDir)
     if (!qaDir) {
         return {
             summary: { check: 'gui_regression', status: 'skipped', count: 0, detail: 'No GUI regression suite found' },
@@ -953,7 +1027,7 @@ export async function runGuiRegressionCheck(input: GuiRegressionCheckInput): Pro
         }
     }
 
-    const targets = discoverGuiQaTargets(qaDir)
+    const targets = await discoverGuiQaTargets(qaDir)
     if (targets.length === 0) {
         return {
             summary: { check: 'gui_regression', status: 'skipped', count: 0, detail: 'No GUI regression targets configured' },
@@ -1032,10 +1106,14 @@ export async function runGuiRegressionCheck(input: GuiRegressionCheckInput): Pro
         })
     })
 
-    if (existsSync(execResult.resultsJsonPath)) {
+    const resultsRead = await readResultsJsonIfPresent(execResult.resultsJsonPath)
+    if (resultsRead.present) {
         try {
-            const rawJson = JSON.parse(readFileSync(execResult.resultsJsonPath, 'utf8')) as unknown
-            const parsed = parsePlaywrightResultsJson(rawJson, {
+            if ('error' in resultsRead) {
+                throw new Error(resultsRead.error)
+            }
+            const rawJson = JSON.parse(resultsRead.text) as unknown
+            const parsed = await parsePlaywrightResultsJson(rawJson, {
                 targetId: target.id,
                 qaDir,
                 reportRoot

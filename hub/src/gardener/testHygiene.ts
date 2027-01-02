@@ -1,4 +1,5 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve } from 'node:path'
 import type { GardenerCheckSummary } from '@hapi/protocol'
 import type { RawGardenerFinding } from './scanner'
@@ -33,6 +34,7 @@ const IGNORE_DIRS = new Set([
 const MAX_FILES = 15_000
 const MAX_FILE_BYTES = 1_500_000
 const MAX_SAMPLES = 8
+const HYGIENE_FS_CONCURRENCY = 8
 
 const TEST_FILE_RE = /(?:^|\/)(?:__tests__\/[^/]+\.(?:ts|tsx|js|jsx|mjs|cjs)|[^/]+\.(?:test|spec)\.(?:ts|tsx|js|jsx|mjs|cjs)|test_[^/]+\.py|[^/]+_test\.(?:py|go))$/i
 const TS_JS_PROD_RE = /\.(?:ts|tsx|js|jsx)$/i
@@ -51,7 +53,37 @@ export type TestHygieneCheckResult = {
     findings: RawGardenerFinding[]
 }
 
-export type TestHygieneRunner = (workdir: string) => TestHygieneCheckResult
+export type TestHygieneRunner = (workdir: string) => Promise<TestHygieneCheckResult> | TestHygieneCheckResult
+
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
 
 /** Replace comments and string literals with spaces while preserving line structure. */
 function stripCommentsAndStrings(source: string): string {
@@ -106,38 +138,45 @@ function stripCommentsAndStrings(source: string): string {
     return out
 }
 
-function walkRepoFiles(root: string): string[] {
+async function walkRepoFiles(root: string): Promise<string[]> {
     const out: string[] = []
-    const stack = [root]
-    while (stack.length > 0 && out.length < MAX_FILES) {
-        const dir = stack.pop()!
-        let entries
-        try {
-            entries = readdirSync(dir, { withFileTypes: true })
-        } catch {
-            continue
-        }
-        for (const entry of entries) {
-            if (entry.isSymbolicLink()) continue
-            if (entry.isDirectory()) {
-                if (!IGNORE_DIRS.has(entry.name)) {
-                    stack.push(join(dir, entry.name))
-                }
-                continue
+    let currentDirs: string[] = [root]
+    while (currentDirs.length > 0 && out.length < MAX_FILES) {
+        const batch = currentDirs
+        currentDirs = []
+        const listed = await mapWithConcurrency(batch, HYGIENE_FS_CONCURRENCY, async (dir) => {
+            try {
+                const entries = await fsp.readdir(dir, { withFileTypes: true })
+                return { dir, entries }
+            } catch {
+                return { dir, entries: [] as Dirent[] }
             }
-            if (!entry.isFile()) continue
-            out.push(join(dir, entry.name))
+        })
+        for (const { dir, entries } of listed) {
+            const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name))
+            for (const entry of sorted) {
+                if (entry.isSymbolicLink()) continue
+                if (entry.isDirectory()) {
+                    if (!IGNORE_DIRS.has(entry.name)) {
+                        currentDirs.push(join(dir, entry.name))
+                    }
+                    continue
+                }
+                if (!entry.isFile()) continue
+                out.push(join(dir, entry.name))
+                if (out.length >= MAX_FILES) break
+            }
             if (out.length >= MAX_FILES) break
         }
     }
     return out
 }
 
-function readTextSafe(filePath: string): string | null {
+async function readTextSafe(filePath: string): Promise<string | null> {
     try {
-        const info = statSync(filePath)
+        const info = await fsp.stat(filePath)
         if (!info.isFile() || info.size > MAX_FILE_BYTES) return null
-        return readFileSync(filePath, 'utf8')
+        return await fsp.readFile(filePath, 'utf8')
     } catch {
         return null
     }
@@ -162,45 +201,34 @@ type ExportRecord = {
     testFiles: Set<string>
 }
 
-export function scanTestHygiene(workdir: string): TestHygieneCheckResult {
-    const root = resolve(workdir)
-    if (!existsSync(root)) {
-        return {
-            summary: { check: 'test_hygiene', status: 'skipped', count: 0, detail: 'Repository directory not found' },
-            findings: []
-        }
-    }
+type RepoFileEntry = { rel: string; abs: string }
 
-    const absFiles = walkRepoFiles(root)
-    const testFiles: Array<{ rel: string; abs: string }> = []
-    const prodTsFiles: Array<{ rel: string; abs: string }> = []
+function isExportCandidateProdFile(rel: string): boolean {
+    const base = basename(rel)
+    if (base === 'index.ts' || base === 'index.tsx' || base === 'index.js' || base === 'index.jsx') return false
+    return !TEST_HELPER_PATH_RE.test(rel)
+}
 
-    for (const abs of absFiles) {
-        const rel = relative(root, abs).replace(/\\/g, '/')
-        if (TEST_FILE_RE.test(rel)) {
-            testFiles.push({ rel, abs })
-        } else if (TS_JS_PROD_RE.test(rel) && !rel.endsWith('.d.ts')) {
-            prodTsFiles.push({ rel, abs })
-        }
-    }
-
-    if (testFiles.length === 0) {
-        return {
-            summary: { check: 'test_hygiene', status: 'skipped', count: 0, detail: 'No test files found' },
-            findings: []
-        }
-    }
-
-    // 1. Collect candidate production exports (TS/JS) and count cross-file prod vs test references.
+async function collectProductionExports(prodTsFiles: readonly RepoFileEntry[]): Promise<{
+    exportsByName: Map<string, ExportRecord[]>
+    allExports: ExportRecord[]
+    prodExportCountByFile: Map<string, number>
+    cachedProdTexts: Map<string, string | null>
+}> {
     const exportsByName = new Map<string, ExportRecord[]>()
     const allExports: ExportRecord[] = []
     const prodExportCountByFile = new Map<string, number>()
+    const cachedProdTexts = new Map<string, string | null>()
 
-    for (const prod of prodTsFiles) {
-        const base = basename(prod.rel)
-        if (base === 'index.ts' || base === 'index.tsx' || base === 'index.js' || base === 'index.jsx') continue
-        if (TEST_HELPER_PATH_RE.test(prod.rel)) continue
-        const raw = readTextSafe(prod.abs)
+    const candidateFiles = prodTsFiles.filter((prod) => isExportCandidateProdFile(prod.rel))
+    const rawContents = await mapWithConcurrency(candidateFiles, HYGIENE_FS_CONCURRENCY, (prod) =>
+        readTextSafe(prod.abs)
+    )
+
+    for (let idx = 0; idx < candidateFiles.length; idx += 1) {
+        const prod = candidateFiles[idx]
+        const raw = rawContents[idx]
+        cachedProdTexts.set(prod.rel, raw)
         if (!raw) continue
         const stripped = stripCommentsAndStrings(raw)
 
@@ -238,33 +266,62 @@ export function scanTestHygiene(workdir: string): TestHygieneCheckResult {
         }
     }
 
-    if (exportsByName.size > 0) {
-        for (const prod of prodTsFiles) {
-            const raw = readTextSafe(prod.abs)
-            if (!raw) continue
-            const seen = new Set<string>()
-            IDENT_RE.lastIndex = 0
-            let match: RegExpExecArray | null
-            while ((match = IDENT_RE.exec(raw)) !== null) {
-                const word = match[0]
-                if (seen.has(word)) continue
-                seen.add(word)
-                const entries = exportsByName.get(word)
-                if (!entries) continue
-                for (const entry of entries) {
-                    if (entry.file !== prod.rel) entry.prodRefs += 1
-                }
+    return { exportsByName, allExports, prodExportCountByFile, cachedProdTexts }
+}
+
+async function countCrossFileProdRefs(
+    prodTsFiles: readonly RepoFileEntry[],
+    exportsByName: ReadonlyMap<string, ExportRecord[]>,
+    cachedProdTexts: Map<string, string | null>
+): Promise<void> {
+    if (exportsByName.size === 0) return
+
+    const uncachedFiles = prodTsFiles.filter((prod) => !cachedProdTexts.has(prod.rel))
+    const extraContents = await mapWithConcurrency(uncachedFiles, HYGIENE_FS_CONCURRENCY, (prod) =>
+        readTextSafe(prod.abs)
+    )
+    for (let idx = 0; idx < uncachedFiles.length; idx += 1) {
+        cachedProdTexts.set(uncachedFiles[idx].rel, extraContents[idx])
+    }
+
+    for (const prod of prodTsFiles) {
+        const raw = cachedProdTexts.get(prod.rel)
+        if (!raw) continue
+        const seen = new Set<string>()
+        IDENT_RE.lastIndex = 0
+        let match: RegExpExecArray | null
+        while ((match = IDENT_RE.exec(raw)) !== null) {
+            const word = match[0]
+            if (seen.has(word)) continue
+            seen.add(word)
+            const entries = exportsByName.get(word)
+            if (!entries) continue
+            for (const entry of entries) {
+                if (entry.file !== prod.rel) entry.prodRefs += 1
             }
         }
     }
+}
 
-    // 2. Scan every test file once for test references, fragmentation, bloat, and structural smell hotspots.
+async function analyzeTestFiles(
+    testFiles: readonly RepoFileEntry[],
+    exportsByName: ReadonlyMap<string, ExportRecord[]>
+): Promise<{
+    stemGroups: Map<string, Array<{ rel: string; lines: number }>>
+    bloatedFiles: Array<{ rel: string; lines: number; testCount: number; avgLines: number }>
+    smellHotspots: string[]
+}> {
     const stemGroups = new Map<string, Array<{ rel: string; lines: number }>>()
     const bloatedFiles: Array<{ rel: string; lines: number; testCount: number; avgLines: number }> = []
     const smellHotspots: string[] = []
 
-    for (const tf of testFiles) {
-        const raw = readTextSafe(tf.abs)
+    const testContents = await mapWithConcurrency(testFiles, HYGIENE_FS_CONCURRENCY, (tf) =>
+        readTextSafe(tf.abs)
+    )
+
+    for (let idx = 0; idx < testFiles.length; idx += 1) {
+        const tf = testFiles[idx]
+        const raw = testContents[idx]
         if (!raw) continue
         const lines = raw.split('\n').length
         const testCount = (raw.match(TEST_CASE_RE) ?? []).length
@@ -317,6 +374,45 @@ export function scanTestHygiene(workdir: string): TestHygieneCheckResult {
             }
         }
     }
+
+    return { stemGroups, bloatedFiles, smellHotspots }
+}
+
+export async function scanTestHygiene(workdir: string): Promise<TestHygieneCheckResult> {
+    const root = resolve(workdir)
+    if (!(await pathExists(root))) {
+        return {
+            summary: { check: 'test_hygiene', status: 'skipped', count: 0, detail: 'Repository directory not found' },
+            findings: []
+        }
+    }
+
+    const absFiles = await walkRepoFiles(root)
+    const testFiles: RepoFileEntry[] = []
+    const prodTsFiles: RepoFileEntry[] = []
+
+    for (const abs of absFiles) {
+        const rel = relative(root, abs).replace(/\\/g, '/')
+        if (TEST_FILE_RE.test(rel)) {
+            testFiles.push({ rel, abs })
+        } else if (TS_JS_PROD_RE.test(rel) && !rel.endsWith('.d.ts')) {
+            prodTsFiles.push({ rel, abs })
+        }
+    }
+
+    if (testFiles.length === 0) {
+        return {
+            summary: { check: 'test_hygiene', status: 'skipped', count: 0, detail: 'No test files found' },
+            findings: []
+        }
+    }
+
+    // 1. Collect candidate production exports (TS/JS) and count cross-file prod vs test references.
+    const { exportsByName, allExports, prodExportCountByFile, cachedProdTexts } = await collectProductionExports(prodTsFiles)
+    await countCrossFileProdRefs(prodTsFiles, exportsByName, cachedProdTexts)
+
+    // 2. Scan every test file once for test references, fragmentation, bloat, and structural smell hotspots.
+    const { stemGroups, bloatedFiles, smellHotspots } = await analyzeTestFiles(testFiles, exportsByName)
 
     const findings: RawGardenerFinding[] = []
 

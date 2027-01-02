@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import {
     assertSafeQaPort,
     buildGuiRegressionFindingKey,
@@ -15,8 +16,13 @@ import {
     withGuiQaTargetLock
 } from './guiRegression'
 
+let activeIo: IoCounter | null = null
 const tempDirs: string[] = []
 afterEach(() => {
+    if (activeIo) {
+        activeIo.restore()
+        activeIo = null
+    }
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }
@@ -109,7 +115,7 @@ describe('guiRegression discovery & target matching', () => {
         })
     })
 
-    it('auto-discovers sibling cokep-qa directory, parses targets, and matches by git remote or override map', () => {
+    it('auto-discovers sibling cokep-qa directory, parses targets, and matches by git remote or override map', async () => {
         const workspace = makeTempDir('dugong-gui-disc-')
         const qaDir = createFakeQaSuite(workspace)
         const dugongDir = join(workspace, 'my-dugong-clone')
@@ -120,8 +126,8 @@ describe('guiRegression discovery & target matching', () => {
             'utf8'
         )
 
-        expect(resolveGuiQaDir(dugongDir, {})).toBe(qaDir)
-        const targets = discoverGuiQaTargets(qaDir)
+        expect(await resolveGuiQaDir(dugongDir, {})).toBe(qaDir)
+        const targets = await discoverGuiQaTargets(qaDir)
         expect(targets.map((t) => t.id)).toEqual(['cokep', 'dugong'])
 
         const matchedBySlug = matchGuiQaTarget({
@@ -233,7 +239,7 @@ describe('guiRegression environment isolation, port guard & mutex', () => {
 })
 
 describe('parsePlaywrightResultsJson', () => {
-    it('extracts only unexpected failures, strips ANSI codes, ignores flaky/expected/skipped, and validates screenshot paths', () => {
+    it('extracts only unexpected failures, strips ANSI codes, ignores flaky/expected/skipped, and validates screenshot paths', async () => {
         const qaDir = makeTempDir('dugong-pw-qa-')
         const reportRoot = makeTempDir('dugong-pw-rep-')
         const outsideDir = makeTempDir('dugong-pw-outside-')
@@ -305,7 +311,7 @@ describe('parsePlaywrightResultsJson', () => {
             ]
         }
 
-        const parsed = parsePlaywrightResultsJson(rawReport, {
+        const parsed = await parsePlaywrightResultsJson(rawReport, {
             targetId: 'cokep',
             qaDir,
             reportRoot
@@ -425,5 +431,63 @@ describe('runGuiRegressionCheck integration', () => {
         })
         expect(timeoutRes.summary.status).toBe('error')
         expect(timeoutRes.summary.detail).toContain('timed out')
+    })
+
+    it('scales target discovery and Playwright screenshot validation linearly at N and 10N without re-resolving reportRoot per case', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const qaDir = makeTempDir('dugong-gui-scale-qa-')
+                const reportRoot = makeTempDir('dugong-gui-scale-rep-')
+                mkdirSync(join(qaDir, 'tests'), { recursive: true })
+                writeFileSync(join(qaDir, 'tests', 'run.mjs'), '#!/usr/bin/env node\n', 'utf8')
+                const specs: Array<Record<string, unknown>> = []
+                for (let i = 0; i < size; i += 1) {
+                    const id = `target-${String(i).padStart(3, '0')}`
+                    mkdirSync(join(qaDir, 'targets', id, 'tests'), { recursive: true })
+                    writeFileSync(join(qaDir, 'targets', id, 'tests', 'target.config.ts'), 'export default () => ({})\n', 'utf8')
+                    writeFileSync(join(qaDir, 'targets', id, 'target.md'), `---\n名称: ${id}\n---\n`, 'utf8')
+
+                    const shotDir = join(reportRoot, 'artifacts', id)
+                    mkdirSync(shotDir, { recursive: true })
+                    const shotPath = join(shotDir, 'fail.png')
+                    writeFileSync(shotPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+                    specs.push({
+                        title: `case-${i}`,
+                        ok: false,
+                        file: `spec-${i}.spec.ts`,
+                        line: 10,
+                        tests: [{
+                            status: 'unexpected',
+                            results: [{
+                                status: 'failed',
+                                error: { message: `failed ${i}` },
+                                attachments: [{ name: 'screenshot', contentType: 'image/png', path: shotPath }]
+                            }]
+                        }]
+                    })
+                }
+                return { qaDir, reportRoot, rawReport: { suites: [{ title: 'suite', specs }] } }
+            },
+            async (state, size) => {
+                const targets = await discoverGuiQaTargets(state.qaDir)
+                expect(targets).toHaveLength(size)
+                const parsed = await parsePlaywrightResultsJson(state.rawReport, {
+                    targetId: 'target-000',
+                    qaDir: state.qaDir,
+                    reportRoot: state.reportRoot
+                })
+                expect(parsed.findings).toHaveLength(size)
+                expect(parsed.findings.every((f) => (f.screenshots?.length ?? 0) === 1)).toBe(true)
+            },
+            {
+                n: 4,
+                // discoverGuiQaTargets: 1 readdir + 2*size (stat config + readFile target.md)
+                // parsePlaywrightResultsJson: 1 realpath(reportRoot) + 2*size (realpath shot + stat shot)
+                // Total = 2 + 4*size.
+                ceiling: (size) => ({ fs: 2 + 4 * size, rpc: 0, sql: 0 }),
+                io: activeIo
+            }
+        )
     })
 })

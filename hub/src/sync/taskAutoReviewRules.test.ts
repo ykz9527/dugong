@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import {
     createAstGrepRuleChecker,
     extractAddedLinesFromDiff,
@@ -11,6 +12,7 @@ import {
 } from './taskAutoReviewRules'
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..')
+let activeIo: IoCounter | null = null
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
@@ -81,6 +83,10 @@ function createRepoWithRules(): { repoDir: string; baseSha: string } {
 }
 
 afterEach(() => {
+    if (activeIo) {
+        activeIo.restore()
+        activeIo = null
+    }
     while (tempDirs.length > 0) {
         const dir = tempDirs.pop()
         if (dir) rmSync(dir, { recursive: true, force: true })
@@ -319,5 +325,91 @@ describe('createAstGrepRuleChecker', () => {
             line: 4,
             title: 'Non-spec Tailwind palette hue'
         }))
+    })
+
+    it('stages disk rules and PR files with strict linear async fs I/O at N and 10N scale without blocking the event loop', async () => {
+        const binDir = makeTempDir('dugong-fake-sg-scale-')
+        const fakeBin = join(binDir, 'ast-grep')
+        writeFileSync(fakeBin, '#!/usr/bin/env bash\necho "[]"\n', 'utf8')
+        chmodSync(fakeBin, 0o755)
+
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const repoDir = makeTempDir('dugong-sg-scale-repo-')
+                runGit(repoDir, ['init', '-b', 'main'])
+                mkdirSync(join(repoDir, 'src'), { recursive: true })
+                writeFileSync(join(repoDir, 'src', 'base.ts'), 'export const base = 1\n', 'utf8')
+                runGit(repoDir, ['add', '.'])
+                runGit(repoDir, ['commit', '-m', 'base'])
+                const baseSha = runGit(repoDir, ['rev-parse', 'HEAD']).trim()
+
+                for (let i = 0; i < size; i += 1) {
+                    writeFileSync(
+                        join(repoDir, 'src', `file-${String(i).padStart(3, '0')}.ts`),
+                        `export const v${i} = ${i}\n`,
+                        'utf8'
+                    )
+                }
+                runGit(repoDir, ['add', '.'])
+                runGit(repoDir, ['commit', '-m', 'add files'])
+                const headSha = runGit(repoDir, ['rev-parse', 'HEAD']).trim()
+                const diff = runGit(repoDir, ['diff', baseSha, headSha])
+                // Simulate concurrent index.lock so read-only git calls prove --no-optional-locks works.
+                writeFileSync(join(repoDir, '.git', 'index.lock'), '')
+
+                const configRoot = makeTempDir('dugong-sg-scale-cfg-')
+                const rulesDir = join(configRoot, 'rules')
+                mkdirSync(rulesDir, { recursive: true })
+                const configPath = join(configRoot, 'sgconfig.yml')
+                writeFileSync(configPath, 'ruleDirs:\n  - rules\n', 'utf8')
+                for (let i = 0; i < size; i += 1) {
+                    writeFileSync(
+                        join(rulesDir, `rule-${String(i).padStart(3, '0')}.yml`),
+                        `id: synthetic-rule-${i}\nlanguage: TypeScript\nrule:\n  pattern: __never_${i}__\n`,
+                        'utf8'
+                    )
+                }
+                // Symlink inside rulesDir must be skipped without extra lstat/readFile overhead.
+                symlinkSync(join(rulesDir, 'rule-000.yml'), join(rulesDir, 'symlink-skip.yml'))
+
+                return { repoDir, headSha, diff, configPath }
+            },
+            async (state) => {
+                let loopTurns = 0
+                let finished = false
+                const tick = () => {
+                    if (finished) return
+                    loopTurns += 1
+                    setImmediate(tick)
+                }
+                setImmediate(tick)
+
+                const checker = createAstGrepRuleChecker({
+                    binary: fakeBin,
+                    configPath: state.configPath,
+                    log: () => {}
+                })
+                try {
+                    const findings = await checker(
+                        { workdir: state.repoDir, worktreePath: null },
+                        { baseBranch: 'main', headSha: state.headSha },
+                        state.diff
+                    )
+                    expect(findings).toEqual([])
+                } finally {
+                    finished = true
+                }
+                expect(loopTurns).toBeGreaterThan(0)
+            },
+            {
+                n: 3,
+                // 1 access (repoDir) + 1 readFile (sgconfig) + 1 readdir (rules) + size rule readFile
+                // + 1 mkdir (rules) + size rule writeFile + 1 writeFile (sgconfig)
+                // + 1 mkdir (src) + size staged file writeFile + 1 rm (stageDir) = 7 + 3 * size.
+                ceiling: (size) => ({ fs: 7 + 3 * size, rpc: 0, sql: 0 }),
+                io: activeIo
+            }
+        )
     })
 })
