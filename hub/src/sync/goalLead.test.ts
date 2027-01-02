@@ -1039,4 +1039,113 @@ describe('GoalLead', () => {
         expect(sixth.ok).toBe(true)
         ctx.lead.stop()
     })
+
+    it('transitions a review goal back to active when confirming a pending brief rewrite so the lead can open new cards', async () => {
+        const ctx = setup()
+        const goal = await confirmedGoal(ctx)
+        expect(ctx.lead.markReady(goal, 'wave 1 done').ok).toBe(true)
+
+        const inReview = ctx.store.taskGoals.get(goal.id)!
+        expect(inReview.status).toBe('review')
+        const blocked = await ctx.lead.createCard(inReview, { title: 'Wave 2 card', prompt: 'work' })
+        expect(blocked.ok).toBe(false)
+        if (!blocked.ok) {
+            expect(blocked.status).toBe(409)
+            expect(blocked.error).toContain('review')
+        }
+
+        const rewritten = ctx.lead.writeBrief(inReview, {
+            goal: 'Usage on console + wave 2 export',
+            accept: '1. visible\n2. export works',
+            dont: 'usage reader'
+        })
+        expect(rewritten.ok && rewritten.value.state).toBe('pending')
+
+        const confirmed = ctx.lead.confirmBrief(ctx.store.taskGoals.get(goal.id)!, undefined)
+        expect(confirmed.ok).toBe(true)
+        if (!confirmed.ok) return
+        expect(confirmed.value.status).toBe('active')
+        expect(confirmed.value.pendingBrief).toBeNull()
+        expect(confirmed.value.brief?.goal).toBe('Usage on console + wave 2 export')
+
+        expect(await ctx.lead.flush(goal.id)).toBe('sent')
+        expect(ctx.sent).toHaveLength(1)
+        expect(ctx.sent[0].text).toContain('status: active')
+        expect(ctx.sent[0].text).toContain('已回到进行中')
+
+        const card = await ctx.lead.createCard(ctx.store.taskGoals.get(goal.id)!, { title: 'Wave 2 card', prompt: 'work' })
+        expect(card.ok).toBe(true)
+        ctx.lead.stop()
+    })
+
+    it('transitions a review goal back to active when adding card budget while keeping paused goals paused', async () => {
+        const ctx = setup()
+        const goal = await confirmedGoal(ctx)
+        expect(ctx.lead.markReady(goal, 'wave 1 done').ok).toBe(true)
+
+        const boosted = ctx.lead.addBudget(ctx.store.taskGoals.get(goal.id)!, 12)
+        expect(boosted.ok).toBe(true)
+        if (!boosted.ok) return
+        expect(boosted.value.status).toBe('active')
+        expect(boosted.value.cardBudget).toBe(24)
+
+        expect(await ctx.lead.flush(goal.id)).toBe('sent')
+        expect(ctx.sent).toHaveLength(1)
+        expect(ctx.sent[0].text).toContain('status: active')
+        expect(ctx.sent[0].text).toContain('负责人多给了 12 张卡')
+        expect(ctx.sent[0].text).toContain('已回到进行中')
+
+        const card = await ctx.lead.createCard(ctx.store.taskGoals.get(goal.id)!, { title: 'Extra budget card', prompt: 'work' })
+        expect(card.ok).toBe(true)
+
+        // Adding budget while paused keeps the goal paused.
+        expect(ctx.lead.pause(ctx.store.taskGoals.get(goal.id)!).ok).toBe(true)
+        const pausedBoost = ctx.lead.addBudget(ctx.store.taskGoals.get(goal.id)!, 12)
+        expect(pausedBoost.ok).toBe(true)
+        if (pausedBoost.ok) {
+            expect(pausedBoost.value.status).toBe('paused')
+            expect(pausedBoost.value.cardBudget).toBe(36)
+        }
+        ctx.lead.stop()
+    })
+
+    it('resumes a review goal directly to active, resets wakes, clears failures, and notifies the lead', async () => {
+        let failDeliver = false
+        const ctx = setup({
+            sendMessage: async (sessionId, text) => {
+                if (failDeliver) throw new Error('offline')
+                ctx.sent.push({ sessionId, text })
+            }
+        })
+        const goal = await confirmedGoal(ctx)
+        expect(ctx.lead.markReady(goal, 'wave 1 done').ok).toBe(true)
+
+        // Simulate a prior delivery failure and exhausted daily wake counter while in review.
+        failDeliver = true
+        ctx.store.taskGoals.enqueueEvent(goal.id, 'stale event')
+        expect(await ctx.lead.flush(goal.id)).toBe('failed')
+        failDeliver = false
+        db(ctx.store).prepare('UPDATE task_goals SET wake_day = ?, wakes = ? WHERE id = ?')
+            .run(goalWakeDay(Date.now()), TASK_GOAL_DAILY_WAKES, goal.id)
+
+        const resumed = ctx.lead.resume(ctx.store.taskGoals.get(goal.id)!)
+        expect(resumed.ok).toBe(true)
+        if (!resumed.ok) return
+        expect(resumed.value.status).toBe('active')
+        expect(resumed.value.wakesToday).toBe(0)
+
+        expect(await ctx.lead.flush(goal.id)).toBe('sent')
+        expect(ctx.sent).toHaveLength(1)
+        expect(ctx.sent[0].text).toContain('status: active')
+        expect(ctx.sent[0].text).toContain('负责人要求继续推进目标，已回到进行中，可以继续开卡。')
+
+        const card = await ctx.lead.createCard(ctx.store.taskGoals.get(goal.id)!, { title: 'Resumed wave card', prompt: 'work' })
+        expect(card.ok).toBe(true)
+
+        // Resuming an already-active goal still rejects with 409.
+        const redundant = ctx.lead.resume(ctx.store.taskGoals.get(goal.id)!)
+        expect(redundant.ok).toBe(false)
+        if (!redundant.ok) expect(redundant.status).toBe(409)
+        ctx.lead.stop()
+    })
 })

@@ -327,9 +327,14 @@ export default function GoalPage() {
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
                     {collapsed && goal.status === 'review' ? (
-                        <Button size="sm" disabled={busy} onClick={() => setFinishing(true)}>
-                            {t('goals.action.finish')}
-                        </Button>
+                        <>
+                            <Button size="sm" disabled={busy} onClick={() => setFinishing(true)}>
+                                {t('goals.action.finish')}
+                            </Button>
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => act('resume')}>
+                                {t('goals.action.continueWork')}
+                            </Button>
+                        </>
                     ) : null}
                     {collapsed && goal.status === 'paused' ? (
                         <Button size="sm" disabled={busy} onClick={() => act('resume')}>
@@ -543,6 +548,7 @@ function GoalStrip(props: {
                     {goal.status === 'review' ? (
                         <AskRow title={t('goals.phase.review')} detail={t('goals.review.detail')}>
                             <Button size="sm" disabled={busy} onClick={() => onSetFinishing(true)}>{t('goals.action.finish')}</Button>
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => { onSetFinishing(false); props.onAct('resume') }}>{t('goals.action.continueWork')}</Button>
                         </AskRow>
                     ) : null}
                     {goal.asks.map((ask) => (
