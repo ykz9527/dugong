@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 import { convertAgentMessage } from '@/agent/messageConverter';
 import { OpencodeDisplay } from '@/ui/ink/OpencodeDisplay';
 import {
@@ -268,7 +269,7 @@ class CursorRemoteLauncher extends RemoteLauncherBase {
         return new Promise((resolve, reject) => {
             const child = spawn('agent', args, {
                 cwd,
-                env: process.env,
+                env: sanitizeAgentChildEnv(process.env),
                 stdio: ['ignore', 'pipe', 'pipe'],
                 shell: process.platform === 'win32',
                 windowsHide: process.platform === 'win32'

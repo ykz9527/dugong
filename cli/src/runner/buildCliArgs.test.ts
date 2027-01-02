@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCliArgs, buildSpawnChildEnv, classifyRecoveredProcessGeneration, createSpawnDeduplicator, recoverSpawnDedupe, releaseRecoveredSpawnDedupe } from './run'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 
 describe('buildCliArgs', () => {
     it('marks a task assistant spawn and passes its directories (claude, codex and agy)', () => {
@@ -75,6 +76,93 @@ describe('buildCliArgs', () => {
         const cardEnv = buildSpawnChildEnv({ PATH: '/bin', DUGONG_GOAL_LEAD: 'g-1' }, undefined, { pilotHandoff: true })
         expect(cardEnv.DUGONG_GOAL_LEAD).toBeUndefined()
         expect(cardEnv.DUGONG_PILOT_HANDOFF).toBe('1')
+    })
+
+    it('strips host hub production management vars from runner child env while keeping wrapper essentials', () => {
+        const hostEnv: NodeJS.ProcessEnv = {
+            PATH: '/usr/bin',
+            HOME: '/home/user',
+            DUGONG_HOME: '/home/user/.dugong-prod',
+            DUGONG_API_URL: 'http://127.0.0.1:3008',
+            CLI_API_TOKEN: 'runner-token',
+            DUGONG_RUNNER_HTTP_TIMEOUT: '30000',
+            DB_PATH: '/home/user/.dugong-prod/dugong.db',
+            HAPI_HOME: '/home/user/.hapi',
+            PITWALL_HOME: '/home/user/.legacy-home',
+            DUGONG_DEPLOY_CONFIG: '/home/user/deploy.json',
+            DUGONG_BUG_INTAKE_TOKEN: 'intake-secret',
+            DUGONG_BUG_ADMINS: 'admin',
+            DUGONG_BUGFIX_REPO: '/home/user/repo',
+            DUGONG_BUGFIX_GIT_NAME: 'dugong-bot',
+            DUGONG_BUGFIX_SANDBOX_RO: '/opt/tools',
+            DUGONG_LISTEN_PORT: '3008',
+            DUGONG_LISTEN_HOST: '0.0.0.0',
+            DUGONG_PUBLIC_URL: 'https://dugong.example',
+            TELEGRAM_BOT_TOKEN: 'tg-secret',
+            SERVERCHAN_SENDKEY: 'sc-secret',
+            DUGONG_RUNNER_SUPERVISED: '1',
+            DUGONG_RUNNER_HANDOFF_FROM_PID: '42',
+            DUGONG_PILOT_USERS: 'admin'
+        }
+
+        const sessionEnv = buildSpawnChildEnv(hostEnv, { DUGONG_WORKTREE_BRANCH: 'feat/x' }, { pilotHandoff: true })
+        // Wrapper still needs DUGONG_HOME and hub connection config to talk to the runner & hub.
+        expect(sessionEnv.DUGONG_HOME).toBe('/home/user/.dugong-prod')
+        expect(sessionEnv.DUGONG_API_URL).toBe('http://127.0.0.1:3008')
+        expect(sessionEnv.CLI_API_TOKEN).toBe('runner-token')
+        expect(sessionEnv.DUGONG_RUNNER_HTTP_TIMEOUT).toBe('30000')
+        expect(sessionEnv.DUGONG_WORKTREE_BRANCH).toBe('feat/x')
+        expect(sessionEnv.DUGONG_PILOT_HANDOFF).toBe('1')
+
+        // Host hub database/deploy/bug-intake/listen/push/legacy/daemon-only vars are stripped.
+        for (const key of [
+            'DB_PATH',
+            'HAPI_HOME',
+            'PITWALL_HOME',
+            'DUGONG_DEPLOY_CONFIG',
+            'DUGONG_BUG_INTAKE_TOKEN',
+            'DUGONG_BUG_ADMINS',
+            'DUGONG_BUGFIX_REPO',
+            'DUGONG_BUGFIX_GIT_NAME',
+            'DUGONG_BUGFIX_SANDBOX_RO',
+            'DUGONG_LISTEN_PORT',
+            'DUGONG_LISTEN_HOST',
+            'DUGONG_PUBLIC_URL',
+            'TELEGRAM_BOT_TOKEN',
+            'SERVERCHAN_SENDKEY',
+            'DUGONG_RUNNER_SUPERVISED',
+            'DUGONG_RUNNER_HANDOFF_FROM_PID',
+            'DUGONG_PILOT_USERS'
+        ]) {
+            expect(sessionEnv[key]).toBeUndefined()
+        }
+
+        // Bugfix sandbox wrapper retains only the explicit sandbox setup keys, never hub repo/tokens.
+        const bugfixEnv = buildSpawnChildEnv(hostEnv, undefined, { sandbox: 'bugfix' })
+        expect(bugfixEnv.DUGONG_BUGFIX_GIT_NAME).toBe('dugong-bot')
+        expect(bugfixEnv.DUGONG_BUGFIX_SANDBOX_RO).toBe('/opt/tools')
+        expect(bugfixEnv.DUGONG_BUGFIX_REPO).toBeUndefined()
+        expect(bugfixEnv.DUGONG_BUG_INTAKE_TOKEN).toBeUndefined()
+        expect(bugfixEnv.DB_PATH).toBeUndefined()
+
+        // Tier-2 agent child sanitization strips DUGONG_HOME and wrapper directives so agent shells
+        // running tests never inherit host production home/DB paths.
+        const agentEnv = sanitizeAgentChildEnv({
+            ...sessionEnv,
+            DUGONG_SESSION_ID: 'sess-123',
+            DUGONG_GOAL_LEAD: 'lead-secret',
+            CODEX_HOME: '/tmp/codex-home'
+        })
+        expect(agentEnv.DUGONG_HOME).toBeUndefined()
+        expect(agentEnv.DB_PATH).toBeUndefined()
+        expect(agentEnv.DUGONG_GOAL_LEAD).toBeUndefined()
+        expect(agentEnv.DUGONG_PILOT_HANDOFF).toBeUndefined()
+        expect(agentEnv.DUGONG_RUNNER_HTTP_TIMEOUT).toBeUndefined()
+        expect(agentEnv.DUGONG_API_URL).toBe('http://127.0.0.1:3008')
+        expect(agentEnv.CLI_API_TOKEN).toBe('runner-token')
+        expect(agentEnv.DUGONG_SESSION_ID).toBe('sess-123')
+        expect(agentEnv.DUGONG_WORKTREE_BRANCH).toBe('feat/x')
+        expect(agentEnv.CODEX_HOME).toBe('/tmp/codex-home')
     })
 
     it('adds --permission-mode for valid permission mode', () => {

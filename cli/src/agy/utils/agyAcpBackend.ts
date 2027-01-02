@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { AcpSdkBackend } from '@/agent/backends/acp';
 import { getAgentLaunchCommand } from '@/agent/agentLaunchCommand';
 import type { SpawnWrapper } from '@/sandbox/bugfix';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 
 /**
  * Env var `agy` reads in `compositeTokenStorage` to bypass the OS keyring and
@@ -74,10 +75,7 @@ export function buildAgyAcpEnv(
     source: NodeJS.ProcessEnv = process.env,
     opts: { tokenStorage?: AgyTokenStorageMode } = {}
 ): Record<string, string> {
-    const env: Record<string, string> = {};
-    for (const [key, value] of Object.entries(source)) {
-        if (value !== undefined) env[key] = value;
-    }
+    const env = sanitizeAgentChildEnv(source);
     const mode = opts.tokenStorage ?? 'default';
     if (mode === 'file') {
         env[AGY_FORCE_FILE_TOKEN_STORAGE_ENV] = 'true';

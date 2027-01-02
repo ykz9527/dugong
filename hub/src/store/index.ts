@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, isAbsolute, relative, resolve } from 'node:path'
 
 import { MachineStore } from './machineStore'
 import { MessageStore } from './messageStore'
@@ -393,6 +394,78 @@ const TASK_SCHEDULE_SCHEMA_SQL = `
         WHERE status IN ('waiting_for_runner', 'queued');
 `
 
+const PROTECTED_USER_DATA_DIR_PATTERN = /^\.(?:dugong|hapi|pitwall)(?:$|[-_.])/i
+
+function isTestRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
+    return env.DUGONG_TEST_DB_GUARD === '1'
+        || env.VITEST === 'true'
+        || env.NODE_ENV === 'test'
+}
+
+function isPathWithinDirectory(candidatePath: string, parentDir: string): boolean {
+    const rel = relative(parentDir, candidatePath)
+    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function assertSafeTestDatabasePath(
+    dbPath: string,
+    options?: { env?: NodeJS.ProcessEnv; homeDir?: string; tmpDir?: string }
+): void {
+    const env = options?.env ?? process.env
+    if (!isTestRuntime(env)) {
+        return
+    }
+    if (dbPath === ':memory:' || dbPath.startsWith('file::memory:')) {
+        return
+    }
+
+    const resolvedDbPath = resolve(dbPath)
+    const resolvedHomeDir = resolve(options?.homeDir ?? homedir())
+    const relFromHome = relative(resolvedHomeDir, resolvedDbPath)
+    if (relFromHome !== '' && !relFromHome.startsWith('..') && !isAbsolute(relFromHome)) {
+        const topSegment = relFromHome.split(/[\\/]/)[0] ?? ''
+        if (PROTECTED_USER_DATA_DIR_PATTERN.test(topSegment)) {
+            throw new Error(
+                `Refusing to open protected user SQLite database in test mode: ${resolvedDbPath}`
+            )
+        }
+    }
+
+    const allowedTempRoots = new Set<string>([
+        resolve(options?.tmpDir ?? tmpdir())
+    ])
+    const envTmpDir = env.TMPDIR?.trim()
+    if (envTmpDir) {
+        allowedTempRoots.add(resolve(envTmpDir))
+    }
+    const sandboxHome = env.DUGONG_TEST_SANDBOX_HOME?.trim()
+    if (sandboxHome) {
+        allowedTempRoots.add(resolve(sandboxHome))
+    }
+    if (process.platform !== 'win32') {
+        allowedTempRoots.add('/tmp')
+        allowedTempRoots.add('/var/tmp')
+        allowedTempRoots.add('/private/tmp')
+    }
+
+    const insideAllowedTempRoot = Array.from(allowedTempRoots).some((root) =>
+        isPathWithinDirectory(resolvedDbPath, root)
+    )
+    if (!insideAllowedTempRoot) {
+        throw new Error(
+            `Refusing to open non-temporary SQLite database in test mode: ${resolvedDbPath} ` +
+            `(expected ':memory:' or a path under ${resolve(options?.tmpDir ?? tmpdir())})`
+        )
+    }
+}
+
+export function assertSafeTestDatabasePathForTests(
+    dbPath: string,
+    options?: { env?: NodeJS.ProcessEnv; homeDir?: string; tmpDir?: string }
+): void {
+    assertSafeTestDatabasePath(dbPath, options)
+}
+
 export class Store {
     private db: Database
     private readonly _dbPath: string
@@ -434,6 +507,7 @@ export class Store {
     }
 
     constructor(dbPath: string) {
+        assertSafeTestDatabasePath(dbPath)
         this._dbPath = dbPath
         if (dbPath !== ':memory:' && !dbPath.startsWith('file::memory:')) {
             const dir = dirname(dbPath)

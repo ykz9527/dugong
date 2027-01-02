@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { AssistantProposal, SyncEvent } from '@hapi/protocol'
 import { DugongAuth } from '../../auth'
-import { createConfiguration, getConfiguration } from '../../configuration'
+import { createConfiguration, getConfiguration, resetConfigurationForTests } from '../../configuration'
 import { SSEManager } from '../../sse/sseManager'
 import { Store } from '../../store'
 import type { AssistantService } from '../../sync/assistantService'
@@ -17,6 +17,9 @@ import { createWebApp } from '../server'
 
 const tempDirs: string[] = []
 let sharedHomeDir: string | null = null
+const originalDugongHome = process.env.DUGONG_HOME
+const originalDbPath = process.env.DB_PATH
+const originalCliApiToken = process.env.CLI_API_TOKEN
 
 async function setupAuthHarness(options?: {
     sendDelayMs?: number
@@ -26,6 +29,7 @@ async function setupAuthHarness(options?: {
         sharedHomeDir = mkdtempSync(join(tmpdir(), 'dugong-proposals-home-'))
         tempDirs.push(sharedHomeDir)
         process.env.DUGONG_HOME = sharedHomeDir
+        delete process.env.DB_PATH
         process.env.CLI_API_TOKEN = process.env.CLI_API_TOKEN || 'test-proposals-cli-token-123456'
         await createConfiguration()
     }
@@ -193,6 +197,13 @@ async function setupAuthHarness(options?: {
 }
 
 afterAll(() => {
+    if (originalDugongHome === undefined) delete process.env.DUGONG_HOME
+    else process.env.DUGONG_HOME = originalDugongHome
+    if (originalDbPath === undefined) delete process.env.DB_PATH
+    else process.env.DB_PATH = originalDbPath
+    if (originalCliApiToken === undefined) delete process.env.CLI_API_TOKEN
+    else process.env.CLI_API_TOKEN = originalCliApiToken
+    resetConfigurationForTests()
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }

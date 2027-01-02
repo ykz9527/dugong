@@ -177,7 +177,11 @@ export function spawnHappyCLI(args: string[], options: SpawnHappyCLIOptions = {}
   // On Windows, detached processes allocate a new console window by default.
   // windowsHide: true suppresses this to prevent cmd windows from accumulating.
   const finalOptions: SpawnOptions = { ...spawnOptions };
-  const finalEnv = { ...process.env, ...spawnOptions.env };
+  // Respect explicit caller-supplied env objects (e.g. stripped runner child env)
+  // without resurrecting keys deleted from process.env.
+  const finalEnv: NodeJS.ProcessEnv = spawnOptions.env !== undefined
+    ? { ...spawnOptions.env }
+    : { ...process.env };
   let shouldSetEnv = false;
   if (compiledMode) {
     finalEnv[DUGONG_CLI_EXECUTABLE_ENV] = baseCommand;

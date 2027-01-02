@@ -25,6 +25,7 @@ import type {
 import { resolveHapiHomeDir } from '@/configuration'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 import { getAgentAvailability } from './agentAvailability'
 import { getAgentLaunchCommand } from './agentLaunchCommand'
 
@@ -945,7 +946,7 @@ function runClaudeStatusProbe(executable: string, env: NodeJS.ProcessEnv): Promi
     return new Promise((resolve, reject) => {
         const child = spawn(executable, args, {
             cwd: homedir(),
-            env: withBunRuntimeEnv(env, { allowBunBeBun: false }),
+            env: withBunRuntimeEnv(sanitizeAgentChildEnv(env), { allowBunBeBun: false }),
             stdio: ['pipe', 'pipe', 'pipe'],
             shell: false,
             windowsHide: process.platform === 'win32'

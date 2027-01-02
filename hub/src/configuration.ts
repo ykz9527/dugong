@@ -175,9 +175,7 @@ class Configuration {
     /** Create configuration asynchronously */
     static async create(): Promise<Configuration> {
         // 1. Determine data directory (env only - not persisted)
-        const dataDir = process.env.DUGONG_HOME
-            ? process.env.DUGONG_HOME.replace(/^~/, homedir())
-            : join(homedir(), '.dugong')
+        const dataDir = resolveDataDirFromEnv()
 
         // Ensure data directory exists before loading settings
         if (!existsSync(dataDir)) {
@@ -185,9 +183,7 @@ class Configuration {
         }
 
         // 2. Determine DB path (env only - not persisted)
-        const dbPath = process.env.DB_PATH
-            ? process.env.DB_PATH.replace(/^~/, homedir())
-            : resolveDefaultDatabasePath(dataDir)
+        const dbPath = resolveExplicitDbPathFromEnv() ?? resolveDefaultDatabasePath(dataDir)
 
         // 3. Load hub settings (with persistence)
         const settingsResult = await loadServerSettings(dataDir)
@@ -226,17 +222,44 @@ class Configuration {
 
 // Singleton instance (set by createConfiguration)
 let _configuration: Configuration | null = null
+let _configurationEnvKey: string | null = null
+
+function resolveDataDirFromEnv(): string {
+    return process.env.DUGONG_HOME
+        ? process.env.DUGONG_HOME.replace(/^~/, homedir())
+        : join(homedir(), '.dugong')
+}
+
+function resolveExplicitDbPathFromEnv(): string | null {
+    return process.env.DB_PATH
+        ? process.env.DB_PATH.replace(/^~/, homedir())
+        : null
+}
+
+function currentConfigurationEnvKey(): string {
+    return `${resolveDataDirFromEnv()}\0${resolveExplicitDbPathFromEnv() ?? ''}`
+}
 
 /**
  * Create and initialize configuration asynchronously.
  * Must be called once at startup before getConfiguration() can be used.
+ * Refreshes the cached instance when `DUGONG_HOME` or `DB_PATH` changes so
+ * multi-file test processes never reuse a stale data/database path.
  */
 export async function createConfiguration(): Promise<Configuration> {
-    if (_configuration) {
+    const envKey = currentConfigurationEnvKey()
+    if (_configuration && _configurationEnvKey === envKey) {
         return _configuration
     }
     _configuration = await Configuration.create()
+    _configurationEnvKey = envKey
     return _configuration
+}
+
+/** Reset cached configuration singleton between isolated test suites. */
+export function resetConfigurationForTests(): void {
+    _configuration = null
+    _configurationEnvKey = null
 }
 
 /**

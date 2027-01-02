@@ -25,6 +25,7 @@ import {
 import { getDefaultClaudeCodePath, logDebug, streamToStdin } from './utils'
 import { withBunRuntimeEnv } from '@/utils/bunRuntime'
 import { killProcessByChildProcess } from '@/utils/process'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 import { stripNewlinesForWindowsShellArg } from '@/utils/shellEscape'
 import type { Writable } from 'node:stream'
 import { logger } from '@/ui/logger'
@@ -415,7 +416,7 @@ export function query(config: {
 
     cleanupMcpConfig = appendMcpConfigArg(args, mcpServers)
 
-    const spawn0 = { command: pathToClaudeCodeExecutable, args, env: withBunRuntimeEnv(process.env, { allowBunBeBun: false }) }
+    const spawn0 = { command: pathToClaudeCodeExecutable, args, env: withBunRuntimeEnv(sanitizeAgentChildEnv(process.env), { allowBunBeBun: false }) }
     const { command: spawnCommand, args: spawnArgs, env: spawnEnv } = wrapSpawn ? wrapSpawn(spawn0) : spawn0
     logDebug(`Spawning Claude Code process: ${spawnCommand} ${spawnArgs.join(' ')}`)
 

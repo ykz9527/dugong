@@ -128,6 +128,30 @@ describe('buildAgyAcpEnv', () => {
         expect(keyringEnv.SSH_AUTH_SOCK).toBe('/tmp/ssh-agent.sock')
     })
 
+    it('strips host DUGONG_HOME, DB_PATH, and hub management vars before spawning agy', () => {
+        const env = buildAgyAcpEnv({
+            PATH: '/usr/bin',
+            HOME: '/home/user',
+            DUGONG_HOME: '/home/user/.dugong-prod',
+            DB_PATH: '/home/user/.dugong-prod/dugong.db',
+            HAPI_HOME: '/home/user/.hapi',
+            DUGONG_DEPLOY_CONFIG: '/home/user/deploy.json',
+            DUGONG_BUG_INTAKE_TOKEN: 'secret',
+            DUGONG_GOAL_LEAD: 'lead-1',
+            DUGONG_SESSION_ID: 'sess-1',
+            DUGONG_API_URL: 'http://127.0.0.1:3008'
+        })
+
+        expect(env.DUGONG_HOME).toBeUndefined()
+        expect(env.DB_PATH).toBeUndefined()
+        expect(env.HAPI_HOME).toBeUndefined()
+        expect(env.DUGONG_DEPLOY_CONFIG).toBeUndefined()
+        expect(env.DUGONG_BUG_INTAKE_TOKEN).toBeUndefined()
+        expect(env.DUGONG_GOAL_LEAD).toBeUndefined()
+        expect(env.DUGONG_SESSION_ID).toBe('sess-1')
+        expect(env.DUGONG_API_URL).toBe('http://127.0.0.1:3008')
+    })
+
     it('chooses the alternate token storage only when viable and respects explicit env overrides', () => {
         const fakeHome = mkdtempSync(join(tmpdir(), 'agy-backend-env-'))
         try {

@@ -6,6 +6,7 @@ import {
 import { resolveHapiHomeDir } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 import type { SpawnWrapper } from '@/sandbox/bugfix';
 import { GEMINI_MODEL_PRESETS } from '@hapi/protocol';
 import {
@@ -118,28 +119,29 @@ export class AcpStdioTransport {
         wrapSpawn?: SpawnWrapper;
     }): Promise<AcpStdioTransport> {
         const shouldGuardAgentCli = options.command === 'agent';
+        const sanitizedEnv = sanitizeAgentChildEnv(options.env ?? globalThis.process.env);
         const wrapped = options.wrapSpawn
             ? options.wrapSpawn({
                 command: options.command,
                 args: options.args ?? [],
-                env: options.env ?? {}
+                env: sanitizedEnv
             })
             : null;
         const spawnCommand = wrapped ? wrapped.command : options.command;
         const spawnArgs = wrapped ? wrapped.args : (options.args ?? []);
-        const spawnEnv = wrapped ? (wrapped.env as Record<string, string>) : options.env;
+        const spawnEnv = wrapped ? (wrapped.env as Record<string, string>) : sanitizedEnv;
 
         if (shouldGuardAgentCli) {
             await acquireAgentCliSpawnLease(resolveHapiHomeDir());
             try {
                 registerActiveAcpTransport();
                 try {
-                    const process = spawn(
+                    const childProcess = spawn(
                         spawnCommand,
                         spawnArgs,
                         buildAcpStdioSpawnOptions(spawnEnv, options.cwd)
                     ) as ChildProcessWithoutNullStreams;
-                    return new AcpStdioTransport(process, true, options.command);
+                    return new AcpStdioTransport(childProcess, true, options.command);
                 } catch (error) {
                     unregisterActiveAcpTransport();
                     throw error;
@@ -149,12 +151,12 @@ export class AcpStdioTransport {
             }
         }
 
-        const process = spawn(
+        const childProcess = spawn(
             spawnCommand,
             spawnArgs,
             buildAcpStdioSpawnOptions(spawnEnv, options.cwd)
         ) as ChildProcessWithoutNullStreams;
-        return new AcpStdioTransport(process, false, options.command);
+        return new AcpStdioTransport(childProcess, false, options.command);
     }
 
     private constructor(process: ChildProcessWithoutNullStreams, shouldGuardAgentCli: boolean, command: string) {

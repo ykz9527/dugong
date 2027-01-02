@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { Hono } from 'hono'
 import { SignJWT } from 'jose'
-import { createConfiguration } from '../../configuration'
+import { createConfiguration, resetConfigurationForTests } from '../../configuration'
 import { DugongAuth } from '../../auth'
 import type { WebAppEnv } from '../middleware/auth'
 import { createAuthMiddleware } from '../middleware/auth'
@@ -282,8 +282,18 @@ describe('work-graph routes', () => {
 
 describe('work-graph Better Auth member isolation', () => {
     const tempDirs: string[] = []
+    const originalDugongHome = process.env.DUGONG_HOME
+    const originalDbPath = process.env.DB_PATH
+    const originalCliApiToken = process.env.CLI_API_TOKEN
 
     afterAll(() => {
+        if (originalDugongHome === undefined) delete process.env.DUGONG_HOME
+        else process.env.DUGONG_HOME = originalDugongHome
+        if (originalDbPath === undefined) delete process.env.DB_PATH
+        else process.env.DB_PATH = originalDbPath
+        if (originalCliApiToken === undefined) delete process.env.CLI_API_TOKEN
+        else process.env.CLI_API_TOKEN = originalCliApiToken
+        resetConfigurationForTests()
         while (tempDirs.length > 0) {
             const dir = tempDirs.pop()!
             rmSync(dir, { recursive: true, force: true })
@@ -294,6 +304,7 @@ describe('work-graph Better Auth member isolation', () => {
         const homeDir = mkdtempSync(join(tmpdir(), 'dugong-wg-auth-home-'))
         tempDirs.push(homeDir)
         process.env.DUGONG_HOME = homeDir
+        delete process.env.DB_PATH
         process.env.CLI_API_TOKEN = process.env.CLI_API_TOKEN || 'test-workgraph-cli-token-123456'
         const config = await createConfiguration()
 

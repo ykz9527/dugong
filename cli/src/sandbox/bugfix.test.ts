@@ -75,11 +75,15 @@ describe('bugfix sandbox environment', () => {
             DBUS_SESSION_BUS_ADDRESS: 'unix:path=/run/user/1000/bus',
             DUGONG_API_URL: 'http://127.0.0.1:3008',
             DUGONG_BUG_INTAKE_TOKEN: 'z',
+            DB_PATH: '/home/user/.dugong-prod/dugong.db',
+            DUGONG_DEPLOY_CONFIG: '/home/user/deploy.json',
+            DUGONG_LISTEN_PORT: '3008',
+            HAPI_HOME: '/home/user/.hapi',
             HTTPS_PROXY: 'http://corp:8080',
             DUGONG_SESSION_ID: 'kept'
         }, '/home/u')
-        expect(env).toMatchObject({ PATH: '/usr/bin', HOME: '/home/u', DUGONG_SESSION_ID: 'kept', HTTPS_PROXY: 'http://127.0.0.1:3128', NO_PROXY: 'localhost,127.0.0.1' })
-        for (const key of ['CLI_API_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'DUGONG_API_URL', 'DUGONG_BUG_INTAKE_TOKEN']) {
+        expect(env).toMatchObject({ PATH: '/usr/bin', HOME: '/home/u', DUGONG_HOME: '/tmp/dugong-home', DUGONG_SESSION_ID: 'kept', HTTPS_PROXY: 'http://127.0.0.1:3128', NO_PROXY: 'localhost,127.0.0.1' })
+        for (const key of ['CLI_API_TOKEN', 'GH_TOKEN', 'ANTHROPIC_API_KEY', 'SSH_AUTH_SOCK', 'DBUS_SESSION_BUS_ADDRESS', 'DUGONG_API_URL', 'DUGONG_BUG_INTAKE_TOKEN', 'DB_PATH', 'DUGONG_DEPLOY_CONFIG', 'DUGONG_LISTEN_PORT', 'HAPI_HOME']) {
             expect(env).not.toHaveProperty(key)
         }
     })
