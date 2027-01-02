@@ -493,7 +493,11 @@ export const TASK_ERROR_CODES = [
     /** The session ended reporting an error. */
     'run.sessionError',
     /** A scheduled run went past its schedule's time limit and was stopped. */
-    'run.timedOut'
+    'run.timedOut',
+    /** The session process/scope was killed by the OS OOM killer or systemd-oomd. */
+    'run.oomKilled',
+    /** The session process died from an unexpected SIGKILL (possibly OOM or external kill). */
+    'run.killed'
 ] as const
 
 export type TaskErrorCode = typeof TASK_ERROR_CODES[number]
@@ -505,14 +509,18 @@ const TASK_ERROR_MESSAGES: Record<TaskErrorLocale, Record<TaskErrorCode, string>
         'run.sessionDeleted': '运行会话已被删除',
         'run.promptUndelivered': '智能体已启动，但未收到任务',
         'run.sessionError': '会话以错误结束',
-        'run.timedOut': '定时运行超过时间上限，已自动停止'
+        'run.timedOut': '定时运行超过时间上限，已自动停止',
+        'run.oomKilled': '会话因内存超限被系统终止（OOM）',
+        'run.killed': '会话进程被系统强制终止（SIGKILL，可能为内存不足 OOM 或外部强杀）'
     },
     en: {
         'run.interrupted': 'Run interrupted: the hub restarted during the run',
         'run.sessionDeleted': 'The session this run was using was deleted',
         'run.promptUndelivered': 'The agent started but never received the task',
         'run.sessionError': 'The session ended with an error',
-        'run.timedOut': 'Scheduled run exceeded its time limit and was stopped'
+        'run.timedOut': 'Scheduled run exceeded its time limit and was stopped',
+        'run.oomKilled': 'Session was terminated by the system due to out-of-memory (OOM)',
+        'run.killed': 'Session process was forcibly killed (SIGKILL; possibly OOM or external kill)'
     }
 }
 

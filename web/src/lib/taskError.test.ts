@@ -7,7 +7,9 @@ const t = (key: string) => ({
     'board.error.run.sessionDeleted': '运行会话已被删除',
     'board.error.run.promptUndelivered': 'agent 没收到任务',
     'board.error.run.sessionError': '会话以错误结束',
-    'board.error.run.timedOut': '定时运行已超时'
+    'board.error.run.timedOut': '定时运行已超时',
+    'board.error.run.oomKilled': '会话因内存超限被系统终止（OOM）',
+    'board.error.run.killed': '会话进程被系统强制终止（SIGKILL）'
 }[key] ?? key)
 
 describe('formatTaskError', () => {

@@ -9,6 +9,8 @@
 
 import {
     CREATABLE_AGENT_FLAVORS,
+    encodeTaskError,
+    formatTaskErrorText,
     getDefaultPermissionModeForFlavor,
     getPermissionModesForFlavor,
     isKnownFlavor,
@@ -16,6 +18,7 @@ import {
     isSteeringSupportedForSession,
     type LocalResumeTarget,
     type ResumableSession,
+    type SessionChildExitReason,
     type SessionEndReason
 } from '@hapi/protocol'
 import {
@@ -709,7 +712,7 @@ export class SyncEngine {
         this.sessionCache.clearQueuedThinkingGrace(sessionId)
     }
 
-    handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason }): void {
+    handleSessionEnd(payload: { sid: string; time: number; reason?: SessionEndReason; error?: string }): void {
         const before = this.sessionCache.getSession(payload.sid)
         if (before?.metadata?.opencodeClearOperation?.state === 'reserved' && payload.reason !== 'cleared') {
             const operation = before.metadata.opencodeClearOperation
@@ -731,17 +734,26 @@ export class SyncEngine {
             ? 'hibernated'
             : payload.reason
 
-        this.sessionCache.handleSessionEnd(payload)
+        // Commit `active=false` first, then emit `session-ended` BEFORE
+        // `session-updated` (and before `pauseIfQueued`, which emits its own
+        // `session-updated` patch) so TaskOrchestrator settles the active run
+        // with the exact end reason/error instead of misclassifying it as
+        // `orphaned` / `dugong:run.interrupted`.
+        const sessionUpdatedEvent = this.sessionCache.handleSessionEnd(payload, { emitUpdate: false })
+        this.eventPublisher.emit({
+            type: 'session-ended',
+            sessionId: payload.sid,
+            reason: effectiveReason,
+            ...(effectiveReason !== 'hibernated' && payload.error ? { error: payload.error } : {})
+        })
+        if (sessionUpdatedEvent) {
+            this.eventPublisher.emit(sessionUpdatedEvent)
+        }
         if (payload.reason === 'error' || payload.reason === 'terminated') {
             this.queuedMessagePause.pauseIfQueued(payload.sid, 'restarted', {
                 pausedAtSeq: this.store.messages.getMaxSeq(payload.sid)
             })
         }
-        this.eventPublisher.emit({
-            type: 'session-ended',
-            sessionId: payload.sid,
-            reason: effectiveReason
-        })
         // Retry dedup now that this session is inactive — a prior dedup may have
         // skipped it because it was still active at the time. Cursor ACP rows that
         // never reached session-ready must not dedup-merge the original on failure.
@@ -761,10 +773,13 @@ export class SyncEngine {
         // Notify agent-terminal subscribers so the web UI shows a clear
         // termination message instead of staying connected with stale output.
         if (effectiveReason !== 'hibernated' && typeof this.io.of === 'function') {
+            const formattedReason = payload.error ? formatTaskErrorText(payload.error, 'en') : null
             this.io.of('/terminal').to(`agent-session:${payload.sid}`).emit('agent-terminal:output', {
                 sessionId: payload.sid,
                 terminalId: 'agent',
-                data: '\r\n[Session terminated]\r\n'
+                data: formattedReason
+                    ? `\r\n[Session terminated: ${formattedReason}]\r\n`
+                    : '\r\n[Session terminated]\r\n'
             })
         }
         clearAgentTerminalBuffer(payload.sid)
@@ -786,6 +801,10 @@ export class SyncEngine {
         pid: number
         processStartMarker?: string
         time: number
+        exitCode?: number | null
+        signal?: string | null
+        reason?: SessionChildExitReason
+        detail?: string
     }): boolean {
         const session = this.sessionCache.getSessionByNamespace(payload.sid, payload.namespace)
         if (!session) return false
@@ -807,11 +826,39 @@ export class SyncEngine {
         }
         if (!session.active && !session.thinking) return false
 
-        const endReason: SessionEndReason = this.hibernationCoordinator.isHibernating(session.id)
+        const isHibernating = this.hibernationCoordinator.isHibernating(session.id)
             || session.metadata?.lifecycleState === 'hibernated'
-            ? 'hibernated'
-            : 'error'
-        this.handleSessionEnd({ sid: session.id, time: payload.time, reason: endReason })
+        if (isHibernating) {
+            this.handleSessionEnd({ sid: session.id, time: payload.time, reason: 'hibernated' })
+            return true
+        }
+
+        const detail = payload.detail?.trim() || undefined
+        let error: string | undefined
+        if (payload.reason === 'oom') {
+            error = encodeTaskError('run.oomKilled', detail)
+        } else if (payload.reason === 'sigkill' || payload.signal === 'SIGKILL' || payload.exitCode === 137) {
+            error = encodeTaskError('run.killed', detail ?? (payload.signal ? payload.signal : undefined))
+        } else if (detail) {
+            error = encodeTaskError('run.sessionError', detail)
+        } else if (payload.signal) {
+            error = encodeTaskError('run.sessionError', `signal ${payload.signal}`)
+        } else if (typeof payload.exitCode === 'number' && payload.exitCode !== 0) {
+            error = encodeTaskError('run.sessionError', `exit ${payload.exitCode}`)
+        }
+
+        if (payload.reason === 'oom' || payload.reason === 'sigkill' || payload.signal === 'SIGKILL') {
+            console.warn(
+                `[SyncEngine] Session ${session.id} child exited unexpectedly (pid=${payload.pid}, reason=${payload.reason ?? 'sigkill'}, signal=${payload.signal ?? 'none'}, detail=${detail ?? 'none'})`
+            )
+        }
+
+        this.handleSessionEnd({
+            sid: session.id,
+            time: payload.time,
+            reason: 'error',
+            ...(error ? { error } : {})
+        })
         return true
     }
 

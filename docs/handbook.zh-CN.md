@@ -333,6 +333,7 @@ EnvironmentFile=%h/.config/dugong.env
 Environment=DUGONG_RUNNER_SUPERVISED=1
 ExecStart=%h/.local/bin/dugong runner start-sync --workspace-root %h/code
 KillMode=process
+ManagedOOMPreference=omit
 Restart=always
 
 [Install]
@@ -366,11 +367,18 @@ loginctl enable-linger $USER
 
 同样的重启循环还有一个来源：换了 `dugong` 二进制以后，runner 默认会起一个 detached 的新 runner 接班，新的那个不在服务的 MainPID 上。设 `DUGONG_RUNNER_SUPERVISED=1`，runner 换版本时就直接退出，交给 systemd 用新二进制重启。
 
-### 为什么 runner 用 KillMode=process
+### 为什么 runner 用 KillMode=process 与 ManagedOOMPreference=omit
 
 agent 是 detached 起的，但 `setsid` 不会离开 cgroup。systemd 默认的 control-group kill 会在 runner 重启时把所有正在跑的 agent 一起带走——正好毁掉"停掉 runner，agent 照常干活"这个性质。`KillMode=process` 只杀 runner 本身。
 
-hub 不需要这个，它反而应该连着 tunwg 一起干净退出。
+在 Linux 且 `systemd-run --user` 可用时，runner 会自动把每个会话放进独立的瞬态 scope（`dugong-session-<id>.scope`）运行，使每个会话及其派生的 agent / 编译 / 测试子进程拥有各自独立的 cgroup：
+
+- 单个高负载会话触发 `systemd-oomd` 或内存上限时，只终止该会话自己的 scope，不再连坐杀死 runner 及其他无辜会话；
+- 在 `dugong-runner.service` 中配置 `ManagedOOMPreference=omit`，可保护 runner 自身不被 `systemd-oomd` 优先选中；
+- 可选通过环境变量 `DUGONG_SESSION_MEMORY_HIGH` / `DUGONG_SESSION_MEMORY_MAX` 为单会话设置软/硬内存保护（默认不设置，避免误杀），需要临时回退到直接拉起可设 `DUGONG_RUNNER_SYSTEMD_SCOPE=0`；
+- Ubuntu 24.04 等开启 `systemd-oomd` 的环境建议预留充足 Swap（例如 16G swapfile 或 zram），可用 `dugong runner status` 或 `dugong doctor` 检查当前机器的 scope 隔离、Swap 与 `ManagedOOMPreference` 状态。
+
+hub 不需要 `KillMode=process`，它反而应该连着 tunwg 一起干净退出。
 
 ### 日志里那条 inotify 报警
 

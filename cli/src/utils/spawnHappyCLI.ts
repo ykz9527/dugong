@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 import { isBunCompiled, projectPath } from '@/projectPath';
 import { logger } from '@/ui/logger';
 import { existsSync } from 'node:fs';
+import { buildSystemdScopeCommand, type SystemdScopeConfig } from '@/runner/systemdScope';
 
 const DUGONG_CLI_EXECUTABLE_ENV = 'DUGONG_CLI_EXECUTABLE';
 
@@ -133,57 +134,68 @@ export function getHappyCliCommand(args: string[]): HappyCliCommand {
   };
 }
 
-export function spawnHappyCLI(args: string[], options: SpawnOptions = {}): ChildProcess {
+interface SpawnHappyCLIOptions extends SpawnOptions {
+  /** Optional Linux transient systemd user scope config (used by runner sessions). */
+  systemdScope?: SystemdScopeConfig;
+}
+
+export function spawnHappyCLI(args: string[], options: SpawnHappyCLIOptions = {}): ChildProcess {
+  const { systemdScope, ...spawnOptions } = options;
 
   let directory: string | URL | undefined;
-  if ('cwd' in options) {
-    directory = options.cwd
+  if ('cwd' in spawnOptions) {
+    directory = spawnOptions.cwd
   } else {
     directory = process.cwd()
   }
   // Note: We're executing the current runtime with the calculated entrypoint path below,
-  // bypassing the 'hapi' wrapper that would normally be found in the shell's PATH.
-  // However, we log it as 'hapi' here because other engineers are typically looking
-  // for when "hapi" was started and don't care about the underlying node process
-  // details and flags we use to achieve the same result.
+  // bypassing the 'dugong' wrapper that would normally be found in the shell's PATH.
   const fullCommand = `dugong ${args.join(' ')}`;
-  logger.debug(`[SPAWN dugong CLI] Spawning: ${fullCommand} in ${directory}`);
+  logger.debug(
+    systemdScope
+      ? `[SPAWN dugong CLI] Spawning: ${fullCommand} in ${directory} (scope=${systemdScope.unitName})`
+      : `[SPAWN dugong CLI] Spawning: ${fullCommand} in ${directory}`
+  );
   
   const compiledMode = isBunCompiled();
-  const { command: spawnCommand, args: spawnArgs } = getHappyCliCommand(args);
+  const { command: baseCommand, args: baseArgs } = getHappyCliCommand(args);
 
   // Sanity check that the entrypoint path exists
   if (!compiledMode) {
-    const entrypoint = spawnArgs.find((arg) => arg.endsWith('index.ts'));
+    const entrypoint = baseArgs.find((arg) => arg.endsWith('index.ts'));
     if (entrypoint && !existsSync(entrypoint)) {
       const errorMessage = `Entrypoint ${entrypoint} does not exist`;
       logger.debug(`[SPAWN dugong CLI] ${errorMessage}`);
       throw new Error(errorMessage);
     }
   }
+
+  const { command: spawnCommand, args: spawnArgs } = systemdScope
+    ? buildSystemdScopeCommand(baseCommand, baseArgs, systemdScope)
+    : { command: baseCommand, args: baseArgs };
   
   // On Windows, detached processes allocate a new console window by default.
   // windowsHide: true suppresses this to prevent cmd windows from accumulating.
-  const finalOptions: SpawnOptions = { ...options };
-  const finalEnv = { ...process.env, ...options.env };
+  const finalOptions: SpawnOptions = { ...spawnOptions };
+  const finalEnv = { ...process.env, ...spawnOptions.env };
   let shouldSetEnv = false;
   if (compiledMode) {
-    finalEnv[DUGONG_CLI_EXECUTABLE_ENV] = spawnCommand;
+    finalEnv[DUGONG_CLI_EXECUTABLE_ENV] = baseCommand;
     shouldSetEnv = true;
   } else {
     const invokedCwd = finalEnv.DUGONG_INVOKED_CWD?.trim();
-    const hasExplicitCwd = 'cwd' in options && options.cwd !== undefined;
+    const hasExplicitCwd = 'cwd' in spawnOptions && spawnOptions.cwd !== undefined;
     finalEnv.DUGONG_INVOKED_CWD = hasExplicitCwd
-      ? resolveInvokedCwd(options.cwd)
+      ? resolveInvokedCwd(spawnOptions.cwd)
       : invokedCwd && isCrossPlatformAbsolutePath(invokedCwd)
         ? invokedCwd
-        : resolveInvokedCwd(options.cwd);
+        : resolveInvokedCwd(spawnOptions.cwd);
     shouldSetEnv = true;
   }
   if (shouldSetEnv) {
     finalOptions.env = finalEnv;
   }
-  if (process.platform === 'win32' && options.detached) {
+  if (process.platform === 'win32' && spawnOptions.detached) {
     finalOptions.windowsHide = true;
   }
   return spawn(spawnCommand, spawnArgs, finalOptions);

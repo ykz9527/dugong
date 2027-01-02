@@ -1,7 +1,14 @@
+import type { SessionChildExitReason } from '@hapi/protocol'
+
 export type ChildExitNotice = {
     sid: string
     pid: number
     processStartMarker?: string
+    time?: number
+    exitCode?: number | null
+    signal?: string | null
+    reason?: SessionChildExitReason
+    detail?: string
 }
 
 type ExitTrackedSession = {
@@ -26,6 +33,10 @@ export function buildChildExitNotices(
         requestedSessionId?: string
         confirmedSessionId?: string
         existingSessionId?: string
+        exitCode?: number | null
+        signal?: string | null
+        reason?: SessionChildExitReason
+        detail?: string
     },
     options: {
         intentional: boolean
@@ -57,6 +68,10 @@ export function buildChildExitNotices(
     return Array.from(ids, (sid) => ({
         sid,
         pid: input.pid,
-        ...(processStartMarker ? { processStartMarker } : {})
+        ...(processStartMarker ? { processStartMarker } : {}),
+        ...(input.exitCode !== undefined ? { exitCode: input.exitCode } : {}),
+        ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        ...(input.reason ? { reason: input.reason } : {}),
+        ...(input.detail ? { detail: input.detail } : {})
     }))
 }

@@ -6,6 +6,7 @@ import type {
     QueuePauseState,
     Session,
     SessionPatch,
+    SyncEvent,
     UsageLimitContinueState
 } from '@hapi/protocol/types'
 import type { Store } from '../store'
@@ -783,14 +784,17 @@ export class SessionCache {
         })
     }
 
-    handleSessionEnd(payload: { sid: string; time: number }): void {
+    handleSessionEnd(
+        payload: { sid: string; time: number },
+        options?: { emitUpdate?: boolean }
+    ): SyncEvent | null {
         const t = clampAliveTime(payload.time) ?? Date.now()
 
         const session = this.sessions.get(payload.sid) ?? this.refreshSession(payload.sid)
-        if (!session) return
+        if (!session) return null
 
         if (!session.active && !session.thinking) {
-            return
+            return null
         }
 
         session.active = false
@@ -808,7 +812,7 @@ export class SessionCache {
         session.activePermissionMode = undefined
         this.pendingThinkingUntilBySessionId.delete(session.id)
 
-        this.publisher.emit({
+        const updateEvent: SyncEvent = {
             type: 'session-updated',
             sessionId: session.id,
             data: {
@@ -821,7 +825,11 @@ export class SessionCache {
                 derivedToolWork: false,
                 activePermissionMode: null
             } satisfies SessionPatch
-        })
+        }
+        if (options?.emitUpdate !== false) {
+            this.publisher.emit(updateEvent)
+        }
+        return updateEvent
     }
 
     getProgress(sessionId: string): SessionProgress | null {

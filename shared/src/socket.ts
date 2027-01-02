@@ -1,8 +1,13 @@
 import { z } from 'zod'
 import type { CodexCollaborationMode, PermissionMode } from './modes'
 import type { CopilotAgentMode } from './copilotModes'
-import type { SessionEndReason, SessionProgressReport } from './schemas'
-export { SessionEndReasonSchema, type SessionEndReason } from './schemas'
+import type { SessionChildExitReason, SessionEndReason, SessionProgressReport } from './schemas'
+export {
+    SessionChildExitReasonSchema,
+    SessionEndReasonSchema,
+    type SessionChildExitReason,
+    type SessionEndReason
+} from './schemas'
 
 export type SocketErrorReason = 'namespace-missing' | 'access-denied' | 'not-found'
 
@@ -310,6 +315,10 @@ export interface ClientToServerEvents {
         pid: number
         processStartMarker?: string
         time: number
+        exitCode?: number | null
+        signal?: string | null
+        reason?: SessionChildExitReason
+        detail?: string
     }) => void
     'messages-consumed': (data: { sid: string; localIds: string[]; clearQueuedThinkingGrace?: boolean; steered?: boolean }) => void
     // Media the agent just generated, pushed so the hub keeps a copy that

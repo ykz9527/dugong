@@ -14,6 +14,10 @@ const mocks = vi.hoisted(() => ({
     isProcessAlive: vi.fn<(pid: number) => boolean>(() => true),
     spawnHappyCLI: vi.fn(),
     reportChildExit: vi.fn(),
+    probeSystemdUserScope: vi.fn(async () => ({ available: false, reason: 'disabled-in-test' } as { available: boolean; reason?: string })),
+    stopSystemdScope: vi.fn(async () => true),
+    detectChildExitOomReason: vi.fn(async () => ({} as { reason?: 'oom' | 'sigkill' | 'error'; detail?: string })),
+    invalidateSystemdScopeProbeCache: vi.fn(),
 }))
 
 vi.mock('./controlServer', () => ({ startRunnerControlServer: mocks.controlServer }))
@@ -52,6 +56,15 @@ vi.mock('@/utils/process', async importOriginal => ({
     killProcessByChildProcess: mocks.kill,
 }))
 vi.mock('@/utils/spawnHappyCLI', () => ({ spawnHappyCLI: mocks.spawnHappyCLI }))
+vi.mock('./systemdScope', async importOriginal => ({
+    ...await importOriginal<typeof import('./systemdScope')>(),
+    probeSystemdUserScope: mocks.probeSystemdUserScope,
+    stopSystemdScope: mocks.stopSystemdScope,
+    detectChildExitOomReason: mocks.detectChildExitOomReason,
+    invalidateSystemdScopeProbeCache: mocks.invalidateSystemdScopeProbeCache,
+    readProcessSystemdScope: () => null,
+    readProcessCgroupPath: () => null,
+}))
 vi.mock('@/api/api', () => ({
     ApiClient: {
         create: async () => ({
@@ -74,9 +87,10 @@ type RunnerHandlers = Parameters<typeof startRunnerControlServer>[0]
 
 const PID_GONE = 5000
 
-function makeFakeChild(pid: number): EventEmitter & { pid: number } {
-    const child = new EventEmitter() as EventEmitter & { pid: number }
+function makeFakeChild(pid: number): EventEmitter & { pid: number; stderr: EventEmitter } {
+    const child = new EventEmitter() as EventEmitter & { pid: number; stderr: EventEmitter }
     child.pid = pid
+    child.stderr = new EventEmitter()
     return child
 }
 
@@ -122,6 +136,9 @@ describe('runner intentional-stop marker cleanup', () => {
         mocks.kill.mockResolvedValue(true)
         mocks.isProcessAlive.mockImplementation(() => true)
         mocks.spawnHappyCLI.mockImplementation(() => { throw new Error('no child queued for spawn') })
+        mocks.probeSystemdUserScope.mockResolvedValue({ available: false, reason: 'disabled-in-test' })
+        mocks.stopSystemdScope.mockResolvedValue(true)
+        mocks.detectChildExitOomReason.mockResolvedValue({})
     })
 
     // The spawn registers its child asynchronously (workspace validation runs
@@ -185,5 +202,87 @@ describe('runner intentional-stop marker cleanup', () => {
         child.emit('exit', 0, null)
         await Promise.resolve()
         expect(mocks.reportChildExit).not.toHaveBeenCalled()
+    })
+
+    it('stops the session systemd scope when stopping a scoped session', async () => {
+        mocks.probeSystemdUserScope.mockResolvedValue({ available: true })
+        const child = makeFakeChild(6200)
+        mocks.spawnHappyCLI.mockImplementation(() => child)
+
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-scoped-stop' })
+        await confirmSpawn(spawnPromise, 'sess-scoped-stop', 6200)
+        await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-scoped-stop' })
+
+        const spawnOpts = mocks.spawnHappyCLI.mock.calls[0]?.[1] as { systemdScope?: { unitName: string } } | undefined
+        const scopeUnit = spawnOpts?.systemdScope?.unitName
+        expect(scopeUnit).toMatch(/^dugong-session-sess-scoped-stop-[a-z0-9]+\.scope$/)
+
+        mocks.kill.mockImplementation(async () => {
+            mocks.isProcessAlive.mockImplementation((pid: number) => pid !== 6200)
+            return true
+        })
+        await expect(handlers.stopSession('sess-scoped-stop')).resolves.toBe('stopped')
+        expect(mocks.kill).toHaveBeenCalled()
+        expect(mocks.stopSystemdScope).toHaveBeenCalledWith(scopeUnit)
+    })
+
+    it('falls back to direct spawn when systemd-run fails before webhook without reporting child exit', async () => {
+        mocks.probeSystemdUserScope.mockResolvedValue({ available: true })
+        const failedScopeChild = makeFakeChild(6301)
+        const directChild = makeFakeChild(6302)
+        let callCount = 0
+        mocks.spawnHappyCLI.mockImplementation(() => {
+            callCount += 1
+            if (callCount === 1) {
+                queueMicrotask(() => {
+                    failedScopeChild.stderr.emit('data', Buffer.from('Failed to start transient scope unit: Connection reset\n'))
+                    failedScopeChild.emit('exit', 1, null)
+                })
+                return failedScopeChild
+            }
+            return directChild
+        })
+
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-fallback' })
+        await confirmSpawn(spawnPromise, 'sess-fallback', 6302)
+        await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-fallback' })
+
+        expect(mocks.spawnHappyCLI).toHaveBeenCalledTimes(2)
+        expect((mocks.spawnHappyCLI.mock.calls[0]?.[1] as { systemdScope?: unknown })?.systemdScope).toBeDefined()
+        expect((mocks.spawnHappyCLI.mock.calls[1]?.[1] as { systemdScope?: unknown })?.systemdScope).toBeUndefined()
+        expect(mocks.invalidateSystemdScopeProbeCache).toHaveBeenCalledTimes(1)
+        expect(mocks.reportChildExit).not.toHaveBeenCalled()
+
+        // Clean up the live direct child so it doesn't linger in runner state.
+        mocks.kill.mockImplementation(async () => {
+            mocks.isProcessAlive.mockImplementation((pid: number) => pid !== 6302)
+            return true
+        })
+        await expect(handlers.stopSession('sess-fallback')).resolves.toBe('stopped')
+    })
+
+    it('inspects OOM reason on unexpected SIGKILL for a scoped child and forwards it to the hub', async () => {
+        mocks.probeSystemdUserScope.mockResolvedValue({ available: true })
+        const child = makeFakeChild(6400)
+        mocks.spawnHappyCLI.mockImplementation(() => child)
+        mocks.detectChildExitOomReason.mockResolvedValue({
+            reason: 'oom',
+            detail: 'systemd-oomd killed 9 process(es), scope=dugong-session-sess-oom-test.scope'
+        })
+
+        const spawnPromise = handlers.spawnSession({ directory: home, agent: 'claude', existingSessionId: 'sess-oom' })
+        await confirmSpawn(spawnPromise, 'sess-oom', 6400)
+        await expect(spawnPromise).resolves.toEqual({ type: 'success', sessionId: 'sess-oom' })
+
+        child.emit('exit', null, 'SIGKILL')
+        await vi.waitFor(() => expect(mocks.reportChildExit).toHaveBeenCalledTimes(1))
+        expect(mocks.reportChildExit).toHaveBeenCalledWith(expect.objectContaining({
+            sid: 'sess-oom',
+            pid: 6400,
+            exitCode: null,
+            signal: 'SIGKILL',
+            reason: 'oom',
+            detail: 'systemd-oomd killed 9 process(es), scope=dugong-session-sess-oom-test.scope'
+        }))
     })
 })

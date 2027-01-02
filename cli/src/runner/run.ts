@@ -17,6 +17,17 @@ import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquire
 import { getCliArgs } from '@/utils/cliArgs';
 import { getProcessStartMarker, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
 import { buildChildExitNotices, type ChildExitNotice } from './childExitNotice';
+import {
+  buildSystemdScopeConfig,
+  detectChildExitOomReason,
+  invalidateSystemdScopeProbeCache,
+  isSystemdScopeLauncherError,
+  probeSystemdUserScope,
+  readProcessCgroupPath,
+  readProcessSystemdScope,
+  stopSystemdScope,
+  type SystemdScopeConfig
+} from './systemdScope';
 import { PERMISSION_MODES } from '@hapi/protocol/modes';
 import { RUNNER_CAPABILITIES } from '@hapi/protocol';
 import { withRetry } from '@/utils/time';
@@ -143,6 +154,486 @@ export function drainChildStdout(child: ChildProcess): void {
   // buffer fills and stops answering reopens. The runner does not need the
   // output, so keep the pipe flowing and discard it.
   child.stdout?.on('data', () => {});
+}
+
+type ScopeInfoRecord = {
+  unitName?: string;
+  cgroupPath?: string;
+};
+
+type PersistedResumeProcessRecord = {
+  requestedSessionId: string;
+  confirmedSessionId?: string;
+  pid: number;
+  processStartMarker: string;
+  systemdScopeUnit?: string;
+  cgroupPath?: string;
+};
+
+type SpawnAttemptOutcome =
+  | {
+      kind: 'result';
+      result: SpawnSessionResult;
+      pid?: number;
+      exitCode: number | null;
+      signal: NodeJS.Signals | null;
+    }
+  | {
+      kind: 'scope-fallback';
+      reason: string;
+    };
+
+function enrichRecoveredScopeInfo(
+  pid: number,
+  record: PersistedResumeProcessRecord,
+  pidToScopeInfo: Map<number, ScopeInfoRecord>
+): void {
+  const liveScope = (!record.systemdScopeUnit || !record.cgroupPath)
+    ? readProcessSystemdScope(pid)
+    : null;
+  if (liveScope) {
+    record.systemdScopeUnit ??= liveScope.unitName;
+    record.cgroupPath ??= liveScope.cgroupPath;
+  }
+  if (record.systemdScopeUnit || record.cgroupPath) {
+    pidToScopeInfo.set(pid, {
+      unitName: record.systemdScopeUnit,
+      cgroupPath: record.cgroupPath
+    });
+  }
+}
+
+function captureWebhookLiveScope(
+  pid: number,
+  session: TrackedSession,
+  pidToScopeInfo: Map<number, ScopeInfoRecord>
+): void {
+  const liveScope = readProcessSystemdScope(pid);
+  const liveCgroupPath = liveScope?.cgroupPath ?? readProcessCgroupPath(pid) ?? undefined;
+  if (liveScope?.unitName && !session.systemdScopeUnit) {
+    session.systemdScopeUnit = liveScope.unitName;
+  }
+  if (liveCgroupPath) {
+    session.cgroupPath = liveCgroupPath;
+  }
+  if (session.systemdScopeUnit || session.cgroupPath) {
+    pidToScopeInfo.set(pid, {
+      unitName: session.systemdScopeUnit,
+      cgroupPath: session.cgroupPath
+    });
+  }
+}
+
+async function stopProcessAndScope(
+  pid: number,
+  preferredScopeUnit: string | undefined,
+  pidToScopeInfo: Map<number, ScopeInfoRecord>,
+  killTree: () => Promise<boolean>
+): Promise<boolean> {
+  const scopeUnit = preferredScopeUnit ?? pidToScopeInfo.get(pid)?.unitName ?? readProcessSystemdScope(pid)?.unitName;
+  const treeStopped = await killTree();
+  const scopeStopped = scopeUnit ? await stopSystemdScope(scopeUnit) : false;
+  return treeStopped || (scopeStopped && !isProcessAlive(pid));
+}
+
+function stopLingeringScopeIfAny(
+  pid: number,
+  preferredScopeUnit: string | undefined,
+  pidToScopeInfo: Map<number, ScopeInfoRecord>
+): void {
+  const scopeUnit = preferredScopeUnit ?? pidToScopeInfo.get(pid)?.unitName;
+  if (scopeUnit) {
+    void stopSystemdScope(scopeUnit);
+  }
+}
+
+function dispatchUnexpectedChildExit(input: {
+  pid: number;
+  exitTime: number;
+  scopeUnit?: string;
+  cgroupPath?: string;
+  exitInfo?: { exitCode?: number | null; signal?: NodeJS.Signals | null };
+  baseNoticeInput: Parameters<typeof buildChildExitNotices>[0];
+  reportChildExitToHub: ((notice: ChildExitNotice) => void) | null;
+}): void {
+  const { pid, exitTime, scopeUnit, cgroupPath, exitInfo, baseNoticeInput, reportChildExitToHub } = input;
+  const baselineNotices = buildChildExitNotices(baseNoticeInput, { time: exitTime, intentional: false });
+  if (baselineNotices.length === 0) return;
+
+  const isSigkill = exitInfo?.signal === 'SIGKILL' || exitInfo?.exitCode === 137;
+  const shouldInspectOom = process.platform === 'linux'
+    && Boolean(scopeUnit || cgroupPath)
+    && (isSigkill || exitInfo === undefined);
+
+  const emitFallback = () => {
+    const notices = isSigkill
+      ? buildChildExitNotices({
+          ...baseNoticeInput,
+          reason: 'sigkill',
+          detail: scopeUnit ? `SIGKILL, scope=${scopeUnit}` : 'SIGKILL'
+        }, { time: exitTime, intentional: false })
+      : baselineNotices;
+    for (const notice of notices) reportChildExitToHub?.({ ...notice, time: exitTime });
+  };
+
+  if (!shouldInspectOom) {
+    emitFallback();
+    return;
+  }
+
+  void detectChildExitOomReason({
+    unitName: scopeUnit,
+    cgroupPath,
+    exitCode: exitInfo?.exitCode,
+    signal: exitInfo?.signal
+  }).then((diagnosis) => {
+    if (diagnosis.reason === 'oom') {
+      logger.debug(`[RUNNER RUN] Confirmed OOM kill for PID ${pid} (${diagnosis.detail ?? 'oom'})`);
+    }
+    const notices = buildChildExitNotices({
+      ...baseNoticeInput,
+      ...(diagnosis.reason ? { reason: diagnosis.reason } : {}),
+      ...(diagnosis.detail ? { detail: diagnosis.detail } : {})
+    }, { time: exitTime, intentional: false });
+    for (const notice of notices) reportChildExitToHub?.({ ...notice, time: exitTime });
+  }).catch((error) => {
+    logger.debug(`[RUNNER RUN] Failed to inspect OOM state for PID ${pid}:`, error);
+    emitFallback();
+  });
+}
+
+function formatWebhookFailureMessage(input: {
+  reason: 'timeout' | 'exit-before-webhook' | 'process-error-before-webhook';
+  pid: number;
+  webhookTimeoutMs: number;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  stderrTail: string;
+}): string {
+  const { reason, pid, webhookTimeoutMs, exitCode, signal, stderrTail } = input;
+  let message = reason === 'exit-before-webhook'
+    ? `Session process exited before webhook for PID ${pid}`
+    : reason === 'process-error-before-webhook'
+      ? `Session process error before webhook for PID ${pid}`
+      : `Session webhook timeout for PID ${pid} after ${webhookTimeoutMs}ms`;
+
+  if (exitCode !== null) {
+    message += ` (exit code ${exitCode})`;
+  } else if (signal) {
+    message += ` (signal ${signal})`;
+  }
+
+  if (reason === 'timeout') {
+    message += '. Adjust DUGONG_RUNNER_WEBHOOK_TIMEOUT_MS on the runner host and restart the runner to change this wait';
+  }
+
+  const trimmedTail = stderrTail.trim();
+  if (trimmedTail) {
+    const compactTail = trimmedTail.replace(/\s+/g, ' ');
+    const tailForMessage = compactTail.length > 800 ? compactTail.slice(-800) : compactTail;
+    message += `. stderr: ${tailForMessage}`;
+  }
+  return message;
+}
+
+function waitForStderrDrainBeforeFinalize(
+  stderrStream: ChildProcess['stderr'],
+  finalize: () => void
+): void {
+  if (!stderrStream || typeof stderrStream.once !== 'function' || stderrStream.readableEnded) {
+    finalize();
+    return;
+  }
+  let settled = false;
+  const done = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(drainTimer);
+    stderrStream.removeListener('end', done);
+    stderrStream.removeListener('close', done);
+    finalize();
+  };
+  const drainTimer = setTimeout(done, 50);
+  stderrStream.once('end', done);
+  stderrStream.once('close', done);
+}
+
+interface SessionSpawnAttemptContext {
+  args: string[];
+  spawnDirectory: string;
+  directory: string;
+  directoryCreated: boolean;
+  childEnv: NodeJS.ProcessEnv;
+  options: SpawnSessionOptions;
+  webhookTimeoutMs: number;
+  worktreeInfo: WorktreeInfo | null;
+  cleanupWorktree: () => Promise<void>;
+  formatSpawnError: (error: unknown) => string;
+  setHappyProcess: (proc: ReturnType<typeof spawnHappyCLI>) => void;
+  invalidateVerifiedExit: (id: string) => void;
+  existingSessionIdByChildPid: Map<number, string>;
+  spawnSession: SpawnDeduplicator;
+  pidToTrackedSession: Map<number, TrackedSession>;
+  pidToScopeInfo: Map<number, ScopeInfoRecord>;
+  pidToAwaiter: Map<number, (session: TrackedSession) => void>;
+  pidToErrorAwaiter: Map<number, (errorMessage: string) => void>;
+  pidToRequestedSessionId: Map<number, string>;
+  pidToConfirmedSessionId: Map<number, string>;
+  persistedResumeProcesses: Map<number, PersistedResumeProcessRecord>;
+  persistResumeProcesses: () => void;
+  onChildExited: (pid: number, exitInfo?: { exitCode?: number | null; signal?: NodeJS.Signals | null }) => void;
+}
+
+async function runSingleSessionSpawnAttempt(
+  ctx: SessionSpawnAttemptContext,
+  attemptScope?: SystemdScopeConfig
+): Promise<SpawnAttemptOutcome> {
+  const MAX_TAIL_CHARS = 4000;
+  let stderrTail = '';
+  const spawnedProcess = spawnHappyCLI(ctx.args, {
+    cwd: ctx.spawnDirectory,
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: ctx.childEnv,
+    ...(attemptScope ? { systemdScope: attemptScope } : {})
+  });
+  ctx.setHappyProcess(spawnedProcess);
+
+  spawnedProcess.stderr?.on('data', (chunk: Buffer | string) => {
+    const text = chunk.toString();
+    if (!text) return;
+    const combined = stderrTail + text;
+    stderrTail = combined.length > MAX_TAIL_CHARS ? combined.slice(-MAX_TAIL_CHARS) : combined;
+  });
+  drainChildStdout(spawnedProcess);
+
+  let spawnErrorBeforePidCheck: Error | null = null;
+  const captureSpawnError = (error: Error) => {
+    spawnErrorBeforePidCheck = error;
+  };
+  spawnedProcess.once('error', captureSpawnError);
+
+  if (!spawnedProcess.pid) {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (attemptScope) {
+      const reason = spawnErrorBeforePidCheck
+        ? ctx.formatSpawnError(spawnErrorBeforePidCheck)
+        : 'no PID returned from systemd-run';
+      return { kind: 'scope-fallback', reason };
+    }
+    const details = [`cwd=${ctx.spawnDirectory}`];
+    if (spawnErrorBeforePidCheck) details.push(ctx.formatSpawnError(spawnErrorBeforePidCheck));
+    const errorMessage = `Failed to spawn dugong process - no PID returned (${details.join('; ')})`;
+    logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
+    return { kind: 'result', result: { type: 'error', errorMessage }, exitCode: null, signal: null };
+  }
+  spawnedProcess.removeListener('error', captureSpawnError);
+
+  for (const id of [ctx.options.sessionId, ctx.options.existingSessionId]) {
+    if (id) ctx.invalidateVerifiedExit(id);
+  }
+
+  const pid = spawnedProcess.pid;
+  if (ctx.options.existingSessionId) {
+    ctx.existingSessionIdByChildPid.set(pid, ctx.options.existingSessionId);
+    ctx.spawnSession.markChildAlive(ctx.options.existingSessionId);
+  }
+  ctx.invalidateVerifiedExit(`PID-${pid}`);
+  logger.debug(
+    attemptScope
+      ? `[RUNNER RUN] Spawned process with PID ${pid} in systemd scope ${attemptScope.unitName}`
+      : `[RUNNER RUN] Spawned process with PID ${pid}`
+  );
+
+  const requestedSessionId = ctx.options.existingSessionId ?? ctx.options.sessionId;
+  ctx.pidToTrackedSession.set(pid, {
+    startedBy: 'runner',
+    pid,
+    requestedHappySessionId: requestedSessionId,
+    childProcess: spawnedProcess,
+    systemdScopeUnit: attemptScope?.unitName,
+    directoryCreated: ctx.directoryCreated,
+    message: ctx.directoryCreated ? `The path '${ctx.directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
+  });
+  if (attemptScope) {
+    ctx.pidToScopeInfo.set(pid, { unitName: attemptScope.unitName });
+  }
+  if (requestedSessionId) {
+    ctx.pidToRequestedSessionId.set(pid, requestedSessionId);
+    const processStartMarker = getProcessStartMarker(pid);
+    if (processStartMarker) {
+      ctx.persistedResumeProcesses.set(pid, {
+        requestedSessionId,
+        pid,
+        processStartMarker,
+        systemdScopeUnit: attemptScope?.unitName
+      });
+      ctx.persistResumeProcesses();
+    }
+  }
+
+  return await awaitSessionWebhookOrExit(ctx, spawnedProcess, pid, () => stderrTail, attemptScope);
+}
+
+function awaitSessionWebhookOrExit(
+  ctx: SessionSpawnAttemptContext,
+  spawnedProcess: ReturnType<typeof spawnHappyCLI>,
+  pid: number,
+  getStderrTail: () => string,
+  attemptScope?: SystemdScopeConfig
+): Promise<SpawnAttemptOutcome> {
+  let observedExitCode: number | null = null;
+  let observedExitSignal: NodeJS.Signals | null = null;
+  let triggerScopeFallback: ((reason: string) => void) | null = null;
+
+  const logStderrTail = () => {
+    const trimmed = getStderrTail().trim();
+    if (trimmed) logger.debug('[RUNNER RUN] Child stderr tail', trimmed);
+  };
+  const failureMessage = (reason: 'timeout' | 'exit-before-webhook' | 'process-error-before-webhook') =>
+    formatWebhookFailureMessage({
+      reason,
+      pid,
+      webhookTimeoutMs: ctx.webhookTimeoutMs,
+      exitCode: observedExitCode,
+      signal: observedExitSignal,
+      stderrTail: getStderrTail()
+    });
+  const cleanupAbortedScopeAttempt = () => {
+    if (ctx.existingSessionIdByChildPid.get(pid) === ctx.options.existingSessionId) {
+      ctx.existingSessionIdByChildPid.delete(pid);
+    }
+    ctx.pidToTrackedSession.delete(pid);
+    ctx.pidToScopeInfo.delete(pid);
+    ctx.pidToAwaiter.delete(pid);
+    ctx.pidToErrorAwaiter.delete(pid);
+    ctx.pidToRequestedSessionId.delete(pid);
+    ctx.pidToConfirmedSessionId.delete(pid);
+    if (ctx.persistedResumeProcesses.delete(pid)) ctx.persistResumeProcesses();
+  };
+
+  spawnedProcess.on('exit', (code, signal) => {
+    observedExitCode = typeof code === 'number' ? code : null;
+    observedExitSignal = signal ?? null;
+    logger.debug(`[RUNNER RUN] Child PID ${pid} exited with code ${code}, signal ${signal}`);
+
+    const finalizeExit = () => {
+      if (code !== 0 || signal) logStderrTail();
+      if (attemptScope && triggerScopeFallback && isSystemdScopeLauncherError(getStderrTail(), observedExitCode, observedExitSignal)) {
+        const fallback = triggerScopeFallback;
+        triggerScopeFallback = null;
+        cleanupAbortedScopeAttempt();
+        fallback(getStderrTail().trim());
+        return;
+      }
+      const errorAwaiter = ctx.pidToErrorAwaiter.get(pid);
+      if (errorAwaiter) {
+        ctx.pidToErrorAwaiter.delete(pid);
+        ctx.pidToAwaiter.delete(pid);
+        errorAwaiter(failureMessage('exit-before-webhook'));
+      }
+      ctx.onChildExited(pid, { exitCode: observedExitCode, signal: observedExitSignal });
+    };
+
+    const shouldWaitDrain = Boolean(
+      attemptScope
+      && triggerScopeFallback
+      && observedExitSignal === null
+      && observedExitCode !== null
+      && observedExitCode !== 0
+      && getStderrTail().trim().length === 0
+    );
+    if (shouldWaitDrain) {
+      waitForStderrDrainBeforeFinalize(spawnedProcess.stderr, finalizeExit);
+      return;
+    }
+    finalizeExit();
+  });
+
+  spawnedProcess.on('error', (error) => {
+    logger.debug('[RUNNER RUN] Child process error:', error);
+    const errorAwaiter = ctx.pidToErrorAwaiter.get(pid);
+    if (errorAwaiter) {
+      ctx.pidToErrorAwaiter.delete(pid);
+      ctx.pidToAwaiter.delete(pid);
+      errorAwaiter(failureMessage('process-error-before-webhook'));
+    }
+    if (!isProcessAlive(pid)) {
+      ctx.onChildExited(pid, { exitCode: observedExitCode, signal: observedExitSignal });
+    }
+  });
+
+  logger.debug(`[RUNNER RUN] Waiting for session webhook for PID ${pid}`);
+
+  return new Promise<SpawnAttemptOutcome>((resolve) => {
+    const timeout = setTimeout(() => {
+      triggerScopeFallback = null;
+      ctx.pidToAwaiter.delete(pid);
+      ctx.pidToErrorAwaiter.delete(pid);
+      ctx.pidToTrackedSession.delete(pid);
+      void killProcessByChildProcess(spawnedProcess);
+      if (attemptScope) void stopSystemdScope(attemptScope.unitName);
+      if (ctx.worktreeInfo) {
+        spawnedProcess.once('exit', () => { void ctx.cleanupWorktree(); });
+      }
+      logger.debug(`[RUNNER RUN] Session webhook timeout for PID ${pid}`);
+      logStderrTail();
+      resolve({
+        kind: 'result',
+        result: { type: 'error', errorMessage: failureMessage('timeout') },
+        pid,
+        exitCode: observedExitCode,
+        signal: observedExitSignal
+      });
+    }, ctx.webhookTimeoutMs);
+
+    triggerScopeFallback = (reason: string) => {
+      clearTimeout(timeout);
+      resolve({ kind: 'scope-fallback', reason });
+    };
+    ctx.pidToAwaiter.set(pid, (completedSession) => {
+      clearTimeout(timeout);
+      triggerScopeFallback = null;
+      ctx.pidToErrorAwaiter.delete(pid);
+      logger.debug(`[RUNNER RUN] Session ${completedSession.happySessionId} fully spawned with webhook`);
+      resolve({
+        kind: 'result',
+        result: { type: 'success', sessionId: completedSession.happySessionId! },
+        pid,
+        exitCode: observedExitCode,
+        signal: observedExitSignal
+      });
+    });
+    ctx.pidToErrorAwaiter.set(pid, (errorMessage) => {
+      clearTimeout(timeout);
+      triggerScopeFallback = null;
+      resolve({
+        kind: 'result',
+        result: { type: 'error', errorMessage },
+        pid,
+        exitCode: observedExitCode,
+        signal: observedExitSignal
+      });
+    });
+  });
+}
+
+async function launchSessionWithScopeFallback(
+  ctx: SessionSpawnAttemptContext
+): Promise<SpawnAttemptOutcome> {
+  const scopeProbe = await probeSystemdUserScope();
+  const initialScope = scopeProbe.available
+    ? buildSystemdScopeConfig({ sessionHint: ctx.options.existingSessionId ?? ctx.options.sessionId })
+    : undefined;
+  let outcome = await runSingleSessionSpawnAttempt(ctx, initialScope);
+  if (outcome.kind === 'scope-fallback') {
+    logger.debug(
+      `[RUNNER RUN] systemd-run scope launch failed (${outcome.reason}); disabling scope isolation and falling back to direct spawn`
+    );
+    invalidateSystemdScopeProbeCache(outcome.reason);
+    outcome = await runSingleSessionSpawnAttempt(ctx, undefined);
+  }
+  return outcome;
 }
 
 export async function startRunner(options: { workspaceRoots?: string[] } = {}): Promise<void> {
@@ -312,6 +803,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     // tracking, so confirmed exit can be attributed to the requested HAPI row.
     const pidToRequestedSessionId = new Map<number, string>();
     const pidToConfirmedSessionId = new Map<number, string>();
+    // Per-PID Linux systemd scope metadata retained across webhook timeouts and
+    // runner restarts so stopSession and OOM exit inspection always know the unit.
+    const pidToScopeInfo = new Map<number, { unitName?: string; cgroupPath?: string }>();
     // PIDs the runner is deliberately killing (archive/stop/switch), consumed
     // once when the exit is observed. Their exit must not be reported to the
     // hub as an unexpected child death: those flows already end the session
@@ -370,19 +864,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       }
     };
 
-    type PersistedResumeProcess = {
-      requestedSessionId: string;
-      confirmedSessionId?: string;
-      pid: number;
-      processStartMarker: string;
-    };
     const resumeProcessFile = `${configuration.runnerStateFile}.resume-processes.json`;
     const persistedResumeProcesses = (() => {
       try {
-        if (!existsSync(resumeProcessFile)) return new Map<number, PersistedResumeProcess>();
+        if (!existsSync(resumeProcessFile)) return new Map<number, PersistedResumeProcessRecord>();
         const parsed = JSON.parse(readFileSync(resumeProcessFile, 'utf8'));
         const records = Array.isArray(parsed) ? parsed : [];
-        return new Map<number, PersistedResumeProcess>(records.flatMap((record): Array<[number, PersistedResumeProcess]> => {
+        return new Map<number, PersistedResumeProcessRecord>(records.flatMap((record): Array<[number, PersistedResumeProcessRecord]> => {
           const requestedSessionId = typeof record?.requestedSessionId === 'string'
             ? record.requestedSessionId
             : typeof record?.sessionId === 'string'
@@ -394,11 +882,13 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             confirmedSessionId: typeof record.confirmedSessionId === 'string' ? record.confirmedSessionId : undefined,
             pid: record.pid,
             processStartMarker: record.processStartMarker,
+            systemdScopeUnit: typeof record.systemdScopeUnit === 'string' ? record.systemdScopeUnit : undefined,
+            cgroupPath: typeof record.cgroupPath === 'string' ? record.cgroupPath : undefined,
           }]];
         }));
       } catch (error) {
         logger.debug('[RUNNER RUN] Failed to load persisted resume processes:', error);
-        return new Map<number, PersistedResumeProcess>();
+        return new Map<number, PersistedResumeProcessRecord>();
       }
     })();
     const persistResumeProcesses = () => {
@@ -417,6 +907,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       if (generation === 'verified') {
         pidToRequestedSessionId.set(pid, record.requestedSessionId);
         if (record.confirmedSessionId) pidToConfirmedSessionId.set(pid, record.confirmedSessionId);
+        enrichRecoveredScopeInfo(pid, record, pidToScopeInfo);
       } else if (generation === 'exited') {
         persistedResumeProcesses.delete(pid);
         rememberVerifiedExit(record.requestedSessionId);
@@ -486,9 +977,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         invalidateVerifiedExit(`PID-${pid}`);
         existingSession.happySessionId = sessionId;
         pidToConfirmedSessionId.set(pid, sessionId);
+        captureWebhookLiveScope(pid, existingSession, pidToScopeInfo);
         const persisted = persistedResumeProcesses.get(pid);
         if (persisted) {
           persisted.confirmedSessionId = sessionId;
+          if (existingSession.systemdScopeUnit) persisted.systemdScopeUnit = existingSession.systemdScopeUnit;
+          if (existingSession.cgroupPath) persisted.cgroupPath = existingSession.cgroupPath;
           persistResumeProcesses();
         } else {
           // A fresh spawn has no HAPI id until this webhook, so nothing was
@@ -502,7 +996,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               requestedSessionId: sessionId,
               confirmedSessionId: sessionId,
               pid,
-              processStartMarker
+              processStartMarker,
+              systemdScopeUnit: existingSession.systemdScopeUnit,
+              cgroupPath: existingSession.cgroupPath
             });
             persistResumeProcesses();
           }
@@ -732,238 +1228,58 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         }
 
         const args = buildCliArgs(agent, options, yolo);
-
-        // sessionId reserved for future use
-        const MAX_TAIL_CHARS = 4000;
-        let stderrTail = '';
-        const appendTail = (current: string, chunk: Buffer | string): string => {
-          const text = chunk.toString();
-          if (!text) {
-            return current;
-          }
-          const combined = current + text;
-          return combined.length > MAX_TAIL_CHARS ? combined.slice(-MAX_TAIL_CHARS) : combined;
-        };
-        const logStderrTail = () => {
-          const trimmed = stderrTail.trim();
-          if (!trimmed) {
-            return;
-          }
-          logger.debug('[RUNNER RUN] Child stderr tail', trimmed);
-        };
-
-        happyProcess = spawnHappyCLI(args, {
-          cwd: spawnDirectory,
-          detached: true,  // Sessions stay alive when runner stops
-          stdio: ['ignore', 'pipe', 'pipe'],  // Capture stdout/stderr for debugging
-          env: buildSpawnChildEnv(process.env, extraEnv, options)
+        const childEnv = buildSpawnChildEnv(process.env, extraEnv, options);
+        const attemptOutcome = await launchSessionWithScopeFallback({
+          args,
+          spawnDirectory,
+          directory,
+          directoryCreated,
+          childEnv,
+          options,
+          webhookTimeoutMs,
+          worktreeInfo,
+          cleanupWorktree,
+          formatSpawnError,
+          setHappyProcess: (proc) => { happyProcess = proc; },
+          invalidateVerifiedExit,
+          existingSessionIdByChildPid,
+          spawnSession,
+          pidToTrackedSession,
+          pidToScopeInfo,
+          pidToAwaiter,
+          pidToErrorAwaiter,
+          pidToRequestedSessionId,
+          pidToConfirmedSessionId,
+          persistedResumeProcesses,
+          persistResumeProcesses,
+          onChildExited
         });
 
-        happyProcess.stderr?.on('data', (data) => {
-          stderrTail = appendTail(stderrTail, data);
-        });
-        drainChildStdout(happyProcess);
-
-        let spawnErrorBeforePidCheck: Error | null = null;
-        const captureSpawnErrorBeforePidCheck = (error: Error) => {
-          spawnErrorBeforePidCheck = error;
-        };
-        happyProcess.once('error', captureSpawnErrorBeforePidCheck);
-
-        if (!happyProcess.pid) {
-          // Allow the async 'error' event to fire before we read it
-          await new Promise((resolve) => setImmediate(resolve));
-          const details = [`cwd=${spawnDirectory}`];
-          if (spawnErrorBeforePidCheck) {
-            details.push(formatSpawnError(spawnErrorBeforePidCheck));
-          }
-          const errorMessage = `Failed to spawn dugong process - no PID returned (${details.join('; ')})`;
-          logger.debug('[RUNNER RUN] Failed to spawn process - no PID returned', spawnErrorBeforePidCheck ?? null);
+        if (attemptOutcome.kind !== 'result') {
+          const errorMessage = `Failed to spawn session after systemd scope fallback: ${attemptOutcome.reason}`;
           reportSpawnOutcomeToHub?.({
             type: 'error',
-            details: {
-              message: errorMessage
-            }
+            details: { message: errorMessage }
           });
-          await maybeCleanupWorktree('no-pid');
-          return {
-            type: 'error',
-            errorMessage
-          };
-        }
-        happyProcess.removeListener('error', captureSpawnErrorBeforePidCheck);
-
-        // The OS process now exists, so this is the point where a new generation
-        // invalidates exit evidence left by an older child with the same HAPI ID.
-        for (const id of [options.sessionId, options.existingSessionId]) {
-          if (id) invalidateVerifiedExit(id);
+          await maybeCleanupWorktree('scope-fallback-failed');
+          return { type: 'error', errorMessage };
         }
 
-        const pid = happyProcess.pid;
-        if (options.existingSessionId) {
-          existingSessionIdByChildPid.set(pid, options.existingSessionId);
-          spawnSession.markChildAlive(options.existingSessionId);
-        }
-        invalidateVerifiedExit(`PID-${pid}`);
-        logger.debug(`[RUNNER RUN] Spawned process with PID ${pid}`);
-        let observedExitCode: number | null = null;
-        let observedExitSignal: NodeJS.Signals | null = null;
-        const buildWebhookFailureMessage = (reason: 'timeout' | 'exit-before-webhook' | 'process-error-before-webhook'): string => {
-          let message = '';
-          if (reason === 'exit-before-webhook') {
-            message = `Session process exited before webhook for PID ${pid}`;
-          } else if (reason === 'process-error-before-webhook') {
-            message = `Session process error before webhook for PID ${pid}`;
-          } else {
-            message = `Session webhook timeout for PID ${pid} after ${webhookTimeoutMs}ms`;
-          }
-
-          if (observedExitCode !== null || observedExitSignal) {
-            if (observedExitCode !== null) {
-              message += ` (exit code ${observedExitCode})`;
-            } else {
-              message += ` (signal ${observedExitSignal})`;
-            }
-          }
-
-          if (reason === 'timeout') {
-            message += '. Adjust DUGONG_RUNNER_WEBHOOK_TIMEOUT_MS on the runner host and restart the runner to change this wait';
-          }
-
-          const trimmedTail = stderrTail.trim();
-          if (trimmedTail) {
-            const compactTail = trimmedTail.replace(/\s+/g, ' ');
-            const tailForMessage = compactTail.length > 800 ? compactTail.slice(-800) : compactTail;
-            message += `. stderr: ${tailForMessage}`;
-          }
-
-          return message;
-        };
-
-        const trackedSession: TrackedSession = {
-          startedBy: 'runner',
-          pid,
-          requestedHappySessionId: options.existingSessionId ?? options.sessionId,
-          childProcess: happyProcess,
-          directoryCreated,
-          message: directoryCreated ? `The path '${directory}' did not exist. We created a new folder and spawned a new session there.` : undefined
-        };
-
-        pidToTrackedSession.set(pid, trackedSession);
-        if (trackedSession.requestedHappySessionId) {
-          pidToRequestedSessionId.set(pid, trackedSession.requestedHappySessionId);
-          const processStartMarker = getProcessStartMarker(pid);
-          if (processStartMarker) {
-            persistedResumeProcesses.set(pid, {
-              requestedSessionId: trackedSession.requestedHappySessionId,
-              pid,
-              processStartMarker
-            });
-            persistResumeProcesses();
-          }
-        }
-
-        happyProcess.on('exit', (code, signal) => {
-          observedExitCode = typeof code === 'number' ? code : null;
-          observedExitSignal = signal ?? null;
-          logger.debug(`[RUNNER RUN] Child PID ${pid} exited with code ${code}, signal ${signal}`);
-          if (code !== 0 || signal) {
-            logStderrTail();
-          }
-          const errorAwaiter = pidToErrorAwaiter.get(pid);
-          if (errorAwaiter) {
-            pidToErrorAwaiter.delete(pid);
-            pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('exit-before-webhook'));
-          }
-          onChildExited(pid);
-        });
-
-        happyProcess.on('error', (error) => {
-          logger.debug(`[RUNNER RUN] Child process error:`, error);
-          const errorAwaiter = pidToErrorAwaiter.get(pid);
-          if (errorAwaiter) {
-            pidToErrorAwaiter.delete(pid);
-            pidToAwaiter.delete(pid);
-            errorAwaiter(buildWebhookFailureMessage('process-error-before-webhook'));
-          }
-          // A ChildProcess error is not itself proof that the OS process exited.
-          // Keep tracking a live PID so machine StopSession can still terminate it.
-          if (!isProcessAlive(pid)) onChildExited(pid);
-        });
-
-        // Wait for webhook to populate session with happySessionId
-        logger.debug(`[RUNNER RUN] Waiting for session webhook for PID ${pid}`);
-
-        const spawnResult = await new Promise<SpawnSessionResult>((resolve) => {
-          // Set timeout for webhook. Default is 15s but can be raised via
-          // DUGONG_RUNNER_WEBHOOK_TIMEOUT_MS for users on slow models
-          // (e.g. opus[1m] --resume).
-          const timeout = setTimeout(() => {
-            pidToAwaiter.delete(pid);
-            pidToErrorAwaiter.delete(pid);
-
-            // Remove the tracked session entry so a late-arriving webhook
-            // from this orphaned PID cannot be silently promoted into a
-            // ghost session by onHappySessionWebhook().
-            pidToTrackedSession.delete(pid);
-
-            // Terminate the entire process tree (wrapper + agent
-            // grandchildren).  Using killProcessByChildProcess instead of
-            // a bare SIGTERM ensures that detached grandchild processes
-            // (the actual claude/codex agent) are also reaped, and that
-            // SIGTERM → SIGKILL escalation kicks in if needed.
-            if (happyProcess) {
-              void killProcessByChildProcess(happyProcess);
-            }
-
-            // If this was a worktree session, the worktree can only be
-            // safely removed after the child has actually exited (the
-            // child may still be writing to it).  Register a one-shot
-            // exit listener so cleanup happens once the tree-kill lands.
-            if (worktreeInfo && happyProcess) {
-              happyProcess.once('exit', () => {
-                void cleanupWorktree();
-              });
-            }
-
-            logger.debug(`[RUNNER RUN] Session webhook timeout for PID ${pid}`);
-            logStderrTail();
-            resolve({
-              type: 'error',
-              errorMessage: buildWebhookFailureMessage('timeout')
-            });
-          }, webhookTimeoutMs);
-
-          // Register awaiter
-          pidToAwaiter.set(pid, (completedSession) => {
-            clearTimeout(timeout);
-            pidToErrorAwaiter.delete(pid);
-            logger.debug(`[RUNNER RUN] Session ${completedSession.happySessionId} fully spawned with webhook`);
-            resolve({
-              type: 'success',
-              sessionId: completedSession.happySessionId!
-            });
-          });
-          pidToErrorAwaiter.set(pid, (errorMessage) => {
-            clearTimeout(timeout);
-            resolve({
-              type: 'error',
-              errorMessage
-            });
-          });
-        });
+        const spawnResult = attemptOutcome.result;
         if (spawnResult.type === 'error') {
+          if (attemptOutcome.pid === undefined && options.existingSessionId) {
+            spawnSession.onChildExited(options.existingSessionId);
+          }
           reportSpawnOutcomeToHub?.({
             type: 'error',
             details: {
               message: spawnResult.errorMessage,
-              pid,
-              exitCode: observedExitCode,
-              signal: observedExitSignal
+              ...(attemptOutcome.pid !== undefined ? { pid: attemptOutcome.pid } : {}),
+              exitCode: attemptOutcome.exitCode,
+              signal: attemptOutcome.signal
             }
           });
-          await maybeCleanupWorktree('spawn-error');
+          await maybeCleanupWorktree(attemptOutcome.pid === undefined ? 'no-pid' : 'spawn-error');
         } else {
           reportSpawnOutcomeToHub?.({ type: 'success' });
         }
@@ -1048,8 +1364,14 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
 
           if (session.startedBy === 'runner' && session.childProcess) {
             try {
-              const treeStopped = await killProcessByChildProcess(session.childProcess);
-              if (!treeStopped) {
+              const childProcess = session.childProcess;
+              const stopped = await stopProcessAndScope(
+                pid,
+                session.systemdScopeUnit,
+                pidToScopeInfo,
+                () => killProcessByChildProcess(childProcess)
+              );
+              if (!stopped) {
                 logger.debug(`[RUNNER RUN] Process tree for session ${sessionId} is still alive after stop request`);
                 return 'still_alive';
               }
@@ -1089,6 +1411,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (session.requestedHappySessionId) rememberVerifiedExit(session.requestedHappySessionId);
           rememberVerifiedExit(`PID-${pid}`);
           pidToTrackedSession.delete(pid);
+          pidToScopeInfo.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
@@ -1117,6 +1440,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           if (currentMarker !== persisted.processStartMarker) {
             persistedResumeProcesses.delete(pid);
             persistResumeProcesses();
+            pidToScopeInfo.delete(pid);
             pidToRequestedSessionId.delete(pid);
             pidToConfirmedSessionId.delete(pid);
             if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
@@ -1124,20 +1448,29 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
             return 'already_gone';
           }
-          if (!(await killProcessTreeByPid(pid))) return 'still_alive';
+          const stopped = await stopProcessAndScope(
+            pid,
+            persisted.systemdScopeUnit,
+            pidToScopeInfo,
+            () => killProcessTreeByPid(pid)
+          );
+          if (!stopped) return 'still_alive';
           terminated.add(pid);
           if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
           if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
           rememberVerifiedExit(`PID-${pid}`);
+          pidToScopeInfo.delete(pid);
           pidToRequestedSessionId.delete(pid);
           pidToConfirmedSessionId.delete(pid);
           if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
           releaseRecoveredSpawnDedupe(pid, existingSessionIdByChildPid, spawnSession);
           return 'stopped';
         }
+        stopLingeringScopeIfAny(pid, persisted?.systemdScopeUnit, pidToScopeInfo);
         if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
         if (confirmedSessionId) rememberVerifiedExit(confirmedSessionId);
         rememberVerifiedExit(`PID-${pid}`);
+        pidToScopeInfo.delete(pid);
         pidToRequestedSessionId.delete(pid);
         pidToConfirmedSessionId.delete(pid);
         if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
@@ -1169,8 +1502,15 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     };
 
     // Handle child process exit
-    const onChildExited = (pid: number) => {
+    const onChildExited = (
+      pid: number,
+      exitInfo?: { exitCode?: number | null; signal?: NodeJS.Signals | null }
+    ) => {
       const session = pidToTrackedSession.get(pid);
+      const persisted = persistedResumeProcesses.get(pid);
+      const scopeInfo = pidToScopeInfo.get(pid);
+      const scopeUnit = session?.systemdScopeUnit ?? persisted?.systemdScopeUnit ?? scopeInfo?.unitName;
+      const cgroupPath = session?.cgroupPath ?? persisted?.cgroupPath ?? scopeInfo?.cgroupPath;
       const requestedSessionId = session?.requestedHappySessionId ?? pidToRequestedSessionId.get(pid);
       if (requestedSessionId) rememberVerifiedExit(requestedSessionId);
       const confirmedSessionId = session?.happySessionId ?? pidToConfirmedSessionId.get(pid);
@@ -1182,26 +1522,42 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       // The marker from the durable resume record outlives a dropped
       // TrackedSession (webhook timeout), so a late exit still carries the
       // generation the hub compares against.
+      const processStartMarker = persisted?.processStartMarker;
       const intentional = intentionallyStoppedPids.delete(pid);
-      const notices = buildChildExitNotices({
-        pid,
-        processStartMarker: persistedResumeProcesses.get(pid)?.processStartMarker,
-        tracked: session,
-        requestedSessionId,
-        confirmedSessionId,
-        existingSessionId
-      }, { time: Date.now(), intentional });
-      for (const notice of notices) reportChildExitToHub?.(notice);
+      const exitTime = Date.now();
+
       if (existingSessionId) {
         spawnSession.onChildExited(existingSessionId);
         existingSessionIdByChildPid.delete(pid);
       }
       pidToTrackedSession.delete(pid);
+      pidToScopeInfo.delete(pid);
       pidToAwaiter.delete(pid);
       pidToErrorAwaiter.delete(pid);
       pidToRequestedSessionId.delete(pid);
       pidToConfirmedSessionId.delete(pid);
       if (persistedResumeProcesses.delete(pid)) persistResumeProcesses();
+
+      if (intentional) return;
+
+      dispatchUnexpectedChildExit({
+        pid,
+        exitTime,
+        scopeUnit,
+        cgroupPath,
+        exitInfo,
+        baseNoticeInput: {
+          pid,
+          processStartMarker,
+          tracked: session,
+          requestedSessionId,
+          confirmedSessionId,
+          existingSessionId,
+          exitCode: exitInfo?.exitCode,
+          signal: exitInfo?.signal
+        },
+        reportChildExitToHub
+      });
     };
 
     // Start control server
@@ -1324,6 +1680,10 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     reportChildExitToHub = (notice) => apiMachine.reportSessionChildExited(notice);
     scheduleCursorModelsPrewarm();
 
+    // Warm the Linux systemd user scope probe once at startup so the first
+    // session spawn incurs zero probe overhead.
+    const initialScopeProbe = await probeSystemdUserScope();
+
     // Visible startup banner. Use console.log so it always appears on stdout,
     // regardless of the verbose/quiet logger setting.
     console.log('');
@@ -1332,6 +1692,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
     console.log(`  Hub URL:        ${configuration.apiUrl}`);
     console.log(`  Machine ID:     ${machine.id}`);
     console.log(`  Control port:   ${controlPort}`);
+    if (process.platform === 'linux') {
+      console.log(`  Session cgroup: ${initialScopeProbe.available ? 'isolated (systemd --user --scope)' : `shared (${initialScopeProbe.reason ?? 'systemd-run unavailable'})`}`);
+    }
     console.log('Waiting for sessions. Press Ctrl+C to stop.');
     console.log('');
 

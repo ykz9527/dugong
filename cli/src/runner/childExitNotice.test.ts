@@ -66,4 +66,24 @@ describe('buildChildExitNotices', () => {
             tracked: { sharedSessions: {} }
         }, { time: 2, intentional: false })).toEqual([])
     })
+
+    it('preserves OOM and SIGKILL exit metadata on unexpected child exits', () => {
+        expect(buildChildExitNotices({
+            pid: 88,
+            processStartMarker: 'marker-oom',
+            confirmedSessionId: 'sess-oom',
+            exitCode: null,
+            signal: 'SIGKILL',
+            reason: 'oom',
+            detail: 'systemd-oomd killed 12 process(es), scope=dugong-session-sess-oom-a1b2c3.scope'
+        }, { time: 10, intentional: false })).toEqual([{
+            sid: 'sess-oom',
+            pid: 88,
+            processStartMarker: 'marker-oom',
+            exitCode: null,
+            signal: 'SIGKILL',
+            reason: 'oom',
+            detail: 'systemd-oomd killed 12 process(es), scope=dugong-session-sess-oom-a1b2c3.scope'
+        }])
+    })
 })

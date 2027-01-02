@@ -13,6 +13,7 @@ import { getConfiguration } from '../configuration'
 import { constantTimeEquals } from '../utils/crypto'
 import { parseAccessToken } from '../utils/accessToken'
 import { registerCliHandlers } from './handlers/cli'
+import type { SessionChildExitedPayload } from './handlers/cli/machineHandlers'
 import { registerTerminalHandlers } from './handlers/terminal'
 import { RpcRegistry } from './rpcRegistry'
 import { SOCKET_MAX_HTTP_BUFFER_SIZE } from './socketLimits'
@@ -51,7 +52,7 @@ export type SocketServerDeps = {
     onSessionReady?: (payload: { sid: string; time: number }) => void
     onSessionEnd?: (payload: { sid: string; time: number; reason?: SessionEndReason }) => void
     onMachineAlive?: (payload: { machineId: string; time: number; health?: unknown }) => void
-    onSessionChildExited?: (payload: { machineId: string; sid: string; pid: number; processStartMarker?: string; time: number; namespace: string }) => void
+    onSessionChildExited?: (payload: SessionChildExitedPayload & { namespace: string }) => void
     onBackgroundTaskDelta?: (sessionId: string, delta: { started: number; completed: number }) => void
     onBackgroundTaskCount?: (sessionId: string, counts: BackgroundTaskCounts) => void
     onSessionActivity?: (sessionId: string, updatedAt: number) => void

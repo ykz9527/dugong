@@ -2402,6 +2402,8 @@ export default {
   'board.error.run.sessionDeleted': 'The session this run was using was deleted.',
   'board.error.run.promptUndelivered': 'The agent started but never received the task.',
   'board.error.run.sessionError': 'The session ended with an error.',
+  'board.error.run.oomKilled': 'Session was terminated by the system due to out-of-memory (OOM). Lower concurrency or adjust memory limits, then start again.',
+  'board.error.run.killed': 'Session process was forcibly killed (SIGKILL; possibly OOM or external kill). Start it again to retry.',
   'board.detail.close': 'Close',
   'board.detail.fullDetails': 'Full technical details',
   'board.detail.backQuick': 'Back',
