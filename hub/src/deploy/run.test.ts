@@ -718,4 +718,67 @@ describe('deploy atomic schema rollback closed loop', () => {
             rmSync(dir, { recursive: true, force: true })
         }
     })
+
+    it('awaits async atomic binary replacement during binary-only rollback without leaving .new temp files', async () => {
+        const dir = mkdtempSync(join(tmpdir(), 'dugong-binonly-rollback-'))
+        try {
+            const backupDir = join(dir, 'backups')
+            mkdirSync(backupDir, { recursive: true })
+            const dbPath = join(dir, 'dugong.db')
+            const liveBinary = join(dir, 'dugong-live')
+            const hubBackup = `${liveBinary}.bak-deploy-bin12345`
+
+            writeFileSync(hubBackup, 'known-good-binary\n', 'utf8')
+            writeFileSync(liveBinary, 'bad-new-binary\n', 'utf8')
+            writeFileSync(`${liveBinary}.new`, 'stale-temp-file\n', 'utf8')
+
+            const store = new Store(dbPath)
+            const run = store.deployRuns.create({
+                reportIds: [],
+                pulls: [{ url: 'https://github.com/ykz9527/dugong/pull/194', number: 194, mergeCommit: '9'.repeat(40) }]
+            })
+            store.close()
+
+            const config = DeployConfigSchema.parse({
+                repo: dir,
+                envFile: join(dir, 'hub.env'),
+                hub: {
+                    unit: 'dugong-test-hub.service',
+                    binary: liveBinary,
+                    url: 'http://127.0.0.1:3999',
+                    backupDir
+                },
+                runner: {
+                    unit: 'dugong-test-runner.service',
+                    stop: ['/bin/true'],
+                    stateFile: join(dir, 'runner.state.json')
+                }
+            })
+
+            let binaryContentAfterInstall = ''
+            const result = await executeDeployRollbackForTests({
+                config,
+                dbPath,
+                runId: run.id,
+                hubBackup,
+                dbBackupPath: null,
+                schemaBefore: SCHEMA_VERSION,
+                backupBinarySchema: SCHEMA_VERSION,
+                tag: 'deploy-bin12345'
+            }, {
+                swapHubFn: async (_cfg, install) => {
+                    await install()
+                    binaryContentAfterInstall = readFileSync(liveBinary, 'utf8')
+                },
+                waitForHubFn: async () => {}
+            })
+
+            expect(result.detail).toBe('只回滚程序，数据库不动')
+            expect(binaryContentAfterInstall).toBe('known-good-binary\n')
+            expect(readFileSync(liveBinary, 'utf8')).toBe('known-good-binary\n')
+            expect(existsSync(`${liveBinary}.new`)).toBe(false)
+        } finally {
+            rmSync(dir, { recursive: true, force: true })
+        }
+    })
 })

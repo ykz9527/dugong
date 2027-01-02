@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
-import { copyFileSync, createReadStream, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync } from 'node:fs'
+import { createReadStream } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { DeployScope, DeployStep } from '@hapi/protocol'
@@ -61,13 +62,16 @@ async function exec(cmd: string[], options: ExecOptions = {}): Promise<Exec> {
         stderr: 'pipe'
     })
     const timer = setTimeout(() => proc.kill('SIGKILL'), options.timeoutMs ?? 2 * MINUTE)
-    const [stdout, stderr, code] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-        proc.exited
-    ])
-    clearTimeout(timer)
-    return { code: proc.signalCode ? -1 : code, stdout, stderr }
+    try {
+        const [stdout, stderr, code] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited
+        ])
+        return { code: proc.signalCode ? -1 : code, stdout, stderr }
+    } finally {
+        clearTimeout(timer)
+    }
 }
 
 function tail(text: string, lines: number = 12): string {
@@ -93,8 +97,17 @@ function sha256(path: string): Promise<string> {
     })
 }
 
-function freeGb(path: string): number {
-    const stats = statfsSync(path)
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function freeGb(path: string): Promise<number> {
+    const stats = await fsp.statfs(path)
     return (stats.bavail * stats.bsize) / GB
 }
 
@@ -109,12 +122,12 @@ function localPath(path: string): string {
 }
 
 /** Same-directory temp name, then rename: the swap is atomic. */
-function replaceFile(from: string, to: string, viaLink: boolean): void {
+async function replaceFile(from: string, to: string, viaLink: boolean): Promise<void> {
     const temp = `${to}.new`
-    rmSync(temp, { force: true })
-    if (viaLink) linkSync(from, temp)
-    else copyFileSync(from, temp)
-    renameSync(temp, to)
+    await fsp.rm(temp, { force: true })
+    if (viaLink) await fsp.link(from, temp)
+    else await fsp.copyFile(from, temp)
+    await fsp.rename(temp, to)
 }
 
 /** Clean env for build and test commands: no tokens leak into code under test. */
@@ -301,9 +314,9 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
     await record.step('disk', '磁盘空间', async () => checkDisk(config, scope))
 
     await record.step('worktree', '准备构建目录', async () => {
-        if (existsSync(buildDir)) {
+        if (await pathExists(buildDir)) {
             await exec(['git', 'worktree', 'remove', '--force', buildDir], { cwd: config.repo })
-            rmSync(buildDir, { recursive: true, force: true })
+            await fsp.rm(buildDir, { recursive: true, force: true })
         }
         await exec(['git', 'worktree', 'prune'], { cwd: config.repo })
         await git(['worktree', 'add', '--detach', buildDir, commit], config.repo, 5 * MINUTE)
@@ -311,7 +324,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
     })
 
     const testTmp = join(config.testTmpRoot, `dg-tmp-${run.id.slice(0, 8)}`)
-    mkdirSync(testTmp, { recursive: true })
+    await fsp.mkdir(testTmp, { recursive: true })
     const env = buildEnv({ TMPDIR: testTmp })
     const inBuild = (cmd: string[], timeoutMs: number, what: string, cwd: string = buildDir) => must(cmd, { cwd, env, timeoutMs }, what)
 
@@ -354,7 +367,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
             })
         }
     } finally {
-        rmSync(testTmp, { recursive: true, force: true })
+        await fsp.rm(testTmp, { recursive: true, force: true })
     }
 
     let artifact = ''
@@ -362,7 +375,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
     await record.step('build', '构建程序', async () => {
         await must(['bun', 'run', 'build:single-exe'], { cwd: buildDir, env: buildEnv({ DUGONG_BUILD_COMMIT: commit }), timeoutMs: 20 * MINUTE }, 'build:single-exe')
         artifact = join(buildDir, 'cli', 'dist-exe', 'bun-linux-x64-baseline', 'dugong')
-        if (!existsSync(artifact)) throw new StepFailure(`构建完没有 ${artifact}`)
+        if (!(await pathExists(artifact))) throw new StepFailure(`构建完没有 ${artifact}`)
         artifactSha = await sha256(artifact)
         store.update(run.id, { artifact: { path: artifact, sha256: artifactSha, buildDir } })
         return `sha256 ${artifactSha.slice(0, 12)}`
@@ -374,7 +387,7 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
 
 async function checkDisk(config: DeployConfig, scope: DeployScope): Promise<string> {
     const lines: string[] = []
-    const local = freeGb(dirname(config.hub.binary))
+    const local = await freeGb(dirname(config.hub.binary))
     if (local < config.hub.minFreeGb) {
         throw new StepFailure(`本机剩 ${local.toFixed(1)} GB，少于 ${config.hub.minFreeGb} GB：先清理备份（需要负责人同意）`)
     }
@@ -424,7 +437,7 @@ async function reproduceGate(number: number, merge: string, buildDir: string, en
 
     // Take the fix out: files it changed go back to the parent, files it added go away.
     for (const entry of fix) {
-        if (entry.status === 'A') rmSync(join(buildDir, entry.path), { force: true })
+        if (entry.status === 'A') await fsp.rm(join(buildDir, entry.path), { force: true })
         else await must(['git', 'checkout', `${merge}^1`, '--', entry.path], { cwd: buildDir })
     }
     let failedWithout: boolean
@@ -432,7 +445,7 @@ async function reproduceGate(number: number, merge: string, buildDir: string, en
         failedWithout = !(await runTests())
     } finally {
         await must(['git', 'checkout', 'HEAD', '--', ...fix.filter((entry) => entry.status !== 'D').map((entry) => entry.path)], { cwd: buildDir })
-        for (const entry of fix.filter((item) => item.status === 'D')) rmSync(join(buildDir, entry.path), { force: true })
+        for (const entry of fix.filter((item) => item.status === 'D')) await fsp.rm(join(buildDir, entry.path), { force: true })
     }
     if (!failedWithout) throw new StepFailure(`PR #${number} 的测试在没修的代码上也通过：没测到这个 bug`)
     if (!(await runTests())) throw new StepFailure(`PR #${number} 的测试在修好的代码上没通过`)
@@ -545,8 +558,8 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
     const { config, run } = ctx
     const port = config.dryRun.port
     const home = join(config.buildRoot, `dg-dry-${run.id.slice(0, 8)}`)
-    rmSync(home, { recursive: true, force: true })
-    mkdirSync(home, { recursive: true })
+    await fsp.rm(home, { recursive: true, force: true })
+    await fsp.mkdir(home, { recursive: true })
     const dbCopy = join(home, 'dugong.db')
     ctx.db.exec(`VACUUM INTO '${dbCopy.replace(/'/g, "''")}'`)
     // So the test hub cannot push to anyone, fire schedules, wake offline goal leads, or fix bugs itself.
@@ -580,7 +593,10 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
     try {
         let health: Health = { ok: false, commit: null }
         for (let i = 0; i < 90 && !health.ok; i++) {
-            if (proc.exitCode !== null) throw new StepFailure(`试运行的 hub 退出了（${proc.exitCode}）\n${tail(readLog(`${logPath}.err`) || readLog(logPath))}`)
+            if (proc.exitCode !== null) {
+                const errText = await readLog(`${logPath}.err`)
+                throw new StepFailure(`试运行的 hub 退出了（${proc.exitCode}）\n${tail(errText || await readLog(logPath))}`)
+            }
             await sleep(2000)
             health = await readHealth(url)
         }
@@ -629,10 +645,10 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
         if (!socket.ok) throw new StepFailure(`socket 握手（Origin http://${lan}）返回 ${socket.status}`)
         lines.push('socket 握手正常')
 
-        const before = extractDryRunErrorLines(`${readLog(logPath)}\n${readLog(`${logPath}.err`)}`).length
+        const before = extractDryRunErrorLines(await readCombinedLog(logPath)).length
         await sleep(60_000)
         if (proc.exitCode !== null) throw new StepFailure(`试运行的 hub 中途退出了（${proc.exitCode}）`)
-        const log = `${readLog(logPath)}\n${readLog(`${logPath}.err`)}`
+        const log = await readCombinedLog(logPath)
         const errors = extractDryRunErrorLines(log)
         if (errors.length > 0) {
             const sample = errors.slice(0, 3).join('\n')
@@ -644,16 +660,21 @@ async function dryRun(ctx: Context, binary: string, commit: string): Promise<str
         proc.kill('SIGTERM')
         const exited = await Promise.race([proc.exited.then(() => true), sleep(10_000).then(() => false)])
         if (!exited) proc.kill('SIGKILL')
-        rmSync(home, { recursive: true, force: true })
+        await fsp.rm(home, { recursive: true, force: true })
     }
 }
 
-function readLog(path: string): string {
+async function readLog(path: string): Promise<string> {
     try {
-        return readFileSync(path, 'utf8')
+        return await fsp.readFile(path, 'utf8')
     } catch {
         return ''
     }
+}
+
+async function readCombinedLog(logPath: string): Promise<string> {
+    const [stdoutLog, stderrLog] = await Promise.all([readLog(logPath), readLog(`${logPath}.err`)])
+    return `${stdoutLog}\n${stderrLog}`
 }
 
 // ---------------------------------------------------------------- deploy
@@ -675,7 +696,7 @@ async function readRunner(config: DeployConfig): Promise<RunnerHealth> {
     const restarts = Number(await unitProperty(config.runner.unit, 'NRestarts'))
     let statePid = 0
     try {
-        statePid = Number((JSON.parse(readFileSync(config.runner.stateFile, 'utf8')) as { pid?: number }).pid ?? 0)
+        statePid = Number((JSON.parse(await fsp.readFile(config.runner.stateFile, 'utf8')) as { pid?: number }).pid ?? 0)
     } catch {
         // Missing for a few seconds while the runner starts.
     }
@@ -689,9 +710,9 @@ async function stopRunnerForSwap(config: DeployConfig): Promise<void> {
 }
 
 /** The runbook's order: stop the runner, `runner stop`, swap, restart the hub, start the runner. */
-async function swapHub(config: DeployConfig, install: () => void): Promise<void> {
+async function swapHub(config: DeployConfig, install: () => Promise<void> | void): Promise<void> {
     await stopRunnerForSwap(config)
-    install()
+    await install()
     await systemctl(['restart', config.hub.unit])
     await systemctl(['start', config.runner.unit])
 }
@@ -732,9 +753,9 @@ async function swapRunner(runner: DeployRunnerTarget, artifact: string, artifact
     const backup = `${runner.binary}.bak-${tag}`
     if (!runner.host) {
         const binary = localPath(runner.binary)
-        rmSync(localPath(backup), { force: true })
-        linkSync(binary, localPath(backup))
-        replaceFile(artifact, binary, false)
+        await fsp.rm(localPath(backup), { force: true })
+        await fsp.link(binary, localPath(backup))
+        await replaceFile(artifact, binary, false)
         if (await sha256(binary) !== artifactSha) throw new StepFailure(`${runner.name}：sha256 不对`)
         await systemctl(['restart', runner.unit])
         return
@@ -757,8 +778,8 @@ async function swapRunner(runner: DeployRunnerTarget, artifact: string, artifact
 async function restoreRunner(runner: DeployRunnerTarget, tag: string): Promise<void> {
     const backup = `${runner.binary}.bak-${tag}`
     if (!runner.host) {
-        if (!existsSync(localPath(backup))) return
-        replaceFile(localPath(backup), localPath(runner.binary), true)
+        if (!(await pathExists(localPath(backup)))) return
+        await replaceFile(localPath(backup), localPath(runner.binary), true)
         await systemctl(['restart', runner.unit])
         return
     }
@@ -851,7 +872,7 @@ async function runPreSwapProbeIfNeeded(ctx: Context, input: {
 }
 
 type DeployRollbackDeps = {
-    swapHubFn?: (config: DeployConfig, install: () => void) => Promise<void>
+    swapHubFn?: (config: DeployConfig, install: () => Promise<void> | void) => Promise<void>
     stopHubAndRunnerFn?: (config: DeployConfig) => Promise<void>
     startHubAndRunnerFn?: (config: DeployConfig) => Promise<void>
     restoreRunnerFn?: (runner: DeployRunnerTarget, tag: string) => Promise<void>
@@ -917,7 +938,7 @@ async function executeDeployRollback(
             expectedBackupSchema: strategy.toSchema,
             failedSchema: strategy.fromSchema
         })
-        replaceFile(input.hubBackup, config.hub.binary, true)
+        await replaceFile(input.hubBackup, config.hub.binary, true)
         await startHubAndRunnerFn(config)
     } finally {
         ctx.reopenDb()
@@ -989,7 +1010,7 @@ async function deployPhase(ctx: Context): Promise<void> {
     if (alreadyLive) return
 
     await record.step('artifact', '核对程序', async () => {
-        if (!existsSync(artifact.path) || await sha256(artifact.path) !== artifact.sha256) throw new StepFailure('构建好的程序不见了或被改过')
+        if (!(await pathExists(artifact.path)) || await sha256(artifact.path) !== artifact.sha256) throw new StepFailure('构建好的程序不见了或被改过')
         return `sha256 ${artifact.sha256.slice(0, 12)}`
     })
 
@@ -998,11 +1019,11 @@ async function deployPhase(ctx: Context): Promise<void> {
     let dbBackupPath = ''
     let schemaBefore = 0
     await record.step('backup', '备份程序和数据库', async () => {
-        rmSync(hubBackup, { force: true })
-        linkSync(config.hub.binary, hubBackup)
-        mkdirSync(config.hub.backupDir, { recursive: true })
+        await fsp.rm(hubBackup, { force: true })
+        await fsp.link(config.hub.binary, hubBackup)
+        await fsp.mkdir(config.hub.backupDir, { recursive: true })
         const dbBackup = join(config.hub.backupDir, `dugong-${tag}.db`)
-        rmSync(dbBackup, { force: true })
+        await fsp.rm(dbBackup, { force: true })
         ctx.db.exec(`VACUUM INTO '${dbBackup.replace(/'/g, "''")}'`)
         dbBackupPath = dbBackup
         schemaBefore = readUserVersionFromFile(dbBackup)
@@ -1028,8 +1049,8 @@ async function deployPhase(ctx: Context): Promise<void> {
     swapStarted = true
     try {
         await record.step('swap-hub', '换 hub 和本机 runner', async () => {
-            await swapHub(config, () => {
-                replaceFile(artifact.path, config.hub.binary, false)
+            await swapHub(config, async () => {
+                await replaceFile(artifact.path, config.hub.binary, false)
             })
             if (await sha256(config.hub.binary) !== artifact.sha256) throw new StepFailure('换上去的程序 sha256 不对')
             return null
@@ -1113,9 +1134,9 @@ async function watch(ctx: Context, input: {
 
 async function cleanup(config: DeployConfig, run: StoredDeployRun): Promise<void> {
     const buildDir = run.artifact?.buildDir ?? buildDirFor(config, run.id)
-    if (!existsSync(buildDir)) return
+    if (!(await pathExists(buildDir))) return
     await exec(['git', 'worktree', 'remove', '--force', buildDir], { cwd: config.repo, timeoutMs: 5 * MINUTE })
-    rmSync(buildDir, { recursive: true, force: true })
+    await fsp.rm(buildDir, { recursive: true, force: true })
     await exec(['git', 'worktree', 'prune'], { cwd: config.repo })
 }
 

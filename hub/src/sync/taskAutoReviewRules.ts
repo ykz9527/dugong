@@ -1,4 +1,5 @@
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import type { Dirent } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
@@ -18,6 +19,7 @@ import type { StoredTask } from '../store'
 const DEFAULT_TIMEOUT_MS = 30_000
 const MAX_STAGED_FILES = 200
 const MAX_FILE_BYTES = 2 * 1024 * 1024
+const STAGE_FS_CONCURRENCY = 8
 const SAFE_BRANCH_RE = /^[A-Za-z0-9._/-]+$/
 const SAFE_SHA_RE = /^[0-9a-f]{7,40}$/i
 
@@ -257,19 +259,61 @@ async function runCommand(cmd: string[], options: { cwd?: string; timeoutMs?: nu
     }
 }
 
+async function pathExists(targetPath: string): Promise<boolean> {
+    try {
+        await fsp.access(targetPath)
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function mapWithConcurrency<T, R>(
+    items: readonly T[],
+    concurrency: number,
+    worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+    if (items.length === 0) return []
+    const results = new Array<R>(items.length)
+    let nextIndex = 0
+    const workerCount = Math.min(Math.max(1, concurrency), items.length)
+    await Promise.all(
+        Array.from({ length: workerCount }, async () => {
+            while (nextIndex < items.length) {
+                const current = nextIndex
+                nextIndex += 1
+                results[current] = await worker(items[current], current)
+            }
+        })
+    )
+    return results
+}
+
+function createDirEnsurer(initialExistingDir: string): (dir: string) => Promise<void> {
+    const pending = new Map<string, Promise<void>>([[initialExistingDir, Promise.resolve()]])
+    return (dir: string): Promise<void> => {
+        let task = pending.get(dir)
+        if (!task) {
+            task = fsp.mkdir(dir, { recursive: true }).then(() => undefined)
+            pending.set(dir, task)
+        }
+        return task
+    }
+}
+
 async function gitHasObject(repoDir: string, spec: string): Promise<boolean> {
-    const result = await runCommand(['git', '-C', repoDir, 'cat-file', '-e', spec], { timeoutMs: 10_000 })
+    const result = await runCommand(['git', '--no-optional-locks', '-C', repoDir, 'cat-file', '-e', spec], { timeoutMs: 10_000 })
     return result.code === 0
 }
 
 async function gitShowBytes(repoDir: string, spec: string): Promise<Uint8Array | null> {
-    const result = await runCommand(['git', '-C', repoDir, 'show', spec], { timeoutMs: 15_000 })
+    const result = await runCommand(['git', '--no-optional-locks', '-C', repoDir, 'show', spec], { timeoutMs: 15_000 })
     if (result.code !== 0) return null
     return result.stdout
 }
 
 async function gitListTree(repoDir: string, ref: string, dirPath: string): Promise<string[]> {
-    const result = await runCommand(['git', '-C', repoDir, 'ls-tree', '-r', '--name-only', ref, '--', dirPath], { timeoutMs: 10_000 })
+    const result = await runCommand(['git', '--no-optional-locks', '-C', repoDir, 'ls-tree', '-r', '--name-only', ref, '--', dirPath], { timeoutMs: 10_000 })
     if (result.code !== 0) return []
     return new TextDecoder().decode(result.stdout)
         .split('\n')
@@ -291,7 +335,7 @@ function parseSgConfig(yamlText: string): { ruleDirs: string[]; utilDirs: string
     }
 }
 
-function writeSanitizedSgConfig(stageDir: string, config: { ruleDirs: string[]; utilDirs: string[] }): void {
+async function writeSanitizedSgConfig(stageDir: string, config: { ruleDirs: string[]; utilDirs: string[] }): Promise<void> {
     const lines = [
         'ruleDirs:',
         ...config.ruleDirs.map((dir) => `  - ${JSON.stringify(dir)}`)
@@ -299,59 +343,113 @@ function writeSanitizedSgConfig(stageDir: string, config: { ruleDirs: string[]; 
     if (config.utilDirs.length > 0) {
         lines.push('utilDirs:', ...config.utilDirs.map((dir) => `  - ${JSON.stringify(dir)}`))
     }
-    writeFileSync(join(stageDir, 'sgconfig.yml'), `${lines.join('\n')}\n`, 'utf8')
+    await fsp.writeFile(join(stageDir, 'sgconfig.yml'), `${lines.join('\n')}\n`, 'utf8')
 }
 
-function collectYamlFilesOnDisk(baseDir: string, relDir: string): Array<{ relPath: string; bytes: Uint8Array }> {
+async function collectYamlFilesOnDisk(baseDir: string, relDir: string): Promise<Array<{ relPath: string; bytes: Uint8Array }>> {
     const root = resolve(baseDir)
     const start = resolve(root, relDir)
     if (start !== root && !start.startsWith(`${root}/`)) return []
-    if (!existsSync(start)) return []
 
-    const results: Array<{ relPath: string; bytes: Uint8Array }> = []
-    const walk = (absDir: string, currentRel: string): void => {
-        for (const entry of readdirSync(absDir)) {
-            const absChild = join(absDir, entry)
-            const stat = lstatSync(absChild)
-            if (stat.isSymbolicLink()) continue
-            const childRel = `${currentRel}/${entry}`
-            if (!isSafeRepoRelPath(childRel)) continue
-            if (stat.isDirectory()) {
-                walk(absChild, childRel)
-            } else if (stat.isFile() && /\.(?:ya?ml)$/i.test(entry)) {
-                results.push({ relPath: childRel, bytes: readFileSync(absChild) })
+    const yamlTargets: Array<{ relPath: string; absPath: string }> = []
+    let currentDirs: Array<{ absDir: string; currentRel: string }> = [{ absDir: start, currentRel: relDir }]
+
+    while (currentDirs.length > 0) {
+        const batch = currentDirs
+        currentDirs = []
+        const listed = await mapWithConcurrency(batch, STAGE_FS_CONCURRENCY, async ({ absDir, currentRel }) => {
+            try {
+                const entries = await fsp.readdir(absDir, { withFileTypes: true })
+                return { absDir, currentRel, entries }
+            } catch {
+                return { absDir, currentRel, entries: [] as Dirent[] }
+            }
+        })
+
+        for (const { absDir, currentRel, entries } of listed) {
+            const sorted = [...entries].sort((a, b) => a.name.localeCompare(b.name))
+            for (const entry of sorted) {
+                const childRel = `${currentRel}/${entry.name}`
+                if (!isSafeRepoRelPath(childRel)) continue
+                const absChild = join(absDir, entry.name)
+                let isSymlink = entry.isSymbolicLink()
+                let isDir = entry.isDirectory()
+                let isFile = entry.isFile()
+                if (!isSymlink && !isDir && !isFile) {
+                    try {
+                        const stat = await fsp.lstat(absChild)
+                        isSymlink = stat.isSymbolicLink()
+                        isDir = stat.isDirectory()
+                        isFile = stat.isFile()
+                    } catch {
+                        continue
+                    }
+                }
+                if (isSymlink) continue
+                if (isDir) {
+                    currentDirs.push({ absDir: absChild, currentRel: childRel })
+                } else if (isFile && /\.(?:ya?ml)$/i.test(entry.name)) {
+                    yamlTargets.push({ relPath: childRel, absPath: absChild })
+                }
             }
         }
     }
-    walk(start, relDir)
-    return results
+
+    const loaded = await mapWithConcurrency(
+        yamlTargets,
+        STAGE_FS_CONCURRENCY,
+        async (target): Promise<{ relPath: string; bytes: Uint8Array } | null> => {
+            try {
+                const bytes = await fsp.readFile(target.absPath)
+                return { relPath: target.relPath, bytes }
+            } catch {
+                return null
+            }
+        }
+    )
+    return loaded.filter((item): item is { relPath: string; bytes: Uint8Array } => item !== null)
 }
 
-function stageFromDiskConfig(configPath: string, stageDir: string): string[] | null {
-    if (!existsSync(configPath)) return null
-    const parsed = parseSgConfig(readFileSync(configPath, 'utf8'))
+async function stageFromDiskConfig(
+    configPath: string,
+    stageDir: string,
+    ensureDir: (dir: string) => Promise<void>
+): Promise<string[] | null> {
+    let rawConfig: string
+    try {
+        rawConfig = await fsp.readFile(configPath, 'utf8')
+    } catch {
+        return null
+    }
+    const parsed = parseSgConfig(rawConfig)
     if (!parsed) return null
     const baseDir = dirname(resolve(configPath))
-    const stagedRulePrefixes: string[] = []
-    let ruleFileCount = 0
-    for (const dir of [...parsed.ruleDirs, ...parsed.utilDirs]) {
-        stagedRulePrefixes.push(`${dir}/`)
-        for (const item of collectYamlFilesOnDisk(baseDir, dir)) {
-            const dest = join(stageDir, item.relPath)
-            mkdirSync(dirname(dest), { recursive: true })
-            writeFileSync(dest, item.bytes)
-            ruleFileCount += 1
-        }
+    const dirs = Array.from(new Set([...parsed.ruleDirs, ...parsed.utilDirs]))
+    const stagedRulePrefixes = dirs.map((dir) => `${dir}/`)
+    const groups = await mapWithConcurrency(dirs, STAGE_FS_CONCURRENCY, (dir) =>
+        collectYamlFilesOnDisk(baseDir, dir)
+    )
+    const uniqueItems = new Map<string, { relPath: string; bytes: Uint8Array }>()
+    for (const item of groups.flat()) {
+        if (!uniqueItems.has(item.relPath)) uniqueItems.set(item.relPath, item)
     }
-    if (ruleFileCount === 0) return null
-    writeSanitizedSgConfig(stageDir, parsed)
+    const items = Array.from(uniqueItems.values())
+    if (items.length === 0) return null
+
+    await mapWithConcurrency(items, STAGE_FS_CONCURRENCY, async (item) => {
+        const dest = join(stageDir, item.relPath)
+        await ensureDir(dirname(dest))
+        await fsp.writeFile(dest, item.bytes)
+    })
+    await writeSanitizedSgConfig(stageDir, parsed)
     return stagedRulePrefixes
 }
 
 async function stageFromRepoConfig(
     repoDir: string,
     pull: TaskAutoReviewRulePull,
-    stageDir: string
+    stageDir: string,
+    ensureDir: (dir: string) => Promise<void>
 ): Promise<string[] | null> {
     const candidateRefs: string[] = []
     if (pull.baseBranch && SAFE_BRANCH_RE.test(pull.baseBranch) && !pull.baseBranch.includes('..')) {
@@ -373,29 +471,29 @@ async function stageFromRepoConfig(
     const parsed = parseSgConfig(new TextDecoder().decode(configBytes))
     if (!parsed) return null
 
-    const stagedRulePrefixes: string[] = []
-    let ruleFileCount = 0
-    for (const dir of [...parsed.ruleDirs, ...parsed.utilDirs]) {
-        stagedRulePrefixes.push(`${dir}/`)
-        const files = await gitListTree(repoDir, configRef, dir)
-        for (const file of files) {
-            if (!/\.(?:ya?ml)$/i.test(file)) continue
-            const bytes = await gitShowBytes(repoDir, `${configRef}:${file}`)
-            if (!bytes) continue
-            const dest = join(stageDir, file)
-            mkdirSync(dirname(dest), { recursive: true })
-            writeFileSync(dest, bytes)
-            ruleFileCount += 1
-        }
-    }
-    if (ruleFileCount === 0) return null
-    writeSanitizedSgConfig(stageDir, parsed)
+    const dirs = Array.from(new Set([...parsed.ruleDirs, ...parsed.utilDirs]))
+    const stagedRulePrefixes = dirs.map((dir) => `${dir}/`)
+    const fileGroups = await mapWithConcurrency(dirs, STAGE_FS_CONCURRENCY, (dir) =>
+        gitListTree(repoDir, configRef, dir)
+    )
+    const yamlFiles = Array.from(new Set(fileGroups.flat().filter((file) => /\.(?:ya?ml)$/i.test(file))))
+    const staged = await mapWithConcurrency(yamlFiles, STAGE_FS_CONCURRENCY, async (file) => {
+        const bytes = await gitShowBytes(repoDir, `${configRef}:${file}`)
+        if (!bytes) return false
+        const dest = join(stageDir, file)
+        await ensureDir(dirname(dest))
+        await fsp.writeFile(dest, bytes)
+        return true
+    })
+    if (!staged.some(Boolean)) return null
+    await writeSanitizedSgConfig(stageDir, parsed)
     return stagedRulePrefixes
 }
 
 async function resolveRepoWithCommit(task: TaskAutoReviewRuleTask, headSha: string): Promise<string | null> {
-    const candidates = Array.from(new Set([task.worktreePath, task.workdir].filter((value): value is string => Boolean(value && existsSync(value)))))
+    const candidates = Array.from(new Set([task.worktreePath, task.workdir].filter((value): value is string => Boolean(value))))
     for (const dir of candidates) {
+        if (!(await pathExists(dir))) continue
         if (await gitHasObject(dir, `${headSha}^{commit}`)) return dir
     }
     return null
@@ -420,25 +518,26 @@ export function createAstGrepRuleChecker(options: AstGrepRuleCheckerOptions = {}
         const repoDir = await resolveRepoWithCommit(task, pull.headSha)
         if (!repoDir) return []
 
-        const stageDir = mkdtempSync(join(tmpdir(), 'dugong-ast-grep-'))
+        const stageDir = await fsp.mkdtemp(join(tmpdir(), 'dugong-ast-grep-'))
         try {
+            const ensureDir = createDirEnsurer(stageDir)
             const rulePrefixes = configPathOverride
-                ? stageFromDiskConfig(configPathOverride, stageDir)
-                : await stageFromRepoConfig(repoDir, pull, stageDir)
+                ? await stageFromDiskConfig(configPathOverride, stageDir, ensureDir)
+                : await stageFromRepoConfig(repoDir, pull, stageDir, ensureDir)
             if (!rulePrefixes) return []
 
-            const stagedFiles: string[] = []
-            for (const filePath of addedLines.keys()) {
-                if (stagedFiles.length >= MAX_STAGED_FILES) break
-                // Never let PR files overwrite the staged sgconfig or rule definitions.
-                if (filePath === 'sgconfig.yml' || rulePrefixes.some((prefix) => filePath.startsWith(prefix))) continue
+            const eligibleFiles = [...addedLines.keys()]
+                .filter((filePath) => filePath !== 'sgconfig.yml' && !rulePrefixes.some((prefix) => filePath.startsWith(prefix)))
+                .slice(0, MAX_STAGED_FILES)
+            const stagedResults = await mapWithConcurrency(eligibleFiles, STAGE_FS_CONCURRENCY, async (filePath) => {
                 const bytes = await gitShowBytes(repoDir, `${pull.headSha}:${filePath}`)
-                if (!bytes || bytes.byteLength > MAX_FILE_BYTES) continue
+                if (!bytes || bytes.byteLength > MAX_FILE_BYTES) return null
                 const dest = join(stageDir, filePath)
-                mkdirSync(dirname(dest), { recursive: true })
-                writeFileSync(dest, bytes)
-                stagedFiles.push(filePath)
-            }
+                await ensureDir(dirname(dest))
+                await fsp.writeFile(dest, bytes)
+                return filePath
+            })
+            const stagedFiles = stagedResults.filter((filePath): filePath is string => filePath !== null)
             if (stagedFiles.length === 0) return []
 
             const result = await runCommand(
@@ -461,7 +560,7 @@ export function createAstGrepRuleChecker(options: AstGrepRuleCheckerOptions = {}
             }
             return findingsFromAstGrepMatches(parseAstGrepJson(stdout), addedLines)
         } finally {
-            rmSync(stageDir, { recursive: true, force: true })
+            await fsp.rm(stageDir, { recursive: true, force: true })
         }
     }
 }

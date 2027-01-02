@@ -2,10 +2,16 @@ import { afterEach, describe, expect, it } from 'bun:test'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { countIo, expectIoAtScale, type IoCounter } from '@hapi/protocol/testing/operationCount'
 import { scanTestHygiene } from './testHygiene'
 
+let activeIo: IoCounter | null = null
 const tempDirs: string[] = []
 afterEach(() => {
+    if (activeIo) {
+        activeIo.restore()
+        activeIo = null
+    }
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }
@@ -18,17 +24,17 @@ function makeTempRepo(): string {
 }
 
 describe('scanTestHygiene', () => {
-    it('skips cleanly when a repository has no test files', () => {
+    it('skips cleanly when a repository has no test files', async () => {
         const repo = makeTempRepo()
         writeFileSync(join(repo, 'README.md'), '# Docs only\n', 'utf8')
 
-        const result = scanTestHygiene(repo)
+        const result = await scanTestHygiene(repo)
         expect(result.summary.check).toBe('test_hygiene')
         expect(result.summary.status).toBe('skipped')
         expect(result.findings).toEqual([])
     })
 
-    it('detects dead test-only exports while ignoring intentional ForTests hooks and symmetric crypto pairs', () => {
+    it('detects dead test-only exports while ignoring intentional ForTests hooks and symmetric crypto pairs', async () => {
         const repo = makeTempRepo()
         mkdirSync(join(repo, 'src'), { recursive: true })
         writeFileSync(
@@ -66,7 +72,7 @@ describe('scanTestHygiene', () => {
             'utf8'
         )
 
-        const result = scanTestHygiene(repo)
+        const result = await scanTestHygiene(repo)
         expect(result.summary.status).toBe('issues')
         const dead = result.findings.find((f) => f.key === 'test_hygiene:dead-exports')
         expect(dead?.count).toBe(1)
@@ -75,7 +81,7 @@ describe('scanTestHygiene', () => {
         expect(dead?.samples[0]).not.toContain('decryptBox')
     })
 
-    it('flags fragmented sibling suites and smell hotspots without false-flagging clean tests', () => {
+    it('flags fragmented sibling suites and smell hotspots without false-flagging clean tests', async () => {
         const repo = makeTempRepo()
         mkdirSync(join(repo, 'src'), { recursive: true })
         for (const suffix of ['a', 'b', 'c', 'd']) {
@@ -96,7 +102,7 @@ describe('scanTestHygiene', () => {
             'utf8'
         )
 
-        const result = scanTestHygiene(repo)
+        const result = await scanTestHygiene(repo)
         expect(result.findings.map((f) => f.key)).toEqual([
             'test_hygiene:fragmented-suites',
             'test_hygiene:smell-hotspots'
@@ -105,7 +111,7 @@ describe('scanTestHygiene', () => {
         expect(result.findings[1]?.samples[0]).toContain('src/constants.test.ts (Object.keys tautology)')
     })
 
-    it('does not lose internal symbol references after regex literals containing quotes', () => {
+    it('does not lose internal symbol references after regex literals containing quotes', async () => {
         const repo = makeTempRepo()
         mkdirSync(join(repo, 'src'), { recursive: true })
         writeFileSync(
@@ -129,7 +135,65 @@ describe('scanTestHygiene', () => {
             'utf8'
         )
 
-        const result = scanTestHygiene(repo)
+        const result = await scanTestHygiene(repo)
         expect(result.findings.find((f) => f.key === 'test_hygiene:dead-exports')).toBeUndefined()
+    })
+
+    it('reads each production and test file at most once with strict linear async I/O at N and 10N scale without blocking the event loop', async () => {
+        activeIo = countIo()
+        await expectIoAtScale(
+            (size) => {
+                const repo = makeTempRepo()
+                mkdirSync(join(repo, 'src'), { recursive: true })
+                mkdirSync(join(repo, 'node_modules', 'pkg'), { recursive: true })
+                writeFileSync(join(repo, 'node_modules', 'pkg', 'ignored.ts'), 'export const nope = 1\n', 'utf8')
+
+                const imports: string[] = []
+                for (let i = 0; i < size; i += 1) {
+                    const id = String(i).padStart(3, '0')
+                    writeFileSync(
+                        join(repo, 'src', `mod${id}.ts`),
+                        `export function fn${id}() { return ${i} }\n`,
+                        'utf8'
+                    )
+                    writeFileSync(
+                        join(repo, 'src', `mod${id}.test.ts`),
+                        `import { fn${id} } from './mod${id}'\nit('runs ${id}', () => { expect(fn${id}()).toBe(${i}) })\n`,
+                        'utf8'
+                    )
+                    imports.push(`import { fn${id} } from './mod${id}'\nexport const call${id} = fn${id}()`)
+                }
+                writeFileSync(join(repo, 'src', 'index.ts'), `${imports.join('\n')}\n`, 'utf8')
+                return { repo }
+            },
+            async (state, size) => {
+                let loopTurns = 0
+                let finished = false
+                const tick = () => {
+                    if (finished) return
+                    loopTurns += 1
+                    setImmediate(tick)
+                }
+                setImmediate(tick)
+
+                try {
+                    const result = await scanTestHygiene(state.repo)
+                    expect(result.summary.status).toBe('clean')
+                    expect(result.summary.detail).toContain(`Scanned ${size} test file(s)`)
+                    expect(result.findings).toEqual([])
+                } finally {
+                    finished = true
+                }
+                expect(loopTurns).toBeGreaterThan(0)
+            },
+            {
+                n: 5,
+                // 1 access (root) + 2 readdir (root, src; node_modules skipped)
+                // + 2 * (size + 1) prod stat+readFile (each prod file read once, including index.ts)
+                // + 2 * size test stat+readFile = 5 + 4 * size.
+                ceiling: (size) => ({ fs: 5 + 4 * size, rpc: 0, sql: 0 }),
+                io: activeIo
+            }
+        )
     })
 })
