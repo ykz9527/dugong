@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, rmSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { RPC_METHODS } from '@hapi/protocol/rpcMethods'
+import { addManagedAccount, listProviderAccounts, setActiveAccount } from '@/agent/accountPool'
 
 const ioMock = vi.hoisted(() => vi.fn())
 const listOpencodeModelsForCwdMock = vi.hoisted(() => vi.fn())
@@ -1042,6 +1044,108 @@ describe('ApiMachineClient child-exit notices', () => {
             })
         } finally {
             client.shutdown()
+        }
+    })
+})
+
+describe('ApiMachineClient account hot-swap RPC and spawn forwarding', () => {
+    it('probes healthy backup accounts, records cooldowns, and forwards hot-swap spawn options', async () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-apimachine-hs-'))
+        const dugongHome = join(root, 'dugong-home')
+        const hostHome = join(root, 'host-home')
+        const workspaceRoot = join(root, 'workspace')
+        mkdirSync(workspaceRoot, { recursive: true })
+        mkdirSync(hostHome, { recursive: true })
+
+        const prevDugongHome = process.env.DUGONG_HOME
+        const prevHome = process.env.HOME
+        process.env.DUGONG_HOME = dugongHome
+        process.env.HOME = hostHome
+
+        const baseDir = join(dugongHome, 'accounts')
+        const machine = makeMachine('machine-account-hs')
+        const client = new ApiMachineClient('cli-token', machine, [workspaceRoot])
+
+        try {
+            const a1 = addManagedAccount({ provider: 'codex', label: 'Primary', id: 'acct-1', baseDir, hostHomeDir: hostHome })
+            const a2 = addManagedAccount({ provider: 'codex', label: 'Backup', id: 'acct-2', baseDir, hostHomeDir: hostHome })
+            writeFileSync(join(a1.account.homeDir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'tok-1' } }), 'utf8')
+            writeFileSync(join(a2.account.homeDir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'tok-2' } }), 'utf8')
+            setActiveAccount('codex', 'acct-1', { baseDir, hostHomeDir: hostHome })
+
+            const rpcManager = (client as unknown as {
+                rpcHandlerManager: { handleRequest: (req: { method: string; params: string }) => Promise<string> }
+            }).rpcHandlerManager
+
+            const futureMs = Date.now() + 300_000
+            const probe1 = JSON.parse(await rpcManager.handleRequest({
+                method: `${machine.id}:${RPC_METHODS.AccountHotSwapProbe}`,
+                params: JSON.stringify({
+                    provider: 'codex',
+                    currentAccountId: 'acct-1',
+                    excludeAccountIds: ['acct-1'],
+                    resetsAtMs: futureMs,
+                    reason: 'five_hour'
+                })
+            }))
+            expect(probe1).toEqual({
+                canHotSwap: true,
+                targetAccountId: 'acct-2',
+                autoHotSwap: true,
+                allCoolingDown: false,
+                earliestResetAtMs: null
+            })
+            const acct1Entry = listProviderAccounts({ provider: 'codex', baseDir, hostHomeDir: hostHome })
+                .providers[0]?.accounts.find((a) => a.id === 'acct-1')
+            expect(acct1Entry?.cooldownUntilMs).toBe(futureMs)
+
+            // Now exhaust acct-2 as well -> probe reports allCoolingDown with no target.
+            const probe2 = JSON.parse(await rpcManager.handleRequest({
+                method: `${machine.id}:${RPC_METHODS.AccountHotSwapProbe}`,
+                params: JSON.stringify({
+                    provider: 'codex',
+                    currentAccountId: 'acct-2',
+                    excludeAccountIds: ['acct-1', 'acct-2'],
+                    resetsAtMs: futureMs + 60_000,
+                    reason: 'five_hour'
+                })
+            }))
+            expect(probe2).toMatchObject({
+                canHotSwap: false,
+                targetAccountId: null,
+                allCoolingDown: true
+            })
+
+            // Verify SpawnHappySession forwards accountId / excludeAccountId / hotSwapAccount.
+            const spawnSpy = vi.fn().mockResolvedValue({ type: 'success', sessionId: 'sess-swapped' })
+            client.setRPCHandlers({
+                spawnSession: spawnSpy,
+                stopSession: vi.fn().mockResolvedValue('stopped'),
+                requestShutdown: vi.fn(),
+                removeWorktree: vi.fn().mockResolvedValue({ outcome: 'removed' })
+            })
+            await rpcManager.handleRequest({
+                method: `${machine.id}:${RPC_METHODS.SpawnHappySession}`,
+                params: JSON.stringify({
+                    directory: workspaceRoot,
+                    agent: 'codex',
+                    accountId: 'acct-2',
+                    excludeAccountId: 'acct-1',
+                    hotSwapAccount: true
+                })
+            })
+            expect(spawnSpy).toHaveBeenCalledWith(expect.objectContaining({
+                accountId: 'acct-2',
+                excludeAccountId: 'acct-1',
+                hotSwapAccount: true
+            }))
+        } finally {
+            if (prevDugongHome === undefined) delete process.env.DUGONG_HOME
+            else process.env.DUGONG_HOME = prevDugongHome
+            if (prevHome === undefined) delete process.env.HOME
+            else process.env.HOME = prevHome
+            client.shutdown()
+            rmSync(root, { recursive: true, force: true })
         }
     })
 })

@@ -46,6 +46,15 @@ import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
+import {
+  MANAGED_ACCOUNT_ID_ENV,
+  prepareManagedAccountForLaunch,
+  selectHealthyAccountForLaunch,
+  SYSTEM_DEFAULT_ACCOUNT_ID,
+  type AccountLaunchSelection,
+  type AccountPoolOptions,
+  type AccountPoolProvider
+} from '@/agent/accountPool';
 
 function logCreatedWorktree(info: WorktreeInfo, setup: WorktreeSetupResult | undefined): void {
   logger.debug(`[RUNNER RUN] Created worktree ${info.worktreePath} (branch ${info.branch})`, {
@@ -55,6 +64,66 @@ function logCreatedWorktree(info: WorktreeInfo, setup: WorktreeSetupResult | und
     setupOutcome: setup?.setupOutcome
   });
 }
+
+type RunnerAccountLaunchResolution =
+  | { ok: true; extraEnv: Record<string, string>; selection: AccountLaunchSelection | null }
+  | { ok: false; errorMessage: string };
+
+function resolveRunnerAccountLaunchEnv(
+  agent: string,
+  options: Pick<SpawnSessionOptions, 'token' | 'accountId' | 'excludeAccountId' | 'hotSwapAccount' | 'resumeSessionId'>,
+  poolOptions?: AccountPoolOptions
+): RunnerAccountLaunchResolution {
+  if ((agent !== 'codex' && agent !== 'claude') || options.token) {
+    return { ok: true, extraEnv: {}, selection: null };
+  }
+  const provider: AccountPoolProvider = agent;
+  const selection = selectHealthyAccountForLaunch({
+    ...poolOptions,
+    provider,
+    preferredAccountId: options.accountId,
+    excludeAccountIds: options.excludeAccountId ? [options.excludeAccountId] : undefined,
+    requireHotSwap: options.hotSwapAccount === true
+  });
+
+  if (!selection.accountId) {
+    if (options.hotSwapAccount === true) {
+      return {
+        ok: false,
+        errorMessage: `No healthy alternate ${provider} account available for hot-swap (${selection.reason})`
+      };
+    }
+    logger.debug(
+      `[RUNNER RUN] No healthy ${provider} managed account available (${selection.reason}); falling back to host default`
+    );
+    return { ok: true, extraEnv: {}, selection };
+  }
+
+  if (selection.accountId !== SYSTEM_DEFAULT_ACCOUNT_ID) {
+    const prepared = prepareManagedAccountForLaunch({
+      ...poolOptions,
+      provider,
+      accountId: selection.accountId,
+      sourceAccountId: selection.hotSwappedFrom ?? options.excludeAccountId ?? null,
+      resumeSessionId: options.resumeSessionId ?? null
+    });
+    if (prepared.mirror?.warning) {
+      logger.debug(`[RUNNER RUN] ${prepared.mirror.warning}`);
+    }
+  }
+
+  if (selection.hotSwappedFrom) {
+    logger.debug(
+      `[RUNNER RUN] Hot-swapped ${provider} account from ${selection.hotSwappedFrom} to ${selection.accountId}`
+    );
+  } else if (selection.accountId !== SYSTEM_DEFAULT_ACCOUNT_ID) {
+    logger.debug(`[RUNNER RUN] Launching ${provider} session with managed account ${selection.accountId}`);
+  }
+
+  return { ok: true, extraEnv: selection.envPatch, selection };
+}
+
+export const resolveRunnerAccountLaunchEnvForTests = resolveRunnerAccountLaunchEnv;
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -1230,6 +1299,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
               CLAUDE_CODE_OAUTH_TOKEN: options.token
             };
           }
+        } else {
+          const accountLaunch = resolveRunnerAccountLaunchEnv(agent, options);
+          if (!accountLaunch.ok) {
+            return { type: 'error', errorMessage: accountLaunch.errorMessage };
+          }
+          extraEnv = { ...extraEnv, ...accountLaunch.extraEnv };
         }
 
         if (worktreeInfo) {
@@ -2185,6 +2260,9 @@ export function buildSpawnChildEnv(
     env.DUGONG_TASK_MEMORY_INDEX = memoryIndex.slice(0, 4000);
   } else {
     delete env.DUGONG_TASK_MEMORY_INDEX;
+  }
+  if (!extraEnv?.[MANAGED_ACCOUNT_ID_ENV]) {
+    delete env[MANAGED_ACCOUNT_ID_ENV];
   }
   return env;
 }

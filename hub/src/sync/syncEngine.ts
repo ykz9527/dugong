@@ -78,7 +78,11 @@ import {
 } from './rpcGateway'
 import { SessionCache } from './sessionCache'
 import { QueuedMessagePauseController } from './queuedMessagePause'
-import { UsageLimitContinueController } from './usageLimitContinue'
+import {
+    UsageLimitContinueController,
+    type UsageLimitHotSwapContext,
+    type UsageLimitHotSwapResult
+} from './usageLimitContinue'
 import { ingestNotifySummaryFromMessage } from './workGraphNotifyIngest'
 
 type PiResumeAttempt = NonNullable<NonNullable<Session['metadata']>['piResumeAttempt']>
@@ -249,6 +253,8 @@ export class SyncEngine {
     private readonly opencodeClearTails = new Map<string, Promise<ClearOpencodeSessionResult>>()
     /** Serialize fork/rewind per session so concurrent native rollbacks cannot stack. */
     private readonly historyActionsInFlight = new Set<string>()
+    /** Sessions currently undergoing quota-hit managed account hot-swap. */
+    private readonly accountHotSwapInFlightIds = new Set<string>()
     /** Serialize per-session idle hibernation against wake, resume, and message sends. */
     readonly hibernationCoordinator = new SessionHibernationCoordinator()
     /**
@@ -289,6 +295,9 @@ export class SyncEngine {
                     automation: 'usage-limit-continue'
                 })
             },
+            getSessionAccountId: (sessionId) =>
+                this.sessionCache.getSession(sessionId)?.metadata?.managedAccountId?.trim() || 'system-default',
+            tryHotSwap: (sessionId, ctx) => this.tryHotSwapSessionOnUsageLimit(sessionId, ctx),
             onStateChange: (sessionId, state) => this.sessionCache.setUsageLimitContinue(sessionId, state)
         })
         this.messageService = new MessageService(
@@ -365,6 +374,7 @@ export class SyncEngine {
             || this.piResumeInFlightIds.has(sessionId)
             || this.ptyResumeInFlightIds.has(sessionId)
             || this.opencodeClearTails.has(sessionId)
+            || this.accountHotSwapInFlightIds.has(sessionId)
     }
 
     resolveOnlineMachineForSession(
@@ -2647,6 +2657,103 @@ export class SyncEngine {
         return { assistant: { workspaceUserId: metadata.workspaceUserId, addDirs: user?.paths ?? [] } }
     }
 
+    private buildResumeSpawnExtra(
+        session: Session,
+        opts?: {
+            permissionMode?: PermissionMode
+            accountHotSwap?: { accountId: string; excludeAccountId: string; hotSwapAccount: true }
+        }
+    ): SpawnExtra | undefined {
+        const base = this.assistantSpawnExtra(session)
+        if (!opts?.accountHotSwap) return base
+        return {
+            ...base,
+            accountId: opts.accountHotSwap.accountId,
+            excludeAccountId: opts.accountHotSwap.excludeAccountId,
+            hotSwapAccount: true
+        }
+    }
+
+    private resolveHotSwapCandidateSession(sessionId: string): {
+        session: Session
+        provider: 'codex' | 'claude'
+        machineId: string
+        currentAccountId: string
+    } | null {
+        const session = this.getSession(sessionId)
+        if (!session || !session.active || session.metadata?.lifecycleState === 'archived') return null
+        if (session.metadata?.startedBy === 'terminal') return null
+        if (this.hasInFlightSessionTransition(sessionId)) return null
+        const target = this.resolveLocalResumeTarget(sessionId, session.namespace)
+        if (target.type !== 'success' || target.target.controlledByUser) return null
+        const flavor = target.target.flavor
+        if (flavor !== 'codex' && flavor !== 'claude') return null
+        const machine = this.resolveOnlineMachineForSession(session, session.namespace, { strictMachineId: true })
+        if (!machine) return null
+        const currentAccountId = session.metadata?.managedAccountId?.trim() || 'system-default'
+        return { session, provider: flavor, machineId: machine.id, currentAccountId }
+    }
+
+    private async tryHotSwapSessionOnUsageLimit(
+        sessionId: string,
+        ctx: UsageLimitHotSwapContext
+    ): Promise<UsageLimitHotSwapResult> {
+        const candidate = this.resolveHotSwapCandidateSession(sessionId)
+        if (!candidate) return { outcome: 'fallback' }
+
+        let probe
+        try {
+            probe = await this.rpcGateway.probeAccountHotSwap(candidate.machineId, {
+                provider: candidate.provider,
+                currentAccountId: candidate.currentAccountId,
+                excludeAccountIds: [...ctx.triedAccountIds],
+                resetsAtMs: ctx.resetsAtMs,
+                reason: ctx.rateLimitType
+            })
+        } catch {
+            return { outcome: 'fallback' }
+        }
+        if (!probe.canHotSwap || !probe.targetAccountId || probe.targetAccountId === candidate.currentAccountId) {
+            return { outcome: 'fallback' }
+        }
+        if (!ctx.isStillValid()) return { outcome: 'fallback' }
+
+        const latestBeforeStop = this.getSession(sessionId)
+        if (!latestBeforeStop || !latestBeforeStop.active || latestBeforeStop.metadata?.lifecycleState === 'archived') {
+            return { outcome: 'fallback' }
+        }
+
+        this.accountHotSwapInFlightIds.add(sessionId)
+        try {
+            const stopped = await this.hibernateSession(sessionId)
+            if (!stopped || !ctx.isStillValid()) {
+                return { outcome: 'fallback' }
+            }
+            const resumed = await this.resumeSession(sessionId, candidate.session.namespace, {
+                accountHotSwap: {
+                    accountId: probe.targetAccountId,
+                    excludeAccountId: candidate.currentAccountId,
+                    hotSwapAccount: true
+                }
+            })
+            if (resumed.type !== 'success') {
+                return { outcome: 'fallback' }
+            }
+            await this.sendMessage(resumed.sessionId, {
+                text: ctx.continuePrompt,
+                sentFrom: 'automation',
+                automation: 'usage-limit-continue'
+            })
+            return {
+                outcome: 'swapped',
+                targetSessionId: resumed.sessionId,
+                targetAccountId: probe.targetAccountId
+            }
+        } finally {
+            this.accountHotSwapInFlightIds.delete(sessionId)
+        }
+    }
+
     async spawnSession(
         machineId: string,
         directory: string,
@@ -3505,7 +3612,14 @@ export class SyncEngine {
         }
     }
 
-    async resumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+    async resumeSession(
+        sessionId: string,
+        namespace: string,
+        opts?: {
+            permissionMode?: PermissionMode
+            accountHotSwap?: { accountId: string; excludeAccountId: string; hotSwapAccount: true }
+        }
+    ): Promise<ResumeSessionResult> {
         const releaseResume = await this.hibernationCoordinator.acquireResumeGuard(sessionId)
         try {
             return await this.runResumeSession(sessionId, namespace, opts)
@@ -3514,7 +3628,14 @@ export class SyncEngine {
         }
     }
 
-    private async runResumeSession(sessionId: string, namespace: string, opts?: { permissionMode?: PermissionMode }): Promise<ResumeSessionResult> {
+    private async runResumeSession(
+        sessionId: string,
+        namespace: string,
+        opts?: {
+            permissionMode?: PermissionMode
+            accountHotSwap?: { accountId: string; excludeAccountId: string; hotSwapAccount: true }
+        }
+    ): Promise<ResumeSessionResult> {
         const access = this.sessionCache.resolveSessionAccess(sessionId, namespace)
         if (!access.ok) {
             return {
@@ -3713,7 +3834,7 @@ export class SyncEngine {
                 session.copilotAgentMode ?? undefined,
                 resumedStartingMode,
                 undefined,
-                this.assistantSpawnExtra(session)
+                this.buildResumeSpawnExtra(session, opts)
             )
 
             if (spawnResult.type !== 'success') {

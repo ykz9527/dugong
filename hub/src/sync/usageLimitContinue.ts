@@ -4,6 +4,10 @@ import type { UsageLimitContinueState } from '@hapi/protocol/types'
 const USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS = 24 * 60 * 60 * 1000
 const USAGE_LIMIT_CONTINUE_PROMPT =
     'Usage limit has reset. First check whether the interrupted step already completed before continuing; do not repeat work that is already done.'
+const ACCOUNT_HOT_SWAP_CONTINUE_PROMPT =
+    'Switched to a healthy backup account after hitting a usage limit. First check whether the interrupted step already completed before continuing; do not repeat work that is already done.'
+const DEFAULT_MAX_HOT_SWAPS_PER_ROUND = 3
+const DEFAULT_HOT_SWAP_ROUND_RESET_MS = 10 * 60 * 1000
 
 const MAX_TIMEOUT_MS = 2_147_483_647
 const MIN_VALID_EPOCH_MS = 1_000_000_000_000
@@ -32,6 +36,26 @@ type UsageLimitContinueSessionSnapshot = {
     archived: boolean
 }
 
+export type UsageLimitHotSwapContext = {
+    cutId: string
+    resetsAtMs: number
+    rateLimitType: string | null
+    triedAccountIds: readonly string[]
+    attemptNumber: number
+    isStillValid: () => boolean
+    continuePrompt: string
+}
+
+export type UsageLimitHotSwapResult =
+    | { outcome: 'swapped'; targetSessionId?: string; targetAccountId?: string }
+    | { outcome: 'fallback' }
+
+type HotSwapRoundState = {
+    triedAccountIds: Set<string>
+    swapCount: number
+    lastSwapAtMs: number
+}
+
 type UsageLimitContinueControllerOptions = {
     getSession: (sessionId: string) => UsageLimitContinueSessionSnapshot | null
     sendContinueMessage: (
@@ -40,6 +64,13 @@ type UsageLimitContinueControllerOptions = {
         meta: { cutId: string; resetsAtMs: number; rateLimitType: string | null }
     ) => Promise<void> | void
     onStateChange?: (sessionId: string, state: UsageLimitContinueState | null) => void
+    tryHotSwap?: (
+        sessionId: string,
+        context: UsageLimitHotSwapContext
+    ) => Promise<UsageLimitHotSwapResult>
+    getSessionAccountId?: (sessionId: string) => string
+    maxHotSwapsPerRound?: number
+    hotSwapRoundResetMs?: number
     now?: () => number
     maxOverdueMs?: number
 }
@@ -313,18 +344,28 @@ export class UsageLimitContinueController {
     private readonly getSession: UsageLimitContinueControllerOptions['getSession']
     private readonly sendContinueMessage: UsageLimitContinueControllerOptions['sendContinueMessage']
     private readonly onStateChange?: UsageLimitContinueControllerOptions['onStateChange']
+    private readonly tryHotSwap?: UsageLimitContinueControllerOptions['tryHotSwap']
+    private readonly getSessionAccountId?: UsageLimitContinueControllerOptions['getSessionAccountId']
+    private readonly maxHotSwapsPerRound: number
+    private readonly hotSwapRoundResetMs: number
     private readonly now: () => number
     private readonly maxOverdueMs: number
 
     private readonly pendingBySession = new Map<string, PendingUsageLimitContinue>()
     private readonly handledCutKeys = new Set<string>()
     private readonly generationBySession = new Map<string, number>()
+    private readonly hotSwapInFlight = new Set<string>()
+    private readonly hotSwapRounds = new Map<string, HotSwapRoundState>()
     private disposed = false
 
     constructor(options: UsageLimitContinueControllerOptions) {
         this.getSession = options.getSession
         this.sendContinueMessage = options.sendContinueMessage
         this.onStateChange = options.onStateChange
+        this.tryHotSwap = options.tryHotSwap
+        this.getSessionAccountId = options.getSessionAccountId
+        this.maxHotSwapsPerRound = options.maxHotSwapsPerRound ?? DEFAULT_MAX_HOT_SWAPS_PER_ROUND
+        this.hotSwapRoundResetMs = options.hotSwapRoundResetMs ?? DEFAULT_HOT_SWAP_ROUND_RESET_MS
         this.now = options.now ?? (() => Date.now())
         this.maxOverdueMs = options.maxOverdueMs ?? USAGE_LIMIT_CONTINUE_MAX_OVERDUE_MS
     }
@@ -397,11 +438,13 @@ export class UsageLimitContinueController {
         this.armTimer(entry)
         const publicState = toPublicState(entry)
         this.onStateChange?.(sessionId, publicState)
+        this.maybeTriggerHotSwap(entry)
         return publicState
     }
 
     cancelForSession(sessionId: string): boolean {
         this.bumpGeneration(sessionId)
+        this.hotSwapRounds.delete(sessionId)
         const entry = this.pendingBySession.get(sessionId)
         if (!entry) {
             return false
@@ -428,6 +471,101 @@ export class UsageLimitContinueController {
         }
         this.pendingBySession.clear()
         this.generationBySession.clear()
+        this.hotSwapInFlight.clear()
+        this.hotSwapRounds.clear()
+    }
+
+    private getActiveHotSwapRound(sessionId: string, nowMs: number): HotSwapRoundState | null {
+        const round = this.hotSwapRounds.get(sessionId)
+        if (!round) return null
+        if (nowMs - round.lastSwapAtMs > this.hotSwapRoundResetMs) {
+            this.hotSwapRounds.delete(sessionId)
+            return null
+        }
+        return round
+    }
+
+    private finalizeHotSwapSuccess(
+        entry: PendingUsageLimitContinue,
+        triedAccountIds: readonly string[],
+        previousSwapCount: number,
+        result: Extract<UsageLimitHotSwapResult, { outcome: 'swapped' }>
+    ): void {
+        const nextRound: HotSwapRoundState = {
+            triedAccountIds: new Set(triedAccountIds),
+            swapCount: previousSwapCount + 1,
+            lastSwapAtMs: this.now()
+        }
+        const targetSessionId = result.targetSessionId?.trim() || entry.sessionId
+        if (targetSessionId !== entry.sessionId) {
+            this.hotSwapRounds.delete(entry.sessionId)
+        }
+        this.hotSwapRounds.set(targetSessionId, nextRound)
+
+        const current = this.pendingBySession.get(entry.sessionId)
+        if (!current || current.generation !== entry.generation) return
+        if (current.timer) {
+            clearTimeout(current.timer)
+            current.timer = null
+        }
+        for (const key of current.cutKeys) {
+            this.recordHandledCutKey(key)
+        }
+        this.pendingBySession.delete(entry.sessionId)
+        this.onStateChange?.(entry.sessionId, null)
+    }
+
+    private maybeTriggerHotSwap(entry: PendingUsageLimitContinue): void {
+        if (!this.tryHotSwap || this.disposed) return
+        if (this.hotSwapInFlight.has(entry.sessionId)) return
+        const nowMs = this.now()
+        const round = this.getActiveHotSwapRound(entry.sessionId, nowMs)
+        const previousSwapCount = round?.swapCount ?? 0
+        if (previousSwapCount >= this.maxHotSwapsPerRound) {
+            return
+        }
+
+        const currentAccountId = this.getSessionAccountId?.(entry.sessionId)?.trim() || 'system-default'
+        const triedSet = new Set<string>(round ? [...round.triedAccountIds] : [])
+        triedSet.add(currentAccountId)
+        const triedAccountIds = [...triedSet]
+        const isStillValid = (): boolean =>
+            !this.disposed && this.pendingBySession.get(entry.sessionId)?.generation === entry.generation
+
+        this.hotSwapInFlight.add(entry.sessionId)
+        void this.runHotSwap(entry, triedAccountIds, previousSwapCount, isStillValid)
+    }
+
+    private async runHotSwap(
+        entry: PendingUsageLimitContinue,
+        triedAccountIds: readonly string[],
+        previousSwapCount: number,
+        isStillValid: () => boolean
+    ): Promise<void> {
+        try {
+            const result = await this.tryHotSwap!(entry.sessionId, {
+                cutId: entry.cutId,
+                resetsAtMs: entry.resetsAtMs,
+                rateLimitType: entry.rateLimitType,
+                triedAccountIds,
+                attemptNumber: previousSwapCount + 1,
+                isStillValid,
+                continuePrompt: ACCOUNT_HOT_SWAP_CONTINUE_PROMPT
+            })
+            if (!this.disposed && result.outcome === 'swapped') {
+                this.finalizeHotSwapSuccess(entry, triedAccountIds, previousSwapCount, result)
+            }
+        } catch (error) {
+            console.error('[usage-limit-continue] account hot-swap failed; falling back to scheduled continue', error)
+        } finally {
+            this.hotSwapInFlight.delete(entry.sessionId)
+            if (!this.disposed) {
+                const current = this.pendingBySession.get(entry.sessionId)
+                if (current && current.generation === entry.generation && current.timer === null) {
+                    this.armTimer(current)
+                }
+            }
+        }
     }
 
     private armTimer(entry: PendingUsageLimitContinue): void {
@@ -448,6 +586,9 @@ export class UsageLimitContinueController {
             return
         }
         entry.timer = null
+        if (this.hotSwapInFlight.has(sessionId)) {
+            return
+        }
 
         const nowMs = this.now()
         if (entry.resetsAtMs - nowMs > 0) {

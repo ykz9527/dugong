@@ -181,7 +181,9 @@ export const MetadataSchema = z.object({
     workspaceUserId: z.string().optional(),
     // Bug fix card: the agent runs in the bugfix sandbox. The hub keeps it
     // there on every respawn (resume, reopen) of this session.
-    sandbox: z.literal('bugfix').optional()
+    sandbox: z.literal('bugfix').optional(),
+    // Managed Codex/Claude account id when launched from the isolated account pool.
+    managedAccountId: z.string().optional()
 })
 
 export type Metadata = z.infer<typeof MetadataSchema>

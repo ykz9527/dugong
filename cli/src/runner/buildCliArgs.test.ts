@@ -1,9 +1,18 @@
 import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCliArgs, buildSpawnChildEnv, classifyRecoveredProcessGeneration, createSpawnDeduplicator, recoverSpawnDedupe, releaseRecoveredSpawnDedupe } from './run'
+import {
+    buildCliArgs,
+    buildSpawnChildEnv,
+    classifyRecoveredProcessGeneration,
+    createSpawnDeduplicator,
+    recoverSpawnDedupe,
+    releaseRecoveredSpawnDedupe,
+    resolveRunnerAccountLaunchEnvForTests
+} from './run'
+import { addManagedAccount, MANAGED_ACCOUNT_ID_ENV, recordAccountCooldown, setActiveAccount } from '@/agent/accountPool'
 import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 
 describe('buildCliArgs', () => {
@@ -688,5 +697,83 @@ describe('recoverSpawnDedupe', () => {
         releaseRecoveredSpawnDedupe(4242, byPid, dedupe)
         await dedupe({ directory: '/tmp', existingSessionId: 'assistant-session' })
         expect(calls).toBe(1)
+    })
+})
+
+describe('resolveRunnerAccountLaunchEnv', () => {
+    it('mirrors non-secret config, injects isolated env vars, hot-swaps on cooldown, and respects explicit token overrides', () => {
+        const root = mkdtempSync(join(tmpdir(), 'dugong-runner-acct-'))
+        const baseDir = join(root, 'accounts')
+        const hostHomeDir = join(root, 'host')
+        const nowMs = 1_770_000_000_000
+        try {
+            mkdirSync(join(hostHomeDir, '.codex'), { recursive: true })
+            writeFileSync(join(hostHomeDir, '.codex', 'config.toml'), 'model = "gpt-5.4"\n', 'utf8')
+
+            const a1 = addManagedAccount({ provider: 'codex', label: 'A1', id: 'acct-1', baseDir, hostHomeDir, nowMs })
+            const a2 = addManagedAccount({ provider: 'codex', label: 'A2', id: 'acct-2', baseDir, hostHomeDir, nowMs })
+            writeFileSync(join(a1.account.homeDir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'tok-1' } }), 'utf8')
+            writeFileSync(join(a2.account.homeDir, 'auth.json'), JSON.stringify({ tokens: { access_token: 'tok-2' } }), 'utf8')
+            setActiveAccount('codex', 'acct-1', { baseDir, hostHomeDir })
+
+            // Explicit token bypasses the managed pool.
+            const tokenOverride = resolveRunnerAccountLaunchEnvForTests('codex', { token: '{"OPENAI_API_KEY":"k"}' }, { baseDir, hostHomeDir, nowMs })
+            expect(tokenOverride).toEqual({ ok: true, extraEnv: {}, selection: null })
+
+            // Normal launch mirrors updated host config.toml and injects CODEX_HOME + DUGONG_MANAGED_ACCOUNT_ID.
+            writeFileSync(join(hostHomeDir, '.codex', 'config.toml'), 'model = "gpt-5.4-pro"\n', 'utf8')
+            const launch1 = resolveRunnerAccountLaunchEnvForTests('codex', {}, { baseDir, hostHomeDir, nowMs })
+            expect(launch1.ok).toBe(true)
+            if (launch1.ok) {
+                expect(launch1.extraEnv).toEqual({
+                    CODEX_HOME: a1.account.homeDir,
+                    [MANAGED_ACCOUNT_ID_ENV]: 'acct-1'
+                })
+                expect(readFileSync(join(a1.account.homeDir, 'config.toml'), 'utf8')).toBe('model = "gpt-5.4-pro"\n')
+            }
+
+            // Wrapper env keeps DUGONG_MANAGED_ACCOUNT_ID + CODEX_HOME; child coding agent strips DUGONG_MANAGED_ACCOUNT_ID but keeps CODEX_HOME.
+            const wrapperEnv = buildSpawnChildEnv(
+                { PATH: '/bin', [MANAGED_ACCOUNT_ID_ENV]: 'stale-acct' },
+                launch1.ok ? launch1.extraEnv : {},
+                {}
+            )
+            expect(wrapperEnv[MANAGED_ACCOUNT_ID_ENV]).toBe('acct-1')
+            expect(wrapperEnv.CODEX_HOME).toBe(a1.account.homeDir)
+            const agentEnv = sanitizeAgentChildEnv(wrapperEnv)
+            expect(agentEnv[MANAGED_ACCOUNT_ID_ENV]).toBeUndefined()
+            expect(agentEnv.CODEX_HOME).toBe(a1.account.homeDir)
+
+            // Default launch without managed extraEnv strips any stale ambient DUGONG_MANAGED_ACCOUNT_ID.
+            const defaultWrapperEnv = buildSpawnChildEnv({ PATH: '/bin', [MANAGED_ACCOUNT_ID_ENV]: 'stale-acct' }, {}, {})
+            expect(defaultWrapperEnv[MANAGED_ACCOUNT_ID_ENV]).toBeUndefined()
+
+            // Hot-swap launch excludes acct-1 and picks healthy acct-2.
+            recordAccountCooldown('codex', 'acct-1', nowMs + 300_000, 'five_hour', { baseDir, hostHomeDir, nowMs })
+            const swap = resolveRunnerAccountLaunchEnvForTests(
+                'codex',
+                { excludeAccountId: 'acct-1', hotSwapAccount: true },
+                { baseDir, hostHomeDir, nowMs }
+            )
+            expect(swap.ok).toBe(true)
+            if (swap.ok) {
+                expect(swap.extraEnv).toEqual({
+                    CODEX_HOME: a2.account.homeDir,
+                    [MANAGED_ACCOUNT_ID_ENV]: 'acct-2'
+                })
+                expect(swap.selection?.hotSwappedFrom).toBe('acct-1')
+            }
+
+            // When all accounts cool down, hotSwapAccount:true fails cleanly instead of looping.
+            recordAccountCooldown('codex', 'acct-2', nowMs + 300_000, 'five_hour', { baseDir, hostHomeDir, nowMs })
+            const noBackup = resolveRunnerAccountLaunchEnvForTests(
+                'codex',
+                { excludeAccountId: 'acct-2', hotSwapAccount: true },
+                { baseDir, hostHomeDir, nowMs }
+            )
+            expect(noBackup.ok).toBe(false)
+        } finally {
+            rmSync(root, { recursive: true, force: true })
+        }
     })
 })

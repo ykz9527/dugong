@@ -13,6 +13,7 @@ export const RPC_METHODS = {
     CreateMachineDirectory: 'create-directory',
     PathExists: 'path-exists',
     AgentQuotas: 'agent-quotas',
+    AccountHotSwapProbe: 'account-hot-swap-probe',
     CursorChatStoreStatus: 'cursor-chat-store-status',
     GitStatus: 'git-status',
     GitDiffNumstat: 'git-diff-numstat',

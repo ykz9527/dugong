@@ -2240,3 +2240,23 @@ export const GardenerDiscoverReposResponseSchema = z.object({
     repos: z.array(GardenerDiscoveredRepoSchema)
 })
 export type GardenerDiscoverReposResponse = z.infer<typeof GardenerDiscoverReposResponseSchema>
+
+// --- Single-machine multi-account quota hot-swap probe ----------------
+
+export const AccountHotSwapProbeRequestSchema = z.object({
+    provider: z.enum(['codex', 'claude']),
+    currentAccountId: z.string().nullable().optional(),
+    excludeAccountIds: z.array(z.string()).optional(),
+    resetsAtMs: z.number().nullable().optional(),
+    reason: z.string().nullable().optional()
+})
+export type AccountHotSwapProbeRequest = z.infer<typeof AccountHotSwapProbeRequestSchema>
+
+export const AccountHotSwapProbeResponseSchema = z.object({
+    canHotSwap: z.boolean(),
+    targetAccountId: z.string().nullable(),
+    autoHotSwap: z.boolean(),
+    allCoolingDown: z.boolean(),
+    earliestResetAtMs: z.number().nullable()
+})
+export type AccountHotSwapProbeResponse = z.infer<typeof AccountHotSwapProbeResponseSchema>

@@ -548,4 +548,291 @@ describe('SyncEngine usage-limit auto-continue integration', () => {
             store.close()
         }
     })
+
+    it('immediately hot-swaps a Codex session to a healthy backup account without waiting for resetsAt', async () => {
+        const baseNow = Date.now()
+        const resetsAtSec = Math.floor((baseNow + 300_000) / 1000)
+        const { store, engine, cliEmitted } = makeEngine()
+        try {
+            const machine = engine.getOrCreateMachine('machine-hs-1', { host: 'host-1' }, null, 'default')
+            engine.handleMachineAlive({ machineId: machine.id, time: baseNow })
+
+            const session = engine.getOrCreateSession(
+                'codex-hotswap-ok',
+                {
+                    path: '/workspace/demo',
+                    host: 'host-1',
+                    machineId: machine.id,
+                    flavor: 'codex',
+                    codexSessionId: 'thread-hs-1',
+                    startedBy: 'runner',
+                    managedAccountId: 'acct-1'
+                },
+                null,
+                'default'
+            )
+            engine.handleSessionAlive({ sid: session.id, time: baseNow, thinking: false })
+
+            const probeCalls: Array<{ machineId: string; request: unknown }> = []
+            const spawnCalls: Array<{ machineId: string; extra: unknown; resumeSessionId: string | undefined }> = []
+            let killHibernateCount = 0
+
+            const gateway = (engine as unknown as {
+                rpcGateway: {
+                    probeAccountHotSwap: (machineId: string, request: unknown) => Promise<unknown>
+                    killSession: (sessionId: string, req?: { hibernate?: boolean }) => Promise<void>
+                    spawnSession: (...args: unknown[]) => Promise<{ type: 'success'; sessionId: string }>
+                }
+            }).rpcGateway
+
+            gateway.probeAccountHotSwap = async (machineId, request) => {
+                probeCalls.push({ machineId, request })
+                return {
+                    canHotSwap: true,
+                    targetAccountId: 'acct-2',
+                    autoHotSwap: true,
+                    allCoolingDown: false,
+                    earliestResetAtMs: null
+                }
+            }
+            gateway.killSession = async (sessionId, req) => {
+                if (req?.hibernate) killHibernateCount += 1
+                engine.handleSessionEnd({ sid: sessionId, time: Date.now(), reason: 'hibernated' })
+            }
+            gateway.spawnSession = async (
+                machineId,
+                _dir,
+                _agent,
+                _model,
+                _mre,
+                _yolo,
+                _st,
+                _wn,
+                resumeSessionId,
+                _effort,
+                _pm,
+                _tier,
+                existingSessionId,
+                _cm,
+                _cam,
+                _sm,
+                _fork,
+                extra
+            ) => {
+                spawnCalls.push({
+                    machineId: String(machineId),
+                    resumeSessionId: typeof resumeSessionId === 'string' ? resumeSessionId : undefined,
+                    extra
+                })
+                const sid = String(existingSessionId)
+                engine.handleSessionAlive({ sid, time: Date.now(), thinking: false })
+                return { type: 'success', sessionId: sid }
+            }
+
+            engine.handleRealtimeEvent({
+                type: 'message-received',
+                sessionId: session.id,
+                message: {
+                    id: 'cut-hs-1',
+                    seq: 1,
+                    localId: null,
+                    content: {
+                        role: 'agent',
+                        content: {
+                            type: 'codex',
+                            data: {
+                                type: 'error',
+                                message: `Usage limit reached. resetsAt=${resetsAtSec} rateLimitType=five_hour`
+                            }
+                        }
+                    },
+                    createdAt: baseNow,
+                    invokedAt: baseNow
+                }
+            })
+
+            // Let async hot-swap flow settle.
+            await new Promise((resolve) => setTimeout(resolve, 25))
+
+            expect(probeCalls).toHaveLength(1)
+            expect(probeCalls[0]).toEqual({
+                machineId: machine.id,
+                request: {
+                    provider: 'codex',
+                    currentAccountId: 'acct-1',
+                    excludeAccountIds: ['acct-1'],
+                    resetsAtMs: resetsAtSec * 1000,
+                    reason: 'five_hour'
+                }
+            })
+            expect(killHibernateCount).toBe(1)
+            expect(spawnCalls).toHaveLength(1)
+            expect(spawnCalls[0]).toEqual({
+                machineId: machine.id,
+                resumeSessionId: 'thread-hs-1',
+                extra: {
+                    accountId: 'acct-2',
+                    excludeAccountId: 'acct-1',
+                    hotSwapAccount: true
+                }
+            })
+            // M1 scheduled continue must be cleared once hot-swap succeeds.
+            expect(engine.getUsageLimitContinueState(session.id)).toBeNull()
+            // Continue instruction was delivered automatically to the swapped session.
+            const continueEvent = cliEmitted.find((evt) => evt.event === 'update')
+            expect(continueEvent).toBeDefined()
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
+    it('falls back seamlessly to M1 resetsAt timer when no healthy backup account is available', async () => {
+        const baseNow = Date.now()
+        jest.useFakeTimers()
+        jest.setSystemTime(baseNow)
+        const resetsAtSec = Math.floor((baseNow + 20_000) / 1000)
+        const { store, engine, cliEmitted } = makeEngine()
+        try {
+            const machine = engine.getOrCreateMachine('machine-hs-fallback', { host: 'host-2' }, null, 'default')
+            engine.handleMachineAlive({ machineId: machine.id, time: baseNow })
+
+            const session = engine.getOrCreateSession(
+                'claude-hotswap-fallback',
+                {
+                    path: '/workspace/demo',
+                    host: 'host-2',
+                    machineId: machine.id,
+                    flavor: 'claude',
+                    claudeSessionId: 'claude-native-1',
+                    startedBy: 'runner',
+                    managedAccountId: 'claude-1'
+                },
+                null,
+                'default'
+            )
+            engine.handleSessionAlive({ sid: session.id, time: baseNow, thinking: false })
+
+            let killCount = 0
+            let probeCount = 0
+            const gateway = (engine as unknown as {
+                rpcGateway: {
+                    probeAccountHotSwap: () => Promise<unknown>
+                    killSession: () => Promise<void>
+                }
+            }).rpcGateway
+            gateway.probeAccountHotSwap = async () => {
+                probeCount += 1
+                return {
+                    canHotSwap: false,
+                    targetAccountId: null,
+                    autoHotSwap: true,
+                    allCoolingDown: true,
+                    earliestResetAtMs: resetsAtSec * 1000
+                }
+            }
+            gateway.killSession = async () => {
+                killCount += 1
+            }
+
+            engine.handleRealtimeEvent({
+                type: 'message-received',
+                sessionId: session.id,
+                message: {
+                    id: 'cut-fallback-1',
+                    seq: 1,
+                    localId: null,
+                    content: assistantPipeLimitMessage(resetsAtSec, 'five_hour'),
+                    createdAt: baseNow,
+                    invokedAt: baseNow
+                }
+            })
+
+            await Promise.resolve()
+            await Promise.resolve()
+
+            expect(probeCount).toBe(1)
+            expect(killCount).toBe(0)
+            // M1 timer stays armed.
+            expect(engine.getUsageLimitContinueState(session.id)).toEqual({
+                resetsAt: resetsAtSec * 1000,
+                rateLimitType: 'five_hour'
+            })
+
+            const beforeDue = cliEmitted.length
+            jest.advanceTimersByTime(20_000)
+            for (let i = 0; i < 10; i += 1) {
+                await Promise.resolve()
+            }
+            expect(engine.getUsageLimitContinueState(session.id)).toBeNull()
+            expect(cliEmitted.length).toBeGreaterThan(beforeDue)
+        } finally {
+            engine.stop()
+            store.close()
+        }
+    })
+
+    it('guards against infinite hot-swap loops within the same round and falls back to M1 timer', async () => {
+        jest.useFakeTimers()
+        const baseNow = 1_770_000_000_000
+        let currentMs = baseNow
+        jest.setSystemTime(currentMs)
+
+        let activeAccount = 'acct-1'
+        const swapCalls: Array<{ cutId: string; triedAccountIds: readonly string[]; attemptNumber: number }> = []
+        const m1Continues: string[] = []
+
+        const controller = new UsageLimitContinueController({
+            getSession: (id) => ({ id, active: true, thinking: false, archived: false }),
+            sendContinueMessage: (_id, _text, meta) => {
+                m1Continues.push(meta.cutId)
+            },
+            getSessionAccountId: () => activeAccount,
+            maxHotSwapsPerRound: 2,
+            tryHotSwap: async (_id, ctx) => {
+                swapCalls.push({
+                    cutId: ctx.cutId,
+                    triedAccountIds: [...ctx.triedAccountIds],
+                    attemptNumber: ctx.attemptNumber
+                })
+                activeAccount = ctx.attemptNumber === 1 ? 'acct-2' : 'acct-3'
+                return { outcome: 'swapped', targetAccountId: activeAccount }
+            },
+            now: () => currentMs
+        })
+
+        try {
+            const r1 = Math.floor((currentMs + 60_000) / 1000)
+            controller.observeMessage('sess-loop', { id: 'cut-1', content: assistantPipeLimitMessage(r1, 'five_hour') })
+            await Promise.resolve()
+            await Promise.resolve()
+
+            const r2 = Math.floor((currentMs + 120_000) / 1000)
+            controller.observeMessage('sess-loop', { id: 'cut-2', content: assistantPipeLimitMessage(r2, 'five_hour') })
+            await Promise.resolve()
+            await Promise.resolve()
+
+            // 3rd consecutive limit in same round exceeds maxHotSwapsPerRound=2 -> must NOT call tryHotSwap again.
+            const r3 = Math.floor((currentMs + 180_000) / 1000)
+            controller.observeMessage('sess-loop', { id: 'cut-3', content: assistantPipeLimitMessage(r3, 'five_hour') })
+            await Promise.resolve()
+            await Promise.resolve()
+
+            expect(swapCalls).toEqual([
+                { cutId: 'cut-1', triedAccountIds: ['acct-1'], attemptNumber: 1 },
+                { cutId: 'cut-2', triedAccountIds: ['acct-1', 'acct-2'], attemptNumber: 2 }
+            ])
+            expect(controller.getState('sess-loop')).toEqual({
+                resetsAt: r3 * 1000,
+                rateLimitType: 'five_hour'
+            })
+
+            currentMs += 180_000
+            jest.setSystemTime(currentMs)
+            jest.advanceTimersByTime(180_000)
+            expect(m1Continues).toEqual(['cut-3'])
+        } finally {
+            controller.dispose()
+        }
+    })
 })

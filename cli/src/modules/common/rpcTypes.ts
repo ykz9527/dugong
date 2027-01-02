@@ -43,6 +43,12 @@ export interface SpawnSessionOptions {
     taskMemoryIndex?: string
     /** Goal lead: the goal this Claude session leads (gets the goal-lead tools). */
     goalLead?: string
+    /** Preferred isolated account id (or 'system-default') for Codex/Claude launches. */
+    accountId?: string
+    /** Account id to exclude during launch / hot-swap selection. */
+    excludeAccountId?: string
+    /** Require a healthy alternate account for quota hot-swap instead of reusing excluded/cooling accounts. */
+    hotSwapAccount?: boolean
 }
 
 export type SpawnSessionResult =
