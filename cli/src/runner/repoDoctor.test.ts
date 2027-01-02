@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { doctorCommand, runDoctorRepoCommandForTests } from '@/commands/doctor'
+import { resolveExecutable } from '@/agent/agentLaunchCommand'
+import { doctorCommand } from '@/commands/doctor'
 import { resolveCommand } from '@/commands/registry'
 import {
     formatRepoDoctorReport,
@@ -740,80 +741,84 @@ describe('repoDoctor (dugong doctor --repo)', () => {
             expect(report).toContain('Summary: 1 pass, 1 warn, 1 fail')
         })
 
-        it('returns exit code 0 on pass/warn-only, 1 on fail or bad flags, and wires doctorCommand cleanly', async () => {
-            const baseCwd = resolve(tmpdir(), 'dugong-doctor-cli-cwd')
-            const okResult: RepoDoctorResult = {
-                repoPath: baseCwd,
-                ok: true,
-                summary: { pass: 5, warn: 1, fail: 0 },
-                checks: [
-                    { category: 'workspace', id: 'workspace.path', status: 'pass', message: 'Workspace ok' },
-                    { category: 'git', id: 'git.remote', status: 'warn', message: 'No remote', remediation: 'git remote add origin <url>' }
-                ]
+        it('wires doctorCommand.run with exit code 0 on pass, exit code 1 on fail or bad flags, and both text/--json outputs', async () => {
+            const repo = makeTempDir('dugong-doctor-cli-ok-')
+            runGitSync(repo, ['init'])
+            runGitSync(repo, ['config', 'user.name', 'Dugong Tester'])
+            runGitSync(repo, ['config', 'user.email', 'tester@example.com'])
+
+            // Provide an isolated PATH containing only git and a stub non-probed agent binary
+            // so the test exits 0 deterministically without invoking host auth CLIs.
+            const stubBin = makeTempDir('dugong-doctor-bin-')
+            const stubAgent = join(stubBin, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+            writeFileSync(stubAgent, process.platform === 'win32' ? '@echo off\r\nexit /b 0\r\n' : '#!/bin/sh\nexit 0\n')
+            if (process.platform !== 'win32') {
+                chmodSync(stubAgent, 0o755)
             }
-            const failResult: RepoDoctorResult = {
-                repoPath: resolve(baseCwd, 'broken'),
-                ok: false,
-                summary: { pass: 1, warn: 0, fail: 1 },
-                checks: [
-                    { category: 'disk', id: 'disk.free', status: 'fail', message: '0.5 GiB available', remediation: 'df -h' }
-                ]
-            }
-
-            // Non-repo args return null so default/clean/inline-media flows remain untouched.
-            expect(await runDoctorRepoCommandForTests([])).toBeNull()
-            expect(await runDoctorRepoCommandForTests(['clean'])).toBeNull()
-
-            // Pass / warn-only with --repo --json exits 0 and emits pure JSON.
-            const jsonOut: string[] = []
-            const passCode = await runDoctorRepoCommandForTests(['--repo', '--json'], {
-                cwd: baseCwd,
-                runDoctor: async (repoPath) => ({ ...okResult, repoPath }),
-                writeOut: (line) => jsonOut.push(line)
-            })
-            expect(passCode).toBe(0)
-            expect(JSON.parse(jsonOut.join('\n'))).toEqual(okResult)
-
-            // Failing repo with --repo=<dir> exits 1 and emits formatted report.
-            const textOut: string[] = []
-            const failCode = await runDoctorRepoCommandForTests(['--repo=broken'], {
-                cwd: baseCwd,
-                runDoctor: async (repoPath) => ({ ...failResult, repoPath }),
-                writeOut: (line) => textOut.push(line)
-            })
-            expect(failCode).toBe(1)
-            expect(textOut.join('\n')).toContain('[FAIL] 0.5 GiB available')
-
-            // Invalid flag writes to stderr and exits 1.
-            const errOut: string[] = []
-            const badCode = await runDoctorRepoCommandForTests(['--repo', '--invalid'], {
-                cwd: baseCwd,
-                writeErr: (line) => errOut.push(line)
-            })
-            expect(badCode).toBe(1)
-            expect(errOut.join('\n')).toContain('Unknown option: --invalid')
-
-            // End-to-end wiring through resolveCommand + doctorCommand.run.
-            const missingDir = join(makeTempDir('dugong-doctor-cli-'), 'does-not-exist')
-            const resolved = resolveCommand(['doctor', `--repo=${missingDir}`, '--json'])
-            expect(resolved.command.name).toBe('doctor')
+            const gitPath = resolveExecutable('git')
+            const prevPath = process.env.PATH
+            const prevInvokedCwd = process.env.DUGONG_INVOKED_CWD
 
             const stdoutLines: string[] = []
+            const stderrLines: string[] = []
             const logSpy = vi.spyOn(console, 'log').mockImplementation((...args) => {
                 stdoutLines.push(args.map(String).join(' '))
+            })
+            const errSpy = vi.spyOn(console, 'error').mockImplementation((...args) => {
+                stderrLines.push(args.map(String).join(' '))
             })
             const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
                 throw new Error(`EXIT:${code ?? 0}`)
             }) as never)
 
             try {
-                await expect(doctorCommand.run(resolved.context)).rejects.toThrow('EXIT:1')
-                const parsed = JSON.parse(stdoutLines.join('\n')) as RepoDoctorResult
-                expect(parsed.ok).toBe(false)
-                expect(parsed.repoPath).toBe(resolve(missingDir))
-                expect(parsed.summary.fail).toBe(1)
+                process.env.PATH = gitPath ? `${stubBin}${delimiter}${dirname(gitPath)}` : stubBin
+
+                // 1. Valid repo with --repo <dir> --json exits 0 and emits pure JSON.
+                const okJsonResolved = resolveCommand(['doctor', '--repo', repo, '--json'])
+                expect(okJsonResolved.command.name).toBe('doctor')
+                await expect(doctorCommand.run(okJsonResolved.context)).rejects.toThrow('EXIT:0')
+                const okParsed = JSON.parse(stdoutLines.join('\n')) as RepoDoctorResult
+                expect(okParsed.ok).toBe(true)
+                expect(okParsed.repoPath).toBe(realpathSync(repo))
+                expect(okParsed.summary.fail).toBe(0)
+
+                // 2. Omitting path defaults to invoked cwd and emits formatted text report.
+                stdoutLines.length = 0
+                process.env.DUGONG_INVOKED_CWD = repo
+                const okTextResolved = resolveCommand(['doctor', '--repo'])
+                await expect(doctorCommand.run(okTextResolved.context)).rejects.toThrow('EXIT:0')
+                expect(stdoutLines.join('\n')).toContain('[PASS]')
+                expect(stdoutLines.join('\n')).toContain('Summary:')
+
+                // 3. Missing repo path with --repo=<missing> --json exits 1.
+                stdoutLines.length = 0
+                const missingDir = join(makeTempDir('dugong-doctor-cli-missing-'), 'does-not-exist')
+                const failResolved = resolveCommand(['doctor', `--repo=${missingDir}`, '--json'])
+                await expect(doctorCommand.run(failResolved.context)).rejects.toThrow('EXIT:1')
+                const failParsed = JSON.parse(stdoutLines.join('\n')) as RepoDoctorResult
+                expect(failParsed.ok).toBe(false)
+                expect(failParsed.repoPath).toBe(resolve(missingDir))
+                expect(failParsed.summary.fail).toBe(1)
+
+                // 4. Unknown option writes error to stderr and exits 1.
+                stderrLines.length = 0
+                const badResolved = resolveCommand(['doctor', '--repo', '--invalid'])
+                await expect(doctorCommand.run(badResolved.context)).rejects.toThrow('EXIT:1')
+                expect(stderrLines.join('\n')).toContain('Unknown option: --invalid')
             } finally {
+                if (prevPath === undefined) {
+                    delete process.env.PATH
+                } else {
+                    process.env.PATH = prevPath
+                }
+                if (prevInvokedCwd === undefined) {
+                    delete process.env.DUGONG_INVOKED_CWD
+                } else {
+                    process.env.DUGONG_INVOKED_CWD = prevInvokedCwd
+                }
                 logSpy.mockRestore()
+                errSpy.mockRestore()
                 exitSpy.mockRestore()
             }
         })
