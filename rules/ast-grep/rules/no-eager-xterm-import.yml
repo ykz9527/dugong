@@ -1,0 +1,80 @@
+# Keep startup bundle lean: @xterm/* should only be dynamically imported via xtermLoader.
+# Keep the TS and TSX documents in sync.
+id: no-eager-xterm-import
+language: ts
+severity: error
+files:
+  - web/src/**/*.ts
+ignores:
+  - web/src/lib/xtermLoader.ts
+  - "**/*.test.ts"
+  - "**/*.spec.ts"
+message: Eager top-level import of @xterm/* in web bundle
+note: >-
+  @xterm/xterm and @xterm/addon-* (plus xterm CSS) are heavy terminal-only
+  dependencies. Use `import type` for types and `loadXterm()` from
+  `@/lib/xtermLoader` (or dynamic `import(...)`) so chat and console initial
+  loads do not parse the terminal bundle.
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: '^[''"]@xterm/(?:xterm|addon-[^''"/]+)(?:/.*)?[''"]$'
+  not:
+    any:
+      - regex: '^import\s+type\b'
+      - all:
+          - has:
+              kind: import_clause
+              has:
+                kind: named_imports
+          - not:
+              has:
+                kind: import_clause
+                has:
+                  kind: identifier
+          - not:
+              has:
+                stopBy: end
+                kind: import_specifier
+                not:
+                  regex: '^type\s'
+---
+id: no-eager-xterm-import-tsx
+language: tsx
+severity: error
+files:
+  - web/src/**/*.tsx
+ignores:
+  - "**/*.test.tsx"
+  - "**/*.spec.tsx"
+message: Eager top-level import of @xterm/* in web bundle
+note: >-
+  @xterm/xterm and @xterm/addon-* (plus xterm CSS) are heavy terminal-only
+  dependencies. Use `import type` for types and `loadXterm()` from
+  `@/lib/xtermLoader` (or dynamic `import(...)`) so chat and console initial
+  loads do not parse the terminal bundle.
+rule:
+  kind: import_statement
+  has:
+    field: source
+    regex: '^[''"]@xterm/(?:xterm|addon-[^''"/]+)(?:/.*)?[''"]$'
+  not:
+    any:
+      - regex: '^import\s+type\b'
+      - all:
+          - has:
+              kind: import_clause
+              has:
+                kind: named_imports
+          - not:
+              has:
+                kind: import_clause
+                has:
+                  kind: identifier
+          - not:
+              has:
+                stopBy: end
+                kind: import_specifier
+                not:
+                  regex: '^type\s'

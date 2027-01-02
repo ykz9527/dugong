@@ -1,0 +1,54 @@
+id: no-eager-xterm-import
+valid:
+  - |
+    import type { Terminal } from '@xterm/xterm'
+    import type { FitAddon } from '@xterm/addon-fit'
+    export async function openTerm() {
+      const [{ Terminal: Term }, { FitAddon: Fit }] = await Promise.all([
+        import('@xterm/xterm'),
+        import('@xterm/addon-fit'),
+        import('@xterm/xterm/css/xterm.css'),
+      ])
+      return { Term, Fit }
+    }
+  - |
+    import { type Terminal, type ITerminalOptions } from '@xterm/xterm'
+    import { type FitAddon } from '@xterm/addon-fit'
+    export type Opts = { term?: Terminal; fit?: FitAddon; options?: ITerminalOptions }
+invalid:
+  - |
+    import { Terminal } from '@xterm/xterm'
+  - |
+    import { FitAddon } from '@xterm/addon-fit'
+  - |
+    import { WebLinksAddon } from '@xterm/addon-web-links'
+  - |
+    import '@xterm/xterm/css/xterm.css'
+  - |
+    import * as Xterm from '@xterm/xterm'
+  - |
+    import { Terminal, type ITerminalOptions } from '@xterm/xterm'
+  - |
+    import XtermDefault, { type Terminal } from '@xterm/xterm'
+---
+id: no-eager-xterm-import-tsx
+valid:
+  - |
+    import type { Terminal } from '@xterm/xterm'
+    import { type FitAddon } from '@xterm/addon-fit'
+    export const TermBox = (_props: { terminal?: Terminal; fit?: FitAddon }) => <div />
+  - |
+    export async function lazyMount() {
+      return await import('@xterm/addon-web-links')
+    }
+    export const View = () => <div />
+invalid:
+  - |
+    import { Terminal } from '@xterm/xterm'
+    export const TermBox = () => <div>{String(Boolean(Terminal))}</div>
+  - |
+    import { FitAddon } from '@xterm/addon-fit'
+    export const TermBox = () => <div>{String(Boolean(FitAddon))}</div>
+  - |
+    import '@xterm/xterm/css/xterm.css'
+    export const TermBox = () => <div />
