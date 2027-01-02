@@ -37,6 +37,7 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, fetchBaseRef, removeWorktree, teardownWorktree, type WorktreeInfo } from './worktree';
+import type { WorktreeSetupResult } from './worktreeSetup';
 import { checkWorktreeDiskQuota } from './diskQuota';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
 import { join } from 'path';
@@ -45,6 +46,15 @@ import { resolveWorkspaceRoots } from '@/utils/workspaceRoot';
 import { hashRunnerCliApiToken, hashRunnerExtraHeaders } from './runnerIdentity';
 import { scheduleCursorModelsPrewarm } from '@/modules/common/cursorModelsPrewarm';
 import { isLinkedGitWorktree } from '@/utils/isLinkedGitWorktree';
+
+function logCreatedWorktree(info: WorktreeInfo, setup: WorktreeSetupResult | undefined): void {
+  logger.debug(`[RUNNER RUN] Created worktree ${info.worktreePath} (branch ${info.branch})`, {
+    sharedDirectories: setup?.sharedDirectories.length ?? 0,
+    copiedPaths: setup?.copiedPaths.length ?? 0,
+    setupPolicy: setup?.setupPolicy,
+    setupOutcome: setup?.setupOutcome
+  });
+}
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -1080,6 +1090,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       let directoryCreated = false;
       let spawnDirectory = directory;
       let worktreeInfo: WorktreeInfo | null = null;
+      let worktreeSetup: WorktreeSetupResult | undefined;
       let happyProcess: ReturnType<typeof spawnHappyCLI> | null = null;
 
       if (sessionType === 'simple') {
@@ -1161,8 +1172,9 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
             };
           }
           worktreeInfo = worktreeResult.info;
+          worktreeSetup = worktreeResult.setup;
           spawnDirectory = worktreeInfo.worktreePath;
-          logger.debug(`[RUNNER RUN] Created worktree ${worktreeInfo.worktreePath} (branch ${worktreeInfo.branch})`);
+          logCreatedWorktree(worktreeInfo, worktreeSetup);
         }
       }
 
@@ -1170,9 +1182,12 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (!worktreeInfo) {
           return;
         }
+        worktreeSetup?.cancelBackgroundSetup?.();
         const result = await removeWorktree({
           repoRoot: worktreeInfo.basePath,
-          worktreePath: worktreeInfo.worktreePath
+          worktreePath: worktreeInfo.worktreePath,
+          force: true,
+          skipArchiveHook: true
         });
         if (!result.ok) {
           logger.debug(`[RUNNER RUN] Failed to remove worktree ${worktreeInfo.worktreePath}: ${result.error}`);
@@ -1220,6 +1235,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
         if (worktreeInfo) {
           extraEnv = {
             ...extraEnv,
+            DUGONG_ROOT_PATH: worktreeInfo.basePath,
             DUGONG_WORKTREE_BASE_PATH: worktreeInfo.basePath,
             DUGONG_WORKTREE_BRANCH: worktreeInfo.branch,
             DUGONG_WORKTREE_NAME: worktreeInfo.name,
