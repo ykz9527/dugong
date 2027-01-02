@@ -63,7 +63,7 @@ import type { TaskReviewService } from './taskReview'
  * `HEARTBEAT_OK` quiet-ready suppression coordinated with `NotificationHub`.
  */
 
-export const DEFAULT_PROACTIVE_EVENT_DEBOUNCE_MS = 3 * 60_000
+export const DEFAULT_PROACTIVE_EVENT_DEBOUNCE_MS = 10 * 60_000
 export const DEFAULT_PROACTIVE_HEARTBEAT_MINUTES = 90
 export const DEFAULT_PROACTIVE_DAILY_WAKE_CAP = 12
 export const DEFAULT_PROACTIVE_DIGEST_WINDOW_MS = 24 * 60 * 60_000

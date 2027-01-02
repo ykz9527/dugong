@@ -488,18 +488,34 @@ export const ASSISTANT_PROACTIVE_MARKER = '[dugong:proactive-pulse]'
 export const ASSISTANT_HEARTBEAT_OK_TOKEN = 'HEARTBEAT_OK'
 export const ASSISTANT_COMPACT_COMMAND = '/compact'
 
-const HEARTBEAT_SILENT_DECORATION_PATTERN = /^[\s"'`*_~[\]().,;:!?。，；：！？✓✔—–-]+|[\s"'`*_~[\]().,;:!?。，；：！？✓✔—–-]+$/g
+const HEARTBEAT_SILENT_LEADING_PATTERN = /^[\s"'`*_~[\]().,;:!?。，；：！？「」『』（）【】✓✔—–-]+/
+const HEARTBEAT_SILENT_DECORATION_PATTERN = /^[\s"'`*_~[\]().,;:!?。，；：！？「」『』（）【】✓✔—–-]+|[\s"'`*_~[\]().,;:!?。，；：！？「」『』（）【】✓✔—–-]+$/g
 
 /**
  * True when an assistant reply to a proactive pulse is a pure silent
  * acknowledgement (`HEARTBEAT_OK`, optionally wrapped in light punctuation or
- * markdown emphasis) and should suppress push notifications.
+ * markdown emphasis) and should suppress push notifications and quiet chat rows.
  */
 export function isProactiveHeartbeatSilentReply(text: string): boolean {
     const trimmed = text.trim()
     if (!trimmed || trimmed.length > 48) return false
     const stripped = trimmed.replace(HEARTBEAT_SILENT_DECORATION_PATTERN, '')
     return stripped === ASSISTANT_HEARTBEAT_OK_TOKEN
+}
+
+/**
+ * True while a streaming reply to a proactive pulse could still settle into a
+ * silent `HEARTBEAT_OK` acknowledgement (empty, leading decoration, or a prefix
+ * of `HEARTBEAT_OK`), preventing flicker before the final token lands.
+ */
+export function isProactiveHeartbeatSilentReplyPrefix(text: string): boolean {
+    const trimmed = text.trim()
+    if (!trimmed) return true
+    if (trimmed.length > 48) return false
+    if (isProactiveHeartbeatSilentReply(trimmed)) return true
+    const withoutLeading = trimmed.replace(HEARTBEAT_SILENT_LEADING_PATTERN, '')
+    if (!withoutLeading) return true
+    return ASSISTANT_HEARTBEAT_OK_TOKEN.startsWith(withoutLeading)
 }
 
 export function assistantSystemNoticeKind(text: string): 'curate' | 'compact' | 'answer' | 'proactive' | null {

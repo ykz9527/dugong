@@ -254,4 +254,45 @@ describe('countUnseenBlocks', () => {
         const stored = [...earlier, { ...optimistic, id: 'srv-1' }]
         expect(countUnseenBlocks(stored, watermark)).toBe(0)
     })
+
+    it('excludes silent proactive patrol turns from unseenCount while counting substantive patrols', () => {
+        const visibleAssistant = (messages: NormalizedMessage[], isSessionThinking = false): VisibleChatBlock[] => {
+            const reduced = reduceChatBlocks(messages, null)
+            return buildVisibleChatBlocks(reduced.blocks, {
+                hasMoreMessages: false,
+                isSessionThinking,
+                hideSilentProactiveTurns: true
+            })
+        }
+
+        const seed = [
+            userMsg('u1', '同步一下当前状态', BASE_AT),
+            agentText('a1', '所有任务正常进行中。', BASE_AT + 1)
+        ]
+        const watermark = createUnseenWatermark(visibleAssistant(seed))
+
+        // Multiple silent proactive turns arrive (plain, markdown, Chinese punctuation, reasoning, and in-flight).
+        const afterSilentPatrols = [
+            ...seed,
+            userMsg('p1', '[dugong:proactive-pulse] 事件巡检（1 条信号）', BASE_AT + 10),
+            agentText('hb1', 'HEARTBEAT_OK', BASE_AT + 11),
+            userMsg('p2', '[dugong:proactive-pulse] 周期心跳巡检', BASE_AT + 20),
+            agentReasoning('r2', '检查后无需拍板', BASE_AT + 21),
+            agentText('hb2', '**HEARTBEAT_OK**', BASE_AT + 22),
+            userMsg('p3', '[dugong:proactive-pulse] 周期心跳巡检', BASE_AT + 30),
+            agentText('hb3', 'HEARTBEAT_OK。', BASE_AT + 31),
+            userMsg('p4', '[dugong:proactive-pulse] 周期心跳巡检', BASE_AT + 40)
+        ]
+        expect(countUnseenBlocks(visibleAssistant(afterSilentPatrols, true), watermark)).toBe(0)
+
+        // When a patrol invokes propose_action (even if it also outputs HEARTBEAT_OK), it counts as unseen.
+        const afterActionablePatrol = [
+            ...afterSilentPatrols.slice(0, -1),
+            userMsg('p5', '[dugong:proactive-pulse] 事件巡检（1 条信号）', BASE_AT + 50),
+            toolCall('propose-1', 'mcp__dugong__propose_action', BASE_AT + 51, { title: '合并 PR #88' }),
+            agentText('hb5', 'HEARTBEAT_OK', BASE_AT + 52)
+        ]
+        // Two rendered rows after anchor: the patrol notice (user role) + the joined assistant reply card.
+        expect(countUnseenBlocks(visibleAssistant(afterActionablePatrol, false), watermark)).toBe(2)
+    })
 })

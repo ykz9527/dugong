@@ -597,4 +597,241 @@ describe('buildVisibleChatBlocks', () => {
         expect(isToolGroupBlock(abortedTurn[0]) && abortedTurn[0].tools.map((t) => t.id)).toEqual(['read-1', 'grep-2', 'bash-fail'])
         expect(abortedTurn[1]).toBe(abortEvent)
     })
+
+    describe('hideSilentProactiveTurns', () => {
+        function makeUserBlock(id: string, text: string, createdAt = 1, overrides: Partial<Extract<ChatBlock, { kind: 'user-text' }>> = {}): ChatBlock {
+            return {
+                kind: 'user-text',
+                id,
+                localId: null,
+                createdAt,
+                text,
+                ...overrides
+            }
+        }
+
+        it('hides single and consecutive silent proactive patrol turns including markdown/punctuation HEARTBEAT_OK and reasoning', () => {
+            const blocks: ChatBlock[] = [
+                makeUserBlock('u-1', '看看今天的任务进展', 1),
+                makeTextBlock('a-1', '一切正常，没有阻塞。'),
+                makeUserBlock('p-1', '[dugong:proactive-pulse] 事件巡检（1 条信号）\n## 新触发事件\n- task_pr_mergeable', 10),
+                makeTextBlock('hb-1', 'HEARTBEAT_OK'),
+                makeUserBlock('p-2', '[dugong:proactive-pulse] 周期心跳巡检\n## 当前摘要', 20),
+                makeReasoningBlock('r-2', '检查摘要后暂无需要拍板的事项'),
+                makeTextBlock('hb-2', '**HEARTBEAT_OK**'),
+                makeUserBlock('p-3', '[dugong:proactive-pulse] 事件巡检（2 条信号）', 30),
+                makeToolBlock('cr-3', 'CodexReasoning', { title: 'Checking digest' }),
+                makeTextBlock('hb-3', 'HEARTBEAT_OK。'),
+                makeUserBlock('p-4', '[dugong:proactive-pulse] 周期心跳巡检', 40),
+                makeTextBlock('hb-4', '  `HEARTBEAT_OK`.  '),
+                makeUserBlock('p-5', '[dugong:proactive-pulse] 周期心跳巡检', 50),
+                makeTextBlock('hb-5', '**HEARTBEAT_OK** ✓'),
+                makeUserBlock('u-2', '帮我合并 PR #42', 60),
+                makeTextBlock('a-2', '好的，已提交合并提案。')
+            ]
+
+            const visible = buildVisibleChatBlocks(blocks, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            })
+
+            expect(visible.map((block) => block.id)).toEqual(['u-1', 'a-1', 'u-2', 'a-2'])
+        })
+
+        it('keeps proactive turns that invoke tools (propose_action or investigation tools) even if ending with HEARTBEAT_OK', () => {
+            const blocks: ChatBlock[] = [
+                makeUserBlock('p-proposal', '[dugong:proactive-pulse] 事件巡检（1 条信号）', 10),
+                makeToolBlock('tc-propose', 'mcp__dugong__propose_action', { title: '合并 PR #18' }),
+                makeTextBlock('hb-after-propose', 'HEARTBEAT_OK'),
+                makeUserBlock('p-inspect', '[dugong:proactive-pulse] 周期心跳巡检', 20),
+                makeToolBlock('tc-read', 'Read', { file_path: '/home/user/repo/README.md' }),
+                makeTextBlock('hb-after-read', 'HEARTBEAT_OK')
+            ]
+
+            const visible = buildVisibleChatBlocks(blocks, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            })
+
+            expect(visible.map((block) => block.id)).toEqual([
+                'p-proposal',
+                'tc-propose',
+                'hb-after-propose',
+                'p-inspect',
+                'tc-read',
+                'hb-after-read'
+            ])
+        })
+
+        it('keeps proactive turns with substantive text, alerts, errors, images, or user attachments', () => {
+            const errorEvent: ChatBlock = {
+                kind: 'agent-event',
+                id: 'evt-err',
+                createdAt: 31,
+                event: { type: 'error', message: 'Upstream timeout' }
+            }
+            const generatedImage: ChatBlock = {
+                kind: 'generated-image',
+                id: 'img-1',
+                localId: null,
+                createdAt: 41,
+                imageId: 'img-1',
+                fileName: 'report.png',
+                mimeType: 'image/png'
+            }
+            const blocks: ChatBlock[] = [
+                makeUserBlock('p-prose', '[dugong:proactive-pulse] 事件巡检（1 条信号）', 10),
+                makeTextBlock('a-prose', '发现任务 #7 已卡死 45 分钟，建议切换模型续跑。'),
+                makeTextBlock('hb-tail', 'HEARTBEAT_OK'),
+                makeUserBlock('p-mixed', '[dugong:proactive-pulse] 周期心跳巡检', 20),
+                makeTextBlock('a-mixed', 'HEARTBEAT_OK，但有两个 PR 冲突需要关注'),
+                makeUserBlock('p-err', '[dugong:proactive-pulse] 周期心跳巡检', 30),
+                errorEvent,
+                makeUserBlock('p-img', '[dugong:proactive-pulse] 周期心跳巡检', 40),
+                generatedImage,
+                makeUserBlock('p-att', '[dugong:proactive-pulse] 周期心跳巡检', 50, {
+                    attachments: [{
+                        id: 'att-1',
+                        filename: 'log.txt',
+                        mimeType: 'text/plain',
+                        size: 12,
+                        path: '/home/user/repo/log.txt'
+                    }]
+                }),
+                makeTextBlock('hb-att', 'HEARTBEAT_OK')
+            ]
+
+            const visible = buildVisibleChatBlocks(blocks, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            })
+
+            expect(visible.map((block) => block.id)).toEqual([
+                'p-prose',
+                'a-prose',
+                'hb-tail',
+                'p-mixed',
+                'a-mixed',
+                'p-err',
+                'evt-err',
+                'p-img',
+                'img-1',
+                'p-att',
+                'hb-att'
+            ])
+        })
+
+        it('handles in-flight patrols without flicker and reveals immediately once substantive output arrives', () => {
+            const base: ChatBlock[] = [
+                makeUserBlock('u-1', '早上好', 1),
+                makeTextBlock('a-1', '早上好！'),
+                makeUserBlock('p-live', '[dugong:proactive-pulse] 周期心跳巡检', 10)
+            ]
+
+            // Just dispatched / still thinking: keep hidden to avoid an empty patrol pill flicker.
+            expect(buildVisibleChatBlocks(base, {
+                hasMoreMessages: false,
+                isSessionThinking: true,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1'])
+
+            // Streaming partial HEARTBEAT_OK prefix while thinking: stays hidden.
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeReasoningBlock('r-live', 'Checking open proposals'),
+                makeTextBlock('stream-1', '**HEART')
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: true,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1'])
+
+            // If a turn settles with no text reply (e.g. disconnected/empty turn) or only reasoning, preserve it.
+            expect(buildVisibleChatBlocks(base, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live'])
+
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeReasoningBlock('r-only', 'Thinking cut off before reply')
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'r-only'])
+
+            // A historical empty proactive pulse followed by a newer user turn without HEARTBEAT_OK is also preserved.
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeUserBlock('u-after', '刚才巡检怎么没回复？', 20)
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: true,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'u-after'])
+
+            // If a turn settles with a truncated non-HEARTBEAT_OK string, preserve it.
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeTextBlock('stream-1', '**HEART')
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'stream-1'])
+
+            // As soon as substantive text or a tool call arrives while thinking, reveal the entire turn.
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeToolBlock('tc-live', 'mcp__dugong__propose_action', { title: '重启卡死任务' })
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: true,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'tc-live'])
+        })
+
+        it('never hides normal user messages, other assistant system notices, or turns when disabled', () => {
+            const blocks: ChatBlock[] = [
+                makeUserBlock('u-normal', '没有事的时候你会回复什么？', 1),
+                makeTextBlock('a-normal', 'HEARTBEAT_OK'),
+                makeUserBlock('u-answer', '[dugong:answer-changed] 合并策略 → squash', 10),
+                makeTextBlock('a-answer', 'HEARTBEAT_OK'),
+                makeUserBlock('u-context', '<task-context>task-1</task-context>\n检查一下', 20),
+                makeTextBlock('a-context', 'HEARTBEAT_OK'),
+                makeUserBlock('u-curate', '[dugong:curate-memory]\n整理记忆', 30),
+                makeTextBlock('a-curate', 'HEARTBEAT_OK'),
+                makeUserBlock('p-silent', '[dugong:proactive-pulse] 周期心跳巡检', 40),
+                makeTextBlock('a-silent', 'HEARTBEAT_OK')
+            ]
+
+            const filtered = buildVisibleChatBlocks(blocks, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            })
+            expect(filtered.map((b) => b.id)).toEqual([
+                'u-normal',
+                'a-normal',
+                'u-answer',
+                'a-answer',
+                'u-context',
+                'a-context',
+                'u-curate',
+                'a-curate'
+            ])
+
+            // Default behavior (regular coding sessions) keeps everything untouched.
+            const unfiltered = buildVisibleChatBlocks(blocks, {
+                hasMoreMessages: false,
+                isSessionThinking: false
+            })
+            expect(unfiltered).toHaveLength(blocks.length)
+        })
+    })
 })

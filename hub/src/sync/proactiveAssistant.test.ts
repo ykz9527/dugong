@@ -14,8 +14,10 @@ import type { AssistantService } from './assistantService'
 import type { GoalLead } from './goalLead'
 import { HubEventRouter } from './hubEventRouter'
 import {
+    DEFAULT_PROACTIVE_EVENT_DEBOUNCE_MS,
     ProactiveAssistantService,
     hasActionableHeartbeatDigest,
+    readProactiveEventDebounceMs,
     type ProactiveDeployer
 } from './proactiveAssistant'
 import type { SyncEngine } from './syncEngine'
@@ -62,6 +64,15 @@ describe('proactive silent reply helpers', () => {
         expect(isProactiveHeartbeatSilentReply('HEARTBEAT_OK, wait task-1 failed')).toBe(false)
         expect(isProactiveHeartbeatSilentReply('Created a proposal for PR #12')).toBe(false)
         expect(assistantSystemNoticeKind(`${ASSISTANT_PROACTIVE_MARKER} 心跳巡检\n内容`)).toBe('proactive')
+    })
+
+    it('defaults proactive event debounce to 10 minutes and allows env override', () => {
+        expect(DEFAULT_PROACTIVE_EVENT_DEBOUNCE_MS).toBe(10 * 60_000)
+        expect(readProactiveEventDebounceMs({})).toBe(10 * 60_000)
+        expect(readProactiveEventDebounceMs({ DUGONG_PROACTIVE_EVENT_DEBOUNCE_MS: 'invalid' })).toBe(10 * 60_000)
+        expect(readProactiveEventDebounceMs({ DUGONG_PROACTIVE_EVENT_DEBOUNCE_MS: '-5' })).toBe(10 * 60_000)
+        expect(readProactiveEventDebounceMs({ DUGONG_PROACTIVE_EVENT_DEBOUNCE_MS: '180000' })).toBe(180_000)
+        expect(readProactiveEventDebounceMs({ DUGONG_PROACTIVE_EVENT_DEBOUNCE_MS: '0' })).toBe(0)
     })
 })
 

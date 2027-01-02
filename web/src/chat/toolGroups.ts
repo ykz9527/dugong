@@ -1,3 +1,8 @@
+import {
+    assistantSystemNoticeKind,
+    isProactiveHeartbeatSilentReply,
+    isProactiveHeartbeatSilentReplyPrefix
+} from '@hapi/protocol'
 import type { AgentReasoningBlock, ChatBlock, RoundSummary, ToolCallBlock } from '@/chat/types'
 import { getCodexCommandActions, isCodexExplorationTool } from '@/chat/codexCommandPresentation'
 import { isSubagentToolName } from '@/chat/subagentTool'
@@ -70,6 +75,8 @@ type ToolGroupingOptions = {
     codexExplorationCollapsed?: boolean
     /** True while the active session turn is running/thinking. */
     isSessionThinking?: boolean
+    /** Hide silent proactive patrol turns (`[dugong:proactive-pulse]` -> `HEARTBEAT_OK`) in personal assistant chats. */
+    hideSilentProactiveTurns?: boolean
 }
 
 const PLAN_TOOL_NAMES = new Set([
@@ -523,10 +530,88 @@ function buildToolGroupBlock(params: {
     }
 }
 
-export function buildVisibleChatBlocks(
+function isProactivePulseStartBlock(block: ChatBlock): boolean {
+    if (block.kind !== 'user-text') return false
+    if (block.status === 'failed') return false
+    if (block.attachments && block.attachments.length > 0) return false
+    return assistantSystemNoticeKind(block.text) === 'proactive'
+}
+
+function isPureReasoningToolBlock(block: ToolCallBlock): boolean {
+    return block.tool.name === 'CodexReasoning'
+        && block.tool.state !== 'error'
+        && !block.tool.permission
+        && block.children.length === 0
+}
+
+function isSilentProactiveTurn(
+    blocks: readonly ChatBlock[],
+    start: number,
+    end: number,
+    isSessionThinking: boolean
+): boolean {
+    const isInFlightTail = end === blocks.length && isSessionThinking
+    let hasSilentReplyText = false
+    for (let index = start + 1; index < end; index += 1) {
+        const block = blocks[index]
+        if (block.kind === 'agent-reasoning') continue
+        if (block.kind === 'tool-call' && isPureReasoningToolBlock(block)) continue
+        if (block.kind === 'agent-text') {
+            const trimmed = block.text.trim()
+            if (!trimmed) continue
+            const matchesSilent = isInFlightTail && index === end - 1
+                ? isProactiveHeartbeatSilentReplyPrefix(trimmed)
+                : isProactiveHeartbeatSilentReply(trimmed)
+            if (matchesSilent) {
+                hasSilentReplyText = true
+                continue
+            }
+        }
+        return false
+    }
+    return isInFlightTail || hasSilentReplyText
+}
+
+function filterSilentProactiveTurns(
     blocks: ChatBlock[],
+    isSessionThinking: boolean
+): ChatBlock[] {
+    let filtered: ChatBlock[] | null = null
+    for (let index = 0; index < blocks.length; index += 1) {
+        const block = blocks[index]
+        if (!isProactivePulseStartBlock(block)) {
+            filtered?.push(block)
+            continue
+        }
+
+        let turnEnd = index + 1
+        while (turnEnd < blocks.length && visibleBlockRole(blocks[turnEnd]) !== 'user') {
+            turnEnd += 1
+        }
+
+        if (isSilentProactiveTurn(blocks, index, turnEnd, isSessionThinking)) {
+            filtered ??= blocks.slice(0, index)
+            index = turnEnd - 1
+            continue
+        }
+
+        if (filtered) {
+            for (let cursor = index; cursor < turnEnd; cursor += 1) {
+                filtered.push(blocks[cursor])
+            }
+        }
+        index = turnEnd - 1
+    }
+    return filtered ?? blocks
+}
+
+export function buildVisibleChatBlocks(
+    inputBlocks: ChatBlock[],
     options: ToolGroupingOptions
 ): VisibleChatBlock[] {
+    const blocks = options.hideSilentProactiveTurns
+        ? filterSilentProactiveTurns(inputBlocks, Boolean(options.isSessionThinking))
+        : inputBlocks
     const visibleBlocks: VisibleChatBlock[] = []
     const previousGroups = options.previousGroups ?? []
 
