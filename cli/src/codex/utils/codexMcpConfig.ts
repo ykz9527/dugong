@@ -102,16 +102,22 @@ function sessionFlagsHookStateKey(stateName: string): string {
     return `${sourcePath}:${stateName}:0:0`;
 }
 
-export function buildCodexHookConfigArgs(port: number, token: string): string[] {
-    const { command, args } = getHappyCliCommand([
+export function buildCodexHookConfigArgs(
+    port: number,
+    token: string,
+    endpointFilePath?: string
+): string[] {
+    const forwarderArgs = [
         'hook-forwarder',
         '--flavor',
         'codex',
+        ...(endpointFilePath ? ['--endpoint-file', endpointFilePath] : []),
         '--port',
         String(port),
         '--token',
         token
-    ]);
+    ];
+    const { command, args } = getHappyCliCommand(forwarderArgs);
     const hookCommand = shellJoin([command, ...args]);
     const escapedHookCommand = escapeTomlString(hookCommand);
     const configArgs: string[] = [];

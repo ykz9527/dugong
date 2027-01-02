@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 const harness = {
     launches: [] as Array<Record<string, unknown>>,
     sessionHookHandlers: [] as Array<(sessionId: string, data: Record<string, unknown>) => void>,
+    hookServerOptions: [] as Array<{ endpointFilePath?: string }>,
     runBarrier: null as Promise<void> | null
 };
 
@@ -27,11 +28,16 @@ vi.mock('./utils/buildHapiMcpBridge', () => ({
 }));
 
 vi.mock('@/claude/utils/startHookServer', () => ({
-    startHookServer: async (opts: { onSessionHook: (sessionId: string, data: Record<string, unknown>) => void }) => {
+    startHookServer: async (opts: {
+        onSessionHook: (sessionId: string, data: Record<string, unknown>) => void;
+        endpointFilePath?: string;
+    }) => {
         harness.sessionHookHandlers.push(opts.onSessionHook);
+        harness.hookServerOptions.push({ endpointFilePath: opts.endpointFilePath });
         return {
             port: 4242,
             token: 'hook-token',
+            endpointFilePath: opts.endpointFilePath,
             stop: () => {}
         };
     }
@@ -201,6 +207,7 @@ describe('codexLocalLauncher', () => {
         vi.useRealTimers();
         harness.launches = [];
         harness.sessionHookHandlers = [];
+        harness.hookServerOptions = [];
         harness.runBarrier = null;
     });
 
@@ -400,16 +407,44 @@ describe('codexLocalLauncher', () => {
         expect(sessionEvents).toEqual([]);
     });
 
-    it('passes SessionStart hook config into local Codex launch', async () => {
+    it('passes SessionStart hook config with session-scoped endpointFilePath into local Codex launch', async () => {
         const { session } = createSessionStub('default');
+        Object.assign(session.client, { sessionId: 'codex-sess-a' });
+        const { session: otherSession } = createSessionStub('default');
+        Object.assign(otherSession.client, { sessionId: 'codex-sess-b' });
 
         await codexLocalLauncher(session as never);
+        await codexLocalLauncher(session as never);
+        await codexLocalLauncher(otherSession as never);
 
-        expect(harness.launches).toHaveLength(1);
-        expect(harness.launches[0]?.sessionHook).toEqual({
+        expect(harness.launches).toHaveLength(3);
+        const firstHook = harness.launches[0]?.sessionHook as {
+            port: number;
+            token: string;
+            endpointFilePath?: string;
+        };
+        const secondHook = harness.launches[1]?.sessionHook as {
+            port: number;
+            token: string;
+            endpointFilePath?: string;
+        };
+        const otherHook = harness.launches[2]?.sessionHook as {
+            port: number;
+            token: string;
+            endpointFilePath?: string;
+        };
+
+        expect(firstHook).toEqual({
             port: 4242,
-            token: 'hook-token'
+            token: 'hook-token',
+            endpointFilePath: expect.stringContaining('codex-codex-sess-a.endpoint.env')
         });
+        // Same session reuses one stable endpoint file path across restarts.
+        expect(secondHook.endpointFilePath).toBe(firstHook.endpointFilePath);
+        // Concurrent/distinct sessions receive isolated endpoint file paths.
+        expect(otherHook.endpointFilePath).not.toBe(firstHook.endpointFilePath);
+        expect(harness.hookServerOptions.at(-3)?.endpointFilePath).toBe(firstHook.endpointFilePath);
+        expect(harness.hookServerOptions.at(-1)?.endpointFilePath).toBe(otherHook.endpointFilePath);
     });
 
     it('creates scanner only after transcript path arrives from SessionStart hook', async () => {

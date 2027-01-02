@@ -120,7 +120,8 @@ describe('codexLocal', () => {
             },
             sessionHook: {
                 port: 63996,
-                token: 'secret-token'
+                token: 'secret-token',
+                endpointFilePath: '/tmp/dugong-hooks/codex-session.endpoint.env'
             }
         });
 
@@ -142,6 +143,8 @@ describe('codexLocal', () => {
         const hookArg = args.find((arg) => arg.startsWith('hooks.SessionStart='));
         expect(hookArg).toBeDefined();
         expect(hookArg).toContain('{ hooks = [{ type = "command", command = "');
+        expect(hookArg).toContain('--endpoint-file');
+        expect(hookArg).toContain('/tmp/dugong-hooks/codex-session.endpoint.env');
         expect(args.some((arg) => arg.startsWith('hooks.PreToolUse='))).toBe(true);
         expect(args.some((arg) => arg.startsWith('hooks.PostToolUse='))).toBe(true);
         expect(args).toContain("mcp_servers.dugong.args=['mcp','--url','http://127.0.0.1:63995/']");
