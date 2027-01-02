@@ -1,13 +1,22 @@
 import { Database } from 'bun:sqlite'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { describe, expect, it, spyOn } from 'bun:test'
-import { Store } from '../store'
+import { SCHEMA_VERSION, Store } from '../store'
 import { logUnhandledRejection } from '../startHub'
 import { RpcTargetMissingError } from '../sync/rpcGateway'
-import { extractDryRunErrorLines, isCommitAncestorOfLive, sanitizeDryRunDatabase } from './run'
+import { DeployConfigSchema } from './config'
+import {
+    evaluateRollbackSchemaSafetyForTests,
+    extractDryRunErrorLines,
+    isCommitAncestorOfLive,
+    runDeployProcess,
+    sanitizeDryRunDatabase,
+    waitForHubForTests
+} from './run'
 
 describe('dry-run error line detection', () => {
     it('ignores expected offline-runner RpcTargetMissingError dumps in minified and dev Bun logs', () => {
@@ -249,5 +258,307 @@ describe('deploy read-only git calls', () => {
             rmSync(repo, { recursive: true, force: true })
             rmSync(binDir, { recursive: true, force: true })
         }
+    })
+})
+
+function setupSchemaDeployFixture(options: {
+    liveSchema: number
+    targetSchema: number
+    dbSchema: number
+}) {
+    const dir = mkdtempSync(join(tmpdir(), 'dugong-deploy-schema-'))
+    const originDir = join(dir, 'origin.git')
+    const repoDir = join(dir, 'repo')
+    const buildRoot = join(dir, 'builds')
+    const backupDir = join(dir, 'backups')
+    const dbPath = join(dir, 'dugong.db')
+    const configPath = join(dir, 'deploy.json')
+    const hubBinary = join(dir, 'dugong-live-bin')
+    const envFile = join(dir, 'hub.env')
+    const stateFile = join(dir, 'runner.state.json')
+    const buildDir = join(buildRoot, 'dg-build-stale')
+    const artifactPath = join(buildDir, 'dugong')
+
+    mkdirSync(repoDir, { recursive: true })
+    mkdirSync(buildDir, { recursive: true })
+    mkdirSync(backupDir, { recursive: true })
+
+    const gitEnv = {
+        ...process.env,
+        GIT_AUTHOR_NAME: 'test',
+        GIT_AUTHOR_EMAIL: 'test@example.com',
+        GIT_COMMITTER_NAME: 'test',
+        GIT_COMMITTER_EMAIL: 'test@example.com'
+    }
+    const git = (args: string[], cwd: string = repoDir) =>
+        execFileSync('git', args, { cwd, encoding: 'utf8', env: gitEnv }).trim()
+
+    git(['init', '--bare', originDir], dir)
+    git(['init', '-b', 'main'])
+    git(['remote', 'add', 'origin', originDir])
+
+    const storeIndexPath = join(repoDir, 'hub', 'src', 'store', 'index.ts')
+    mkdirSync(join(repoDir, 'hub', 'src', 'store'), { recursive: true })
+    writeFileSync(storeIndexPath, `export const SCHEMA_VERSION: number = ${options.liveSchema}\n`, 'utf8')
+    git(['add', '.'])
+    git(['commit', '-m', 'live commit'])
+    const liveCommit = git(['rev-parse', 'HEAD'])
+
+    writeFileSync(storeIndexPath, `export const SCHEMA_VERSION: number = ${options.targetSchema}\n// change\n`, 'utf8')
+    git(['add', '.'])
+    git(['commit', '-m', 'target commit'])
+    const targetCommit = git(['rev-parse', 'HEAD'])
+    git(['push', 'origin', 'main'])
+
+    writeFileSync(hubBinary, 'live-binary-v1\n', 'utf8')
+    writeFileSync(artifactPath, 'target-binary-v2\n', 'utf8')
+    writeFileSync(envFile, '', 'utf8')
+    const artifactSha = createHash('sha256').update('target-binary-v2\n').digest('hex')
+
+    const store = new Store(dbPath)
+    const internalDb = (store as unknown as { db: Database }).db
+    internalDb.exec(`PRAGMA user_version = ${options.dbSchema}`)
+
+    const healthServer = Bun.serve({
+        hostname: '127.0.0.1',
+        port: 0,
+        fetch(req) {
+            if (new URL(req.url).pathname === '/health') {
+                return Response.json({ status: 'ok', commit: liveCommit })
+            }
+            return new Response('not found', { status: 404 })
+        }
+    })
+
+    const config = {
+        repo: repoDir,
+        branch: 'main',
+        buildRoot,
+        testTmpRoot: join(dir, 'tmp'),
+        envFile,
+        hub: {
+            unit: 'dugong-test-hub.service',
+            binary: hubBinary,
+            url: `http://127.0.0.1:${healthServer.port}`,
+            backupDir,
+            minFreeGb: 0
+        },
+        runner: {
+            unit: 'dugong-test-runner.service',
+            stop: ['/bin/true'],
+            stateFile
+        }
+    }
+    writeFileSync(configPath, JSON.stringify(config), 'utf8')
+
+    return {
+        dir,
+        dbPath,
+        configPath,
+        hubBinary,
+        buildDir,
+        artifactPath,
+        artifactSha,
+        liveCommit,
+        targetCommit,
+        store,
+        cleanup() {
+            healthServer.stop(true)
+            store.close()
+            rmSync(dir, { recursive: true, force: true })
+        }
+    }
+}
+
+describe('deploy schema compatibility and rollback safeguards', () => {
+    it('blocks deploy before swap and marks run failed when target commit schema is older than live DB', async () => {
+        const olderSchema = SCHEMA_VERSION - 1
+        const fixture = setupSchemaDeployFixture({
+            liveSchema: olderSchema,
+            targetSchema: olderSchema,
+            dbSchema: SCHEMA_VERSION
+        })
+        const originalToken = process.env.CLI_API_TOKEN
+        process.env.CLI_API_TOKEN = 'test-deploy-token'
+        try {
+            const run = fixture.store.deployRuns.create({
+                reportIds: [],
+                pulls: [{
+                    url: 'https://github.com/ykz9527/dugong/pull/161',
+                    number: 161,
+                    mergeCommit: fixture.targetCommit
+                }]
+            })
+            fixture.store.deployRuns.update(run.id, {
+                commit: fixture.targetCommit,
+                baseCommit: fixture.liveCommit,
+                scope: 'hub',
+                artifact: {
+                    path: fixture.artifactPath,
+                    sha256: fixture.artifactSha,
+                    buildDir: fixture.buildDir
+                }
+            })
+            expect(fixture.store.deployRuns.transition(run.id, ['checking'], 'ready')).toBe(true)
+            expect(fixture.store.deployRuns.transition(run.id, ['ready'], 'deploying')).toBe(true)
+
+            const code = await runDeployProcess([
+                '--id', run.id,
+                '--phase', 'deploy',
+                '--db', fixture.dbPath,
+                '--config', fixture.configPath
+            ])
+
+            expect(code).toBe(1)
+            const updated = fixture.store.deployRuns.get(run.id)
+            expect(updated?.status).toBe('failed')
+            expect(updated?.error).toContain(`v${olderSchema}`)
+            expect(updated?.error).toContain(`v${SCHEMA_VERSION}`)
+            expect(updated?.steps.map((s) => s.key)).toEqual(['live-check', 'schema-check'])
+            expect(updated?.steps[1]?.status).toBe('failed')
+            // Live binary was never touched and stale build dir was cleaned up.
+            expect(readFileSync(fixture.hubBinary, 'utf8')).toBe('live-binary-v1\n')
+            expect(existsSync(fixture.buildDir)).toBe(false)
+        } finally {
+            if (originalToken === undefined) delete process.env.CLI_API_TOKEN
+            else process.env.CLI_API_TOKEN = originalToken
+            fixture.cleanup()
+        }
+    })
+
+    it('hard-fails check phase on schema downgrade even when --force is passed', async () => {
+        const olderSchema = SCHEMA_VERSION - 1
+        const fixture = setupSchemaDeployFixture({
+            liveSchema: olderSchema,
+            targetSchema: olderSchema,
+            dbSchema: SCHEMA_VERSION
+        })
+        const originalToken = process.env.CLI_API_TOKEN
+        process.env.CLI_API_TOKEN = 'test-deploy-token'
+        try {
+            const run = fixture.store.deployRuns.create({
+                reportIds: [],
+                pulls: [{
+                    url: 'https://github.com/ykz9527/dugong/pull/161',
+                    number: 161,
+                    mergeCommit: fixture.targetCommit
+                }]
+            })
+
+            const code = await runDeployProcess([
+                '--id', run.id,
+                '--phase', 'check',
+                '--db', fixture.dbPath,
+                '--config', fixture.configPath,
+                '--force'
+            ])
+
+            expect(code).toBe(1)
+            const updated = fixture.store.deployRuns.get(run.id)
+            expect(updated?.status).toBe('failed')
+            expect(updated?.steps.at(-1)?.key).toBe('schema')
+            expect(updated?.steps.at(-1)?.status).toBe('failed')
+            expect(updated?.error).toContain(`v${olderSchema}`)
+            expect(updated?.error).toContain(`v${SCHEMA_VERSION}`)
+        } finally {
+            if (originalToken === undefined) delete process.env.CLI_API_TOKEN
+            else process.env.CLI_API_TOKEN = originalToken
+            fixture.cleanup()
+        }
+    })
+
+    it('refuses binary-only rollback when live DB has already migrated past backup binary schema', () => {
+        const blocked = evaluateRollbackSchemaSafetyForTests(58, 57, '/var/backups/dugong-deploy-1234.db')
+        expect(blocked.safe).toBe(false)
+        if (!blocked.safe) {
+            expect(blocked.message).toContain('v58')
+            expect(blocked.message).toContain('v57')
+            expect(blocked.message).toContain('/var/backups/dugong-deploy-1234.db')
+        }
+
+        expect(evaluateRollbackSchemaSafetyForTests(57, 57, '/var/backups/dugong.db')).toEqual({ safe: true })
+        expect(evaluateRollbackSchemaSafetyForTests(58, null, null)).toEqual({ safe: true })
+    })
+})
+
+describe('waitForHub startup diagnostics', () => {
+    const baseConfig = DeployConfigSchema.parse({
+        repo: '/tmp/repo',
+        envFile: '/tmp/hub.env',
+        hub: {
+            unit: 'dugong-test-hub.service',
+            binary: '/tmp/dugong-bin',
+            url: 'http://127.0.0.1:3999',
+            backupDir: '/tmp/backups'
+        },
+        runner: {
+            unit: 'dugong-test-runner.service',
+            stop: ['/bin/true'],
+            stateFile: '/tmp/runner.state.json'
+        }
+    })
+
+    it('fails fast with root cause when hub journal reports a deterministic schema mismatch after restart', async () => {
+        let now = 10_000
+        let healthCalls = 0
+        await expect(waitForHubForTests(baseConfig, 'a'.repeat(40), 180_000, now, {
+            nowFn: () => now,
+            sleepFn: async (ms) => { now += ms },
+            readHealthFn: async () => {
+                healthCalls += 1
+                return { ok: false, commit: null }
+            },
+            readJournalFn: async () => [
+                'dugong hub starting...',
+                '[Hub] DUGONG_LISTEN_PORT: 3008 (environment)',
+                'Error: SQLite schema version mismatch for /tmp/dugong.db. Expected 57, found 58.'
+            ].join('\n')
+        })).rejects.toThrow(/Expected 57, found 58/)
+        expect(healthCalls).toBeLessThan(10)
+    })
+
+    it('ignores fatal errors logged before the latest hub startup banner and succeeds once /health recovers', async () => {
+        let now = 10_000
+        let healthCalls = 0
+        await expect(waitForHubForTests(baseConfig, null, 180_000, now, {
+            nowFn: () => now,
+            sleepFn: async (ms) => { now += ms },
+            readHealthFn: async () => {
+                healthCalls += 1
+                return healthCalls >= 5 ? { ok: true, commit: 'a'.repeat(40) } : { ok: false, commit: null }
+            },
+            readJournalFn: async () => [
+                'Error: SQLite schema version mismatch for /tmp/dugong.db. Expected 57, found 58.',
+                'dugong hub starting...',
+                '[Hub] DUGONG_LISTEN_PORT: 3008 (environment)'
+            ].join('\n')
+        })).resolves.toBeUndefined()
+        expect(healthCalls).toBe(5)
+    })
+
+    it('attaches sanitized hub journal tail on timeout while stripping routine HTTP logs and redacting tokens', async () => {
+        let now = 10_000
+        let message = ''
+        try {
+            await waitForHubForTests(baseConfig, 'b'.repeat(40), 12_000, now, {
+                nowFn: () => now,
+                sleepFn: async (ms) => { now += ms },
+                readHealthFn: async () => ({ ok: false, commit: null }),
+                readJournalFn: async () => [
+                    '<-- GET /api/events?token=super-secret-value&visibility=visible',
+                    '--> GET /api/events?token=super-secret-value 200 5ms',
+                    'dugong hub starting...',
+                    'Error: listen EADDRINUSE 0.0.0.0:3008?token=leak123 Bearer secret-jwt'
+                ].join('\n')
+            })
+        } catch (error) {
+            message = error instanceof Error ? error.message : String(error)
+        }
+        expect(message).toContain('12 秒内 /health 没有恢复')
+        expect(message).toContain('EADDRINUSE')
+        expect(message).not.toContain('super-secret-value')
+        expect(message).not.toContain('leak123')
+        expect(message).not.toContain('secret-jwt')
+        expect(message).toContain('[REDACTED]')
     })
 })

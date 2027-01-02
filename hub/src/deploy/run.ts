@@ -24,6 +24,9 @@ const GB = 1024 ** 3
 
 class StepFailure extends Error {}
 
+/** Pre-swap failure that cannot succeed on retry (e.g. target schema older than live DB). */
+class NonRetriableDeployFailure extends StepFailure {}
+
 /** Broke after the swap; the old programs were put back. */
 class RolledBack extends Error {}
 
@@ -259,16 +262,16 @@ async function checkPhase(ctx: Context, options: { force: boolean } = { force: f
     })
 
     await record.step('schema', '检查数据库结构', async () => {
-        const live = (ctx.db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version
-        const source = (await gitReadOnly(['show', `${commit}:hub/src/store/index.ts`]))
-        const match = /export const SCHEMA_VERSION: number = (\d+)/.exec(source)
-        if (!match) throw new StepFailure('没找到 SCHEMA_VERSION')
-        if (Number(match[1]) !== live) {
-            const warning = `数据库结构变更（v${live} → v${match[1]}）`
+        const schema = await checkSchemaBeforeSwap(ctx.db, config.repo, commit)
+        if (!schema.ok) {
+            throw new StepFailure(schema.message)
+        }
+        if (schema.relation === 'upgrade') {
+            const warning = `数据库结构变更（v${schema.liveDbVersion} → v${schema.targetSchemaVersion}）`
             warnings.push(warning)
             return `告警：${warning}`
         }
-        return `schema ${live}`
+        return `schema ${schema.liveDbVersion}`
     })
 
     await record.step('disk', '磁盘空间', async () => checkDisk(config, scope))
@@ -657,23 +660,119 @@ async function readRunner(config: DeployConfig): Promise<RunnerHealth> {
 }
 
 /** The runbook's order: stop the runner, `runner stop`, swap, restart the hub, start the runner. */
-async function swapHub(config: DeployConfig, install: () => void): Promise<void> {
+async function swapHub(config: DeployConfig, install: () => void): Promise<number> {
     await systemctl(['stop', config.runner.unit])
     await must(['bash', '-c', 'set -a; . "$0"; set +a; exec "$@"', config.envFile, ...config.runner.stop], { timeoutMs: 2 * MINUTE }, 'runner stop')
     install()
+    const restartedAt = Date.now()
     await systemctl(['restart', config.hub.unit])
     await systemctl(['start', config.runner.unit])
+    return restartedAt
 }
 
-async function waitForHub(config: DeployConfig, commit: string | null, timeoutMs: number): Promise<void> {
-    const until = Date.now() + timeoutMs
-    let last: Health = { ok: false, commit: null }
-    while (Date.now() < until) {
-        last = await readHealth(config.hub.url)
-        if (last.ok && (commit === null || last.commit === commit)) return
-        await sleep(3000)
+const HUB_STARTING_BANNER = 'dugong hub starting...'
+const ROUTINE_HTTP_LOG_LINE = /^\s*(?:<--|-->)\s+(?:GET|POST|PUT|PATCH|DELETE|OPTIONS)\s+/
+const FATAL_HUB_STARTUP_PATTERNS: readonly RegExp[] = [
+    /SQLite schema version mismatch[^\n]*/i,
+    /SQLite schema has both daemon_state and runner_state columns[^\n]*/i,
+    /SQLite database is missing required tables[^\n]*/i
+]
+
+function redactJournalLine(line: string): string {
+    return line
+        .replace(/([?&](?:token|access_token|api_key)=)[^&\s]+/gi, '$1[REDACTED]')
+        .replace(/(Bearer\s+)\S+/gi, '$1[REDACTED]')
+}
+
+function sanitizeHubJournalExcerpt(journalOutput: string): string {
+    const filtered = journalOutput
+        .split('\n')
+        .map((line) => line.trimEnd())
+        .filter((line) => line.trim().length > 0 && !ROUTINE_HTTP_LOG_LINE.test(line))
+        .map(redactJournalLine)
+    return tail(filtered.join('\n'), 12)
+}
+
+function detectFatalHubStartupError(journalOutput: string): string | null {
+    const lines = journalOutput.split('\n')
+    let startIndex = 0
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (lines[i]?.includes(HUB_STARTING_BANNER)) {
+            startIndex = i + 1
+            break
+        }
     }
-    throw new StepFailure(last.ok ? `/health 报告 ${last.commit ?? '无'}，应为 ${commit?.slice(0, 8)}` : `${Math.round(timeoutMs / 1000)} 秒内 /health 没有恢复`)
+    for (let i = lines.length - 1; i >= startIndex; i -= 1) {
+        const line = lines[i]?.trim() ?? ''
+        if (!line) continue
+        for (const pattern of FATAL_HUB_STARTUP_PATTERNS) {
+            if (pattern.test(line)) {
+                return redactJournalLine(line).slice(0, 400)
+            }
+        }
+    }
+    return null
+}
+
+function readHubJournalSince(unit: string, sinceMs: number): Promise<string> {
+    const args = ['journalctl', '--user', '-u', unit, '-o', 'cat', '--no-pager', `--since=@${Math.floor(sinceMs / 1000)}`]
+    return exec(args, { timeoutMs: 15_000 }).then((result) => result.stdout, () => '')
+}
+
+type WaitForHubDeps = {
+    readHealthFn?: (url: string) => Promise<Health>
+    readJournalFn?: (unit: string, sinceMs: number) => Promise<string>
+    sleepFn?: (ms: number) => Promise<void>
+    nowFn?: () => number
+    pollIntervalMs?: number
+    fatalCheckIntervalPolls?: number
+}
+
+async function waitForHub(
+    config: DeployConfig,
+    commit: string | null,
+    timeoutMs: number,
+    sinceMs?: number,
+    deps: WaitForHubDeps = {}
+): Promise<void> {
+    const nowFn = deps.nowFn ?? Date.now
+    const readHealthFn = deps.readHealthFn ?? readHealth
+    const readJournalFn = deps.readJournalFn ?? readHubJournalSince
+    const sleepFn = deps.sleepFn ?? sleep
+    const pollIntervalMs = deps.pollIntervalMs ?? 3000
+    const fatalCheckIntervalPolls = deps.fatalCheckIntervalPolls ?? 3
+    const journalSinceMs = sinceMs ?? nowFn() - 5_000
+    const until = nowFn() + timeoutMs
+    let last: Health = { ok: false, commit: null }
+    let attempt = 0
+    while (nowFn() < until) {
+        last = await readHealthFn(config.hub.url)
+        if (last.ok && (commit === null || last.commit === commit)) return
+        if (!last.ok && attempt > 0 && attempt % fatalCheckIntervalPolls === 0) {
+            const fatal = detectFatalHubStartupError(await readJournalFn(config.hub.unit, journalSinceMs))
+            if (fatal) {
+                throw new StepFailure(`hub 启动失败（无法自愈）：${fatal}`)
+            }
+        }
+        attempt += 1
+        await sleepFn(pollIntervalMs)
+    }
+    if (last.ok) {
+        throw new StepFailure(`/health 报告 ${last.commit ?? '无'}，应为 ${commit?.slice(0, 8)}`)
+    }
+    const baseMessage = `${Math.round(timeoutMs / 1000)} 秒内 /health 没有恢复`
+    const excerpt = sanitizeHubJournalExcerpt(await readJournalFn(config.hub.unit, journalSinceMs))
+    throw new StepFailure(excerpt ? `${baseMessage}\n${excerpt}` : baseMessage)
+}
+
+export async function waitForHubForTests(
+    config: DeployConfig,
+    commit: string | null,
+    timeoutMs: number,
+    sinceMs?: number,
+    deps?: WaitForHubDeps
+): Promise<void> {
+    return waitForHub(config, commit, timeoutMs, sinceMs, deps)
 }
 
 async function waitForRunner(config: DeployConfig, timeoutMs: number): Promise<RunnerHealth> {
@@ -752,6 +851,83 @@ export async function checkLiveBeforeSwap(
     return { liveCommit, alreadyLive }
 }
 
+type SchemaCompatibilityResult =
+    | { ok: true; relation: 'same'; liveDbVersion: number; targetSchemaVersion: number }
+    | { ok: true; relation: 'upgrade'; liveDbVersion: number; targetSchemaVersion: number }
+    | { ok: false; relation: 'downgrade'; liveDbVersion: number; targetSchemaVersion: number; message: string }
+
+function parseSchemaVersionSource(source: string): number | null {
+    const match = /export const SCHEMA_VERSION(?:\s*:\s*number)?\s*=\s*(\d+)/.exec(source)
+    if (!match) return null
+    const version = Number(match[1])
+    return Number.isInteger(version) && version > 0 ? version : null
+}
+
+function readDatabaseUserVersion(db: Database): number {
+    const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | null
+    return typeof row?.user_version === 'number' ? row.user_version : 0
+}
+
+async function readCommitSchemaVersion(repoDir: string, commit: string): Promise<number | null> {
+    const result = await exec(['git', '--no-optional-locks', 'show', `${commit}:hub/src/store/index.ts`], {
+        cwd: repoDir,
+        timeoutMs: 15_000
+    })
+    if (result.code !== 0) return null
+    return parseSchemaVersionSource(result.stdout)
+}
+
+async function checkSchemaBeforeSwap(
+    db: Database,
+    repoDir: string,
+    targetCommit: string,
+    deps: {
+        readCommitSchemaFn?: (repoDir: string, commit: string) => Promise<number | null>
+    } = {}
+): Promise<SchemaCompatibilityResult> {
+    const liveDbVersion = readDatabaseUserVersion(db)
+    const targetSchemaVersion = await (deps.readCommitSchemaFn ?? readCommitSchemaVersion)(repoDir, targetCommit)
+    if (targetSchemaVersion === null) {
+        throw new StepFailure(`没找到目标提交 ${targetCommit.slice(0, 8)} 的 SCHEMA_VERSION`)
+    }
+    if (targetSchemaVersion < liveDbVersion) {
+        return {
+            ok: false,
+            relation: 'downgrade',
+            liveDbVersion,
+            targetSchemaVersion,
+            message: `目标提交数据库结构版本 v${targetSchemaVersion} 低于当前线上数据库 v${liveDbVersion}，旧版本程序无法启动（需重新基于最新 main 检查并构建）`
+        }
+    }
+    if (targetSchemaVersion > liveDbVersion) {
+        return { ok: true, relation: 'upgrade', liveDbVersion, targetSchemaVersion }
+    }
+    return { ok: true, relation: 'same', liveDbVersion, targetSchemaVersion }
+}
+
+function evaluateRollbackSchemaSafety(
+    currentDbVersion: number,
+    backupSchemaVersion: number | null,
+    dbBackupPath: string | null
+): { safe: true } | { safe: false; message: string } {
+    if (backupSchemaVersion !== null && currentDbVersion > backupSchemaVersion) {
+        const backupHint = dbBackupPath ? `（备份数据库：${dbBackupPath}）` : ''
+        return {
+            safe: false,
+            message: `数据库已处于 v${currentDbVersion}，旧程序仅支持 v${backupSchemaVersion}，只回滚程序会导致无法启动，已跳过替换${backupHint}`
+        }
+    }
+    return { safe: true }
+}
+
+export function evaluateRollbackSchemaSafetyForTests(
+    currentDbVersion: number,
+    backupSchemaVersion: number | null,
+    dbBackupPath: string | null
+): { safe: true } | { safe: false; message: string } {
+    return evaluateRollbackSchemaSafety(currentDbVersion, backupSchemaVersion, dbBackupPath)
+}
+
 /**
  * Swaps without waiting for sessions to go idle: they run outside the hub and
  * runner processes, keep going through the restart and reconnect on their own.
@@ -766,8 +942,10 @@ async function deployPhase(ctx: Context): Promise<void> {
     const runners = run.scope === 'cli' ? config.extraRunners : []
 
     let alreadyLive = false
+    let liveCommitBeforeSwap: string | null = null
     await record.step('live-check', '核对线上版本', async () => {
         const check = await checkLiveBeforeSwap(config.repo, config.hub.url, commit)
+        liveCommitBeforeSwap = check.liveCommit
         if (check.alreadyLive && check.liveCommit) {
             alreadyLive = true
             return `线上 ${check.liveCommit.slice(0, 8)} 已包含 ${commit.slice(0, 8)}，跳过替换`
@@ -776,6 +954,21 @@ async function deployPhase(ctx: Context): Promise<void> {
     })
     if (alreadyLive) return
 
+    let backupSchemaVersion: number | null = null
+    await record.step('schema-check', '核对数据库结构', async () => {
+        const schema = await checkSchemaBeforeSwap(ctx.db, config.repo, commit)
+        if (!schema.ok) {
+            throw new NonRetriableDeployFailure(schema.message)
+        }
+        const liveBinarySchema = liveCommitBeforeSwap
+            ? await readCommitSchemaVersion(config.repo, liveCommitBeforeSwap)
+            : null
+        backupSchemaVersion = liveBinarySchema ?? schema.liveDbVersion
+        return schema.relation === 'upgrade'
+            ? `数据库将从 v${schema.liveDbVersion} 升级到 v${schema.targetSchemaVersion}`
+            : `schema ${schema.liveDbVersion}`
+    })
+
     await record.step('artifact', '核对程序', async () => {
         if (!existsSync(artifact.path) || await sha256(artifact.path) !== artifact.sha256) throw new StepFailure('构建好的程序不见了或被改过')
         return `sha256 ${artifact.sha256.slice(0, 12)}`
@@ -783,6 +976,7 @@ async function deployPhase(ctx: Context): Promise<void> {
 
     await record.step('disk', '磁盘空间', async () => checkDisk(config, run.scope as DeployScope))
 
+    let dbBackupPath: string | null = null
     await record.step('backup', '备份程序和数据库', async () => {
         rmSync(hubBackup, { force: true })
         linkSync(config.hub.binary, hubBackup)
@@ -790,6 +984,7 @@ async function deployPhase(ctx: Context): Promise<void> {
         const dbBackup = join(config.hub.backupDir, `dugong-${tag}.db`)
         rmSync(dbBackup, { force: true })
         ctx.db.exec(`VACUUM INTO '${dbBackup.replace(/'/g, "''")}'`)
+        dbBackupPath = dbBackup
         return `${hubBackup}\n${dbBackup}`
     })
 
@@ -800,18 +995,19 @@ async function deployPhase(ctx: Context): Promise<void> {
     const errorsBefore = await journalErrors(config.hub.unit, swapAt - watchMs, swapAt)
     const swapped: DeployRunnerTarget[] = []
     let restarts = 0
+    let hubRestartedAt = swapAt
 
     swapStarted = true
     try {
         await record.step('swap-hub', '换 hub 和本机 runner', async () => {
-            await swapHub(config, () => {
+            hubRestartedAt = await swapHub(config, () => {
                 replaceFile(artifact.path, config.hub.binary, false)
             })
             if (await sha256(config.hub.binary) !== artifact.sha256) throw new StepFailure('换上去的程序 sha256 不对')
             return null
         })
         await record.step('check-hub', '确认 hub 和 runner', async () => {
-            await waitForHub(config, commit, 3 * MINUTE)
+            await waitForHub(config, commit, 3 * MINUTE, hubRestartedAt)
             const runner = await waitForRunner(config, 3 * MINUTE)
             restarts = runner.restarts
             return `/health ${commit.slice(0, 8)}；${runner.detail}`
@@ -834,9 +1030,13 @@ async function deployPhase(ctx: Context): Promise<void> {
         const reason = error instanceof Error ? error.message : String(error)
         let rollbackError: string | null = null
         await record.step('rollback', '回滚程序', async () => {
-            await swapHub(config, () => replaceFile(hubBackup, config.hub.binary, true))
+            const safety = evaluateRollbackSchemaSafety(readDatabaseUserVersion(ctx.db), backupSchemaVersion, dbBackupPath)
+            if (!safety.safe) {
+                throw new StepFailure(safety.message)
+            }
+            const rollbackRestartedAt = await swapHub(config, () => replaceFile(hubBackup, config.hub.binary, true))
             for (const runner of swapped) await restoreRunner(runner, tag)
-            await waitForHub(config, null, 3 * MINUTE)
+            await waitForHub(config, null, 3 * MINUTE, rollbackRestartedAt)
             return '只回滚程序，数据库不动'
         }).catch((rollback: unknown) => {
             rollbackError = rollback instanceof Error ? rollback.message : String(rollback)
@@ -943,6 +1143,7 @@ function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db:
 }
 
 export async function runDeployProcess(argv: string[]): Promise<number> {
+    swapStarted = false
     const args = parseArgs(argv)
     const config = loadDeployConfig(args.config)
     const db = new Database(args.db)
@@ -981,7 +1182,11 @@ export async function runDeployProcess(argv: string[]): Promise<number> {
         const latest = store.get(run.id)
         if (error instanceof RolledBack) {
             store.transition(run.id, ['deploying', 'watching'], 'rolled_back', reason)
-        } else if ((args.phase === 'deploy' || (args.autoDeploy && latest?.status === 'deploying')) && !swapStarted) {
+        } else if (
+            !(error instanceof NonRetriableDeployFailure)
+            && (args.phase === 'deploy' || (args.autoDeploy && latest?.status === 'deploying'))
+            && !swapStarted
+        ) {
             // Nothing changed: keep the build so an admin can tap again.
             store.transition(run.id, ['deploying'], 'ready', reason)
             return 1
