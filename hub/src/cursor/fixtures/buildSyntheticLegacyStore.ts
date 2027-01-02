@@ -15,7 +15,7 @@
  */
 
 import { Database } from 'bun:sqlite'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 export interface BuildSyntheticStoreOpts {
@@ -37,12 +37,12 @@ export interface BuildSyntheticStoreOpts {
     metaEncoding?: 'hex' | 'json'
 }
 
-export function buildSyntheticLegacyStore(opts: BuildSyntheticStoreOpts): void {
+export async function buildSyntheticLegacyStore(opts: BuildSyntheticStoreOpts): Promise<void> {
     const { path } = opts
-    mkdirSync(dirname(path), { recursive: true })
+    await fsp.mkdir(dirname(path), { recursive: true })
     // Pre-touch the file so bun:sqlite definitely creates a fresh DB instead
     // of opening anything pre-existing.
-    writeFileSync(path, '')
+    await fsp.writeFile(path, '')
     const db = new Database(path, { create: true, readwrite: true })
     try {
         db.exec('CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, data BLOB)')

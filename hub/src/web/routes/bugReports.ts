@@ -221,7 +221,7 @@ export function createBugReportRoutes(options: BugReportRoutesOptions): Hono<Web
             screenshots.push({ mimeType: shot.mimeType, bytes })
         }
 
-        const { context, taskId } = buildBugReportContext({
+        const { context, taskId } = await buildBugReportContext({
             store,
             engine: options.getSyncEngine(),
             ring,

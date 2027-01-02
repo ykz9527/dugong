@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { APP_VERSION, PROTOCOL_VERSION, isObject, type BugReportClientContext } from '@hapi/protocol'
 import { SCHEMA_VERSION, type Store, type StoredMessage } from '../store'
 import type { SyncEngine } from '../sync/syncEngine'
@@ -79,9 +79,9 @@ export function describeMessage(message: StoredMessage, includeBody: boolean): M
     return shape
 }
 
-function binaryBuiltAt(): number | null {
+async function binaryBuiltAt(): Promise<number | null> {
     try {
-        return statSync(process.execPath).mtimeMs
+        return (await fsp.stat(process.execPath)).mtimeMs
     } catch {
         return null
     }
@@ -107,7 +107,7 @@ export type BugReportContext = {
     truncated: string[]
 }
 
-export function buildBugReportContext(input: {
+export async function buildBugReportContext(input: {
     store: Store
     engine: SyncEngine | null
     ring: LogRing
@@ -117,8 +117,9 @@ export function buildBugReportContext(input: {
     includeMessageBodies: boolean
     client: BugReportClientContext
     now?: number
-}): { context: BugReportContext; taskId: string | null } {
+}): Promise<{ context: BugReportContext; taskId: string | null }> {
     const now = input.now ?? Date.now()
+    const builtAt = await binaryBuiltAt()
     const session = input.sessionId && input.engine
         ? input.engine.getSessionByNamespace(input.sessionId, input.namespace) ?? null
         : null
@@ -136,7 +137,7 @@ export function buildBugReportContext(input: {
             appVersion: APP_VERSION,
             protocolVersion: PROTOCOL_VERSION,
             schemaVersion: SCHEMA_VERSION,
-            binaryBuiltAt: binaryBuiltAt(),
+            binaryBuiltAt: builtAt,
             uptimeSec: Math.round(process.uptime()),
             reportedAt: now
         },

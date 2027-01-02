@@ -1234,7 +1234,7 @@ function createDeployContext(config: DeployConfig, dbPath: string, runId: string
 export async function runDeployProcess(argv: string[]): Promise<number> {
     swapStarted = false
     const args = parseArgs(argv)
-    const config = loadDeployConfig(args.config)
+    const config = await loadDeployConfig(args.config)
     const token = process.env.CLI_API_TOKEN?.trim()
     if (!token) throw new Error('CLI_API_TOKEN is not set')
 

@@ -895,7 +895,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     })
     if (!dryRunMode) gardenerService.start()
 
-    const fcmConfig = resolveFcmConfig(config)
+    const fcmConfig = await resolveFcmConfig(config)
 
     // Build the optional FCM service early so the native-fallback probe
     // can consult its health gate. When FCM is configured, `fcmService` is
@@ -917,7 +917,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     // iOS push (P1): encrypt-then-route sibling of the FCM channel. Ordering
     // matters - both native channels run before PushNotificationChannel so a
     // successful native send sets the nativeGate and suppresses web-push.
-    const iosPushConfig = resolveIosPushConfig(config)
+    const iosPushConfig = await resolveIosPushConfig(config)
     if (iosPushConfig.mode === 'relay') {
         const iosPushService = new IosPushService(new RelayClient(iosPushConfig.relayUrl), store)
         notificationChannels.push(new IosPushNotificationChannel(iosPushService, store))
@@ -1087,7 +1087,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     // One-tap deploys of merged fixes (design §4): only with a deploy config.
-    const deploySetup = bugFixer ? readDeployConfig() : null
+    const deploySetup = bugFixer ? await readDeployConfig() : null
     const liveBuildCommit = BUILD_COMMIT
     const deployer = deploySetup ? new DeployService({
         store,

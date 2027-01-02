@@ -1,11 +1,11 @@
-import { existsSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { loadServiceAccount } from './fcmAuth'
+import { loadServiceAccount, type ServiceAccount } from './fcmAuth'
 
 export type FcmConfig = {
     projectId: string
     serviceAccountPath: string
-    serviceAccount: ReturnType<typeof loadServiceAccount>
+    serviceAccount: ServiceAccount
 }
 
 /**
@@ -19,19 +19,21 @@ export type FcmSettings = {
     fcmServiceAccountPath: string | null
 }
 
-export function resolveFcmConfig(settings: FcmSettings): FcmConfig | null {
+export async function resolveFcmConfig(settings: FcmSettings): Promise<FcmConfig | null> {
     const rawPath = settings.fcmServiceAccountPath?.trim()
     if (!rawPath) {
         return null
     }
     const serviceAccountPath = rawPath.replace(/^~/, homedir())
-    if (!existsSync(serviceAccountPath)) {
+    try {
+        await fsp.access(serviceAccountPath)
+    } catch {
         // Configured-but-broken deserves a warning; unconfigured stays silent.
         console.warn(`[Fcm] Service account file not found (${serviceAccountPath}); FCM disabled`)
         return null
     }
 
-    const serviceAccount = loadServiceAccount(serviceAccountPath)
+    const serviceAccount = await loadServiceAccount(serviceAccountPath)
     const projectId = serviceAccount.project_id || null
     if (!projectId) {
         console.warn(`[Fcm] Service account JSON has no project_id (${serviceAccountPath}); FCM disabled`)

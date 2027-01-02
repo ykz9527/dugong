@@ -36,33 +36,33 @@ function settings(overrides: Partial<IosPushSettings> = {}): IosPushSettings {
 }
 
 describe('resolveIosPushConfig', () => {
-    it('defaults to relay mode with the official relay URL', () => {
-        const config = resolveIosPushConfig(settings())
+    it('defaults to relay mode with the official relay URL', async () => {
+        const config = await resolveIosPushConfig(settings())
         expect(config).toEqual({ mode: 'relay', relayUrl: DEFAULT_PUSH_RELAY_URL, source: 'default' })
         expect(DEFAULT_PUSH_RELAY_URL).toBe('https://push.hapi.run')
     })
 
-    it('honors an explicit relay URL', () => {
-        const config = resolveIosPushConfig(settings({
+    it('honors an explicit relay URL', async () => {
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'relay',
             iosPushRelayUrl: 'https://relay.internal.example'
         }))
         expect(config).toEqual({ mode: 'relay', relayUrl: 'https://relay.internal.example', source: 'configured' })
     })
 
-    it('returns off when iosPushMode=off', () => {
-        const config = resolveIosPushConfig(settings({ iosPushMode: 'off' }))
+    it('returns off when iosPushMode=off', async () => {
+        const config = await resolveIosPushConfig(settings({ iosPushMode: 'off' }))
         expect(config.mode).toBe('off')
     })
 
-    it('falls back to the relay default on an unknown iosPushMode value', () => {
-        const config = resolveIosPushConfig(settings({ iosPushMode: 'bogus' }))
+    it('falls back to the relay default on an unknown iosPushMode value', async () => {
+        const config = await resolveIosPushConfig(settings({ iosPushMode: 'bogus' }))
         expect(config.mode).toBe('relay')
     })
 
-    it('resolves apns mode with all credentials, defaulting to the production host', () => {
+    it('resolves apns mode with all credentials, defaulting to the production host', async () => {
         const p8Path = makeP8File()
-        const config = resolveIosPushConfig(settings({
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'apns',
             apnsKeyP8Path: p8Path,
             apnsKeyId: 'KEY123',
@@ -79,9 +79,9 @@ describe('resolveIosPushConfig', () => {
         expect(config.keyP8).toContain('BEGIN PRIVATE KEY')
     })
 
-    it('expands ~ in the .p8 path', () => {
+    it('expands ~ in the .p8 path', async () => {
         const p8Path = makeP8File(homedir())
-        const config = resolveIosPushConfig(settings({
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'apns',
             apnsKeyP8Path: `~/${relative(homedir(), p8Path)}`,
             apnsKeyId: 'K',
@@ -93,8 +93,8 @@ describe('resolveIosPushConfig', () => {
         expect(config.keyP8Path).toBe(p8Path)
     })
 
-    it('uses the sandbox host when apnsEnv=sandbox', () => {
-        const config = resolveIosPushConfig(settings({
+    it('uses the sandbox host when apnsEnv=sandbox', async () => {
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'apns',
             apnsKeyP8Path: makeP8File(),
             apnsKeyId: 'K',
@@ -107,8 +107,8 @@ describe('resolveIosPushConfig', () => {
         expect(config.host).toBe(APNS_SANDBOX_HOST)
     })
 
-    it('disables push when apns is selected but credentials are missing', () => {
-        const config = resolveIosPushConfig(settings({
+    it('disables push when apns is selected but credentials are missing', async () => {
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'apns',
             apnsKeyId: 'K'
         }))
@@ -120,8 +120,8 @@ describe('resolveIosPushConfig', () => {
         expect(config.reason).not.toContain('apnsKeyId (')
     })
 
-    it('disables push when the .p8 file cannot be read', () => {
-        const config = resolveIosPushConfig(settings({
+    it('disables push when the .p8 file cannot be read', async () => {
+        const config = await resolveIosPushConfig(settings({
             iosPushMode: 'apns',
             apnsKeyP8Path: '/nonexistent/AuthKey.p8',
             apnsKeyId: 'K',

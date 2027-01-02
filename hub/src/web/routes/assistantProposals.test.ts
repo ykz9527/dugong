@@ -128,7 +128,7 @@ async function setupAuthHarness(options?: {
         }
     })
 
-    const app = createWebApp({
+    const app = await createWebApp({
         getSyncEngine: () => syncEngine,
         getTaskOrchestrator: () => null,
         getAssistantService: () => assistantService,

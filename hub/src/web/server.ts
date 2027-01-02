@@ -5,7 +5,7 @@ import { compress } from 'hono/compress'
 import { cors } from 'hono/cors'
 import { logger } from 'hono/logger'
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
+import fsp from 'node:fs/promises'
 import { serveStatic } from 'hono/bun'
 import { hostname } from 'node:os'
 import { getConfiguration } from '../configuration'
@@ -239,7 +239,7 @@ function createGeminiProxyWebSocketHandler() {
 // (requires Authorization header). Implementation extracted to `./qwenProxyHandler` so
 // the ack-gating behaviour is unit-testable; `createQwenProxyWebSocketHandler` is imported above.
 
-function findWebappDistDir(): { distDir: string; indexHtmlPath: string } {
+async function findWebappDistDir(): Promise<{ distDir: string; indexHtmlPath: string; exists: boolean }> {
     const candidates = [
         join(process.cwd(), '..', 'web', 'dist'),
         join(import.meta.dir, '..', '..', '..', 'web', 'dist'),
@@ -248,13 +248,16 @@ function findWebappDistDir(): { distDir: string; indexHtmlPath: string } {
 
     for (const distDir of candidates) {
         const indexHtmlPath = join(distDir, 'index.html')
-        if (existsSync(indexHtmlPath)) {
-            return { distDir, indexHtmlPath }
+        try {
+            await fsp.access(indexHtmlPath)
+            return { distDir, indexHtmlPath, exists: true }
+        } catch {
+            // Try next candidate
         }
     }
 
     const distDir = candidates[0]
-    return { distDir, indexHtmlPath: join(distDir, 'index.html') }
+    return { distDir, indexHtmlPath: join(distDir, 'index.html'), exists: false }
 }
 
 const COMPRESSIBLE_MIME = /^(text\/|application\/(javascript|json|manifest\+json|xml)|image\/svg\+xml)/
@@ -349,7 +352,7 @@ export type WebBugReportOptions = Pick<BugReportRoutesOptions, 'forwarding' | 'o
     getFixer?: () => BugFixService | null
 }
 
-export function createWebApp(options: {
+export async function createWebApp(options: {
     getSyncEngine: () => SyncEngine | null
     getTaskOrchestrator: () => TaskOrchestrator | null
     getTaskQueue?: () => TaskQueueService | null
@@ -383,7 +386,7 @@ export function createWebApp(options: {
     /** True while an automatic review is in flight for `taskId`. */
     isTaskAutoReviewing?: (taskId: string) => boolean
     skillRepoService?: SkillRepoService
-}): Hono<WebAppEnv> {
+}): Promise<Hono<WebAppEnv>> {
     const app = new Hono<WebAppEnv>()
 
     app.use('*', logger())
@@ -709,8 +712,10 @@ export function createWebApp(options: {
      * the answer for being on a relay. The assets cross the tunnel once and
      * the browser caches them.
      */
-    const hasOwnFrontend = Boolean(options.embeddedAssetMap?.get('/index.html'))
-        || existsSync(findWebappDistDir().indexHtmlPath)
+    const webappDist = options.embeddedAssetMap?.get('/index.html')
+        ? null
+        : await findWebappDistDir()
+    const hasOwnFrontend = webappDist === null || webappDist.exists
 
     if (options.relayMode && !hasOwnFrontend) {
         const officialUrl = options.officialWebUrl || 'https://app.hapi.run'
@@ -782,9 +787,7 @@ serve this hub's own frontend — including anything the official app does not h
         return app
     }
 
-    const { distDir, indexHtmlPath } = findWebappDistDir()
-
-    if (!existsSync(indexHtmlPath)) {
+    if (!webappDist?.exists) {
         app.get('/', (c) => {
             return c.text(
                 'Mini App is not built.\n\nRun:\n  cd web\n  bun install\n  bun run build\n',
@@ -793,6 +796,8 @@ serve this hub's own frontend — including anything the official app does not h
         })
         return app
     }
+
+    const { distDir } = webappDist
 
     app.use('/assets/*', async (c, next) => {
         await next()
@@ -867,7 +872,7 @@ export async function startWebServer(options: {
 }): Promise<BunServer<WebSocketData>> {
     const isCompiled = isBunCompiled()
     const embeddedAssetMap = isCompiled ? await loadEmbeddedAssetMap() : null
-    const app = createWebApp({
+    const app = await createWebApp({
         getSyncEngine: options.getSyncEngine,
         getTaskOrchestrator: options.getTaskOrchestrator,
         getTaskQueue: options.getTaskQueue,

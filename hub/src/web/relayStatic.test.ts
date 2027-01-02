@@ -39,7 +39,8 @@ beforeAll(async () => {
 
 describe('relay mode static serving', () => {
     it.skipIf(!hasBuiltWeb)('serves the built frontend on a relay, not the official-app notice', async () => {
-        const response = await makeApp().request('/')
+        const app = await makeApp()
+        const response = await app.request('/')
         const body = await response.text()
 
         expect(response.status).toBe(200)
