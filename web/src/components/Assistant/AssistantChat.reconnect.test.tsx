@@ -9,8 +9,23 @@ import { clearMessageWindow, getMessageWindowState } from '@/lib/message-window-
 import type { DecryptedMessage, MessagesResponse } from '@/types/api'
 import { AssistantChat } from './AssistantChat'
 
+const capturedThreadProps: Array<{
+    forceScrollToken: number
+    unseenCount: number
+    rawMessagesCount: number
+    onViewModeChange: (mode: 'tail' | 'history') => void
+}> = []
+
 vi.mock('@/components/AssistantChat/HappyThread', () => ({
-    HappyThread: () => <div data-testid="mock-happy-thread" />
+    HappyThread: (props: {
+        forceScrollToken: number
+        unseenCount: number
+        rawMessagesCount: number
+        onViewModeChange: (mode: 'tail' | 'history') => void
+    }) => {
+        capturedThreadProps.push(props)
+        return <div data-testid="mock-happy-thread" />
+    }
 }))
 
 class FakeEventSource {
@@ -151,6 +166,7 @@ describe('AssistantChat SSE reconnect catch-up', () => {
     const sessionId = 's-assistant-reconnect'
 
     beforeEach(() => {
+        capturedThreadProps.length = 0
         FakeEventSource.instances = []
         vi.stubGlobal('EventSource', FakeEventSource)
         clearMessageWindow(sessionId)
@@ -373,6 +389,76 @@ describe('AssistantChat SSE reconnect catch-up', () => {
         await waitFor(() => {
             expect(getMessages).toHaveBeenCalledTimes(2)
             expect(getMessageWindowState(sessionId).messages.map((m) => m.id)).toEqual(['msg-fresh'])
+        })
+    })
+
+    it('tracks real unseenCount while browsing history and clears it on returning to tail', async () => {
+        const msg1: DecryptedMessage = {
+            id: 'msg-1',
+            seq: 1,
+            localId: null,
+            content: {
+                role: 'user',
+                content: { type: 'text', text: 'summarize status' }
+            },
+            createdAt: 1_000,
+            invokedAt: 1_000
+        } as DecryptedMessage
+        const msg2 = makeAgentMessage('msg-2', 2, 2_000)
+        const getMessages = vi.fn()
+            .mockResolvedValueOnce(makePageResponse([msg1], { direction: 'latest', epoch: 1 }))
+            .mockResolvedValue(makePageResponse([], {
+                direction: 'after',
+                epoch: 1,
+                nextAfterAt: 2_000,
+                nextAfterSeq: 2,
+                snapshotHeadAt: 2_000,
+                snapshotHeadSeq: 2
+            }))
+        const api = {
+            getMessages,
+            getSession: vi.fn(async () => ({ session: makeAssistantSession(sessionId) })),
+            setVisibility: vi.fn(async () => ({ ok: true })),
+            getScratchlist: vi.fn(async () => ({ entries: [] })),
+            getMachines: vi.fn(async () => ({ machines: [] }))
+        } as unknown as ApiClient
+
+        renderAssistantChat(api, sessionId)
+
+        await waitFor(() => {
+            expect(getMessages).toHaveBeenCalledTimes(1)
+            expect(FakeEventSource.instances).toHaveLength(1)
+            expect(capturedThreadProps.at(-1)?.rawMessagesCount).toBe(1)
+        })
+        expect(capturedThreadProps.at(-1)?.unseenCount).toBe(0)
+
+        // Enter history mode as if the user scrolled away from the bottom.
+        act(() => {
+            capturedThreadProps.at(-1)!.onViewModeChange('history')
+        })
+
+        // A new assistant reply arrives over SSE while in history mode.
+        const source = FakeEventSource.instances[0]!
+        act(() => {
+            source.simulateOpen()
+            source.simulateMessage({
+                type: 'message-received',
+                namespace: 'default',
+                sessionId,
+                message: msg2
+            }, 'ep1:2:ns')
+        })
+
+        await waitFor(() => {
+            expect(capturedThreadProps.at(-1)?.unseenCount).toBe(1)
+        })
+
+        // Returning to tail clears the unseen badge.
+        act(() => {
+            capturedThreadProps.at(-1)!.onViewModeChange('tail')
+        })
+        await waitFor(() => {
+            expect(capturedThreadProps.at(-1)?.unseenCount).toBe(0)
         })
     })
 })

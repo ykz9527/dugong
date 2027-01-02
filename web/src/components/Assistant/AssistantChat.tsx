@@ -25,6 +25,7 @@ import { useMessages } from '@/hooks/queries/useMessages'
 import { useSession } from '@/hooks/queries/useSession'
 import { useDragOver } from '@/hooks/useDragOver'
 import { useSessionSSE } from '@/hooks/useSessionSSE'
+import { useUnseenBlockCount } from '@/hooks/useUnseenBlockCount'
 import { useHappyRuntime } from '@/lib/assistant-runtime'
 import { useAppContext } from '@/lib/app-context'
 import { createAttachmentAdapter } from '@/lib/attachmentAdapter'
@@ -305,6 +306,7 @@ function AssistantThread(props: {
         isSyncingTail,
         isLoadingMore,
         hasMore,
+        viewMode,
         messagesVersion,
         historyVersion,
         loadMore,
@@ -336,6 +338,7 @@ function AssistantThread(props: {
             isSyncingTail={isSyncingTail}
             isLoadingMore={isLoadingMore}
             hasMore={hasMore}
+            viewMode={viewMode}
             messagesVersion={messagesVersion}
             historyVersion={historyVersion}
             loadMore={loadMore}
@@ -361,6 +364,7 @@ function LoadedThread(props: {
     isSyncingTail: boolean
     isLoadingMore: boolean
     hasMore: boolean
+    viewMode: ReturnType<typeof useMessages>['viewMode']
     messagesVersion: number
     historyVersion: number
     loadMore: ReturnType<typeof useMessages>['loadMore']
@@ -406,6 +410,7 @@ function LoadedThread(props: {
     const [scratchlistMode, setScratchlistMode] = useState(false)
     const [isScratchlistParking, setIsScratchlistParking] = useState(false)
     const [sendAcceptance, setSendAcceptance] = useState<{ attemptId: string | null } | null>(null)
+    const [forceScrollToken, setForceScrollToken] = useState(0)
     const scratchlistAdapterRef = useRef<ScratchlistAttachmentAdapter | null>(null)
 
     const handleScratchlistToggle = useCallback(() => {
@@ -576,6 +581,7 @@ function LoadedThread(props: {
         () => buildVisibleChatBlocks(reconciled.blocks, { hasMoreMessages: props.hasMore }),
         [reconciled.blocks, props.hasMore]
     )
+    const unseenCount = useUnseenBlockCount(props.viewMode, blocks)
 
     const runtime = useHappyRuntime({
         session,
@@ -586,9 +592,13 @@ function LoadedThread(props: {
         isLoadingMore: props.isLoadingMore,
         isSending,
         onSendMessage: async (text, attachments) => {
+            const routedToScratchlist = shouldRouteToScratchlist(scratchlistMode, attachments, null)
             const accepted = await onSendForComposer(text, attachments)
             if (accepted) {
                 setSendAcceptance({ attemptId: accepted.attemptId })
+                if (!routedToScratchlist) {
+                    setForceScrollToken((token) => token + 1)
+                }
             }
         },
         onAbort: async () => {
@@ -617,12 +627,12 @@ function LoadedThread(props: {
                         isLoadingMoreMessages={props.isLoadingMore}
                         onLoadMore={props.loadMore}
                         onCancelLoadMore={props.cancelLoadMore}
-                        unseenCount={0}
+                        unseenCount={unseenCount}
                         rawMessagesCount={props.messages.length}
                         normalizedMessagesCount={normalized.length}
                         messagesVersion={props.messagesVersion}
                         historyVersion={props.historyVersion}
-                        forceScrollToken={0}
+                        forceScrollToken={forceScrollToken}
                         outlineOpen={false}
                         outlineItems={[]}
                         onOutlineOpenChange={() => {}}
