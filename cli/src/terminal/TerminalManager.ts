@@ -1,5 +1,6 @@
 import { logger } from '@/ui/logger'
 import { getInvokedCwd } from '@/utils/invokedCwd'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 import {
     TerminalScrollbackBuffer,
     type TerminalErrorPayload,
@@ -112,7 +113,7 @@ export function normalizeTerminalInputForHost(data: string): string {
 
 function buildFilteredEnv(): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {}
-    for (const [key, value] of Object.entries(process.env)) {
+    for (const [key, value] of Object.entries(sanitizeAgentChildEnv(process.env))) {
         if (!value) {
             continue
         }

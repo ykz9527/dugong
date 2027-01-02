@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
-import { createConfiguration, getConfiguration } from '../../configuration'
+import { createConfiguration, getConfiguration, resetConfigurationForTests } from '../../configuration'
 import { DugongAuth } from '../../auth'
 import { createPilot } from '../../pilot'
 import { SSEManager } from '../../sse/sseManager'
@@ -15,6 +15,9 @@ import { CLI_CALLER_SESSION_HEADER } from './cliPeers'
 
 const tempDirs: string[] = []
 let sharedHomeDir: string | null = null
+const originalDugongHome = process.env.DUGONG_HOME
+const originalDbPath = process.env.DB_PATH
+const originalCliApiToken = process.env.CLI_API_TOKEN
 
 type SessionTestOverrides = Omit<Partial<Session>, 'metadata'> & {
     namespace?: string
@@ -58,6 +61,7 @@ async function setupHarness() {
         sharedHomeDir = mkdtempSync(join(tmpdir(), 'dugong-cli-peers-home-'))
         tempDirs.push(sharedHomeDir)
         process.env.DUGONG_HOME = sharedHomeDir
+        delete process.env.DB_PATH
         process.env.CLI_API_TOKEN = process.env.CLI_API_TOKEN || 'test-shared-cli-token-123456'
         await createConfiguration()
     }
@@ -248,6 +252,13 @@ async function setupHarness() {
 }
 
 afterAll(() => {
+    if (originalDugongHome === undefined) delete process.env.DUGONG_HOME
+    else process.env.DUGONG_HOME = originalDugongHome
+    if (originalDbPath === undefined) delete process.env.DB_PATH
+    else process.env.DB_PATH = originalDbPath
+    if (originalCliApiToken === undefined) delete process.env.CLI_API_TOKEN
+    else process.env.CLI_API_TOKEN = originalCliApiToken
+    resetConfigurationForTests()
     while (tempDirs.length > 0) {
         rmSync(tempDirs.pop()!, { recursive: true, force: true })
     }

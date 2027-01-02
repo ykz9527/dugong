@@ -1,6 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 import { PiAgentEventSchema } from './schemas';
 import type { PiAgentEvent, PiRpcCommand } from './types';
 
@@ -39,7 +40,7 @@ export class PiTransport extends JsonLineParser {
         this.process = spawn(this.options.command, this.options.args, {
             cwd: this.options.cwd,
             stdio: ['pipe', 'pipe', 'pipe'],
-            env: this.options.env
+            env: sanitizeAgentChildEnv(this.options.env ?? process.env)
         }) as ChildProcessWithoutNullStreams;
 
         this.process.stdout.setEncoding('utf8');

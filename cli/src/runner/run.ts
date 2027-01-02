@@ -13,6 +13,7 @@ import { configuration } from '@/configuration';
 import packageJson from '../../package.json';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
+import { stripHubProductionEnv } from '@/utils/sanitizeChildEnv';
 import { writeRunnerState, RunnerLocallyPersistedState, readRunnerState, acquireRunnerLock, releaseRunnerLock } from '@/persistence';
 import { getCliArgs } from '@/utils/cliArgs';
 import { getProcessStartMarker, isProcessAlive, isWindows, killProcess, killProcessByChildProcess, killProcessTreeByPid } from '@/utils/process';
@@ -2130,20 +2131,25 @@ export function buildCliArgs(
 
 /**
  * Build child process env for a runner-spawned session.
- * Strips ambient pilot vars (`DUGONG_PILOT_HANDOFF`, `DUGONG_TASK_MEMORY_INDEX`)
- * so non-pilot sessions never inherit them, and sets them strictly for regular
- * pilot task sessions.
+ * Strips host hub production/management env vars (DB_PATH, deploy/bug-intake,
+ * listen/push/notification, legacy home vars) and ambient pilot/goal-lead vars
+ * so session wrappers never inherit host hub server configuration.
+ * `DUGONG_HOME` stays on the CLI wrapper for runner/settings/logs access and is
+ * stripped before spawning any underlying coding agent or terminal.
  */
 export function buildSpawnChildEnv(
   baseEnv: NodeJS.ProcessEnv,
   extraEnv: Record<string, string> | undefined,
   options: Pick<SpawnSessionOptions, 'pilotHandoff' | 'taskMemoryIndex' | 'assistant' | 'sandbox' | 'goalLead'>
 ): NodeJS.ProcessEnv {
+  const sanitizedBaseEnv = stripHubProductionEnv(baseEnv, {
+    allowBugfixSandboxConfig: options.sandbox === 'bugfix'
+  });
   const env: NodeJS.ProcessEnv = {
     // Make JSC collect earlier so idle wrappers keep a lower heap
     // high-water mark. Placed before baseEnv so users can override it.
     BUN_JSC_forceRAMSize: String(256 * 1024 * 1024),
-    ...baseEnv,
+    ...sanitizedBaseEnv,
     ...extraEnv
   };
   if (options.pilotHandoff === true && !options.assistant && !options.sandbox) {

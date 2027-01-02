@@ -226,17 +226,32 @@ class Configuration {
 
 // Singleton instance (set by createConfiguration)
 let _configuration: Configuration | null = null
+let _configurationEnvKey: string | null = null
+
+function currentConfigurationEnvKey(): string {
+    return `${process.env.DUGONG_HOME ?? ''}\0${process.env.DB_PATH ?? ''}`
+}
 
 /**
  * Create and initialize configuration asynchronously.
  * Must be called once at startup before getConfiguration() can be used.
+ * Refreshes the cached instance when `DUGONG_HOME` or `DB_PATH` changes so
+ * multi-file test processes never reuse a stale data/database path.
  */
 export async function createConfiguration(): Promise<Configuration> {
-    if (_configuration) {
+    const envKey = currentConfigurationEnvKey()
+    if (_configuration && _configurationEnvKey === envKey) {
         return _configuration
     }
     _configuration = await Configuration.create()
+    _configurationEnvKey = envKey
     return _configuration
+}
+
+/** Reset cached configuration singleton between isolated test suites. */
+export function resetConfigurationForTests(): void {
+    _configuration = null
+    _configurationEnvKey = null
 }
 
 /**

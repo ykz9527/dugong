@@ -1,10 +1,20 @@
 import { readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 
 // This file runs at the top level of each vitest worker, before any test file
-// is imported. It reads the hub config written by globalSetup.ts and injects
-// the env vars so the CLI configuration singleton sees the temp hub.
+// is imported. It strips ambient host hub/session/pilot env vars, reads the hub
+// config written by globalSetup.ts, and injects the temp hub env vars so the
+// CLI configuration singleton never sees host production settings.
+const sanitized = sanitizeAgentChildEnv(process.env)
+for (const key of Object.keys(process.env)) {
+    if (!(key in sanitized)) {
+        delete process.env[key]
+    }
+}
+delete process.env.DUGONG_SESSION_ID
+
 const CONFIG_FILE = join(tmpdir(), 'hapi-test-config.json')
 
 if (!existsSync(CONFIG_FILE)) {

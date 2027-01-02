@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { logger } from '@/ui/logger';
 import { JsonLineParser } from '@/utils/jsonLineParser';
 import { killProcessByChildProcess } from '@/utils/process';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 import type {
     AccountRateLimitsReadResponse,
     AccountReadResponse,
@@ -220,11 +221,7 @@ export class CodexAppServerClient extends JsonLineParser {
         logger.debug(`[CodexAppServer] Starting ${codexCommand} --no-daemon app-server`);
         const child = spawn(codexCommand, ['--no-daemon', 'app-server'], {
             cwd: this.options.cwd,
-            env: Object.keys(process.env).reduce((acc, key) => {
-                const value = process.env[key];
-                if (typeof value === 'string') acc[key] = value;
-                return acc;
-            }, {} as Record<string, string>),
+            env: sanitizeAgentChildEnv(process.env),
             stdio: ['pipe', 'pipe', 'pipe'],
             shell: process.platform === 'win32',
             windowsHide: process.platform === 'win32'

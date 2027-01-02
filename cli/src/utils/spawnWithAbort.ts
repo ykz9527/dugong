@@ -2,6 +2,7 @@ import type { SpawnOptions, StdioOptions } from 'node:child_process';
 import spawn from 'cross-spawn';
 import { logger } from '@/ui/logger';
 import { killProcessByChildProcess } from '@/utils/process';
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv';
 
 const DEFAULT_ABORT_EXIT_CODES = [130, 137, 143];
 const DEFAULT_ABORT_SIGNALS: NodeJS.Signals[] = ['SIGTERM'];
@@ -52,7 +53,7 @@ export async function spawnWithAbort(options: SpawnWithAbortOptions): Promise<vo
         const child = spawn(options.command, options.args, {
             stdio,
             cwd: options.cwd,
-            env: options.env,
+            env: sanitizeAgentChildEnv(options.env),
             shell: options.shell,
             windowsHide: options.windowsHide ?? process.platform === 'win32'
         });

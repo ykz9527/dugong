@@ -6,6 +6,7 @@ import { resolveExecutable } from '@/agent/agentLaunchCommand'
 import { encodeProjectDirName } from '@/claude/utils/path'
 import { configuration } from '@/configuration'
 import { logger } from '@/ui/logger'
+import { sanitizeAgentChildEnv } from '@/utils/sanitizeChildEnv'
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI'
 import { startSandboxBridge, type SandboxBridge } from './bridge'
 
@@ -85,8 +86,7 @@ const DROPPED_ENV = new Set([
 
 export function sandboxEnv(env: NodeJS.ProcessEnv, home: string, proxyPort: number = INNER_PROXY_PORT): Record<string, string> {
     const out: Record<string, string> = {}
-    for (const [key, value] of Object.entries(env)) {
-        if (value === undefined) continue
+    for (const [key, value] of Object.entries(sanitizeAgentChildEnv(env))) {
         if (SECRET_ENV.test(key) || DROPPED_ENV.has(key) || key.startsWith('DUGONG_BUG')) continue
         if (/^(https?|all|no)_proxy$/i.test(key)) continue
         out[key] = value

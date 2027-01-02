@@ -7,6 +7,20 @@ import type { DeployScope, DeployStep } from '@hapi/protocol'
 import { DeployRunStore, type StoredDeployRun } from '../store/deployRunStore'
 import { loadDeployConfig, type DeployConfig, type DeployRunnerTarget } from './config'
 import { countErrorLines, deployScope, errorSpike, isTestFile, neverAutoHits, scanAddedLines, sizeProblem } from './policy'
+import {
+    PRE_SWAP_DRY_RUN_MAX_AGE_MS,
+    PreSwapProbeError,
+    evaluatePreSwapProbeNeed,
+    readCommitSchemaVersion,
+    readUserVersionFromFile,
+    runPreSwapStartupProbe
+} from './preSwapProbe'
+import {
+    planRollbackStrategy,
+    restoreDatabaseAtomicallyForRollback,
+    verifyBinaryBackupReadable,
+    verifySqliteBackup
+} from './schemaRollback'
 
 /**
  * The deploy process (design §4.2–4.4). The hub starts it in its own systemd
@@ -23,6 +37,9 @@ const MINUTE = 60_000
 const GB = 1024 ** 3
 
 class StepFailure extends Error {}
+
+/** Pre-swap failure that cannot succeed on retry (e.g. schema incompatibility). */
+class NonRetriableDeployFailure extends StepFailure {}
 
 /** Broke after the swap; the old programs were put back. */
 class RolledBack extends Error {}
@@ -114,9 +131,16 @@ function buildEnv(extra: Record<string, string> = {}): Record<string, string> {
 
 class Recorder {
     readonly steps: DeployStep[]
+    private store: DeployRunStore
 
-    constructor(private readonly store: DeployRunStore, private readonly runId: string, existing: DeployStep[]) {
+    constructor(store: DeployRunStore, private readonly runId: string, existing: DeployStep[]) {
+        this.store = store
         this.steps = [...existing]
+    }
+
+    rebindStore(store: DeployRunStore): void {
+        this.store = store
+        this.save()
     }
 
     private save(): void {
@@ -163,9 +187,12 @@ type Context = {
     store: DeployRunStore
     config: DeployConfig
     db: Database
+    dbOpen: boolean
     dbPath: string
     record: Recorder
     token: string
+    closeDb: () => void
+    reopenDb: () => void
 }
 
 type Health = { ok: boolean; commit: string | null }
@@ -656,12 +683,26 @@ async function readRunner(config: DeployConfig): Promise<RunnerHealth> {
     return { ok, restarts, detail: `MainPID ${mainPid}，state pid ${statePid || '无'}，NRestarts ${restarts}` }
 }
 
-/** The runbook's order: stop the runner, `runner stop`, swap, restart the hub, start the runner. */
-async function swapHub(config: DeployConfig, install: () => void): Promise<void> {
+async function stopRunnerForSwap(config: DeployConfig): Promise<void> {
     await systemctl(['stop', config.runner.unit])
     await must(['bash', '-c', 'set -a; . "$0"; set +a; exec "$@"', config.envFile, ...config.runner.stop], { timeoutMs: 2 * MINUTE }, 'runner stop')
+}
+
+/** The runbook's order: stop the runner, `runner stop`, swap, restart the hub, start the runner. */
+async function swapHub(config: DeployConfig, install: () => void): Promise<void> {
+    await stopRunnerForSwap(config)
     install()
     await systemctl(['restart', config.hub.unit])
+    await systemctl(['start', config.runner.unit])
+}
+
+async function stopHubAndRunner(config: DeployConfig): Promise<void> {
+    await stopRunnerForSwap(config)
+    await systemctl(['stop', config.hub.unit])
+}
+
+async function startHubAndRunner(config: DeployConfig): Promise<void> {
+    await systemctl(['start', config.hub.unit])
     await systemctl(['start', config.runner.unit])
 }
 
@@ -752,12 +793,181 @@ export async function checkLiveBeforeSwap(
     return { liveCommit, alreadyLive }
 }
 
+async function runPreSwapProbeIfNeeded(ctx: Context, input: {
+    commit: string
+    artifactPath: string
+    dbBackupPath: string
+    liveCommitBeforeSwap: string | null
+    schemaBefore: number
+}): Promise<{ backupBinarySchema: number | null }> {
+    const { config, run, record } = ctx
+    const [targetSchemaVersion, backupBinarySchema] = await Promise.all([
+        readCommitSchemaVersion(config.repo, input.commit),
+        input.liveCommitBeforeSwap ? readCommitSchemaVersion(config.repo, input.liveCommitBeforeSwap) : Promise.resolve(null)
+    ])
+    const probeNeed = evaluatePreSwapProbeNeed({
+        steps: record.steps,
+        baseCommit: run.baseCommit,
+        liveCommit: input.liveCommitBeforeSwap,
+        liveDbVersion: input.schemaBefore,
+        targetSchemaVersion
+    })
+    if (!probeNeed.run) {
+        record.skip(
+            'pre-swap-probe',
+            '切换前实景启动预检',
+            `距 dry-run 不足 ${Math.round(PRE_SWAP_DRY_RUN_MAX_AGE_MS / MINUTE)} 分钟且线上版本与数据库结构未变化，跳过重复探针`
+        )
+        return { backupBinarySchema }
+    }
+
+    await record.step('pre-swap-probe', '切换前实景启动预检', async () => {
+        if (targetSchemaVersion !== null && targetSchemaVersion < input.schemaBefore) {
+            throw new NonRetriableDeployFailure(
+                `目标提交数据库结构版本 v${targetSchemaVersion} 低于当前线上数据库 v${input.schemaBefore}，已阻止停服替换（需基于最新 main 重新构建）`
+            )
+        }
+        try {
+            const result = await runPreSwapStartupProbe({
+                artifactPath: input.artifactPath,
+                dbBackupPath: input.dbBackupPath,
+                expectedCommit: input.commit,
+                token: ctx.token,
+                buildRoot: config.buildRoot,
+                sanitizeDb: sanitizeDryRunDatabase
+            })
+            const schemaNote = result.schemaAfterProbe !== result.schemaBeforeProbe
+                ? `schema v${result.schemaBeforeProbe} → v${result.schemaAfterProbe}`
+                : `schema v${result.schemaAfterProbe}`
+            return `触发原因：${probeNeed.reasons.join('；')}\n隔离端口 ${result.port} /health 通过，${schemaNote}`
+        } catch (error) {
+            if (error instanceof PreSwapProbeError && error.nonRetriable) {
+                throw new NonRetriableDeployFailure(error.message)
+            }
+            throw error
+        }
+    })
+    return { backupBinarySchema }
+}
+
+type DeployRollbackDeps = {
+    swapHubFn?: (config: DeployConfig, install: () => void) => Promise<void>
+    stopHubAndRunnerFn?: (config: DeployConfig) => Promise<void>
+    startHubAndRunnerFn?: (config: DeployConfig) => Promise<void>
+    restoreRunnerFn?: (runner: DeployRunnerTarget, tag: string) => Promise<void>
+    waitForHubFn?: (config: DeployConfig, commit: string | null, timeoutMs: number) => Promise<void>
+}
+
+async function executeDeployRollback(
+    ctx: Context,
+    input: {
+        hubBackup: string
+        dbBackupPath: string | null
+        schemaBefore: number
+        backupBinarySchema: number | null
+        swapped: readonly DeployRunnerTarget[]
+        tag: string
+    },
+    deps: DeployRollbackDeps = {}
+): Promise<string> {
+    const { config } = ctx
+    const swapHubFn = deps.swapHubFn ?? swapHub
+    const stopHubAndRunnerFn = deps.stopHubAndRunnerFn ?? stopHubAndRunner
+    const startHubAndRunnerFn = deps.startHubAndRunnerFn ?? startHubAndRunner
+    const restoreRunnerFn = deps.restoreRunnerFn ?? restoreRunner
+    const waitForHubFn = deps.waitForHubFn ?? waitForHub
+
+    const schemaAfter = readUserVersionFromFile(ctx.dbPath)
+    const strategy = planRollbackStrategy({
+        schemaBefore: input.schemaBefore,
+        schemaAfter,
+        backupBinarySchema: input.backupBinarySchema,
+        dbBackupPath: input.dbBackupPath
+    })
+    if (strategy.mode === 'unsafe') {
+        throw new StepFailure(strategy.message)
+    }
+    if (strategy.mode === 'binary-only') {
+        await swapHubFn(config, () => replaceFile(input.hubBackup, config.hub.binary, true))
+        for (const runner of input.swapped) await restoreRunnerFn(runner, input.tag)
+        await waitForHubFn(config, null, 3 * MINUTE)
+        return '只回滚程序，数据库不动'
+    }
+
+    const [binaryVerified, dbVerified] = await Promise.all([
+        verifyBinaryBackupReadable(input.hubBackup),
+        verifySqliteBackup(strategy.dbBackupPath, strategy.toSchema)
+    ])
+    if (!binaryVerified.ok) {
+        throw new StepFailure(binaryVerified.reason)
+    }
+    if (!dbVerified.ok) {
+        throw new StepFailure(dbVerified.reason)
+    }
+
+    await stopHubAndRunnerFn(config)
+    let restored: { failedCopyPath: string; restoredSchema: number }
+    try {
+        ctx.closeDb()
+        restored = await restoreDatabaseAtomicallyForRollback({
+            liveDbPath: ctx.dbPath,
+            dbBackupPath: strategy.dbBackupPath,
+            backupDir: config.hub.backupDir,
+            tag: input.tag,
+            expectedBackupSchema: strategy.toSchema,
+            failedSchema: strategy.fromSchema
+        })
+        replaceFile(input.hubBackup, config.hub.binary, true)
+        await startHubAndRunnerFn(config)
+    } finally {
+        ctx.reopenDb()
+    }
+
+    for (const runner of input.swapped) await restoreRunnerFn(runner, input.tag)
+    await waitForHubFn(config, null, 3 * MINUTE)
+    return `已回滚程序并将数据库从 v${strategy.fromSchema} 恢复至停服前备份 v${restored.restoredSchema}（失败现场保留于 ${restored.failedCopyPath}）`
+}
+
+export async function executeDeployRollbackForTests(
+    input: {
+        config: DeployConfig
+        dbPath: string
+        runId: string
+        hubBackup: string
+        dbBackupPath: string | null
+        schemaBefore: number
+        backupBinarySchema: number | null
+        swapped?: readonly DeployRunnerTarget[]
+        tag: string
+    },
+    deps: DeployRollbackDeps = {}
+): Promise<{ detail: string; steps: DeployStep[] }> {
+    const ctx = createDeployContext(input.config, input.dbPath, input.runId, 'test-rollback-token')
+    try {
+        let detail = ''
+        await ctx.record.step('rollback', '回滚程序', async () => {
+            detail = await executeDeployRollback(ctx, {
+                hubBackup: input.hubBackup,
+                dbBackupPath: input.dbBackupPath,
+                schemaBefore: input.schemaBefore,
+                backupBinarySchema: input.backupBinarySchema,
+                swapped: input.swapped ?? [],
+                tag: input.tag
+            }, deps)
+            return detail
+        })
+        return { detail, steps: ctx.record.steps }
+    } finally {
+        ctx.closeDb()
+    }
+}
+
 /**
  * Swaps without waiting for sessions to go idle: they run outside the hub and
  * runner processes, keep going through the restart and reconnect on their own.
  */
 async function deployPhase(ctx: Context): Promise<void> {
-    const { config, run, record, store } = ctx
+    const { config, run, record } = ctx
     const artifact = run.artifact
     if (!artifact || !run.commit || !run.scope) throw new StepFailure('检查阶段没有留下程序')
     const commit = run.commit
@@ -766,8 +976,10 @@ async function deployPhase(ctx: Context): Promise<void> {
     const runners = run.scope === 'cli' ? config.extraRunners : []
 
     let alreadyLive = false
+    let liveCommitBeforeSwap: string | null = null
     await record.step('live-check', '核对线上版本', async () => {
         const check = await checkLiveBeforeSwap(config.repo, config.hub.url, commit)
+        liveCommitBeforeSwap = check.liveCommit
         if (check.alreadyLive && check.liveCommit) {
             alreadyLive = true
             return `线上 ${check.liveCommit.slice(0, 8)} 已包含 ${commit.slice(0, 8)}，跳过替换`
@@ -783,6 +995,8 @@ async function deployPhase(ctx: Context): Promise<void> {
 
     await record.step('disk', '磁盘空间', async () => checkDisk(config, run.scope as DeployScope))
 
+    let dbBackupPath = ''
+    let schemaBefore = 0
     await record.step('backup', '备份程序和数据库', async () => {
         rmSync(hubBackup, { force: true })
         linkSync(config.hub.binary, hubBackup)
@@ -790,7 +1004,17 @@ async function deployPhase(ctx: Context): Promise<void> {
         const dbBackup = join(config.hub.backupDir, `dugong-${tag}.db`)
         rmSync(dbBackup, { force: true })
         ctx.db.exec(`VACUUM INTO '${dbBackup.replace(/'/g, "''")}'`)
+        dbBackupPath = dbBackup
+        schemaBefore = readUserVersionFromFile(dbBackup)
         return `${hubBackup}\n${dbBackup}`
+    })
+
+    const { backupBinarySchema } = await runPreSwapProbeIfNeeded(ctx, {
+        commit,
+        artifactPath: artifact.path,
+        dbBackupPath,
+        liveCommitBeforeSwap,
+        schemaBefore
     })
 
     const before = await readHubStatus(config.hub.url, ctx.token)
@@ -825,7 +1049,7 @@ async function deployPhase(ctx: Context): Promise<void> {
         if (run.scope !== 'cli' && config.extraRunners.length > 0) {
             record.skip('runners', '其他 runner', '没改 CLI，不用换')
         }
-        store.transition(run.id, ['deploying'], 'watching')
+        ctx.store.transition(run.id, ['deploying'], 'watching')
         await record.step('watch', `观察 ${Math.round(watchMs / MINUTE)} 分钟`, async () => {
             await watch(ctx, { until: Date.now() + watchMs, commit, restarts, errorsBefore, swapAt, onlineBefore })
             return null
@@ -834,10 +1058,14 @@ async function deployPhase(ctx: Context): Promise<void> {
         const reason = error instanceof Error ? error.message : String(error)
         let rollbackError: string | null = null
         await record.step('rollback', '回滚程序', async () => {
-            await swapHub(config, () => replaceFile(hubBackup, config.hub.binary, true))
-            for (const runner of swapped) await restoreRunner(runner, tag)
-            await waitForHub(config, null, 3 * MINUTE)
-            return '只回滚程序，数据库不动'
+            return await executeDeployRollback(ctx, {
+                hubBackup,
+                dbBackupPath,
+                schemaBefore,
+                backupBinarySchema,
+                swapped,
+                tag
+            })
         }).catch((rollback: unknown) => {
             rollbackError = rollback instanceof Error ? rollback.message : String(rollback)
         })
@@ -942,56 +1170,101 @@ function parseArgs(argv: string[]): { id: string; phase: 'check' | 'deploy'; db:
     }
 }
 
+function openDeployDatabase(dbPath: string): { db: Database; store: DeployRunStore } {
+    const db = new Database(dbPath)
+    db.exec('PRAGMA busy_timeout = 10000')
+    return { db, store: new DeployRunStore(db) }
+}
+
+function createDeployContext(config: DeployConfig, dbPath: string, runId: string, token: string): Context {
+    const opened = openDeployDatabase(dbPath)
+    const run = opened.store.get(runId)
+    if (!run) {
+        opened.db.close()
+        throw new Error(`No deploy run ${runId}`)
+    }
+    const record = new Recorder(opened.store, run.id, run.steps)
+    const ctx: Context = {
+        run,
+        store: opened.store,
+        config,
+        db: opened.db,
+        dbOpen: true,
+        dbPath,
+        record,
+        token,
+        closeDb() {
+            if (!ctx.dbOpen) return
+            ctx.db.close()
+            ctx.dbOpen = false
+        },
+        reopenDb() {
+            if (ctx.dbOpen) return
+            const next = openDeployDatabase(ctx.dbPath)
+            ctx.db = next.db
+            ctx.store = next.store
+            ctx.dbOpen = true
+            ctx.record.rebindStore(next.store)
+        }
+    }
+    return ctx
+}
+
 export async function runDeployProcess(argv: string[]): Promise<number> {
+    swapStarted = false
     const args = parseArgs(argv)
     const config = loadDeployConfig(args.config)
-    const db = new Database(args.db)
-    db.exec('PRAGMA busy_timeout = 10000')
-    const store = new DeployRunStore(db)
-    const run = store.get(args.id)
-    if (!run) throw new Error(`No deploy run ${args.id}`)
-    const expected = args.phase === 'check' ? 'checking' : 'deploying'
-    if (run.status !== expected) throw new Error(`Run ${args.id} is ${run.status}, not ${expected}`)
     const token = process.env.CLI_API_TOKEN?.trim()
     if (!token) throw new Error('CLI_API_TOKEN is not set')
 
-    const ctx: Context = { run, store, config, db, dbPath: args.db, record: new Recorder(store, run.id, run.steps), token }
+    const ctx = createDeployContext(config, args.db, args.id, token)
+    const expected = args.phase === 'check' ? 'checking' : 'deploying'
+    if (ctx.run.status !== expected) {
+        const actual = ctx.run.status
+        ctx.closeDb()
+        throw new Error(`Run ${args.id} is ${actual}, not ${expected}`)
+    }
+
     try {
         if (args.phase === 'check') {
             const warnings = await checkPhase(ctx, { force: args.force })
             const warningText = warnings.length > 0 ? `告警：${warnings.join('；')}` : null
-            store.transition(run.id, ['checking'], 'ready', warningText)
+            ctx.store.transition(ctx.run.id, ['checking'], 'ready', warningText)
             // Proceed straight into deploy when clean or explicitly forced by an admin;
             // when soft warnings appeared on an unforced run, pause at `ready` so the
             // admin can review the warning and tap Force deploy without rebuilding.
-            if (args.autoDeploy && (warnings.length === 0 || args.force) && store.transition(run.id, ['ready'], 'deploying')) {
-                ctx.run = store.get(run.id) ?? run
+            if (args.autoDeploy && (warnings.length === 0 || args.force) && ctx.store.transition(ctx.run.id, ['ready'], 'deploying')) {
+                ctx.run = ctx.store.get(ctx.run.id) ?? ctx.run
                 await deployPhase(ctx)
-                store.transition(run.id, ['deploying', 'watching'], 'done')
-                await cleanup(config, store.get(run.id) ?? ctx.run)
+                ctx.store.transition(ctx.run.id, ['deploying', 'watching'], 'done')
+                await cleanup(config, ctx.store.get(ctx.run.id) ?? ctx.run)
             }
         } else {
             await deployPhase(ctx)
-            store.transition(run.id, ['deploying', 'watching'], 'done')
-            await cleanup(config, store.get(run.id) ?? run)
+            ctx.store.transition(ctx.run.id, ['deploying', 'watching'], 'done')
+            await cleanup(config, ctx.store.get(ctx.run.id) ?? ctx.run)
         }
         return 0
     } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        const latest = store.get(run.id)
+        const latest = ctx.store.get(ctx.run.id)
         if (error instanceof RolledBack) {
-            store.transition(run.id, ['deploying', 'watching'], 'rolled_back', reason)
-        } else if ((args.phase === 'deploy' || (args.autoDeploy && latest?.status === 'deploying')) && !swapStarted) {
+            ctx.store.transition(ctx.run.id, ['deploying', 'watching'], 'rolled_back', reason)
+        } else if (
+            !(error instanceof NonRetriableDeployFailure)
+            && (args.phase === 'deploy' || (args.autoDeploy && latest?.status === 'deploying'))
+            && !swapStarted
+        ) {
             // Nothing changed: keep the build so an admin can tap again.
-            store.transition(run.id, ['deploying'], 'ready', reason)
+            ctx.store.transition(ctx.run.id, ['deploying'], 'ready', reason)
             return 1
         } else {
-            store.transition(run.id, ['checking', 'deploying', 'watching'], 'failed', reason)
+            ctx.store.transition(ctx.run.id, ['checking', 'deploying', 'watching'], 'failed', reason)
         }
-        await cleanup(config, store.get(run.id) ?? run).catch(() => {})
+        await cleanup(config, ctx.store.get(ctx.run.id) ?? ctx.run).catch(() => {})
         return 1
     } finally {
-        db.close()
+        ctx.closeDb()
     }
 }
 

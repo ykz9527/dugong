@@ -3,7 +3,7 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { SCHEMA_VERSION, Store } from './index'
+import { assertSafeTestDatabasePathForTests, SCHEMA_VERSION, Store } from './index'
 
 const tempDirs: string[] = []
 
@@ -167,5 +167,34 @@ describe('schema migrations (consolidated add-column / add-table suite)', () => 
         store.tasks.delete(task.id, 'default')
         expect(store.taskAutoReviews.list(task.id)).toEqual([])
         store.close()
+    })
+})
+
+describe('Store test-runtime database path guard', () => {
+    it('blocks protected user data directories and non-temp paths in test mode while allowing memory and tmpdir', () => {
+        const testEnv: NodeJS.ProcessEnv = { NODE_ENV: 'test' }
+        const fakeHome = '/home/user'
+        const fakeTmp = '/tmp/dugong-test-root'
+
+        expect(() => assertSafeTestDatabasePathForTests(':memory:', { env: testEnv, homeDir: fakeHome, tmpDir: fakeTmp })).not.toThrow()
+        expect(() => assertSafeTestDatabasePathForTests('file::memory:?cache=shared', { env: testEnv, homeDir: fakeHome, tmpDir: fakeTmp })).not.toThrow()
+        expect(() => assertSafeTestDatabasePathForTests('/tmp/dugong-test-root/case-1/dugong.db', { env: testEnv, homeDir: fakeHome, tmpDir: fakeTmp })).not.toThrow()
+
+        for (const blocked of [
+            '/home/user/.dugong/dugong.db',
+            '/home/user/.dugong-local/dugong.db',
+            '/home/user/.hapi/hapi.db',
+            '/home/user/.pitwall-local/dugong.db'
+        ]) {
+            expect(() => assertSafeTestDatabasePathForTests(blocked, { env: testEnv, homeDir: fakeHome, tmpDir: fakeTmp }))
+                .toThrow(/Refusing to open protected user SQLite database in test mode/)
+        }
+
+        expect(() => assertSafeTestDatabasePathForTests('/var/lib/dugong/dugong.db', { env: testEnv, homeDir: fakeHome, tmpDir: fakeTmp }))
+            .toThrow(/Refusing to open non-temporary SQLite database in test mode/)
+
+        // Production runtime (non-test env) is unaffected.
+        expect(() => assertSafeTestDatabasePathForTests('/home/user/.dugong/dugong.db', { env: {}, homeDir: fakeHome, tmpDir: fakeTmp }))
+            .not.toThrow()
     })
 })

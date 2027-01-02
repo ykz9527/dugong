@@ -291,4 +291,38 @@ describe('spawnHappyCLI windowsHide behavior', () => {
     expect(options.detached).toBe(true);
     expect((options.env as Record<string, string>).DUGONG_CLI_EXECUTABLE).toBe('/home/user/.local/bin/dugong');
   });
+
+  it('does not resurrect keys omitted from an explicit caller-supplied env object', async () => {
+    const previousDbPath = process.env.DB_PATH;
+    const previousDeployConfig = process.env.DUGONG_DEPLOY_CONFIG;
+    const previousIntakeToken = process.env.DUGONG_BUG_INTAKE_TOKEN;
+    process.env.DB_PATH = '/home/user/.dugong-prod/dugong.db';
+    process.env.DUGONG_DEPLOY_CONFIG = '/home/user/deploy.json';
+    process.env.DUGONG_BUG_INTAKE_TOKEN = 'intake-secret';
+    try {
+      const { spawnHappyCLI } = await import('./spawnHappyCLI');
+      spawnHappyCLI(['claude', '--started-by', 'runner'], {
+        cwd: '/home/user/workspace',
+        env: {
+          PATH: '/usr/bin',
+          DUGONG_API_URL: 'http://127.0.0.1:3008'
+        },
+        stdio: 'ignore'
+      });
+
+      const options = getSpawnOptionsOrThrow();
+      expect(options.env?.PATH).toBe('/usr/bin');
+      expect(options.env?.DUGONG_API_URL).toBe('http://127.0.0.1:3008');
+      expect(options.env?.DB_PATH).toBeUndefined();
+      expect(options.env?.DUGONG_DEPLOY_CONFIG).toBeUndefined();
+      expect(options.env?.DUGONG_BUG_INTAKE_TOKEN).toBeUndefined();
+    } finally {
+      if (previousDbPath === undefined) delete process.env.DB_PATH;
+      else process.env.DB_PATH = previousDbPath;
+      if (previousDeployConfig === undefined) delete process.env.DUGONG_DEPLOY_CONFIG;
+      else process.env.DUGONG_DEPLOY_CONFIG = previousDeployConfig;
+      if (previousIntakeToken === undefined) delete process.env.DUGONG_BUG_INTAKE_TOKEN;
+      else process.env.DUGONG_BUG_INTAKE_TOKEN = previousIntakeToken;
+    }
+  });
 });

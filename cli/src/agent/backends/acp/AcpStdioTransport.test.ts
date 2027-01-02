@@ -670,4 +670,31 @@ describe('AcpStdioTransport closed stdin writes', () => {
         await expect(transport.sendRequest('initialize')).rejects.toThrow('WritableIterable is closed');
         await expect(transport.sendRequest('session/new')).rejects.toThrow('WritableIterable is closed');
     });
+
+    test('strips DUGONG_HOME, DB_PATH, and hub management env vars from spawned ACP agent processes', async () => {
+        const { spawn } = await import('node:child_process');
+        const spawnMock = vi.mocked(spawn);
+        spawnMock.mockClear();
+
+        const transport = await AcpStdioTransport.create({
+            command: 'gemini',
+            env: {
+                PATH: '/usr/bin',
+                DUGONG_HOME: '/home/user/.dugong-prod',
+                DB_PATH: '/home/user/.dugong-prod/dugong.db',
+                DUGONG_DEPLOY_CONFIG: '/home/user/deploy.json',
+                DUGONG_BUG_INTAKE_TOKEN: 'secret',
+                DUGONG_SESSION_ID: 'sess-acp-1'
+            }
+        });
+
+        const spawnOpts = spawnMock.mock.calls[0]?.[2] as { env?: Record<string, string> } | undefined;
+        expect(spawnOpts?.env?.PATH).toBe('/usr/bin');
+        expect(spawnOpts?.env?.DUGONG_SESSION_ID).toBe('sess-acp-1');
+        expect(spawnOpts?.env?.DUGONG_HOME).toBeUndefined();
+        expect(spawnOpts?.env?.DB_PATH).toBeUndefined();
+        expect(spawnOpts?.env?.DUGONG_DEPLOY_CONFIG).toBeUndefined();
+        expect(spawnOpts?.env?.DUGONG_BUG_INTAKE_TOKEN).toBeUndefined();
+        await transport.close();
+    });
 });
