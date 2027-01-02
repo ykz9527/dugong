@@ -22,6 +22,7 @@ import { hubCommand } from './hub'
 import { pingPeerCommand } from './pingPeer'
 import { inspectPeerCommand } from './inspectPeer'
 import { sandboxRelayCommand } from './sandboxRelay'
+import { secretsCommand } from './secrets'
 import { deployRunCommand } from './deployRun'
 import { handoffCommand } from './handoff'
 import { weixinCommand } from './weixin'
@@ -68,6 +69,7 @@ const COMMANDS: CommandDefinition[] = [
     pingPeerCommand,
     inspectPeerCommand,
     sandboxRelayCommand,
+    secretsCommand,
     deployRunCommand,
     handoffCommand,
     weixinCommand

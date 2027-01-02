@@ -37,7 +37,13 @@ import { isRetryableConnectionError } from '@/utils/errorUtils';
 import { cleanupRunnerState, getInstalledCliMtimeMs, isRunnerRunningCurrentlyInstalledHappyVersion, stopRunner, waitForRunnerHandoff } from './controlClient';
 import { startRunnerControlServer } from './controlServer';
 import { createWorktree, fetchBaseRef, removeWorktree, teardownWorktree, type WorktreeInfo } from './worktree';
-import type { WorktreeSetupResult } from './worktreeSetup';
+import { loadDugongConfig, type WorktreeSetupResult } from './worktreeSetup';
+import {
+  clearSecretCache,
+  redactSecrets,
+  resolvePrimaryRepoKey,
+  resolveProjectSecrets
+} from './secretResolver';
 import { checkWorktreeDiskQuota } from './diskQuota';
 import { validateWorkspaceDirectory } from './validateWorkspaceDirectory';
 import { join } from 'path';
@@ -124,6 +130,67 @@ function resolveRunnerAccountLaunchEnv(
 }
 
 export const resolveRunnerAccountLaunchEnvForTests = resolveRunnerAccountLaunchEnv;
+
+const RUNNER_PROTECTED_SECRET_ENV_KEYS = new Set<string>([
+  'DUGONG_HOME',
+  'DUGONG_API_URL',
+  'CLI_API_TOKEN',
+  'DUGONG_EXTRA_HEADERS_JSON',
+  MANAGED_ACCOUNT_ID_ENV
+]);
+
+async function resolveRunnerProjectSecretEnv(
+  configDir: string,
+  primaryRepoRoot: string | null,
+  options?: { baseDir?: string; bypassCache?: boolean }
+): Promise<{ secretEnv: Record<string, string>; secretValues: string[] }> {
+  const config = await loadDugongConfig(configDir);
+  const secretSpecs = config?.secrets;
+  if (!secretSpecs || secretSpecs.length === 0) {
+    return { secretEnv: {}, secretValues: [] };
+  }
+
+  const repoRoot = primaryRepoRoot ?? (await resolvePrimaryRepoKey(configDir));
+  const resolved = await resolveProjectSecrets({
+    repoRoot,
+    secretSpecs,
+    ...(options?.baseDir ? { baseDir: options.baseDir } : {}),
+    ...(options?.bypassCache ? { bypassCache: options.bypassCache } : {})
+  });
+
+  const secretEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(resolved.env)) {
+    if (RUNNER_PROTECTED_SECRET_ENV_KEYS.has(key)) {
+      logger.warn(`[RUNNER RUN] Ignoring project secret overriding protected runner env key: ${key}`);
+      continue;
+    }
+    secretEnv[key] = value;
+  }
+
+  for (const status of resolved.statuses) {
+    if (status.status !== 'ready') {
+      const detail = status.error ? ` (${status.error})` : '';
+      logger.warn(
+        `[RUNNER RUN] Project secret ${status.name} is ${status.status}${detail}; run "dugong secrets check" to inspect.`
+      );
+    }
+  }
+
+  return { secretEnv, secretValues: Object.values(secretEnv) };
+}
+
+export const resolveRunnerProjectSecretEnvForTests = resolveRunnerProjectSecretEnv;
+
+function appendRedactedStderrTail(
+  current: string,
+  text: string,
+  maxChars: number,
+  redactValues?: readonly string[]
+): string {
+  const rawCombined = current + text;
+  const sanitized = redactValues && redactValues.length > 0 ? redactSecrets(rawCombined, redactValues) : rawCombined;
+  return sanitized.length > maxChars ? sanitized.slice(-maxChars) : sanitized;
+}
 
 /**
  * Deduplicates a preallocated HAPI-row spawn only while its child is alive.
@@ -444,6 +511,7 @@ interface SessionSpawnAttemptContext {
   directory: string;
   directoryCreated: boolean;
   childEnv: NodeJS.ProcessEnv;
+  redactValues?: readonly string[];
   options: SpawnSessionOptions;
   webhookTimeoutMs: number;
   worktreeInfo: WorktreeInfo | null;
@@ -482,8 +550,7 @@ async function runSingleSessionSpawnAttempt(
   spawnedProcess.stderr?.on('data', (chunk: Buffer | string) => {
     const text = chunk.toString();
     if (!text) return;
-    const combined = stderrTail + text;
-    stderrTail = combined.length > MAX_TAIL_CHARS ? combined.slice(-MAX_TAIL_CHARS) : combined;
+    stderrTail = appendRedactedStderrTail(stderrTail, text, MAX_TAIL_CHARS, ctx.redactValues);
   });
   drainChildStdout(spawnedProcess);
 
@@ -1319,14 +1386,19 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
           };
         }
 
+        const { secretEnv, secretValues } = await resolveRunnerProjectSecretEnv(
+          spawnDirectory,
+          worktreeInfo?.basePath ?? null
+        );
         const args = buildCliArgs(agent, options, yolo);
-        const childEnv = buildSpawnChildEnv(process.env, extraEnv, options);
+        const childEnv = buildSpawnChildEnv(process.env, { ...secretEnv, ...extraEnv }, options);
         const attemptOutcome = await launchSessionWithScopeFallback({
           args,
           spawnDirectory,
           directory,
           directoryCreated,
           childEnv,
+          redactValues: secretValues,
           options,
           webhookTimeoutMs,
           worktreeInfo,
@@ -2082,6 +2154,7 @@ export async function startRunner(options: { workspaceRoots?: string[] } = {}): 
       await new Promise(resolve => setTimeout(resolve, 100));
 
       apiMachine.shutdown();
+      clearSecretCache();
       await stopControlServer();
       await cleanupRunnerState();
       await releaseRunnerLock(runnerLockHandle);

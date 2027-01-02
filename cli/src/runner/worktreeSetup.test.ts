@@ -12,7 +12,9 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/ui/logger';
+import { bindSecret, clearSecretCache } from './secretResolver';
 import { createWorktree, removeWorktree, teardownWorktree, worktreeDirtyFileCount } from './worktree';
 import {
     initializeWorktreeSetup,
@@ -37,6 +39,8 @@ describe('worktree declarative setup (.worktreeinclude + dugong.yaml)', () => {
     }
 
     afterEach(() => {
+        clearSecretCache();
+        vi.restoreAllMocks();
         for (const [key, value] of savedEnv.entries()) {
             if (value === undefined) {
                 delete process.env[key];
@@ -721,6 +725,123 @@ describe('worktree declarative setup (.worktreeinclude + dugong.yaml)', () => {
             if (!timedOut.ok) {
                 expect(timedOut.error).toContain('timed out');
             }
+        });
+    });
+
+    describe('dugong.yaml secrets parsing and in-memory setup injection', () => {
+        it('parses string and object secret specs, rejects invalid names, caps at 100, and ignores forbidden plaintext value with warning', async () => {
+            const dir = tempDir('dugong-yaml-secrets-');
+            const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+            const leakedValue = 'never-put-plaintext-in-dugong-yaml';
+
+            writeFileSync(
+                join(dir, 'dugong.yaml'),
+                [
+                    'secrets:',
+                    '  - DATABASE_URL',
+                    '  - DATABASE_URL',
+                    '  - bad-name',
+                    '  - 123_INVALID',
+                    '  - lowercase',
+                    '  - name: STRIPE_KEY',
+                    '    required: false',
+                    '    description: Billing API key',
+                    `    value: ${leakedValue}`,
+                    '  - name: SECOND_KEY',
+                    '    required: "not-a-bool"',
+                    '  - 42'
+                ].join('\n')
+            );
+
+            const config = await loadDugongConfig(dir);
+            expect(config).toEqual({
+                setupAgentStartupPolicy: 'start-immediately',
+                secrets: [
+                    { name: 'DATABASE_URL', required: true },
+                    { name: 'STRIPE_KEY', required: false, description: 'Billing API key' },
+                    { name: 'SECOND_KEY', required: true }
+                ]
+            });
+            expect(JSON.stringify(config)).not.toContain(leakedValue);
+
+            const warnText = warnSpy.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+            expect(warnText).toContain('密钥值仅在本机绑定，禁止写入 dugong.yaml');
+            expect(warnText).not.toContain(leakedValue);
+
+            // Cap at 100 entries (entry #101 must be ignored).
+            const lines = ['secrets:'];
+            for (let i = 0; i < 100; i += 1) {
+                lines.push(i % 2 === 0 ? '  - invalid-name' : `  - SECRET_${i}`);
+            }
+            lines.push('  - SECRET_AFTER_100');
+            writeFileSync(join(dir, 'dugong.yaml'), `${lines.join('\n')}\n`);
+
+            const capped = await loadDugongConfig(dir);
+            expect(capped?.secrets).toHaveLength(50);
+            expect(capped?.secrets?.some((s) => s.name === 'SECRET_AFTER_100')).toBe(false);
+        });
+
+        it('injects resolved secrets into scripts.setup in memory without writing .env and redacts failed setup logs', async () => {
+            const logDir = tempDir('dugong-secret-setup-');
+            const secretBaseDir = tempDir('dugong-secret-store-');
+            const outputPath = join(logDir, 'captured.txt');
+            const secretValue = 'setup-only-secret-xyz-9988';
+
+            const repo = makeRepo({
+                dugongYaml: [
+                    'setupAgentStartupPolicy: wait-for-setup',
+                    'secrets:',
+                    '  - MY_SETUP_TOKEN',
+                    'scripts:',
+                    '  setup: |',
+                    `    printf '%s' "$MY_SETUP_TOKEN" > "${outputPath}"`
+                ].join('\n')
+            });
+
+            await bindSecret({
+                name: 'MY_SETUP_TOKEN',
+                repoRoot: repo,
+                binding: { source: 'local', value: secretValue },
+                baseDir: secretBaseDir
+            });
+
+            const wt = addRawWorktree(repo, 'secret-inject-ok');
+            const okResult = await initializeWorktreeSetup({
+                primaryRoot: repo,
+                worktreePath: wt.path,
+                worktreeName: 'secret-inject-ok',
+                branch: wt.branch,
+                secretBaseDir
+            });
+
+            expect(okResult.setupOutcome).toBe('succeeded');
+            expect(readFileSync(outputPath, 'utf8')).toBe(secretValue);
+            expect(existsSync(join(repo, '.env'))).toBe(false);
+            expect(existsSync(join(wt.path, '.env'))).toBe(false);
+
+            // When setup script prints an injected secret and fails, error output is redacted.
+            const failRepo = makeRepo({
+                dugongYaml: [
+                    'setupAgentStartupPolicy: wait-for-setup',
+                    'scripts:',
+                    '  setup: |',
+                    '    echo "failed with $MY_SETUP_TOKEN" >&2',
+                    '    exit 2'
+                ].join('\n')
+            });
+            const failWt = addRawWorktree(failRepo, 'secret-redact-fail');
+            const failResult = await initializeWorktreeSetup({
+                primaryRoot: failRepo,
+                worktreePath: failWt.path,
+                worktreeName: 'secret-redact-fail',
+                branch: failWt.branch,
+                extraEnv: { MY_SETUP_TOKEN: secretValue }
+            });
+
+            expect(failResult.setupOutcome).toBe('failed');
+            expect(failResult.setupError).toContain('[REDACTED]');
+            expect(failResult.setupError).not.toContain(secretValue);
+            expect(existsSync(join(failWt.path, '.env'))).toBe(false);
         });
     });
 });
