@@ -749,6 +749,32 @@ describe('buildVisibleChatBlocks', () => {
                 hideSilentProactiveTurns: true
             }).map((b) => b.id)).toEqual(['u-1', 'a-1'])
 
+            // If a turn settles with no text reply (e.g. disconnected/empty turn) or only reasoning, preserve it.
+            expect(buildVisibleChatBlocks(base, {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live'])
+
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeReasoningBlock('r-only', 'Thinking cut off before reply')
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: false,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'r-only'])
+
+            // A historical empty proactive pulse followed by a newer user turn without HEARTBEAT_OK is also preserved.
+            expect(buildVisibleChatBlocks([
+                ...base,
+                makeUserBlock('u-after', '刚才巡检怎么没回复？', 20)
+            ], {
+                hasMoreMessages: false,
+                isSessionThinking: true,
+                hideSilentProactiveTurns: true
+            }).map((b) => b.id)).toEqual(['u-1', 'a-1', 'p-live', 'u-after'])
+
             // If a turn settles with a truncated non-HEARTBEAT_OK string, preserve it.
             expect(buildVisibleChatBlocks([
                 ...base,

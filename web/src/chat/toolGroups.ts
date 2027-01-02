@@ -551,6 +551,7 @@ function isSilentProactiveTurn(
     isSessionThinking: boolean
 ): boolean {
     const isInFlightTail = end === blocks.length && isSessionThinking
+    let hasSilentReplyText = false
     for (let index = start + 1; index < end; index += 1) {
         const block = blocks[index]
         if (block.kind === 'agent-reasoning') continue
@@ -561,11 +562,14 @@ function isSilentProactiveTurn(
             const matchesSilent = isInFlightTail && index === end - 1
                 ? isProactiveHeartbeatSilentReplyPrefix(trimmed)
                 : isProactiveHeartbeatSilentReply(trimmed)
-            if (matchesSilent) continue
+            if (matchesSilent) {
+                hasSilentReplyText = true
+                continue
+            }
         }
         return false
     }
-    return true
+    return isInFlightTail || hasSilentReplyText
 }
 
 function filterSilentProactiveTurns(
