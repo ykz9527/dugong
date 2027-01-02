@@ -10,6 +10,7 @@ import { parseSpecialCommand } from '@/parsers/specialCommands';
 import { getEnvironmentInfo } from '@/ui/doctor';
 import { startHappyServer, toClaudeAllowedHapiMcpTools } from '@/claude/utils/startHappyServer';
 import { startHookServer } from '@/claude/utils/startHookServer';
+import { resolveHookEndpointFilePath } from '@/modules/common/hooks/hookEndpointFile';
 import { prepareBugfixSandbox } from '@/sandbox/bugfix';
 import { generateHookSettingsFile, cleanupHookSettingsFile } from '@/modules/common/hooks/generateHookSettings';
 import { registerKillSessionHandler } from './registerKillSessionHandler';
@@ -181,7 +182,9 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     };
 
     // Start Hook server for receiving Claude session notifications
+    const hookEndpointFilePath = resolveHookEndpointFilePath('claude', sessionInfo.id);
     const hookServer = await startHookServer({
+        endpointFilePath: hookEndpointFilePath,
         onSessionHook: (sessionId, data) => {
             logger.debug(`[START] Session hook received: ${sessionId}`, data);
 
@@ -222,6 +225,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
     const hookSettingsPath = generateHookSettingsFile(hookServer.port, hookServer.token, {
         filenamePrefix: 'session-hook',
         logLabel: 'generateHookSettings',
+        endpointFilePath: hookEndpointFilePath,
         askTools
     });
     // The interactive TUI gets a separate settings file that also forwards
@@ -234,6 +238,7 @@ export async function runClaude(options: StartOptions = {}): Promise<void> {
         filenamePrefix: 'session-hook-local',
         logLabel: 'generateHookSettings',
         trackPermissionMode: true,
+        endpointFilePath: hookEndpointFilePath,
         askTools
     });
     logger.debug(`[START] Generated hook settings files: ${hookSettingsPath}, ${localHookSettingsPath}`);

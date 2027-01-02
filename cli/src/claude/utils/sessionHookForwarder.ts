@@ -1,6 +1,8 @@
 import { request } from 'node:http';
+import { readHookEndpointFile, type HookEndpoint } from '@/modules/common/hooks/hookEndpointFile';
 
 export const SESSION_HOOK_FORWARD_TIMEOUT_MS = 1_000;
+const HOOK_ENDPOINT_RETRY_DELAY_MS = 100;
 
 function logError(message: string, error?: unknown): void {
     const detail = error instanceof Error ? error.message : (error ? String(error) : '');
@@ -59,6 +61,54 @@ export function buildPreToolUseStdout(decision: PreToolUseDecision): string {
     return JSON.stringify({ hookSpecificOutput });
 }
 
+type PostHookResult = {
+    statusCode?: number;
+    body: string;
+    error: boolean;
+    errorCode?: string;
+    rawError?: unknown;
+};
+
+function extractErrorCode(error: unknown): string | undefined {
+    if (!error || typeof error !== 'object') {
+        return undefined;
+    }
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code === 'string' && code.length > 0) {
+        return code;
+    }
+    if ('errors' in error && Array.isArray((error as AggregateError).errors)) {
+        for (const inner of (error as AggregateError).errors) {
+            const nestedCode = extractErrorCode(inner);
+            if (nestedCode) {
+                return nestedCode;
+            }
+        }
+    }
+    return undefined;
+}
+
+function sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function resolveHookEndpoint(
+    endpointFilePath: string | null,
+    fallbackPort: number | null,
+    fallbackToken: string | null
+): HookEndpoint | null {
+    if (endpointFilePath) {
+        const fromFile = readHookEndpointFile(endpointFilePath);
+        if (fromFile) {
+            return fromFile;
+        }
+    }
+    if (fallbackPort && fallbackToken) {
+        return { port: fallbackPort, token: fallbackToken };
+    }
+    return null;
+}
+
 function postHook(
     port: number,
     token: string,
@@ -69,13 +119,14 @@ function postHook(
     // NOT time out here — it waits on the web approval modal, whose own hook-side
     // timeout is 3600s (generateHookSettings). Applying the 1s cap here would
     // deny every approval the user doesn't answer within one second.
-    timeoutMs?: number
-): Promise<{ statusCode?: number; body: string; error: boolean }> {
+    timeoutMs?: number,
+    suppressErrorLog = false
+): Promise<PostHookResult> {
     return new Promise((resolve) => {
         const chunks: Buffer[] = [];
         let settled = false;
         let timedOut = false;
-        const finish = (result: { statusCode?: number; body: string; error: boolean }) => {
+        const finish = (result: PostHookResult) => {
             if (settled) return;
             settled = true;
             resolve(result);
@@ -105,10 +156,10 @@ function postHook(
         );
 
         req.on('error', (error) => {
-            if (!timedOut) {
+            if (!timedOut && !suppressErrorLog) {
                 logError('Failed to send hook request', error);
             }
-            finish({ body: '', error: true });
+            finish({ body: '', error: true, errorCode: extractErrorCode(error), rawError: error });
         });
         if (timeoutMs !== undefined) {
             req.setTimeout(timeoutMs, () => {
@@ -120,6 +171,43 @@ function postHook(
         }
         req.end(body);
     });
+}
+
+async function postHookWithEndpointRetry(
+    endpoint: HookEndpoint,
+    endpointFilePath: string | null,
+    path: string,
+    body: Buffer,
+    timeoutMs?: number
+): Promise<PostHookResult> {
+    const first = await postHook(
+        endpoint.port,
+        endpoint.token,
+        path,
+        body,
+        timeoutMs,
+        Boolean(endpointFilePath)
+    );
+    if (!first.error) {
+        return first;
+    }
+
+    if (endpointFilePath && first.errorCode === 'ECONNREFUSED') {
+        await sleep(HOOK_ENDPOINT_RETRY_DELAY_MS);
+        const refreshed = readHookEndpointFile(endpointFilePath);
+        if (
+            refreshed
+            && (refreshed.port !== endpoint.port || refreshed.token !== endpoint.token)
+        ) {
+            return postHook(refreshed.port, refreshed.token, path, body, timeoutMs);
+        }
+    }
+
+    if (endpointFilePath && first.rawError) {
+        logError('Failed to send hook request', first.rawError);
+    }
+
+    return first;
 }
 
 function parsePort(value: string | undefined): number | null {
@@ -138,6 +226,7 @@ function parsePort(value: string | undefined): number | null {
 function parseArgs(args: string[]): {
     port: number | null;
     token: string | null;
+    endpointFilePath: string | null;
     flavor: 'claude' | 'codex' | 'agy';
     event: 'pre-tool-use' | 'pre-invocation';
     /**
@@ -151,6 +240,7 @@ function parseArgs(args: string[]): {
 } {
     let port: number | null = null;
     let token: string | null = null;
+    let endpointFilePath: string | null = null;
     let flavor: 'claude' | 'codex' | 'agy' = 'claude';
     let eventRaw: string | undefined;
     let fromEnv = false;
@@ -163,6 +253,19 @@ function parseArgs(args: string[]): {
 
         if (arg === '--from-env') {
             fromEnv = true;
+            continue;
+        }
+
+        if (arg === '--endpoint-file') {
+            const next = args[i + 1]?.trim();
+            endpointFilePath = next ? next : null;
+            i += 1;
+            continue;
+        }
+
+        if (arg.startsWith('--endpoint-file=')) {
+            const val = arg.slice('--endpoint-file='.length).trim();
+            endpointFilePath = val ? val : null;
             continue;
         }
 
@@ -236,19 +339,14 @@ function parseArgs(args: string[]): {
 
     const event: 'pre-tool-use' | 'pre-invocation' = eventRaw === 'pre-invocation' ? 'pre-invocation' : 'pre-tool-use';
 
-    return { port, token, flavor, event, eventRaw };
+    return { port, token, endpointFilePath, flavor, event, eventRaw };
 }
 
 export async function runSessionHookForwarder(args: string[]): Promise<void> {
-    const { port, token, flavor, event, eventRaw } = parseArgs(args);
-    if (!port) {
-        logError('Invalid or missing port argument');
-        process.exitCode = 1;
-        return;
-    }
-
-    if (!token) {
-        logError('Missing hook token');
+    const { port, token, endpointFilePath, flavor, event, eventRaw } = parseArgs(args);
+    const endpoint = resolveHookEndpoint(endpointFilePath, port, token);
+    if (!endpoint) {
+        logError(port ? 'Missing hook token' : 'Invalid or missing port argument');
         process.exitCode = 1;
         return;
     }
@@ -283,9 +381,9 @@ export async function runSessionHookForwarder(args: string[]): Promise<void> {
         // through the generic lifecycle endpoint so PreToolUse reaches the
         // same onSessionHook callback as PostToolUse and SessionStart.
         if (flavor === 'codex') {
-            const response = await postHook(
-                port,
-                token,
+            const response = await postHookWithEndpointRetry(
+                endpoint,
+                endpointFilePath,
                 '/hook/session-start',
                 body,
                 SESSION_HOOK_FORWARD_TIMEOUT_MS
@@ -310,7 +408,13 @@ export async function runSessionHookForwarder(args: string[]): Promise<void> {
         // budget. Always emit stdout `{}` (no injectSteps) regardless of the
         // POST outcome — this is a discovery signal, not a decision.
         if (flavor === 'agy' && event === 'pre-invocation') {
-            await postHook(port, token, '/hook/agy-pre-invocation', body, SESSION_HOOK_FORWARD_TIMEOUT_MS);
+            await postHookWithEndpointRetry(
+                endpoint,
+                endpointFilePath,
+                '/hook/agy-pre-invocation',
+                body,
+                SESSION_HOOK_FORWARD_TIMEOUT_MS
+            );
             process.stdout.write('{}');
             return;
         }
@@ -327,7 +431,7 @@ export async function runSessionHookForwarder(args: string[]): Promise<void> {
         // The claude hook-forwarder is always invoked with --flavor=claude, so it
         // never reaches this branch.
         if (flavor === 'agy') {
-            const response = await postHook(port, token, '/hook/pre-tool-use', body);
+            const response = await postHookWithEndpointRetry(endpoint, endpointFilePath, '/hook/pre-tool-use', body);
 
             // Fail closed: deny the tool if the bridge is unreachable or replies
             // oddly. agy exits 0 regardless; a non-zero exit makes it fall back to
@@ -369,7 +473,7 @@ export async function runSessionHookForwarder(args: string[]): Promise<void> {
         // decision and echo it on stdout (allow/deny). Everything else (chiefly
         // SessionStart) keeps the original fire-and-forget behavior.
         if (detectHookEventName(body) === 'PreToolUse') {
-            const response = await postHook(port, token, '/hook/pre-tool-use', body);
+            const response = await postHookWithEndpointRetry(endpoint, endpointFilePath, '/hook/pre-tool-use', body);
 
             // Fail closed: if the bridge is unreachable or replies oddly, deny the
             // tool rather than silently letting it run. Always exit 0 with valid
@@ -396,7 +500,13 @@ export async function runSessionHookForwarder(args: string[]): Promise<void> {
             return;
         }
 
-        const response = await postHook(port, token, '/hook/session-start', body, SESSION_HOOK_FORWARD_TIMEOUT_MS);
+        const response = await postHookWithEndpointRetry(
+            endpoint,
+            endpointFilePath,
+            '/hook/session-start',
+            body,
+            SESSION_HOOK_FORWARD_TIMEOUT_MS
+        );
         if (response.error || (response.statusCode && response.statusCode >= 400)) {
             if (response.statusCode && response.statusCode >= 400) {
                 logError(`Hook server responded with status ${response.statusCode}`);

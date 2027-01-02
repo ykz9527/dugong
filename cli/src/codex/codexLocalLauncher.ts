@@ -1,6 +1,7 @@
 import { logger } from '@/ui/logger';
 import { resolve } from 'node:path';
 import { startHookServer } from '@/claude/utils/startHookServer';
+import { resolveHookEndpointFilePath } from '@/modules/common/hooks/hookEndpointFile';
 import { codexLocal } from './codexLocal';
 import type { ReasoningEffort } from './appServerTypes';
 import { CodexSession } from './session';
@@ -397,7 +398,10 @@ export async function codexLocalLauncher(session: CodexSession): Promise<'switch
         bindPrimarySession(sessionId, transcriptPath, shouldAllowSessionSwitch);
     };
 
+    const hookEndpointScope = session.client.sessionId || session.sessionId || `pid-${process.pid}`;
+    const hookEndpointFilePath = resolveHookEndpointFilePath('codex', hookEndpointScope);
     const hookServer = await startHookServer({
+        endpointFilePath: hookEndpointFilePath,
         onSessionHook: (sessionId, data) => {
             if (shuttingDown) {
                 return;
@@ -455,7 +459,8 @@ export async function codexLocalLauncher(session: CodexSession): Promise<'switch
                 mcpServers,
                 sessionHook: {
                     port: hookServer.port,
-                    token: hookServer.token
+                    token: hookServer.token,
+                    endpointFilePath: hookEndpointFilePath
                 }
             });
         },

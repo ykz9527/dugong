@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest'
 import { request } from 'node:http'
+import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { readHookEndpointFile } from '@/modules/common/hooks/hookEndpointFile'
 import { startHookServer, type SessionHookData } from './startHookServer'
 
 const sendHookRequest = async (port: number, body: string, token?: string, path = '/hook/session-start'): Promise<{ statusCode?: number; body: string }> => {
@@ -219,6 +223,75 @@ describe('startHookServer', () => {
                 expect(response.statusCode).toBe(200)
             } finally {
                 server.stop()
+            }
+        })
+    })
+
+    describe('endpoint.env lifecycle', () => {
+        it('writes live port and token to endpointFilePath on startup and cleans it up on stop', async () => {
+            const tempDir = mkdtempSync(join(tmpdir(), 'dugong-hook-server-'))
+            const endpointFilePath = join(tempDir, 'claude-sess-1.endpoint.env')
+
+            try {
+                const server = await startHookServer({
+                    endpointFilePath,
+                    onSessionHook: () => {}
+                })
+
+                try {
+                    expect(server.endpointFilePath).toBe(endpointFilePath)
+                    expect(readHookEndpointFile(endpointFilePath)).toEqual({
+                        port: server.port,
+                        token: server.token
+                    })
+                    if (process.platform !== 'win32') {
+                        expect(statSync(endpointFilePath).mode & 0o777).toBe(0o600)
+                    }
+                } finally {
+                    server.stop()
+                }
+
+                expect(existsSync(endpointFilePath)).toBe(false)
+            } finally {
+                rmSync(tempDir, { recursive: true, force: true })
+            }
+        })
+
+        it('overwrites endpointFilePath on restart and prevents stopping the old server from deleting the new endpoint', async () => {
+            const tempDir = mkdtempSync(join(tmpdir(), 'dugong-hook-restart-'))
+            const endpointFilePath = join(tempDir, 'claude-sess-restart.endpoint.env')
+
+            try {
+                const first = await startHookServer({
+                    endpointFilePath,
+                    onSessionHook: () => {}
+                })
+                const second = await startHookServer({
+                    endpointFilePath,
+                    onSessionHook: () => {}
+                })
+
+                try {
+                    expect(second.port).not.toBe(first.port)
+                    expect(second.token).not.toBe(first.token)
+                    expect(readHookEndpointFile(endpointFilePath)).toEqual({
+                        port: second.port,
+                        token: second.token
+                    })
+
+                    first.stop()
+                    expect(readHookEndpointFile(endpointFilePath)).toEqual({
+                        port: second.port,
+                        token: second.token
+                    })
+                } finally {
+                    first.stop()
+                    second.stop()
+                }
+
+                expect(existsSync(endpointFilePath)).toBe(false)
+            } finally {
+                rmSync(tempDir, { recursive: true, force: true })
             }
         })
     })

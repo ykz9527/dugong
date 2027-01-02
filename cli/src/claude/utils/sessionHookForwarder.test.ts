@@ -1,5 +1,10 @@
 import { describe, it, expect, afterEach } from 'vitest';
-import { createServer, type Server } from 'node:http';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { writeHookEndpointFile } from '@/modules/common/hooks/hookEndpointFile';
+import { startHookServer } from './startHookServer';
 import {
     detectHookEventName,
     buildPreToolUseStdout,
@@ -516,5 +521,267 @@ describe('runSessionHookForwarder — agy PreInvocation (discovery, fail-open)',
 
         expect(serverHit).toBe(false);
         expect(out.get()).toBe('');
+    });
+});
+
+async function allocateClosedPort(): Promise<number> {
+    const tempServer = createServer();
+    const port = await new Promise<number>((resolve) => {
+        tempServer.listen(0, '127.0.0.1', () => {
+            const addr = tempServer.address();
+            resolve(typeof addr === 'object' && addr ? addr.port : 0);
+        });
+    });
+    await new Promise<void>((resolve) => tempServer.close(() => resolve()));
+    return port;
+}
+
+function startHeaderCapturingStub(
+    handler: (req: IncomingMessage, body: string) => { status: number; body: string }
+): Promise<{ port: number; close: () => Promise<void> }> {
+    return new Promise((resolve) => {
+        const s = createServer((req, res) => {
+            const chunks: Buffer[] = [];
+            req.on('data', (c) => chunks.push(c as Buffer));
+            req.on('end', () => {
+                const { status, body } = handler(req, Buffer.concat(chunks).toString('utf-8'));
+                res.writeHead(status, { 'Content-Type': 'application/json' }).end(body);
+            });
+        });
+        s.listen(0, '127.0.0.1', () => {
+            const addr = s.address();
+            resolve({
+                port: typeof addr === 'object' && addr ? addr.port : 0,
+                close: () => new Promise<void>((done) => s.close(() => done()))
+            });
+        });
+    });
+}
+
+function withStdinHook(payload: string, beforeYield: () => void, fn: () => Promise<void>): Promise<void> {
+    const original = process.stdin;
+    const fake = (async function* () {
+        beforeYield();
+        yield Buffer.from(payload);
+    })();
+    Object.defineProperty(process, 'stdin', {
+        value: Object.assign(fake, { resume: () => {} }),
+        configurable: true
+    });
+    return fn().finally(() => {
+        Object.defineProperty(process, 'stdin', { value: original, configurable: true });
+    });
+}
+
+describe('runSessionHookForwarder — dynamic endpoint.env re-read', () => {
+    it('prefers live port and token from --endpoint-file over fallback CLI args', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-fwd-file-'));
+        const endpointFilePath = join(tempDir, 'endpoint.env');
+        let staleHit = false;
+        let receivedToken = '';
+        let receivedPath = '';
+
+        const staleStub = await startHeaderCapturingStub(() => {
+            staleHit = true;
+            return { status: 200, body: 'stale' };
+        });
+        const liveStub = await startHeaderCapturingStub((req) => {
+            receivedToken = String(req.headers['x-hapi-hook-token'] ?? '');
+            receivedPath = req.url ?? '';
+            return { status: 200, body: 'ok' };
+        });
+
+        writeHookEndpointFile(endpointFilePath, { port: liveStub.port, token: 'live-token' });
+
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's-live' }),
+                () => runSessionHookForwarder([
+                    '--endpoint-file', endpointFilePath,
+                    '--port', String(staleStub.port),
+                    '--token', 'stale-token'
+                ])
+            );
+            expect(process.exitCode).toBeUndefined();
+        } finally {
+            process.exitCode = originalExitCode;
+            await staleStub.close();
+            await liveStub.close();
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+
+        expect(staleHit).toBe(false);
+        expect(receivedPath).toBe('/hook/session-start');
+        expect(receivedToken).toBe('live-token');
+    });
+
+    it('follows a restarted HookServer on a new port and token using the same hook command', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-fwd-restart-'));
+        const endpointFilePath = join(tempDir, 'claude-sess-restart.endpoint.env');
+        const receivedFirst: string[] = [];
+        const receivedSecond: string[] = [];
+
+        const firstServer = await startHookServer({
+            endpointFilePath,
+            onSessionHook: (sessionId) => receivedFirst.push(sessionId)
+        });
+        const fixedCommandArgs = [
+            '--flavor', 'claude',
+            `--endpoint-file=${endpointFilePath}`,
+            '--port', String(firstServer.port),
+            '--token', firstServer.token
+        ];
+
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        let secondServer: Awaited<ReturnType<typeof startHookServer>> | null = null;
+        try {
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'before-restart' }),
+                () => runSessionHookForwarder(fixedCommandArgs)
+            );
+            expect(process.exitCode).toBeUndefined();
+
+            firstServer.stop();
+            secondServer = await startHookServer({
+                endpointFilePath,
+                onSessionHook: (sessionId) => receivedSecond.push(sessionId)
+            });
+
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 'after-restart' }),
+                () => runSessionHookForwarder(fixedCommandArgs)
+            );
+            expect(process.exitCode).toBeUndefined();
+        } finally {
+            process.exitCode = originalExitCode;
+            firstServer.stop();
+            secondServer?.stop();
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+
+        expect(receivedFirst).toEqual(['before-restart']);
+        expect(receivedSecond).toEqual(['after-restart']);
+    });
+
+    it('retries once after ECONNREFUSED when endpoint.env updates mid-restart (SessionStart and PreToolUse)', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-fwd-retry-'));
+        const endpointFilePath = join(tempDir, 'endpoint.env');
+        const deadPort = await allocateClosedPort();
+        const received: Array<{ path: string; token: string }> = [];
+
+        const liveStub = await startHeaderCapturingStub((req) => {
+            received.push({
+                path: req.url ?? '',
+                token: String(req.headers['x-hapi-hook-token'] ?? '')
+            });
+            if (req.url === '/hook/pre-tool-use') {
+                return { status: 200, body: JSON.stringify({ permissionDecision: 'allow' }) };
+            }
+            return { status: 200, body: 'ok' };
+        });
+
+        const out = captureStdout();
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            // 1. SessionStart hits deadPort -> ECONNREFUSED -> backs off -> re-reads liveStub -> succeeds
+            writeHookEndpointFile(endpointFilePath, { port: deadPort, token: 'dead-tok' });
+            await withStdinHook(
+                JSON.stringify({ hook_event_name: 'SessionStart', session_id: 'retry-session' }),
+                () => writeHookEndpointFile(endpointFilePath, { port: liveStub.port, token: 'live-tok-1' }),
+                () => runSessionHookForwarder(['--endpoint-file', endpointFilePath])
+            );
+            expect(process.exitCode).toBeUndefined();
+
+            // 2. PreToolUse hits deadPort -> ECONNREFUSED -> backs off -> re-reads liveStub -> returns allow decision
+            writeHookEndpointFile(endpointFilePath, { port: deadPort, token: 'dead-tok-2' });
+            await withStdinHook(
+                JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tc-retry' }),
+                () => writeHookEndpointFile(endpointFilePath, { port: liveStub.port, token: 'live-tok-2' }),
+                () => runSessionHookForwarder(['--endpoint-file', endpointFilePath])
+            );
+            expect(process.exitCode).toBeUndefined();
+            expect(JSON.parse(out.get()).hookSpecificOutput.permissionDecision).toBe('allow');
+        } finally {
+            out.restore();
+            process.exitCode = originalExitCode;
+            await liveStub.close();
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+
+        expect(received).toEqual([
+            { path: '/hook/session-start', token: 'live-tok-1' },
+            { path: '/hook/pre-tool-use', token: 'live-tok-2' }
+        ]);
+    });
+
+    it('falls back to CLI port and token arguments when endpoint.env is missing or corrupt', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-fwd-fallback-'));
+        const missingFile = join(tempDir, 'missing.env');
+        const corruptFile = join(tempDir, 'corrupt.env');
+        writeFileSync(corruptFile, 'corrupted-contents', 'utf8');
+
+        const seenTokens: string[] = [];
+        const fallbackStub = await startHeaderCapturingStub((req) => {
+            seenTokens.push(String(req.headers['x-hapi-hook-token'] ?? ''));
+            return { status: 200, body: 'ok' };
+        });
+
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            // Missing endpoint file -> named CLI fallback
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's-missing' }),
+                () => runSessionHookForwarder([
+                    '--endpoint-file', missingFile,
+                    '--port', String(fallbackStub.port),
+                    '--token', 'fallback-named'
+                ])
+            );
+            expect(process.exitCode).toBeUndefined();
+
+            // Corrupt endpoint file -> positional CLI fallback (<port> <token>)
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'SessionStart', session_id: 's-corrupt' }),
+                () => runSessionHookForwarder([
+                    '--endpoint-file', corruptFile,
+                    String(fallbackStub.port),
+                    'fallback-positional'
+                ])
+            );
+            expect(process.exitCode).toBeUndefined();
+        } finally {
+            process.exitCode = originalExitCode;
+            await fallbackStub.close();
+            rmSync(tempDir, { recursive: true, force: true });
+        }
+
+        expect(seenTokens).toEqual(['fallback-named', 'fallback-positional']);
+    });
+
+    it('fails cleanly without looping when endpoint.env remains unchanged on a dead port', async () => {
+        const tempDir = mkdtempSync(join(tmpdir(), 'dugong-fwd-dead-'));
+        const endpointFilePath = join(tempDir, 'dead.env');
+        const deadPort = await allocateClosedPort();
+        writeHookEndpointFile(endpointFilePath, { port: deadPort, token: 'dead-tok' });
+
+        const out = captureStdout();
+        const originalExitCode = process.exitCode;
+        process.exitCode = undefined;
+        try {
+            await withStdin(
+                JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_use_id: 'tc-dead' }),
+                () => runSessionHookForwarder(['--endpoint-file', endpointFilePath])
+            );
+            expect(JSON.parse(out.get()).hookSpecificOutput.permissionDecision).toBe('deny');
+        } finally {
+            out.restore();
+            process.exitCode = originalExitCode;
+            rmSync(tempDir, { recursive: true, force: true });
+        }
     });
 });

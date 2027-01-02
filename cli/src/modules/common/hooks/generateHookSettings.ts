@@ -1,9 +1,10 @@
 import { join } from 'node:path';
-import { writeFileSync, mkdirSync, unlinkSync, existsSync } from 'node:fs';
+import { unlinkSync, existsSync } from 'node:fs';
 import { configuration } from '@/configuration';
 import { logger } from '@/ui/logger';
 import { getHappyCliCommand } from '@/utils/spawnHappyCLI';
 import { shellJoin } from '@/modules/common/shellQuote';
+import { writeFileIfChanged } from './hookEndpointFile';
 
 type HookCommandConfig = {
     matcher?: string;
@@ -66,6 +67,13 @@ export type HookSettingsOptions = {
      * would otherwise wave them through without the person ever seeing them.
      */
     askTools?: string[];
+    /**
+     * Optional path to a live endpoint.env file passed via `--endpoint-file`.
+     * Retained `--port`/`--token` args act as fallback when the file is absent.
+     */
+    endpointFilePath?: string;
+    /** Optional directory override for generated hook settings files. */
+    hooksDir?: string;
 };
 
 export function buildHookSettings(
@@ -118,20 +126,20 @@ export function generateHookSettingsFile(
     token: string,
     options: HookSettingsOptions
 ): string {
-    const hooksDir = join(configuration.happyHomeDir, 'tmp', 'hooks');
-    mkdirSync(hooksDir, { recursive: true });
-
+    const hooksDir = options.hooksDir ?? join(configuration.happyHomeDir, 'tmp', 'hooks');
     const filename = `${options.filenamePrefix}-${process.pid}.json`;
     const filepath = join(hooksDir, filename);
 
-    const { command, args } = getHappyCliCommand([
+    const forwarderArgs = [
         'hook-forwarder',
         '--flavor', 'claude',
+        ...(options.endpointFilePath ? ['--endpoint-file', options.endpointFilePath] : []),
         '--port',
         String(port),
         '--token',
         token
-    ]);
+    ];
+    const { command, args } = getHappyCliCommand(forwarderArgs);
     const hookCommand = shellJoin([command, ...args]);
 
     const settings = buildHookSettings(
@@ -145,8 +153,12 @@ export function generateHookSettingsFile(
         settings.permissions = { ask: options.askTools };
     }
 
-    writeFileSync(filepath, JSON.stringify(settings, null, 4));
-    logger.debug(`[${options.logLabel}] Created hook settings file: ${filepath}`);
+    const wrote = writeFileIfChanged(filepath, JSON.stringify(settings, null, 4), { mode: 0o600 });
+    logger.debug(
+        wrote
+            ? `[${options.logLabel}] Created hook settings file: ${filepath}`
+            : `[${options.logLabel}] Hook settings file unchanged, skipped write: ${filepath}`
+    );
 
     return filepath;
 }

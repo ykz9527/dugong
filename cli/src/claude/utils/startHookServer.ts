@@ -7,6 +7,10 @@
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import { logger } from '@/ui/logger';
+import {
+    cleanupHookEndpointFile,
+    writeHookEndpointFile
+} from '@/modules/common/hooks/hookEndpointFile';
 
 /**
  * Data received from Claude's SessionStart hook.
@@ -81,6 +85,11 @@ export interface HookServerOptions {
     onPreToolUse?: (data: PreToolUseHookData) => Promise<PreToolUseDecision>;
     /** Optional token to require for hook requests. */
     token?: string;
+    /**
+     * Optional path to an endpoint.env file updated atomically on listen so
+     * long-lived agent sessions re-read the live port and token across restarts.
+     */
+    endpointFilePath?: string;
 }
 
 export interface HookServer {
@@ -88,8 +97,22 @@ export interface HookServer {
     port: number;
     /** Token required for hook requests. */
     token: string;
+    /** Path to the managed endpoint.env file, if configured. */
+    endpointFilePath?: string;
     /** Stop the server. */
     stop: () => void;
+}
+
+function bindHookEndpointFile(
+    endpointFilePath: string | undefined,
+    port: number,
+    token: string
+): (() => void) | null {
+    if (!endpointFilePath) {
+        return null;
+    }
+    writeHookEndpointFile(endpointFilePath, { port, token });
+    return () => cleanupHookEndpointFile(endpointFilePath, { port, token });
 }
 
 function readHookToken(req: IncomingMessage): string | null {
@@ -270,13 +293,29 @@ export async function startHookServer(options: HookServerOptions): Promise<HookS
             }
 
             const port = address.port;
+            let cleanupEndpoint: (() => void) | null = null;
+            try {
+                cleanupEndpoint = bindHookEndpointFile(options.endpointFilePath, port, hookToken);
+            } catch (error) {
+                server.close();
+                reject(error);
+                return;
+            }
+
             logger.debug(`[hookServer] Started on port ${port}`);
 
+            let stopped = false;
             resolve({
                 port,
                 token: hookToken,
+                ...(options.endpointFilePath ? { endpointFilePath: options.endpointFilePath } : {}),
                 stop: () => {
+                    if (stopped) {
+                        return;
+                    }
+                    stopped = true;
                     server.close();
+                    cleanupEndpoint?.();
                     logger.debug('[hookServer] Stopped');
                 }
             });

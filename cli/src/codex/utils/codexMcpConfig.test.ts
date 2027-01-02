@@ -144,5 +144,17 @@ describe('codexMcpConfig', () => {
             expect(args[7]).toContain(':post_tool_use:0:0');
             expect(args[7].match(/trusted_hash="sha256:/g)).toHaveLength(3);
         });
+
+        it('includes --endpoint-file while preserving fallback --port and --token args', () => {
+            const endpointPath = '/tmp/dugong-hooks/codex-sess-1.endpoint.env';
+            const args = buildCodexHookConfigArgs(4312, 'secret-token', endpointPath);
+
+            expect(args[1]).toContain('hook-forwarder --flavor codex --endpoint-file');
+            expect(args[1]).toContain(endpointPath);
+            expect(args[1]).toContain('--port 4312 --token secret-token');
+            expect(args[3]).toContain(endpointPath);
+            expect(args[5]).toContain(endpointPath);
+            expect(args[7].match(/trusted_hash="sha256:/g)).toHaveLength(3);
+        });
     });
 });

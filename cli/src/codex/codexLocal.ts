@@ -122,6 +122,7 @@ export async function codexLocal(opts: {
     sessionHook?: {
         port: number;
         token: string;
+        endpointFilePath?: string;
     };
 }): Promise<void> {
     const args: string[] = [];
@@ -149,7 +150,13 @@ export async function codexLocal(opts: {
     }
 
     if (opts.sessionHook) {
-        args.push(...buildCodexHookConfigArgs(opts.sessionHook.port, opts.sessionHook.token));
+        args.push(
+            ...buildCodexHookConfigArgs(
+                opts.sessionHook.port,
+                opts.sessionHook.token,
+                opts.sessionHook.endpointFilePath
+            )
+        );
     }
 
     // Add developer instructions (system prompt)
