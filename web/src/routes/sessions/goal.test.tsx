@@ -290,6 +290,38 @@ describe('GoalPage calm layout, smart strip, and cross-device grant memory', () 
         expect(screen.getByTestId('goal-finish')).toBeTruthy()
     })
 
+    it('renders Continue work button in review state (expanded strip and collapsed header) and triggers resume directly', async () => {
+        state.goals = [makeGoal({ status: 'review' })]
+        renderGoalPage()
+
+        // Expanded review strip renders Continue work next to Finish goal and triggers resume
+        const expandedContinue = screen.getByRole('button', { name: /Continue work|继续推进/ })
+        fireEvent.click(expandedContinue)
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledWith('goal-1', 'resume', undefined)
+        })
+
+        // Opening the finish confirmation panel then clicking Continue work closes it and triggers resume
+        fireEvent.click(screen.getByRole('button', { name: /Finish goal|完成目标/ }))
+        expect(screen.getByTestId('goal-finish')).toBeTruthy()
+        fireEvent.click(screen.getByRole('button', { name: /Continue work|继续推进/ }))
+        expect(screen.queryByTestId('goal-finish')).toBeNull()
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledTimes(2)
+            expect(apiMocks.taskGoalAction).toHaveBeenLastCalledWith('goal-1', 'resume', undefined)
+        })
+
+        // Collapsed review header also offers one-click Continue work
+        fireEvent.click(screen.getByTestId('goal-strip-toggle'))
+        expect(screen.queryByTestId('goal-strip')).toBeNull()
+        const collapsedContinue = screen.getByRole('button', { name: /Continue work|继续推进/ })
+        fireEvent.click(collapsedContinue)
+        await waitFor(() => {
+            expect(apiMocks.taskGoalAction).toHaveBeenCalledTimes(3)
+            expect(apiMocks.taskGoalAction).toHaveBeenLastCalledWith('goal-1', 'resume', undefined)
+        })
+    })
+
     it('auto-expands when transitioning from active into an attention state even after prior manual collapse', () => {
         state.goals = [makeGoal({ status: 'active' })]
         const { rerenderPage } = renderGoalPage()

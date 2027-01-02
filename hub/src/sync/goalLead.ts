@@ -1237,7 +1237,13 @@ export class GoalLead {
         } else {
             if (!goal.pendingBrief) return fail(409, 'No change to the brief is waiting')
             store.taskGoals.confirmBrief(goal.id, grantLevel ?? null)
-            this.tell(goal.id, '负责人确认了改过的目标说明，按新说明办。')
+            const resumed = goal.status === 'review' && store.taskGoals.transition(goal.id, ['review'], 'active')
+            this.tell(
+                goal.id,
+                resumed
+                    ? '负责人确认了改过的目标说明，已回到进行中，可以按新说明继续开新卡。'
+                    : '负责人确认了改过的目标说明，按新说明办。'
+            )
         }
         return ok(this.changed(goal.id) ?? goal)
     }
@@ -1259,7 +1265,13 @@ export class GoalLead {
     addBudget(goal: StoredTaskGoal, cards: number): GoalResult<StoredTaskGoal> {
         if (goal.status === 'done') return fail(409, 'The goal is done')
         this.deps.store.taskGoals.addBudget(goal.id, cards)
-        this.tell(goal.id, `负责人多给了 ${cards} 张卡。`)
+        const resumed = goal.status === 'review' && this.deps.store.taskGoals.transition(goal.id, ['review'], 'active')
+        this.tell(
+            goal.id,
+            resumed
+                ? `负责人多给了 ${cards} 张卡，已回到进行中，可以继续开卡。`
+                : `负责人多给了 ${cards} 张卡。`
+        )
         return ok(this.changed(goal.id) ?? goal)
     }
 
@@ -1270,11 +1282,15 @@ export class GoalLead {
 
     resume(goal: StoredTaskGoal): GoalResult<StoredTaskGoal> {
         const to = goal.briefConfirmedAt === null ? 'aligning' : 'active'
-        if (!this.deps.store.taskGoals.transition(goal.id, ['paused'], to)) return fail(409, `The goal is ${goal.status}`)
+        if (!this.deps.store.taskGoals.transition(goal.id, ['paused', 'review'], to)) return fail(409, `The goal is ${goal.status}`)
         // Continuing after the daily cap would pause again at once otherwise.
         this.deps.store.taskGoals.resetWakes(goal.id)
         this.failures.delete(goal.id)
-        this.schedule(goal.id, 0)
+        if (goal.status === 'review' && to === 'active') {
+            this.tell(goal.id, '负责人要求继续推进目标，已回到进行中，可以继续开卡。')
+        } else {
+            this.schedule(goal.id, 0)
+        }
         return ok(this.changed(goal.id) ?? goal)
     }
 

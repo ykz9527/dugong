@@ -34,6 +34,7 @@ function makeMachine(id: string, diskFreeGb = 300): Machine {
 
 describe('POST /api/goals auto machine selection', () => {
     let store: Store
+    let lead: GoalLead
     let app: Hono<WebAppEnv>
     let onlineMachines: Machine[]
     let existsByMachine: Record<string, Record<string, boolean>>
@@ -49,7 +50,7 @@ describe('POST /api/goals auto machine selection', () => {
             m2: { '/srv/repo': true }
         }
         const pilot = createPilot(store.workspaceUsers, ['alice'])
-        const lead = new GoalLead({
+        lead = new GoalLead({
             store,
             isPilotUser: () => true,
             startTask: async (taskId) => ({
@@ -91,6 +92,7 @@ describe('POST /api/goals auto machine selection', () => {
     })
 
     afterEach(() => {
+        lead.stop()
         store.close()
     })
 
@@ -226,5 +228,51 @@ describe('POST /api/goals auto machine selection', () => {
             })
         })
         expect(outsideRes.status).toBe(403)
+    })
+
+    it('transitions a review goal back to active via /resume, /confirm, and /budget routes', async () => {
+        const createdRes = await app.request('/api/goals', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                workspaceUserId: userId,
+                text: 'Ship wave 1',
+                workdir: '/srv/repo',
+                spawn: { flavor: 'claude' }
+            })
+        })
+        expect(createdRes.status).toBe(201)
+        const { goal } = await createdRes.json() as { goal: { id: string } }
+
+        // Move goal through aligning -> active -> review
+        store.taskGoals.setBrief(goal.id, { goal: 'Wave 1', accept: '1. pass', dont: 'nothing' })
+        store.taskGoals.confirmBrief(goal.id, 2)
+        store.taskGoals.transition(goal.id, ['aligning'], 'active')
+        store.taskGoals.transition(goal.id, ['active'], 'review')
+
+        // 1. /resume transitions review -> active directly
+        const resumeRes = await app.request(`/api/goals/${goal.id}/resume`, { method: 'POST' })
+        expect(resumeRes.status).toBe(200)
+        expect(((await resumeRes.json()) as { goal: { status: string } }).goal.status).toBe('active')
+
+        // 2. /confirm on pendingBrief transitions review -> active
+        store.taskGoals.transition(goal.id, ['active'], 'review')
+        store.taskGoals.setPendingBrief(goal.id, { goal: 'Wave 2', accept: '1. pass', dont: 'nothing' })
+        const confirmRes = await app.request(`/api/goals/${goal.id}/confirm`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({})
+        })
+        expect(confirmRes.status).toBe(200)
+        expect(((await confirmRes.json()) as { goal: { status: string } }).goal.status).toBe('active')
+
+        // 3. /budget transitions review -> active
+        store.taskGoals.transition(goal.id, ['active'], 'review')
+        const budgetRes = await app.request(`/api/goals/${goal.id}/budget`, { method: 'POST' })
+        expect(budgetRes.status).toBe(200)
+        expect(((await budgetRes.json()) as { goal: { status: string; cardBudget: number } }).goal).toMatchObject({
+            status: 'active',
+            cardBudget: 24
+        })
     })
 })
